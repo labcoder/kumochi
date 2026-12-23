@@ -46,6 +46,7 @@ pub(super) struct Claim {
     pub(super) slot: SlotKey,
     pub(super) pair: u64,
     pub(super) turn: u32,
+    /// The thread it was sent to; for a New draft, the one its run names.
     pub(super) target: Option<ThreadId>,
     /// The generation the send left the slot at; words refill the field only while it stands.
     pub(super) spent: Gen,

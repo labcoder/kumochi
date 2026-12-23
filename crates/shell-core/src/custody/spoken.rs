@@ -318,6 +318,7 @@ impl Custody {
         let mut told = Vec::new();
         if let Some(at) = self.spoke(gesture, pair) {
             self.claims[at].run = Some(run.run);
+            self.claims[at].target = Some(run.thread);
         }
         if !self.step(gesture, pair, Stage::Released, Stage::Adopted(run)) {
             return told;

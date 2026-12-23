@@ -461,7 +461,7 @@ already held is dropped.
 |---|---|---|
 | `TurnRefused` | pair, turn and the wire target exactly (`None` included), once | Home as not sent |
 | Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
-| Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. A promoted New is confirmed. |
+| Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. |
 | Never kept (`TurnKept` without it), then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
 | The pair is lost with a clear of Kumo's chat or an erase unanswered (`forget_sent`, told first) | slot | It may have happened, so what it covers never comes home: the claims of Kumo's slot, or of every slot for an erase, end with nothing to return, and their unsent items go. It may not have, so editors and drafts stay. A refused clear or erase covers nothing. |
@@ -634,7 +634,8 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   cut on a drawing shell, else `tell_stop`), so its speaker stop follows, or a refusal seals the pair.
   A retired hold's cancel debt is gesture-scoped (`Runs::cancel_hold_of`, `owner::enqueue` with its
   gesture), so it never cancels a newer hold.
-- `TurnKept` goes to custody as `Heard::Kept`, or, for a turn never kept, to `Runs::turn_unkept`, which
+- `TurnKept` goes to custody as `Heard::Kept` and to `Runs::turn_kept`, which keeps the task New became as
+  the target whatever its run ends with. For a turn never kept it goes to `Runs::turn_unkept`, which
   keeps the run until its failure, which `Runs::heard` then reads as unkept, typed or spoken.
 - `HoldWords`, `HoldStored` and a hold's status go to its claim. When its words come home to the slot the
   box shows, the peek says so too (`Shell::spoken_told`); of another conversation's it says nothing. At a

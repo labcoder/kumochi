@@ -881,6 +881,74 @@ fn a_new_turn_stopped_before_its_name_stays_new() {
     assert_eq!(parked(&c, new), "one");
 }
 
+/// A New draft stopped before its turn had a name can send again, and the second turn's name moves both
+/// claims to its task. The brain keeping the first confirms nothing of that task: never kept, the second
+/// turn's words go back to New. Deleting the first turn's task ends its claim, wherever it moved.
+/// Mutations: confirm the task the claim moved to; forget which thread the first run named.
+#[test]
+fn a_kept_word_confirms_only_the_task_its_own_turn_made() {
+    let sent_twice = || {
+        let mut c = Custody::default();
+        let new = c.new_draft();
+        show(&mut c, Shown::Detail(new));
+        let field = typed(boxed(&mut c, 1, new), 1);
+        let cleared = send(&mut c, field, 1);
+        assert_eq!(c.veto(Veto::Stop).0, NOTHING);
+        let cleared = send(&mut c, typed(cleared, 1), 2);
+        assert_eq!(c.leave(cleared, Content::default()), None);
+        assert_eq!(c.heard(named(1, 5, A)), NOTHING);
+        assert_eq!(c.heard(named(2, 6, B)), [moved(new, SlotKey::Task(B))]);
+        (c, new)
+    };
+    let kept = |run| Heard::Kept {
+        pair: PAIR,
+        run: RunId(run),
+    };
+    let (mut c, new) = sent_twice();
+    assert_eq!(c.heard(kept(5)), NOTHING);
+    let told = c.heard(ended(6, B, End::Unkept));
+    assert_eq!(told[0], moved(SlotKey::Task(B), new));
+    assert_eq!(parked(&c, new), said(2).as_str());
+
+    let (mut c, new) = sent_twice();
+    assert_eq!(c.heard(kept(6)), NOTHING);
+    let _ = c.lost(PAIR);
+    assert!(c.slot(new).is_none(), "its own word confirms its task");
+    let item = c.slot(SlotKey::Task(B)).and_then(|s| s.unsent.clone());
+    assert_eq!(item.map(|item| item.words), Some(said(1)));
+
+    let (mut c, _) = sent_twice();
+    assert_eq!(c.heard(kept(6)), NOTHING);
+    assert_eq!(c.veto(Veto::Delete(A)).0, NOTHING);
+    assert_eq!(c.lost(PAIR).0, NOTHING, "deleted with its task");
+
+    let new = Custody::default().new_draft();
+    let mut c = heard_on(new);
+    let told = c.adopted(G, PAIR, tail_in(9, A));
+    assert_eq!(told, [moved(new, SlotKey::Task(A))]);
+    c.stored(G, PAIR);
+    assert_eq!(c.lost(PAIR).0, NOTHING, "a spoken turn's word too");
+
+    for named in [true, false] {
+        let mut c = heard_on(new);
+        let next = GestureId(4);
+        let _ = c.hold(next, PAIR).expect("it replaces the first");
+        if named {
+            assert_eq!(c.adopted(G, PAIR, tail_in(9, A)), NOTHING);
+        }
+        c.opened(next, PAIR);
+        c.listens(next, PAIR, CLOUD, false);
+        c.released(next, PAIR);
+        assert_eq!(hears(&mut c, next, "again"), NOTHING);
+        let promoted = [moved(new, SlotKey::Task(B))];
+        assert_eq!(c.adopted(next, PAIR, tail_in(10, B)), promoted);
+        c.stored(G, PAIR);
+        let told = c.heard(ended(10, B, End::Unkept));
+        assert_eq!(told[0], moved(SlotKey::Task(B), new), "named {named}");
+        assert_eq!(parked(&c, new), "again", "named {named}");
+    }
+}
+
 /// An unanswered clear or erase takes the sent words and the unsent item it covers before the pair
 /// is lost, and leaves the box it may not have reached able to send. Mutations: cover every slot on
 /// a clear; keep the claims; keep the item; forget the editors; drop every slot's item on a clear;

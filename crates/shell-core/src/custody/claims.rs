@@ -137,11 +137,12 @@ impl Custody {
     }
 
     /// The brain stored the turn of the claim `at`: its words are in the chat, and a task it made is
-    /// real.
+    /// real. Another turn sent from the same New draft may have moved the claim to its own task,
+    /// which this proves nothing of.
     pub(super) fn kept(&mut self, at: usize) {
-        let Claim { slot, pair, .. } = self.claims.remove(at);
+        let Claim { target, pair, .. } = self.claims.remove(at);
         self.provisional
-            .retain(|p| p.pair != pair || SlotKey::Task(p.thread) != slot);
+            .retain(|p| p.pair != pair || Some(p.thread) != target);
     }
 
     fn claim(&self, pair: u64, run: RunId) -> Option<usize> {
@@ -165,6 +166,7 @@ impl Custody {
             return;
         };
         claim.run = Some(run);
+        claim.target = Some(thread);
         if let SlotKey::New(new) = claim.slot
             && !claim.stopped
             && self.slot(SlotKey::Task(thread)).is_none()

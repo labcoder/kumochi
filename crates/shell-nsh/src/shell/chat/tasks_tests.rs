@@ -2498,6 +2498,36 @@ fn a_new_task_the_brain_never_kept_gives_its_words_back_to_new() {
     }
 }
 
+/// A new task whose first turn the brain kept stays open, even when that turn then fails with an error
+/// that otherwise comes before the turn is kept. Mutation: go by the error.
+#[test]
+fn a_new_task_the_brain_kept_stays_open_whatever_the_error() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::custody::SlotKey;
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    let state = |phase, error: Option<ErrorKey>| LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase,
+        error: error.map(Into::into),
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    };
+    let _ = shell.apply(state(Phase::Thinking, None));
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: true,
+    });
+    let _ = shell.apply(state(Phase::Failed, Some(ErrorKey::LocalOff)));
+    shell.chat_settle(Instant::now());
+    let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+    assert_eq!(slot, Some(SlotKey::Task(ThreadId(9))));
+}
+
 #[test]
 fn a_task_deleted_while_the_tab_is_away_returns_to_the_overview() {
     let (mut shell, visit, _sent, _) = openable();

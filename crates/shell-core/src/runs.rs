@@ -1432,8 +1432,8 @@ impl Runs {
         self.pending_stops.clear();
         self.forget_texts(|_| true);
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
-        // shortcut: a new thread stopped or failed before answering loses its target here even
-        // when its turn was stored; a stored-turn ack in RunState would keep it.
+        // shortcut: the GPUI shell doesn't read `TurnKept`, so there a new thread stopped or failed
+        // before answering loses its target here even when its turn was stored; it goes at cut-over.
         if !self.durable {
             self.back_to_kumo();
         }
@@ -1667,6 +1667,11 @@ impl Runs {
     /// The brain never kept `run`'s turn; its failure comes next.
     pub fn turn_unkept(&mut self, run: RunId) {
         self.unkept = Some(run);
+    }
+
+    /// The brain kept `run`'s turn, so the thread it named for New is made, however the run ends.
+    pub fn turn_kept(&mut self, run: RunId) {
+        self.durable |= self.selected_admission == Some(run);
     }
 
     /// A `RunState`. A run newer than any before answers only its matching typed turn once,

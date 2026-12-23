@@ -69,7 +69,8 @@ LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
-again once no turn sent to that thread still waits for an answer. A run stopped before the
+again once no turn sent to that thread still waits for an answer, unless `TurnKept` said the brain kept
+the turn. A run stopped before the
 refusal still gets the key, so New returns without the stopped text or a notice. The typing view restores it only into an empty
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a

@@ -234,6 +234,27 @@ fn a_stopped_messages_words_come_back_unless_the_brain_kept_it() {
     }
 }
 
+/// What another connection's brain kept or didn't says nothing of this one's run of the same number.
+/// Mutation: take the word from any connection.
+#[test]
+fn a_kept_word_from_another_connection_settles_nothing() {
+    for kept in [true, false] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let _ = chat.sent(field, "mine");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+        let _ = chat.shell.apply(LinkEvent::TurnKept {
+            generation: 2,
+            run: RunId(5),
+            kept,
+        });
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Failed));
+        assert_eq!(written(&chat.box_told()), [""; 0], "kept {kept}");
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        assert_eq!(written(&chat.box_told()), ["mine"], "kept {kept}");
+    }
+}
+
 /// A second message sent before the brain saved the first leaves the first one's words to the
 /// brain's word: never kept, or the brain lost before it said, they wait behind Restore. Mutation:
 /// end the first claim as the second is sent.
@@ -2474,14 +2495,14 @@ fn an_erased_hold_the_brain_never_kept_gives_nothing_back() {
 }
 
 /// While a clear is unanswered, a refused hold's words stay gone, told before the refusal or after it,
-/// and a loss says nothing of them. Mutations: skip the clear at a hold's status, or at its words;
-/// tell the peek before the clear's words are dropped.
+/// and a loss, the link's or the shell's own, says nothing of them. Mutations: skip the clear at a
+/// hold's status, or at its words; tell the peek before the clear's words are dropped, at either loss.
 #[test]
 fn an_unanswered_clear_keeps_a_refused_or_lost_holds_words_gone() {
     use kumochi_protocol::message::{HoldFailure, HoldStatus};
     let says = Some(Text::HoldLostRestored);
     for cleared in [true, false] {
-        for end in ["refused", "refused first", "lost"] {
+        for end in ["refused", "refused first", "lost", "ended here"] {
             let case = format!("cleared {cleared}, {end}");
             let mut chat = chat_open();
             let _ = chat.mount(1);
@@ -2493,15 +2514,15 @@ fn an_unanswered_clear_keeps_a_refused_or_lost_holds_words_gone() {
                 let mut runs = chat.shell.chat.runs_mut();
                 assert!(runs.confirm_clear_main_chat(|_| true).is_ok(), "{case}");
             }
-            let _ = chat.shell.apply(if end == "lost" {
-                LinkEvent::State(LinkState::Reconnecting)
-            } else {
-                LinkEvent::VoiceHold {
+            match end {
+                "lost" => drop(chat.shell.apply(LinkEvent::State(LinkState::Reconnecting))),
+                "ended here" => drop(chat.shell.end_session()),
+                _ => drop(chat.shell.apply(LinkEvent::VoiceHold {
                     generation: 1,
                     gesture: GestureId(1),
                     status: HoldStatus::Failed(HoldFailure::ChoiceChanged),
-                }
-            });
+                })),
+            }
             if end == "refused first" {
                 held_words(&mut chat, MARK);
             }
@@ -2532,17 +2553,18 @@ fn a_kept_holds_failure_gives_nothing_back() {
 }
 
 /// Stop or Esc on a hold whose words were heard, before the brain named its run or after, gives them
-/// back once the brain says it won't keep them, and the peek says where they are. Mutations: drop
-/// them at the press; take only a named run's word.
+/// back once the brain says it won't keep them, also when it names the run only then, and the peek says
+/// where they are. Mutations: drop them at the press; take only a named run's word; miss the run named
+/// late.
 #[test]
 fn a_stopped_hold_the_brain_never_kept_gives_its_words_back() {
     use kumochi_protocol::message::HoldStatus;
-    for named in [true, false] {
+    for named in ["before", "late", "never"] {
         for esc in [true, false] {
             let case = format!("named {named}, esc {esc}");
             let mut chat = chat_open();
             let _ = chat.mount(1);
-            if named {
+            if named == "before" {
                 hold_tests::thinking_in_chat(&mut chat.shell);
             } else {
                 hold_tests::sent(&mut chat.shell);
@@ -2556,14 +2578,26 @@ fn a_stopped_hold_the_brain_never_kept_gives_its_words_back() {
             }
             let told = chat.box_told();
             assert!(told.is_empty(), "{case}: before the word: {told:?}");
-            if named {
-                unkept(&mut chat, ThreadId(1), None);
-            } else {
+            if named == "late" {
+                let _ = chat.shell.apply(LinkEvent::RunState {
+                    generation: 1,
+                    run: RunId(5),
+                    thread: ThreadId(1),
+                    phase: Phase::Thinking,
+                    error: None,
+                    origin: Some(RunOrigin::Hold {
+                        gesture: GestureId(1),
+                    }),
+                });
+            }
+            if named == "never" {
                 let _ = chat.shell.apply(LinkEvent::VoiceHold {
                     generation: 1,
                     gesture: GestureId(1),
                     status: HoldStatus::Cancelled,
                 });
+            } else {
+                unkept(&mut chat, ThreadId(1), None);
             }
             let told = chat.box_told();
             let [BoxTold::Fill(write)] = told.as_slice() else {
