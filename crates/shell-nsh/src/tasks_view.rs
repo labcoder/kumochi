@@ -338,7 +338,7 @@ pub(crate) fn content(
 }
 
 /// A task open's head: All tasks, and Next to the following task that needs you, over the task's
-/// name with Rename and Delete…, and its state. A new task shows All tasks alone. Wide, the
+/// name with Rename and Delete…, its state, and the app it was started from. A new task shows All tasks alone. Wide, the
 /// sidebar does what All tasks and Next do, so their bar goes.
 #[expect(
     clippy::too_many_lines,
@@ -358,6 +358,12 @@ pub(crate) fn task_header(
             Opened::Task {
                 id, title, group, ..
             } => Some((*id, title.clone(), *group)),
+            Opened::Overview | Opened::New => None,
+        })
+    };
+    let linked = move || {
+        cards.with(|c| match &c.open {
+            Opened::Task { app, .. } => app.clone(),
             Opened::Overview | Opened::New => None,
         })
     };
@@ -437,7 +443,7 @@ pub(crate) fn task_header(
             move || open().is_some_and(|(_, title, _)| !title.is_empty()),
             move || {
                 let group = move || open().and_then(|(_, _, group)| group);
-                let strings = Rc::clone(&strings);
+                let (strings, words) = (Rc::clone(&strings), Rc::clone(&strings));
                 view()
                     .flex_col()
                     .gap(px(4.0))
@@ -467,6 +473,17 @@ pub(crate) fn task_header(
                                         group().map_or_else(|| theme().muted_foreground, ink)
                                     }),
                                 )
+                        },
+                    ))
+                    .child(when(
+                        move || linked().is_some(),
+                        move || {
+                            let words = Rc::clone(&words);
+                            muted(move || {
+                                SharedString::from(
+                                    linked().map_or_default(|app| words.linked_app(app.as_str())),
+                                )
+                            })
                         },
                     ))
             },

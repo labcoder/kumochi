@@ -350,6 +350,7 @@ texts! {
     TasksOpen => "tasks-open",
     TasksOverview => "tasks-overview",
     TasksDelete => "tasks-delete",
+    TasksLinked => "tasks-linked",
     TasksNewAsk => "tasks-new-ask",
     TasksNewLine => "tasks-new-line",
     MessageHintTask => "message-hint-task",
@@ -1400,6 +1401,13 @@ impl Strings {
         args.set("state", self.get(state));
         args.set("task", task);
         self.format("kumo-state-task", Some(&args))
+    }
+
+    /// An open task's line for the app it was started from.
+    pub fn linked_app(&self, app: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("app", app);
+        self.format(Text::TasksLinked.id(), Some(&args))
     }
 
     /// A line that names a task by its title.

@@ -155,6 +155,7 @@ fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consen
             state: TaskState::NeedsYou,
         }),
         last_line: String::new(),
+        app: None,
     };
     let working = WorkingTask {
         thread: ThreadId(9),
@@ -598,6 +599,7 @@ fn switching_a_cached_main_row_before_settings_keeps_kumo_symbolic() {
         choice: None,
         task: None,
         last_line: String::new(),
+        app: None,
     };
     let mut runs = Runs::default();
     runs.select_thread(Some(ThreadId(9)));

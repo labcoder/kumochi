@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ModelChoice, RunId, ThreadId, ThreadKind};
+use super::{AppName, ModelChoice, RunId, ThreadId, ThreadKind};
 
 /// One stored event, ordered within a thread by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -168,6 +168,9 @@ pub struct ThreadRow {
     /// User content: the first line of a listed task's last message as plain text, at most
     /// [`MAX_LAST_LINE_BYTES`]. Empty for Kumo's chat, a task with no message, and the bar's notice.
     pub last_line: String,
+    /// The app a listed task was started from, a label that permits nothing. `None` for Kumo's
+    /// chat, a task started another way, and the bar's notice.
+    pub app: Option<AppName>,
 }
 
 /// The most bytes of [`ThreadRow::last_line`].
@@ -932,6 +935,7 @@ mod tests {
                     state: TaskState::NeedsYou,
                 }),
                 last_line: said.to_owned(),
+                app: None,
             };
             let event = PageEvent {
                 id: EventId(3),

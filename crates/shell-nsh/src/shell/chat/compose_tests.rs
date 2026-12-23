@@ -4014,6 +4014,7 @@ fn stopped_row(title: &str, latest: RunId) -> ThreadRow {
             state: TaskState::NeedsYou,
         }),
         last_line: String::new(),
+        app: None,
     }
 }
 

@@ -462,6 +462,7 @@ fn read_row(ready: &Ready, choice: Option<ModelChoice>, cx: &mut TestAppContext)
                     choice: choice.clone(),
                     task: None,
                     last_line: String::new(),
+                    app: None,
                 }],
                 next: None,
             },

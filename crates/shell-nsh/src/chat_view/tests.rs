@@ -239,6 +239,7 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
                         choice: None,
                         task: None,
                         last_line: String::new(),
+                        app: None,
                     }],
                     next: None,
                 },
@@ -4671,6 +4672,7 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
                 state: TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: None,
         };
         threads.receive(
             DataToShell::ThreadList {

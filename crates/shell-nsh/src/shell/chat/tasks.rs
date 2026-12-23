@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, TaskSeek, ThreadId,
+    AppName, ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, TaskSeek, ThreadId,
     ThreadOp, ThreadRow,
 };
 use kumochi_shell_core::custody::{EditorId, Offer, Pane, Source};
@@ -214,6 +214,8 @@ pub(crate) enum Opened {
         group: Option<Group>,
         /// Its latest run was stopped, so it can carry on.
         stopped: Option<Stopped>,
+        /// The app it was started from.
+        app: Option<AppName>,
     },
 }
 
@@ -254,12 +256,14 @@ impl fmt::Debug for Opened {
                 title,
                 group,
                 stopped,
+                app,
             } => f
                 .debug_struct("Task")
                 .field("id", id)
                 .field("title_len", &title.len())
                 .field("group", group)
                 .field("stopped", &stopped.as_ref().map(|s| s.run))
+                .field("app", app)
                 .finish(),
         }
     }
@@ -513,6 +517,7 @@ impl Shell {
                         .find(|(_, cards)| cards.iter().any(|card| card.row.id == id))
                         .map(|(group, _)| *group),
                     stopped: m.stopped(id),
+                    app: m.browse.row(id).and_then(|row| row.app.clone()),
                 },
             },
             named: m.overview.named,

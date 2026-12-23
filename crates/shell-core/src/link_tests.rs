@@ -600,6 +600,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
             choice: None,
             task: None,
             last_line: String::new(),
+            app: None,
         }],
         next: Some(ThreadCursor {
             id: ThreadId(3),
