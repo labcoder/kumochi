@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use kumochi_protocol::message::{Phase, ThreadId};
+use kumochi_protocol::message::{ErrorKey, Phase, ThreadId};
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
@@ -20,7 +20,7 @@ use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers}
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
-use crate::platform::shell::chat::compose;
+use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
@@ -46,7 +46,7 @@ pub(crate) struct TasksState {
     /// The boxes and reply fields mounted now, by editor.
     pub(crate) editors: Editors,
     /// Why a card's last reply wasn't sent, under that card whether or not its field is open.
-    pub(crate) notice: Signal<Option<(ThreadId, Text)>>,
+    pub(crate) notice: Signal<Option<(ThreadId, Text, Option<ErrorKey>)>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
     /// The open task whose name is being edited, with why the last words weren't sent.
@@ -93,7 +93,7 @@ impl TasksState {
             (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
         };
         if matches!(cards.list, List::Ready | List::Narrow) {
-            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread))) {
+            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, ..)| !listed(thread))) {
                 self.notice.set(None);
             }
             let asks = |thread| {
@@ -122,9 +122,9 @@ impl TasksState {
     /// shows under its card, so one whose sent field closed still says so; a sent reply that
     /// leaves its field empty closes it.
     pub(crate) fn told(self, told: BoxTold) {
-        let to = match &told {
-            BoxTold::Unsent { thread, .. } => Some(*thread),
-            _ => self.answering.get_untracked(),
+        let (to, reason) = match &told {
+            BoxTold::Unsent { thread, reason, .. } => (Some(*thread), *reason),
+            _ => (self.answering.get_untracked(), None),
         };
         let cleared = match &told {
             BoxTold::Clear { write, .. } => Some(write.editor),
@@ -132,7 +132,7 @@ impl TasksState {
         };
         let reminds = matches!(told, BoxTold::Remind { .. });
         if let Some((text, thread)) = self.editors.told(told).zip(to) {
-            self.notice.set(Some((thread, text)));
+            self.notice.set(Some((thread, text, reason)));
         } else if (cleared.is_some() || reminds)
             && let Some(thread) = to
         {
@@ -145,7 +145,7 @@ impl TasksState {
 
     /// Takes `thread`'s notice away, leaving another card's.
     fn unsay(self, thread: ThreadId) {
-        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, _)| on == thread)) {
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, ..)| on == thread)) {
             self.notice.set(None);
         }
     }
@@ -772,22 +772,26 @@ fn notice_line(
 ) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     let said = move || {
-        (state.notice).with(|notice| notice.filter(|(on, _)| *on == thread).map(|(_, text)| text))
+        (state.notice).with(|notice| {
+            (notice.filter(|(on, ..)| *on == thread)).map(|(_, text, reason)| (text, reason))
+        })
     };
     when(
         move || said().is_some(),
         move || {
             let strings = Rc::clone(&strings);
-            caption(move || said().map_or_default(|text| strings.get(text)))
-                .pl(px(24.0))
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_color(move || {
-                    let t = theme();
-                    match face {
-                        Face::List => inked(t.destructive, t.foreground, 0.3),
-                        Face::Column => t.destructive,
-                    }
-                })
+            caption(move || {
+                said().map_or_default(|(text, reason)| kept_line(&strings, text, reason))
+            })
+            .pl(px(24.0))
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .text_color(move || {
+                let t = theme();
+                match face {
+                    Face::List => inked(t.destructive, t.foreground, 0.3),
+                    Face::Column => t.destructive,
+                }
+            })
         },
     )
 }
@@ -865,26 +869,29 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                 .border_color(|| theme().primary)
                 .bg(|| theme().secondary)
                 .child(
-                    text_input()
+                    editor
+                        .bind(
+                            text_input(),
+                            move || {
+                                state.unsay(thread);
+                                if cards.with_untracked(|c| {
+                                    c.asking.as_ref().is_some_and(|q| q.thread == thread)
+                                }) {
+                                    editor.not_now(None);
+                                }
+                            },
+                            move || {
+                                if state.answering.get_untracked() == Some(thread) {
+                                    state.answering.set(None);
+                                }
+                            },
+                        )
                         .element_ref(&field)
                         .label(hint.clone())
                         .placeholder(hint)
-                        .stamped_value(editor.value())
                         // Read-only only while a key would reach no draft (`BoxEditor::hears`).
                         .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)
-                        .on_stamped_change(move |edit: &StampedEdit| {
-                            if !editor.edited_at(&edit.text, edit.stamp) {
-                                return;
-                            }
-                            state.unsay(thread);
-                            // The question asked about the words as they were, so an edit takes it back.
-                            if cards.with_untracked(|c| {
-                                c.asking.as_ref().is_some_and(|q| q.thread == thread)
-                            }) {
-                                editor.not_now(None);
-                            }
-                        })
                         .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
                                 editor.submitted(edit.stamp, Seen::default());

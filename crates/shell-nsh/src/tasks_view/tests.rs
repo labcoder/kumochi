@@ -142,6 +142,7 @@ impl<const REFUSED: bool> Component for Overview<REFUSED> {
             state.told(BoxTold::Unsent {
                 thread: ThreadId(2),
                 text: Text::TurnUnsentKept,
+                reason: None,
             });
         }
         content(state, || false, |_| {})
@@ -700,6 +701,7 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text: Text::TurnBusy,
+        reason: None,
     });
     let shows = |state: TasksState| {
         (
@@ -767,6 +769,48 @@ impl Component for Replying {
         state.toggle(ThreadId(2));
         content(state, || false, send)
     }
+}
+
+#[test]
+fn a_mounted_reply_reports_only_the_committed_phrase() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Replying>(|| ()));
+    let field = reply_field(&core.commit().unwrap().items);
+    let stamp = core.input_stamp(field);
+    let mark =
+        |composing| EventPayload::Map(vec![("composing", nsh_core::PayloadValue::Bool(composing))]);
+    core.component_event(field, EventKind::CompositionChange, &mark(true));
+    let typed = |count, text: &str| EventPayload::Text {
+        text: text.into(),
+        count,
+        stamp,
+    };
+    core.component_event(field, EventKind::ChangeText, &typed(1, "に"));
+    core.component_event(field, EventKind::SubmitEditing, &typed(1, "に"));
+    assert_eq!(REPLIED.take(), []);
+    core.component_event(field, EventKind::ChangeText, &typed(2, "日本"));
+    core.component_event(field, EventKind::CompositionChange, &mark(false));
+    core.component_event(field, EventKind::SubmitEditing, &typed(2, "日本"));
+    let replies = REPLIED.take();
+    let [
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                source,
+                words,
+                seen,
+            },
+        ),
+    ] = replies.as_slice()
+    else {
+        panic!("one reply")
+    };
+    assert_eq!(*seen, Seen::default());
+    assert_eq!((source.edits, words.as_str()), (1, "日本"));
 }
 
 #[test]
@@ -1685,7 +1729,7 @@ mod detail {
             );
             header.admitted.set(true);
             effect(move || {
-                let notice = tasks.notice.get().map(|(_, text)| text);
+                let notice = tasks.notice.get().map(|(_, text, _)| text);
                 WORDS.with_borrow_mut(|words| words.2 = notice);
             });
             spawn(async move {
@@ -1803,7 +1847,24 @@ mod detail {
             // Wakes the view's loop, which reads the box's words where signals run.
             (self.posts.try_send(Next::Note("the test reads the box"))).expect("mounted view");
             core.run_component_tasks();
-            core.commit().map_or_else(Vec::new, |batch| batch.items)
+            let items = core.commit().map_or_else(Vec::new, |batch| batch.items);
+            for item in &items {
+                if let MountItem::InputValue {
+                    id,
+                    stamp,
+                    stage: Some(stage),
+                    ..
+                } = item
+                    && stage.claim()
+                {
+                    let shown = nsh_core::InputWrite {
+                        stamp: *stamp,
+                        shown: true,
+                    };
+                    assert!(core.component_event(*id, EventKind::InputWrite, &shown.payload()));
+                }
+            }
+            items
         }
 
         fn turns(&self) -> Vec<DataToBrain> {
@@ -2238,6 +2299,7 @@ fn an_unsent_reply_says_so_under_its_own_card() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     let shows = || {
         (
@@ -2245,9 +2307,12 @@ fn an_unsent_reply_says_so_under_its_own_card() {
             state.answering.get_untracked(),
         )
     };
-    assert_eq!(shows(), (Some((ThreadId(2), text)), None));
+    assert_eq!(shows(), (Some((ThreadId(2), text, None)), None));
     state.toggle(ThreadId(5));
-    assert_eq!(shows(), (Some((ThreadId(2), text)), Some(ThreadId(5))));
+    assert_eq!(
+        shows(),
+        (Some((ThreadId(2), text, None)), Some(ThreadId(5)))
+    );
     state.toggle(ThreadId(2));
     assert_eq!(shows(), (None, Some(ThreadId(2))));
 }
@@ -2264,9 +2329,13 @@ fn a_notice_leaves_with_its_card() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     state.show(shown());
-    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    assert_eq!(
+        state.notice.get_untracked(),
+        Some((ThreadId(2), text, None))
+    );
     state.show(ready(Vec::new(), 0));
     state.show(shown());
     assert_eq!(state.notice.get_untracked(), None);
@@ -2285,6 +2354,7 @@ fn a_notice_stays_while_the_list_is_not_ready() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     for list in [List::Offline, List::Loading] {
         state.show(Cards {
@@ -2293,5 +2363,8 @@ fn a_notice_stays_while_the_list_is_not_ready() {
         });
     }
     state.show(shown());
-    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    assert_eq!(
+        state.notice.get_untracked(),
+        Some((ThreadId(2), text, None))
+    );
 }

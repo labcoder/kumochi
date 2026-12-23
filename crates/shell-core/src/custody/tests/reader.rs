@@ -92,16 +92,32 @@ fn the_line_ends_what_is_said_of_given_back_words_for_good() {
     assert_ne!(home, field);
     let unknown = press(&mut c, home, Reader::Unknown { local: true });
     assert_eq!(unknown, Pressed::Kept(Keep::Changed));
-    assert!(c.given_back(SlotKey::Kumo), "no line yet");
+    assert_eq!(c.given_back(SlotKey::Kumo), Some(Back::Hold), "no line yet");
     let line = reminded(press(&mut c, home, cloud("a")));
-    assert!(!c.given_back(SlotKey::Kumo), "the line took its place");
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "the line took its place");
     let sending = permit(again(&mut c, home, line, cloud("a")));
     assert_eq!(c.unsent(sending), None);
-    assert!(!c.given_back(SlotKey::Kumo), "refused under it");
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "refused under it");
     assert_eq!(c.leave(home, "said".into()), None);
     let (_, words) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
     assert_eq!(words, "said");
-    assert!(!c.given_back(SlotKey::Kumo), "back in the box");
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "back in the box");
+}
+
+#[test]
+fn restoring_a_late_local_version_still_requires_the_line_after_the_taker_erases() {
+    let mut c = Custody::default();
+    let first = came_home(&mut c, &Reader::Local);
+    assert_eq!(c.leave(first, "one".into()), None);
+    let window = boxed(&mut c, 2, SlotKey::Kumo);
+    c.emptied(typed(window, 1));
+    let edited = typed(window, 2);
+    let late = c.late(typed(first, 1), "One".into()).unwrap();
+    assert_eq!(c.answered(late.id, Answer::Conflict(edited)), None);
+    let restore = c.restore(edited, "new").unwrap();
+    assert_eq!(restore.words, "One\n\nnew");
+    let restored = apply(&mut c, &restore);
+    reminded(press(&mut c, restored, cloud("a")));
 }
 
 #[test]

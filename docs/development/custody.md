@@ -43,7 +43,8 @@ One holder at a time:
 
 Every `Write` has an id. Without `if_at` (a takeover) the editor applies it; with `if_at: Some(source)`
 only while its field is still exactly at that source. Either way it answers `answered(id, Applied(source))`
-or `answered(id, Declined(source))` once, before any later event of its own. A slot has at most one write
+or `answered(id, Declined(source))` once; overlapping late words get `Conflict(source)` instead.
+The answer precedes any later press or leave. A slot has at most one write
 in flight, and until its answer nothing the writer sends is current.
 
 A takeover's words stay the slot's until it is applied. An editor that unmounts before its takeover reaches
@@ -52,8 +53,10 @@ at the leave, or declined, never reached the field, so the leave parks its words
 Such a leave hands back an empty field and changes no draft, so it moves no generation: a refused turn
 from that slot still finds it untouched and refills it.
 
-`Applied` means the box's draft holds the write's words at that source. Its field gets them at the
-engine's next mount batch, and NativeShell's input on Windows and macOS drops an app's value as stale
+`Applied` means the box's draft holds the write's words at that source. A takeover makes a read-only
+box editable and goes to its field at the next mount. A conditional change to a mounted field is
+instead **staged**: `BoxEditor` keeps the request, its proposed text and its answer until the field
+shows the stamp. An edit is still on the old words until then. NativeShell drops an app's value as stale
 when the user typed since the engine last saw the field, so a key typed in that gap leaves the field
 showing its older text plus the key. So the field says which write it shows: each value carries the
 box's stamp (`StampedValue`), a new stamp reaches the field even with unchanged words, and every edit
@@ -85,11 +88,18 @@ again for each conversation, and a new field gets the box's stamp with its first
 words are empty, so its first key is made on the newest write; a box's stamps start at 1, and 0 is a
 plain value's.
 
-Shortcut: an input method holds an app's value until its composition ends, and a commit that changed
-the text then drops it, so the box sends its words again over the whole composition, not one key. On
-Windows nothing is reported until the commit, so a fill can land meanwhile; on the Mac each
-composition change is an edit, so a clear that arrives mid-composition is sent again over every later
-change (OSC-1873). Upgrade: a stamped value ends the composition when it arrives.
+**Input methods.** A composition holds the request, not an answer or a precomputed replacement.
+The box counts only the last text at composition end, not marked intermediates. A cancelled mark
+may have no edit. Then it decides the request on the actual draft. Even if the native composition
+started before the editor heard about it, the field rejects the staged stamp after the composition
+ends. An intervening edit or mark makes the editor reconsider the request; only an accepted stamp
+installs the proposed text. A fill that no longer fits stays behind Restore. A clear rechecks the
+sent prefix. A stale result cannot settle another attempt.
+
+The dock, window and reply fields share this rule. A lost link does not own the field's answer.
+On leave or teardown the editor cancels any delivery not already claimed by the native field,
+settles it once and only then hands off its snapshot. If the native field already claimed the
+stamp but its event is still queued, the snapshot includes that write.
 
 ~~~mermaid
 sequenceDiagram
@@ -163,13 +173,16 @@ generation:
 - while the takeover of those words is still out, they replace its words, and once it is applied a
   late write conditional on the taker's fresh source follows;
 - while a late write is out, they wait for its answer, the newest whole field only: applied, they
-  follow it as the next late write; declined, they're dropped;
+  follow it as the next late write; on conflict, the newest whole version waits behind Restore;
 - once the taker applied its takeover, a late write goes out at once, unless a press waits to send:
   merged in, the late words would bring back the sent ones, so they're dropped.
 
 A write marked `late` lands on a taker still at the generation its source names, typed on since or
 not: the box merges the late words onto its draft from the words of the write it applied there, as it
-merges an old-stamp edit, and declines only where both changed the same words. It answers where its
+merges an old-stamp edit. When both changed the same words it reports a conflict: the taker's text
+stays in place and the slot keeps the other version as an unsent item. A stale generation is simply
+declined. A successful join carries its splice so the native editor can keep the selection on the
+same letters, including a caret immediately before a late append. It answers where its
 field then stands, so the next late write names that. Each applied late write moves the generation the
 next late edit waits on. Anything else changes nothing: a later send, write or leave moves the slot
 past the leave. So late words never reach another conversation's draft, never replace newer typing, and
@@ -308,6 +321,9 @@ that were for the local model, so they never follow a changed model to a cloud o
 - A claim records whether the local model may have had its words, and every way home keeps that: the field,
   a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
   since only the local server fails so. An unknown reader counts as local while a default could be.
+- A late edit keeps the local mark of the field it came from, even if the new writer emptied its
+  field before the edit arrived. This holds both for a join and for words kept behind Restore.
+  A press blocked during composition or native delivery leaves the reminder in place.
 - A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
   before each frame is written, so a default changed in between sends nothing. The permit keeps whose its
   words were, and the model the user sent them on to, from the press: emptying, retyping or leaving the
