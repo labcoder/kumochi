@@ -7,9 +7,14 @@ use super::place::{Spot, stand};
 use crate::platform::host::{HostChange, HostFacts, HostId, Reading, WatchGen};
 use crate::presence::kumo::Body;
 
-/// The drop target `facts` describe under `point`, when Kumo has somewhere to stand on it.
+/// The drop target `facts` describe under `point`, when Kumo has somewhere to stand on it. A title
+/// bar can reach onto another display, where `facts` have no work area to show the label in, so
+/// only a point in the window's own takes him.
 pub fn seat_target(facts: &HostFacts, point: [i32; 2]) -> Option<WindowTarget> {
-    drop_target(facts, point).filter(|_| matches!(stand(facts), Spot::At(_)))
+    let [x, y] = point;
+    let area = facts.caption.work_area;
+    let here = (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y);
+    drop_target(facts, point).filter(|_| here && matches!(stand(facts), Spot::At(_)))
 }
 
 /// What a look at his window asks of Kumo.

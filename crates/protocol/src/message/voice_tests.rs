@@ -424,3 +424,19 @@ fn debug_and_the_tap_show_no_audio_or_text() {
         );
     }
 }
+
+#[test]
+fn spoken_language_tags_stay_put() {
+    use crate::message::SpokenLanguage;
+    for (wire, language) in (0..).zip(SpokenLanguage::ALL) {
+        assert_eq!(
+            postcard::to_allocvec(&language).expect("encodes"),
+            [wire],
+            "{language:?}"
+        );
+    }
+    assert_eq!(
+        SpokenLanguage::ALL.map(SpokenLanguage::tag),
+        ["en", "es", "fr", "pt-BR"]
+    );
+}

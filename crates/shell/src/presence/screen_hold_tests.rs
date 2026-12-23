@@ -40,7 +40,7 @@ const QPC: u64 = 77;
 const RELEASED: u64 = 4_077;
 const STAMP: u64 = 4_242;
 /// The four surfaces the fixture owns, covered.
-const COVERED: [u32; 8] = [EXCLUDED, EXCLUDED, EXCLUDED, EXCLUDED, 8, 16, 32, 64];
+const COVERED: [u32; 9] = [EXCLUDED, EXCLUDED, EXCLUDED, EXCLUDED, 8, 16, 32, 64, 128];
 
 /// An entry of the `ChatGPT` catalog as the brain's account fixtures list it.
 fn model(slug: &str, name: &str) -> ModelInfo {

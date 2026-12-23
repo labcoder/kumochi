@@ -130,6 +130,10 @@ impl Coordinator {
             self.start_activity(key, caller.key(), *name, effects);
         }
         let current = self.current(run)?;
+        let small_draw = current
+            .build
+            .as_ref()
+            .is_some_and(admission::Build::offers_small_draw);
         match event {
             TurnEvent::Began => {
                 if std::mem::take(&mut current.loading) {
@@ -144,7 +148,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if trusted_draw
+            } if !small_draw
+                && trusted_draw
                 && current.draw.is_none()
                 && current
                     .build
@@ -161,7 +166,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if !trusted_draw
+            } if !small_draw
+                && !trusted_draw
                 && current
                     .build
                     .as_ref()

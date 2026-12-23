@@ -1,4 +1,4 @@
-//! Parakeet through sherpa-onnx's C API, loaded at run time under a fixed policy (see
+//! Parakeet and Supertonic through sherpa-onnx's C API, loaded at run time under a fixed policy (see
 //! `docs/development/voice.md`, "Speech input"). The ABI here is shared; only Windows has a load
 //! policy yet (`staging.rs`), so elsewhere nothing constructs [`Sherpa`].
 //!
@@ -13,12 +13,13 @@ mod arm64_fixture;
 #[cfg(windows)]
 mod staging;
 mod telemetry;
+mod voice;
 // Two attributes, so clippy still sees the module as test code.
 #[cfg(test)]
 #[cfg(windows)]
 pub(crate) mod tests;
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::mem;
 use std::path::Path;
@@ -26,13 +27,18 @@ use std::ptr::NonNull;
 
 use kumochi_protocol::message::MAX_TRANSCRIPT_BYTES;
 
-use self::abi::{RawRecognizer, RawStream, RecognizerConfig, RecognizerResult};
+use self::abi::{
+    GeneratedAudio, GenerationConfig, RawRecognizer, RawStream, RawTts, RecognizerConfig,
+    RecognizerResult, TtsConfig,
+};
 use super::Untrusted;
 use super::library::{Library, RawExport};
 
 pub(crate) use super::speech_wire::NativeError;
 #[cfg(windows)]
 pub(crate) use staging::staging_root;
+#[cfg(windows)]
+pub(crate) use voice::Voice;
 
 /// Decoder threads [S5].
 const THREADS: i32 = 8;
@@ -56,6 +62,17 @@ type AcceptWaveform = unsafe extern "C-unwind" fn(*const RawStream, i32, *const 
 type DecodeStream = unsafe extern "C-unwind" fn(*const RawRecognizer, *const RawStream);
 type GetResult = unsafe extern "C-unwind" fn(*const RawStream) -> *const RecognizerResult;
 type DestroyResult = unsafe extern "C-unwind" fn(*const RecognizerResult);
+type CreateTts = unsafe extern "C-unwind" fn(*const TtsConfig) -> *const RawTts;
+type DestroyTts = unsafe extern "C-unwind" fn(*const RawTts);
+/// Its progress callback and the callback's argument are always null here.
+type Generate = unsafe extern "C-unwind" fn(
+    *const RawTts,
+    *const c_char,
+    *const GenerationConfig,
+    *const c_void,
+    *mut c_void,
+) -> *const GeneratedAudio;
+type DestroyAudio = unsafe extern "C-unwind" fn(*const GeneratedAudio);
 type StaticStr = unsafe extern "C-unwind" fn() -> *const c_char;
 
 /// The closed table of the C functions Kumochi calls. Its pointers never leave `Sherpa`.
@@ -68,6 +85,10 @@ struct Fns {
     decode_stream: DecodeStream,
     get_result: GetResult,
     destroy_result: DestroyResult,
+    create_tts: CreateTts,
+    destroy_tts: DestroyTts,
+    generate: Generate,
+    destroy_audio: DestroyAudio,
     version: StaticStr,
     git_sha1: StaticStr,
 }
@@ -123,6 +144,31 @@ impl Fns {
                 // SAFETY: c-api.h: `void SherpaOnnxDestroyOfflineRecognizerResult(
                 // const SherpaOnnxOfflineRecognizerResult *)`.
                 unsafe { mem::transmute::<RawExport, DestroyResult>(raw) }
+            },
+            create_tts: {
+                let raw = export(c"SherpaOnnxCreateOfflineTts")?;
+                // SAFETY: c-api.h: `const SherpaOnnxOfflineTts *SherpaOnnxCreateOfflineTts(
+                // const SherpaOnnxOfflineTtsConfig *)`.
+                unsafe { mem::transmute::<RawExport, CreateTts>(raw) }
+            },
+            destroy_tts: {
+                let raw = export(c"SherpaOnnxDestroyOfflineTts")?;
+                // SAFETY: c-api.h: `void SherpaOnnxDestroyOfflineTts(const SherpaOnnxOfflineTts *)`.
+                unsafe { mem::transmute::<RawExport, DestroyTts>(raw) }
+            },
+            generate: {
+                let raw = export(c"SherpaOnnxOfflineTtsGenerateWithConfig")?;
+                // SAFETY: c-api.h: `const SherpaOnnxGeneratedAudio *
+                // SherpaOnnxOfflineTtsGenerateWithConfig(const SherpaOnnxOfflineTts *,
+                // const char *, const SherpaOnnxGenerationConfig *, callback, void *)`; the callback
+                // is a nullable function pointer, as wide as a data pointer.
+                unsafe { mem::transmute::<RawExport, Generate>(raw) }
+            },
+            destroy_audio: {
+                let raw = export(c"SherpaOnnxDestroyOfflineTtsGeneratedAudio")?;
+                // SAFETY: c-api.h: `void SherpaOnnxDestroyOfflineTtsGeneratedAudio(
+                // const SherpaOnnxGeneratedAudio *)`.
+                unsafe { mem::transmute::<RawExport, DestroyAudio>(raw) }
             },
             version: {
                 let raw = export(c"SherpaOnnxGetVersionStr")?;

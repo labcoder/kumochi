@@ -218,8 +218,9 @@ jobs:
             | tee "$RUNNER_TEMP/voice-reducer.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/voice-reducer.log"
       # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758)
-      # and passes the shared reader-row cases (OSC-1730). A held Return submits no field.
-      - name: NativeShell macOS backend color scheme, reader row and held Return tests
+      # and passes the shared reader-row cases (OSC-1730). A held Return submits no field. A video
+      # reads the open file it was given.
+      - name: NativeShell macOS backend color scheme, reader row, held Return and open video file tests
         run: |
           set -o pipefail
           # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
@@ -239,6 +240,9 @@ jobs:
             text_input::sensitive::tests::an_ordinary_held_return 2>&1 \
             | tee "$RUNNER_TEMP/held-return.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/held-return.log"
+          cargo test --locked --offline -p nsh-platform-macos --lib native::open_file 2>&1 \
+            | tee "$RUNNER_TEMP/open-file.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/open-file.log"
       - name: NativeShell macOS backend shrinking text layers
         run: |
           set -o pipefail

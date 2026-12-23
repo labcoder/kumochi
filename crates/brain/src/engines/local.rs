@@ -30,7 +30,7 @@ pub(crate) struct LocalEngine {
     endpoint: LoopbackEndpoint,
     /// What a run's choice names this server and model by.
     slug: ModelSlug,
-    /// What the server lists the model as.
+    /// What it asks the server for the model by.
     model: LocalModelId,
     /// The most tokens an answer may take.
     answer: u32,

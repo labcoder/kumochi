@@ -336,17 +336,16 @@ impl Shell {
                         .map_err(refusal),
                     _ => Err(Some(Text::TurnNotSent)),
                 };
-                let custody = &mut m.compose.boxes.custody;
                 match sent {
                     Ok(turn) => {
-                        let sent = custody.sent(permit, turn, words.into());
+                        let sent = m.sent(permit, turn, words.into());
                         debug_assert!(sent.clear.is_none(), "a canned press clears no field");
                         if issuer.carries_on() {
                             m.compose.carrying = Some((pair, turn, issuer));
                         }
                     }
                     Err(text) => {
-                        let write = custody.unsent(permit);
+                        let write = m.compose.boxes.custody.unsent(permit);
                         debug_assert!(write.is_none(), "a canned press's words never come home");
                         m.refuse_canned(issuer, text);
                     }

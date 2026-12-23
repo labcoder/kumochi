@@ -46,7 +46,9 @@ impl Coordinator {
             .expect("the resolved run is current");
         let allocating = matches!(
             draw,
-            dispatch::DrawAction::Complete(_) | dispatch::DrawAction::Start
+            dispatch::DrawAction::Complete(_)
+                | dispatch::DrawAction::Small(_)
+                | dispatch::DrawAction::Start
         );
         if allocating
             && current.draw_calls.len()
@@ -77,6 +79,7 @@ impl Coordinator {
                 build: current.build.as_ref().map(super::admission::Build::key),
                 provider: None,
                 clean: false,
+                compact_busy: false,
             });
             call
         } else {
@@ -103,6 +106,12 @@ impl Coordinator {
                 call,
                 error,
             },
+            dispatch::DrawAction::Small(args) => {
+                let Some(input) = current.small_input(call, args) else {
+                    return ended;
+                };
+                input
+            }
             dispatch::DrawAction::Start => return Dispatch::Committing,
             dispatch::DrawAction::Record { index, bytes } => crate::drawing::Input::Record {
                 thread,
@@ -138,13 +147,14 @@ impl Coordinator {
         if let Some(canvas) = self.canvas() {
             self.drawing.canvas(key.run, canvas, recipient.as_ref());
         }
-        if route.is_some_and(|route| route.kind != ConnectionKind::LocalChat)
-            && matches!(
-                key.route,
-                dispatch::Route::Model | dispatch::Route::ModelRound(_)
-            )
-        {
-            RedrawPolicy::Cloud
+        let after_paint = route.is_some_and(|route| match key.route {
+            dispatch::Route::Model | dispatch::Route::ModelRound(_) => {
+                route.kind != ConnectionKind::LocalChat
+            }
+            dispatch::Route::Mcp(_) => route.kind == ConnectionKind::ClaudeCode,
+        });
+        if after_paint {
+            RedrawPolicy::AfterPaint
         } else {
             RedrawPolicy::Legacy
         }
@@ -310,6 +320,11 @@ impl Coordinator {
         match &input {
             Input::Call { thread, run, .. }
             | Input::CheckedCall { thread, run, .. }
+            | Input::SmallCall {
+                thread,
+                build: BuildKey { run, .. },
+                ..
+            }
             | Input::Rejected { thread, run, .. }
             | Input::Record { thread, run, .. }
             | Input::CallFinished { thread, run, .. } => {
@@ -688,6 +703,23 @@ impl Coordinator {
             },
             effects,
         );
+    }
+}
+
+impl super::Run {
+    fn small_input(&self, call: crate::engines::CallId, args: Vec<u8>) -> Option<Input> {
+        let route = self
+            .route
+            .filter(|route| route.kind == ConnectionKind::LocalChat)?;
+        let build = self.build.as_ref()?;
+        let targets = build.drawings.small_targets_on(route.tag);
+        Some(Input::SmallCall {
+            thread: self.thread,
+            build: build.key(),
+            call,
+            targets: targets.to_vec(),
+            args,
+        })
     }
 }
 

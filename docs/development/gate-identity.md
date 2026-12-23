@@ -94,6 +94,12 @@ a pass. Stop and preserve the run: forced exit can leave the run's own capabilit
 Never scan or clear other targets. These checks do not prove renderer retirement or
 isolate concurrent activity by another process acting as the same user.
 
+Once the outer Job is empty, pass or not, run the same `kumochid.exe --forget-containers` and
+require exit 0. The run may have sealed an image or drawn a picture. Those workers' Windows
+containers are outside its folders, and only an erase, which a scoped pair refuses, would delete
+them. They are the Gate edition's, shared with ordinary Gate runs: one in use is left and fails
+the command, and the next worker makes a deleted one again.
+
 ## Starting a gate tool
 
 Each tool refuses unless it was itself built with the feature:
