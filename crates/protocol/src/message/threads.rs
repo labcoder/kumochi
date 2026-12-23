@@ -128,10 +128,12 @@ impl AppName {
     /// [`AppNameError`] when it's empty, too long, or holds a character the rule leaves out.
     pub fn new(text: &str) -> Result<Self, AppNameError> {
         let name = checked(text, MAX_APP_NAME_CHARS).map_err(|_| AppNameError)?;
-        // Marks that turn text around, and the invisible tag letters.
+        // Marks that turn text around, and characters that show nothing. The joiners U+200C and
+        // U+200D stay, since real names use them.
         let hides = |c| {
-            matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}' | '\u{E0000}'..='\u{E007F}')
+            matches!(c, '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E0FFF}')
         };
         if name.contains(hides) {
             return Err(AppNameError);
@@ -509,6 +511,9 @@ mod tests {
     fn app_names_are_one_trimmed_line_of_1_to_64_characters_that_hide_nothing() {
         let ok = |text: &str| AppName::new(text).map(|name| name.as_str().to_owned());
         assert_eq!(ok("  Notes \t"), Ok("Notes".to_owned()));
+        for joined in ["می\u{200C}خواهم", "👩\u{200D}💻 Code"] {
+            assert_eq!(ok(joined), Ok(joined.to_owned()));
+        }
         assert_eq!(ok("Ignore \"this\""), Ok("Ignore \"this\"".to_owned()));
         assert_eq!(ok(&"界".repeat(MAX_APP_NAME_CHARS)), Ok("界".repeat(64)));
         for bad in [
@@ -522,6 +527,13 @@ mod tests {
             "No\u{2066}tes",
             "No\u{200F}tes",
             "No\u{E0041}tes",
+            "\u{200B}",
+            "Notes\u{2060}",
+            "Notes\u{2064}",
+            "\u{3164}",
+            "No\u{FEFF}tes",
+            "Notes\u{E0100}",
+            "Notes\u{E0FFF}",
         ] {
             assert_eq!(ok(bad), Err(AppNameError), "{bad:?}");
         }

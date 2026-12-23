@@ -57,7 +57,7 @@ mod scenes;
 #[path = "send_fence_tests.rs"]
 mod send_fence;
 #[path = "speech_tests.rs"]
-mod speech;
+pub(super) mod speech;
 #[path = "task_app_tests.rs"]
 mod task_app;
 #[path = "thread_op_tests.rs"]

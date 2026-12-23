@@ -244,6 +244,7 @@ impl DockUi {
                 && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
+                binding::quit_on_top(self.proxy.hwnd());
                 self.placed = true;
                 self.confirm(g);
                 self.tray.position.set(g.position.standard_index());
@@ -717,6 +718,10 @@ impl crate::platform::Dock for super::Windows {
 
     fn place_kumo(frame: [i32; 4], _scale: f32) -> bool {
         binding::place_kumo(frame)
+    }
+
+    fn place_puffs(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_puffs(frame)
     }
 
     fn stand_kumo(host: Option<HostId>) -> bool {

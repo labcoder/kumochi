@@ -1797,12 +1797,21 @@ impl Shell {
                     && match answer.ask.slot {
                         Slot::Text => self.panel().is_some_and(|panel| panel.shown),
                         Slot::Threads => self.expects_window_binding(),
+                        Slot::Kumo => self.pulls.away(),
                         _ => false,
                     }
                 {
                     answer.reply = Reply::Failed;
                 }
+                // His window's end frees its slot, but he still shows in one: another, uncovered.
+                let uncovered = (answer.ask.slot, answer.ask.op)
+                    == (Slot::Kumo, CaptureOp::Exclude)
+                    && answer.reply == Reply::Gone
+                    && self.pulls.away();
                 self.capture.answered(answer, now);
+                if uncovered {
+                    self.capture.revoke();
+                }
                 None
             }
             NativeEvent::Tick => {
@@ -2377,8 +2386,7 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        // The same goes for Kumo's own window.
-        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.away() {
+        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.blocks_capture() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()
@@ -2702,6 +2710,7 @@ impl Shell {
         // A lost hold reads the target the box shows before `Runs` forget the pair's main chat.
         if !self.quit && matches!(event, LinkEvent::State(_)) {
             self.hold_lost();
+            self.chat.forget_unconfirmed();
         }
         self.erase_heard(&event);
         if self.quit {
@@ -3230,11 +3239,12 @@ impl Shell {
         Some(Act::End(self.link.clone(), session))
     }
 
-    /// The shell ends the pair itself: a lost hold's words go home while `Runs` still know the
-    /// pair's main chat, then the chat forgets the pair.
+    /// The shell ends the pair itself: a lost hold's words go home, and what a clear or
+    /// erase may have removed goes, while `Runs` still know the pair, then the chat forgets it.
     fn pair_lost(&mut self) {
         self.reset_drawing_notices();
         self.hold_lost();
+        self.chat.forget_unconfirmed();
         self.attention.disconnected();
         self.chat.disconnected();
     }

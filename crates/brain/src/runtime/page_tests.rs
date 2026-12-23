@@ -353,6 +353,10 @@ async fn queue_turn(turns: &mpsc::Sender<crate::runtime::Turn>, turn: u32, text:
         thread: None,
         text: text.into(),
     };
+    let turn = crate::runtime::Turn {
+        app: None,
+        input: turn,
+    };
     turns.send(turn).await.expect("turn");
 }
 

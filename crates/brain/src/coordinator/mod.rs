@@ -42,6 +42,8 @@ pub(crate) use tests::mcp::draft::draft_launch;
 pub(crate) use tests::routes::pictured_claude_run;
 #[cfg(all(test, windows))]
 pub(crate) use tests::routes::{built_for, pictured_run};
+#[cfg(test)]
+pub(crate) use tests::speech::speaking;
 mod thread_op;
 mod tools;
 mod typed;
@@ -79,7 +81,7 @@ pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
-pub use store_op::{Audience, LocalArrival, ReplyText, StoreOp, SummaryText};
+pub use store_op::{Audience, LocalArrival, ReplyText, Served, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
 pub use typed::{Picked, TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
@@ -318,8 +320,8 @@ pub enum Input {
     LocalSized {
         /// The build that waits for it.
         key: BuildKey,
-        /// The size, none from a server that doesn't say, or why the server didn't answer.
-        size: Result<Option<u32>, UserError>,
+        /// What it said, or why the run can't go on.
+        served: Result<Served, UserError>,
     },
     /// The transport is about to send this build's or job's body and waits for `Grant` or
     /// `Rebuild`.
@@ -483,13 +485,6 @@ pub enum Input {
         run: RunId,
         /// Whether it's the local server's now; nothing changed otherwise.
         stored: bool,
-    },
-    /// A typed turn that came with an app's name; unwrapped by [`Coordinator::name_app`].
-    Linked {
-        /// The turn the name is for, and the name.
-        app: (u32, AppName),
-        /// The turn it came with.
-        turn: Box<Input>,
     },
     /// The shell went away.
     ShellLost,
@@ -747,8 +742,8 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
-    /// Ask a local server for its model's context size, which its list doesn't give; it reports
-    /// `LocalSized`. `CancelEngine` ends it.
+    /// Ask a local server whether its model runs on this computer and how large its context is; it
+    /// reports `LocalSized`. `CancelEngine` ends it.
     SizeLocal {
         /// The build that waits for it.
         key: BuildKey,
@@ -1238,7 +1233,7 @@ pub struct Coordinator {
     model_choices: model_choice::ModelChoices,
     /// The turns taken on this connection.
     turns_read: u32,
-    /// The app named for a typed turn's new task, until that turn is handled or the pair ends.
+    /// The app named for a typed turn's new task, until the next typed turn or the pair's end.
     task_app: Option<(u32, AppName)>,
     /// A delete on this connection was refused, so its thread wasn't hidden.
     refused_delete: bool,
@@ -1438,16 +1433,10 @@ impl Coordinator {
         self.ending.len()
     }
 
-    /// Holds the app's name that came with a typed turn until the turn is handled, and gives back
-    /// the turn; any other input as it is.
-    pub(crate) fn name_app(&mut self, input: Input) -> Input {
-        match input {
-            Input::Linked { app, turn } => {
-                self.task_app = Some(app);
-                *turn
-            }
-            input => input,
-        }
+    /// The app's name that came with the typed turn taken next, and the turn it's for. A turn that
+    /// came with none clears an earlier one's.
+    pub(crate) fn name_app(&mut self, app: Option<(u32, AppName)>) {
+        self.task_app = app;
     }
 
     /// Acts on one input, once a bound Claude Code launch that lost its authority is revoked, so
@@ -1463,21 +1452,7 @@ impl Coordinator {
         self.fence_hold_input(&input);
         let mut fenced = Vec::new();
         self.fence_mcp(&mut fenced);
-        let typed = matches!(
-            input,
-            Input::Turn { .. }
-                | Input::ScreenTurn { .. }
-                | Input::TypedRefused { .. }
-                | Input::TypedPicture(_)
-                | Input::ReplaceTask { .. }
-                | Input::LocalTurn { .. }
-                | Input::Repeat { .. }
-                | Input::Ask { .. }
-        );
         let routed = self.route(input);
-        if typed {
-            self.task_app = None;
-        }
         if fenced.is_empty() {
             return routed;
         }
@@ -1493,7 +1468,6 @@ impl Coordinator {
         let mut effects = Vec::new();
         match input {
             Input::HoldPrepared { .. }
-            | Input::Linked { .. }
             | Input::TypedScreen(_)
             | Input::Attached(_)
             | Input::TypedPrepared { .. }
@@ -1649,7 +1623,7 @@ impl Coordinator {
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
-            Input::LocalSized { key, size } => self.local_sized(key, size, &mut effects)?,
+            Input::LocalSized { key, served } => self.local_sized(key, served, &mut effects)?,
             Input::SendReady { key, hold } => {
                 self.request_send(key, hold, None, &mut effects);
             }
@@ -1830,11 +1804,11 @@ impl Coordinator {
             }
             input @ (Input::Delete { .. } | Input::Deleted { .. }) => {
                 self.deletion(&input, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::MainChatStored { key, outcome } => {
                 self.main_chat_stored(key, outcome, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::ThreadOp(op) => self.thread_op(op, &mut effects),
             Input::Engines(kind, now) => self.available(kind, now, &mut effects),

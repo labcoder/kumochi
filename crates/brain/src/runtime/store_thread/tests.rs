@@ -432,7 +432,7 @@ async fn a_repeat_on_a_local_model_ties_its_task() {
             endpoint: server,
             model,
             screen: false,
-            window: None,
+            served: None,
         }),
         replaced: None,
     }));
@@ -2824,7 +2824,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
                 endpoint: server,
                 model: model.clone(),
                 screen,
-                window: Some(crate::context::window::Window::of(Some(32_768))),
+                served: Some(crate::coordinator::Served::plain(model.as_str())),
             })
         }),
         audience: crate::coordinator::Audience::Any,

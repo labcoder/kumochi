@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; retained scroll content (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; retained scroll content; a video's open file (docs/development/shell-nsh.md).
 //! The host elements beyond views, texts and images: inputs, scroll views,
 //! navigation stacks and their screens, modals, canvases, web views, videos
 //! and the embedder's native components, with their props and typed events. Their props are the
@@ -744,6 +744,11 @@ pub fn video(url: impl IntoReactive<String>) -> Video {
     Video(ElNode::new(Tag::Video)).bind_prop(url, |url: String| {
         Prop::Native(NativeProp::Source(WebSource::Uri(url.into())))
     })
+}
+
+/// A video playing `file`, which the app already opened: no URL, so no capability decides on it.
+pub fn video_file(file: crate::VideoFile) -> Video {
+    Video(ElNode::new(Tag::Video)).set(Prop::Native(NativeProp::File(file)))
 }
 
 /// A view whose box a renderer of the app's own draws with the GPU, under

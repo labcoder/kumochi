@@ -57,11 +57,16 @@ fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_contained_workers() {
         Some(super::Gated::Seal)
     );
     assert_eq!(parse(&[constants::SVG_WORKER_ARG]), Some(super::Gated::Svg));
+    assert_eq!(
+        parse(&[constants::FORGET_CONTAINERS_ARG]),
+        Some(super::Gated::ForgetContainers)
+    );
     for bad in [
         &[][..],
         &[constants::SEAL_WORKER_ARG, constants::SEAL_WORKER_ARG],
         &[constants::SEAL_WORKER_ARG, "--gate-shell=7"],
         &[constants::SVG_WORKER_ARG, constants::SEAL_WORKER_ARG],
+        &[constants::FORGET_CONTAINERS_ARG, "--gate-shell=7"],
         &[super::VOICE_WORKER],
         &[super::SCREEN_WORKER],
     ] {

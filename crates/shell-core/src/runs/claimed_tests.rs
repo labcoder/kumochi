@@ -274,6 +274,7 @@ fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_run
         ErrorKey::LocalNotAnswering,
         ErrorKey::LocalModelGone,
         ErrorKey::LocalTooLong,
+        ErrorKey::LocalRemote,
     ];
     let unproven = [
         ErrorKey::LocalMoved,

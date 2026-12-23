@@ -18,7 +18,9 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
-use kumochi_shell_core::runs::{Choice, Claimed, Refused, RunTail, Target, TaskReplacement};
+use kumochi_shell_core::runs::{
+    Choice, Claimed, Refused, RunTail, Target, TaskReplacement, Unconfirmed,
+};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
@@ -415,6 +417,18 @@ impl super::Chat {
         m.refresh();
     }
 
+    /// The pair is ending: words a clear or erase still unanswered may have removed don't come home.
+    /// Asked while `Runs` still know of the request.
+    pub(in crate::platform::shell) fn forget_unconfirmed(&self) {
+        let mut m = self.0.borrow_mut();
+        let slot = match m.runs.unconfirmed() {
+            Some(Unconfirmed::Everything) => None,
+            Some(Unconfirmed::MainChat(_)) => Some(SlotKey::Kumo),
+            None => return,
+        };
+        m.compose.boxes.custody.forget_sent(slot);
+    }
+
     /// Custody follows the box before a hold is admitted for it.
     /// Whether a hold now would find no box: custody refuses it as `Nowhere` at its admission.
     pub(in crate::platform::shell) fn hold_nowhere(&self) -> bool {
@@ -444,6 +458,7 @@ impl super::Chat {
         let mut m = self.0.borrow_mut();
         let told = m.compose.boxes.custody.adopted(gesture, pair, run);
         m.box_told(told);
+        m.follow_sent(Some(run.thread));
     }
 }
 
@@ -900,17 +915,16 @@ impl Model {
             }
             (None, _) => Err(Some(Text::TurnNotSent)),
         };
-        let custody = &mut self.compose.boxes.custody;
         match sent {
             Ok(turn) => {
-                let sent = custody.sent(permit, turn, words.as_str().into());
+                let sent = self.sent(permit, turn, words.as_str().into());
                 if let Some(write) = sent.clear {
                     self.tell(BoxTold::Clear { write, sent: words });
                 }
                 true
             }
             Err(text) => {
-                let write = custody.unsent(permit);
+                let write = self.compose.boxes.custody.unsent(permit);
                 self.box_write(write);
                 if let Some(text) = text {
                     self.keep(route, source.editor, text);
@@ -918,6 +932,11 @@ impl Model {
                 false
             }
         }
+    }
+
+    pub(super) fn sent(&mut self, permit: Permit, turn: u32, words: Content) -> custody::Sent {
+        self.follow_sent(permit.target());
+        self.compose.boxes.custody.sent(permit, turn, words)
     }
 
     /// Writes `words` with the image of the conversation `permit` was pressed in, which leaves it

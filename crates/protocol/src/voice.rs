@@ -162,7 +162,7 @@ pub const MODEL_FILES: &[ModelFile] = &[
     },
 ];
 
-/// One native library the brain loads at run time, pinned by name, size and hash.
+/// One file native code loads at run time, pinned by name, size and hash.
 #[derive(Debug)]
 pub struct NativeFile {
     /// Its file name.
@@ -185,6 +185,46 @@ pub const NATIVE_FILES: &[NativeFile] = &[
         name: "onnxruntime.dll",
         bytes: 17_136_128,
         sha256: "422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9",
+    },
+];
+
+/// Supertonic 3's int8 model files, which nothing downloads yet, in the order its loader takes
+/// them. They come from sherpa-onnx's `sherpa-onnx-supertonic-3-tts-int8-2026-05-11` pack.
+pub const SUPERTONIC_FILES: [NativeFile; 7] = [
+    NativeFile {
+        name: "duration_predictor.int8.onnx",
+        bytes: 3_700_147,
+        sha256: "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
+    },
+    NativeFile {
+        name: "text_encoder.int8.onnx",
+        bytes: 36_416_150,
+        sha256: "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff",
+    },
+    NativeFile {
+        name: "vector_estimator.int8.onnx",
+        bytes: 78_400_833,
+        sha256: "20cd86fa5c6effedfda0e7cffe5b0569ca401c440a0c3a1d72bf39286c0db3fd",
+    },
+    NativeFile {
+        name: "vocoder.int8.onnx",
+        bytes: 25_991_073,
+        sha256: "e923d60f53f95eb1ce235f1dc33ec56d9c057823c96fa6f8acf98f32b0da6152",
+    },
+    NativeFile {
+        name: "tts.json",
+        bytes: 8_253,
+        sha256: "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09",
+    },
+    NativeFile {
+        name: "unicode_indexer.bin",
+        bytes: 262_144,
+        sha256: "8402ca48e5189a8950138580b0fff64db6f072f24ac07cd54ba8b2fbb9883b30",
+    },
+    NativeFile {
+        name: "voice.bin",
+        bytes: 517_168,
+        sha256: "67d5209b0ee8ce6c74105ffbe12fe6a7628aea3b4ba2fcb308a4a67938a93ce8",
     },
 ];
 
@@ -321,7 +361,7 @@ mod tests {
 
     use super::{
         GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_SHA256, NATIVE_FILES,
-        NativeFile, VoicePart,
+        NativeFile, SUPERTONIC_FILES, VoicePart,
     };
 
     fn is_sha256(hex: &str) -> bool {
@@ -425,10 +465,24 @@ mod tests {
     fn every_native_file_is_pinned_by_size_and_hash() {
         check_natives(NATIVE_FILES);
         check_natives(GPU_NATIVE_FILES);
+        check_pins(&SUPERTONIC_FILES);
         assert!(is_sha256(NATIVE_ARCHIVE_SHA256), "archive hash");
     }
 
     fn check_natives(files: &[NativeFile]) {
+        check_pins(files);
+        for file in files {
+            assert!(
+                std::path::Path::new(file.name)
+                    .extension()
+                    .is_some_and(|ext| ext == "dll"),
+                "{} is a DLL",
+                file.name
+            );
+        }
+    }
+
+    fn check_pins(files: &[NativeFile]) {
         let mut names = HashSet::new();
         for file in files {
             assert!(is_sha256(file.sha256), "{} hash", file.name);
@@ -436,13 +490,6 @@ mod tests {
             assert!(
                 is_plain_name(file.name),
                 "{} is a plain file name",
-                file.name
-            );
-            assert!(
-                std::path::Path::new(file.name)
-                    .extension()
-                    .is_some_and(|ext| ext == "dll"),
-                "{} is a DLL",
                 file.name
             );
             assert!(names.insert(file.name), "{} is listed once", file.name);
