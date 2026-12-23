@@ -505,6 +505,7 @@ texts! {
     FellBackUnreachable => "fell-back-unreachable",
     FellBackOutage => "fell-back-outage",
     FellBackNotWorking => "fell-back-not-working",
+    FellBackUnavailable => "fell-back-unavailable",
     EffortLow => "effort-low",
     EffortMedium => "effort-medium",
     EffortHigh => "effort-high",

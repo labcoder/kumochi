@@ -3117,7 +3117,7 @@ next"
             assert_eq!(
                 asked.map(|(line, _)| line),
                 Some(format!(
-                    "The model on this computer had this one. Press {press} to send it to Luna."
+                    "I moved this one to the model on this computer. Press {press} to send it to Luna."
                 ))
             );
         }

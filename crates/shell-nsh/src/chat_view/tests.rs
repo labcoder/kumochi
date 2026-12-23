@@ -4203,7 +4203,7 @@ fn a_turn_that_fell_back_shows_why_and_who_answered() {
         (PageEventKind::AssistantText, "Hello"),
     ]);
     assert!(m.words().contains(
-        &"Your ChatGPT plan is used up for now. Qwen3 8B on this computer took this one."
+        &"Your ChatGPT plan is used up for now. I moved this one to Qwen3 8B on this computer."
     ));
 }
 

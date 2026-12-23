@@ -2038,7 +2038,7 @@ move mends it. A message written for the model on this computer that a cloud mod
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
 it to that model only. If the model has changed since, the line changes and nothing goes. A turn that
-fell back wasn't written for that model, so its line starts "The model on this computer had this one."
+fell back wasn't written for that model, so its line starts "I moved this one to the model on this computer."
 The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -2704,7 +2704,9 @@ sequenceDiagram
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 - **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
   is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
-  take it, then "Qwen3 8B on this computer took this one." shell-core's `fell_back_line` writes it.
+  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
+  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).

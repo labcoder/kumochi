@@ -7,8 +7,9 @@ use kumochi_protocol::message::{
 use super::Threads;
 use crate::strings::{Strings, Text};
 
-/// What stopped `from`, then the `model` that answered instead. A reason `from` has no sentence of
-/// its own for reads as it not working, which is true of every one.
+/// What stopped `from`, then the `model` the turn moved to, whether or not it got to answer: the
+/// person may have stopped it first. A reason `from` has no sentence of its own for reads as it not
+/// having been available, which is true of every one.
 #[must_use]
 pub fn fell_back_line(
     strings: &Strings,
@@ -41,7 +42,8 @@ pub fn fell_back_line(
         }
         (FallbackReason::Unreachable, _) => named(Text::FellBackUnreachable),
         (FallbackReason::Outage, _) => named(Text::FellBackOutage),
-        _ => named(Text::FellBackNotWorking),
+        (FallbackReason::NotWorking, _) => named(Text::FellBackNotWorking),
+        _ => named(Text::FellBackUnavailable),
     };
     strings.fell_back(&why, model.as_str())
 }

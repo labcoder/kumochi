@@ -2359,7 +2359,7 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
     use ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode};
     use FallbackReason::{
         KeyRefused, NotWorking, OutOfCredit, Outage, PlanUnavailable, PlanUsedUp, SignedOut,
-        Unreachable,
+        Unavailable, Unreachable,
     };
 
     let strings = Strings::english();
@@ -2397,15 +2397,13 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
             ClaudeCode,
             "Claude Code isn't working right now.",
         ),
-        (
-            PlanUsedUp,
-            ClaudeCode,
-            "Claude Code isn't working right now.",
-        ),
+        (Unavailable, ChatGpt, "ChatGPT wasn't available."),
+        (Unavailable, AnthropicKey, "Anthropic wasn't available."),
+        (PlanUsedUp, ClaudeCode, "Claude Code wasn't available."),
     ] {
         assert_eq!(
             fell_back_line(&strings, why, from, &model),
-            format!("{sentence} Qwen3 8B on this computer took this one."),
+            format!("{sentence} I moved this one to Qwen3 8B on this computer."),
             "{why:?} {from:?}"
         );
     }
