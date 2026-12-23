@@ -22,9 +22,10 @@ const FIT_FLOOR: f32 = 0.8;
 const DIAMOND_MAX_ASPECT: f32 = 2.2;
 const DIAMOND_EDGE_CLEARANCE: f32 = 4.0;
 
-fn fit_transform(group: &Placed) -> Affine {
+/// A root's fit, without the move off its neighbors: it grows and glides as it would alone.
+fn fit_transform(group: &Placed, shift: Vec2) -> Affine {
     if matches!(&*group.source, Op::Diagram(diagram) if diagram.parent.is_none()) {
-        group.item.transform
+        Affine::pose(1.0, 0.0, Vec2::default() - shift).compose(group.item.transform)
     } else {
         Affine::default()
     }
@@ -238,6 +239,9 @@ pub(super) fn place(
         build.check_cancel()?;
         let group_id = parent.and_then(|handle| state.handles.get(&handle).cloned());
         let group = group_id.as_ref().and_then(|id| state.objects.get(id));
+        let shift = parent
+            .and_then(|parent| state.shifts.get(&parent).copied())
+            .unwrap_or_default();
         let cluster = group.is_some_and(|group| compound::is_cluster(state, group));
         let diagram = group.and_then(|group| match &*group.source {
             Op::Diagram(diagram) => Some(diagram),
@@ -347,7 +351,7 @@ pub(super) fn place(
             && diagram.is_some_and(|d| d.parent.is_none() && d.bounds.is_none());
         // shortcut: slots retain model pose units; upgrade when scaled or rotated reflow is needed.
         let mut view = match group {
-            Some(group) if !cluster && !initial => fit_transform(group)
+            Some(group) if !cluster && !initial => fit_transform(group, shift)
                 .compose(Affine::pose(
                     1.0,
                     0.0,
@@ -565,7 +569,7 @@ pub(super) fn place(
             if !cluster && let Some(focus) = focus {
                 let current = group.rest.pos;
                 let shifted = group.rest.transform().bounds(focus);
-                let visible = fit_transform(group)
+                let visible = fit_transform(group, shift)
                     .inverse()
                     .ok_or_else(|| layout_error(ErrorCode::TransformOverflow))?
                     .bounds(viewport);

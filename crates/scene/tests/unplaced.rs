@@ -1,0 +1,401 @@
+//! Things the model gave no position are kept off everything else, and nothing drawn moves.
+use kumochi_scene::{
+    GlobalBudget, SceneState, StopCut,
+    geom::{Rect, Vec2},
+    layout::{LayoutState, SurfaceGeometry, recover},
+    text::Bounded,
+    theme::Theme,
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, atomic::AtomicBool};
+
+#[path = "support/scene.rs"]
+mod scene_support;
+use scene_support::{Measure, id, new_scene, prepared, prepared_on};
+
+const OVERLAY: SurfaceGeometry = SurfaceGeometry::Overlay {
+    default_canvas: [960.0, 600.0],
+};
+
+fn scene(surface: SurfaceGeometry) -> SceneState {
+    let mut header = new_scene("unplaced").header().clone();
+    if matches!(surface, SurfaceGeometry::Overlay { .. }) {
+        header.surface = kumochi_scene::record::Surface::Overlay;
+    }
+    SceneState::begin(header).expect("scene")
+}
+
+/// Draws the steps in turn, and checks the drawing reopened after each one is the same.
+fn draw(surface: SurfaceGeometry, steps: &[Vec<Value>]) -> Vec<LayoutState> {
+    let mut scene = scene(surface);
+    let mut budget = GlobalBudget::default();
+    let mut before = LayoutState::new(&scene);
+    let mut drawn = Vec::new();
+    for (index, put) in steps.iter().enumerate() {
+        let value = json!({"id":format!("s{index}"),"put":put});
+        before = prepared_on(&mut scene, &mut budget, &before, value, surface).after;
+        let (_, reopened) = recover(
+            scene.header().clone(),
+            scene.recovery_log(),
+            surface,
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("reopened");
+        assert_eq!(reopened.items(), before.items(), "reopened after {index}");
+        drawn.push(before.clone());
+    }
+    drawn
+}
+
+fn bounds(layout: &LayoutState, name: &str) -> Rect {
+    layout
+        .bounds(&id(name))
+        .expect("safe bounds")
+        .unwrap_or_else(|| panic!("{name} is drawn"))
+}
+
+fn node(name: &str, parent: Option<&str>) -> Value {
+    match parent {
+        Some(parent) => json!({"node":{"id":name,"in":parent,"label":"Box"}}),
+        None => json!({"node":{"id":name,"label":"Box"}}),
+    }
+}
+
+const KINDS: [&str; 8] = [
+    "diagram",
+    "loose",
+    "group",
+    "chart",
+    "table",
+    "text",
+    "boxed chart",
+    "boxed diagram",
+];
+
+fn has_position(kind: &str) -> bool {
+    kind == "text" || kind.starts_with("boxed")
+}
+
+/// One thing of `kind`, and the ids whose rectangles nothing else may cover.
+fn thing(kind: &str, n: usize) -> (Vec<Value>, Vec<String>) {
+    let own = format!("t{n}");
+    let [a, b] = ["a", "b"].map(|part| format!("t{n}{part}"));
+    let members = || [node(&a, Some(&own)), node(&b, Some(&own))];
+    let series = json!({"series":{"id":a,"in":own,"data":[1,2,3]}});
+    match kind {
+        "diagram" => {
+            let mut put = vec![json!({"diagram":{"id":own}})];
+            put.extend(members());
+            (put, vec![a, b])
+        }
+        "boxed diagram" => {
+            let mut put = vec![json!({"diagram":{"id":own,"box":[0,0,300,200]}})];
+            put.extend(members());
+            (put, vec![a, b])
+        }
+        "loose" => (vec![node(&a, None), node(&b, None)], vec![a, b]),
+        "group" => {
+            let mut put = vec![json!({"diagram":{"id":own,"title":"Group"}})];
+            put.extend(members());
+            (put, vec![own])
+        }
+        "chart" => (
+            vec![json!({"chart":{"id":own,"kind":"bar"}}), series],
+            vec![own],
+        ),
+        "boxed chart" => (
+            vec![
+                json!({"chart":{"id":own,"kind":"bar","box":[10,10,250,150]}}),
+                series,
+            ],
+            vec![own],
+        ),
+        "table" => (
+            vec![
+                json!({"table":{"id":own,"cols":["One","Two"]}}),
+                json!({"row":{"id":a,"in":own,"cells":["x",1]}}),
+            ],
+            vec![own],
+        ),
+        "text" => (
+            vec![json!({"text":{"id":own,"at":[150,30],"text":"By hand, in the way"}})],
+            vec![own],
+        ),
+        _ => unreachable!("a listed kind"),
+    }
+}
+
+#[test]
+fn every_pair_is_kept_apart_and_what_was_drawn_stays_put() {
+    let mut covered = Vec::new();
+    for surface in [OVERLAY, SurfaceGeometry::default()] {
+        let wide = matches!(surface, SurfaceGeometry::Overlay { .. });
+        for first in KINDS {
+            for second in KINDS {
+                if has_position(first) && has_position(second) {
+                    continue;
+                }
+                let (one, one_ids) = thing(first, 1);
+                let (two, two_ids) = thing(second, 2);
+                for steps in [vec![[one.clone(), two.clone()].concat()], vec![one, two]] {
+                    let case = format!("{first}, {second}, wide {wide}, {} steps", steps.len());
+                    let drawn = draw(surface, &steps);
+                    let last = drawn.last().expect("a step");
+                    if steps.len() == 2 {
+                        for name in &one_ids {
+                            assert_eq!(
+                                bounds(&drawn[0], name),
+                                bounds(last, name),
+                                "{case}: {name} moved"
+                            );
+                        }
+                        // The model put this one there itself, over what was drawn.
+                        if has_position(second) {
+                            continue;
+                        }
+                    }
+                    for a in &one_ids {
+                        for b in &two_ids {
+                            let (a, b) = (bounds(last, a), bounds(last, b));
+                            if a.intersects(b) {
+                                covered.push(case.clone());
+                            }
+                        }
+                    }
+                    for (kind, ids, n) in [(first, &one_ids, 1), (second, &two_ids, 2)] {
+                        if has_position(kind) {
+                            let alone = draw(surface, &[thing(kind, n).0]);
+                            for name in ids {
+                                assert_eq!(bounds(&alone[0], name), bounds(last, name), "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    covered.dedup();
+    assert!(
+        covered.is_empty(),
+        "{}:\n{}",
+        covered.len(),
+        covered.join("\n")
+    );
+}
+
+#[test]
+fn a_moved_thing_goes_beside_the_one_it_would_cover_or_below_it() {
+    let put = [thing("diagram", 1).0, thing("diagram", 2).0].concat();
+    let drawn = draw(OVERLAY, std::slice::from_ref(&put));
+    let (first, second) = (bounds(&drawn[0], "t1"), bounds(&drawn[0], "t2"));
+    assert_eq!(
+        second.origin,
+        Vec2::new(first.max().x + 72.0, first.origin.y)
+    );
+    let drawn = draw(SurfaceGeometry::default(), &[put]);
+    let (first, second) = (bounds(&drawn[0], "t1"), bounds(&drawn[0], "t2"));
+    assert_eq!(
+        second.origin,
+        Vec2::new(first.origin.x, first.max().y + 72.0)
+    );
+}
+
+#[test]
+fn a_full_row_starts_another_below_it() {
+    let put: Vec<_> = (1..=4).flat_map(|n| thing("diagram", n).0).collect();
+    let drawn = draw(OVERLAY, &[put]);
+    let [first, .., third, fourth] = ["t1", "t2", "t3", "t4"].map(|name| bounds(&drawn[0], name));
+    assert_eq!(third.origin.y, first.origin.y);
+    assert!(third.max().x <= 960.0);
+    assert_eq!(
+        fourth.origin,
+        Vec2::new(first.origin.x, first.max().y + 72.0)
+    );
+}
+
+#[test]
+fn a_thing_that_covers_nothing_keeps_its_place() {
+    let far = json!({"text":{"id":"far","at":[700,500],"text":"Far"}});
+    for kind in ["diagram", "loose", "group", "table"] {
+        let (put, ids) = thing(kind, 1);
+        let alone = draw(OVERLAY, std::slice::from_ref(&put));
+        let beside = draw(OVERLAY, &[[vec![far.clone()], put].concat()]);
+        for name in ids {
+            assert_eq!(
+                bounds(&alone[0], &name),
+                bounds(&beside[0], &name),
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[test]
+fn arrows_and_callouts_follow_what_moved() {
+    let mut put = [thing("diagram", 1).0, thing("diagram", 2).0].concat();
+    put.push(json!({"callout":{"id":"note","target":{"ref":"t2b"},"text":"Here"}}));
+    put.push(json!({"highlight":{"id":"ring","target":{"ref":"t2a"}}}));
+    let after = &draw(OVERLAY, &[put])[0];
+    let near = bounds(after, "ring");
+    let target = bounds(after, "t2a");
+    assert!(near.origin.x < target.origin.x && near.max().x > target.max().x);
+    let gap = bounds(after, "note").origin - bounds(after, "t2b").origin;
+    assert!(gap.x.abs() < 200.0 && gap.y.abs() < 200.0, "{gap:?}");
+}
+
+#[test]
+fn a_growing_group_takes_a_free_side_and_moves_nothing() {
+    for title in [json!(null), json!("Left")] {
+        for wide in [true, false] {
+            let surface = if wide {
+                OVERLAY
+            } else {
+                SurfaceGeometry::default()
+            };
+            let mut group = json!({"diagram":{"id":"g"}});
+            if !title.is_null() {
+                group["diagram"]["title"] = title.clone();
+            }
+            let steps = [
+                vec![group, node("a", Some("g"))],
+                thing("diagram", 2).0,
+                vec![
+                    node("b", Some("g")),
+                    json!({"edge":{"id":"ab","from":"a","to":"b"}}),
+                    json!({"highlight":{"id":"ring","in":"g","target":{"ref":"b"},"pad":4}}),
+                ],
+                vec![
+                    node("c", Some("g")),
+                    json!({"edge":{"id":"bc","from":"b","to":"c"}}),
+                ],
+            ];
+            let case = format!("title {title}, wide {wide}");
+            let drawn = draw(surface, &steps);
+            for (index, pair) in drawn.windows(2).enumerate() {
+                for name in ["a", "b", "t2a", "t2b"] {
+                    if pair[0].handle(&id(name)).is_some() {
+                        assert_eq!(
+                            bounds(&pair[0], name),
+                            bounds(&pair[1], name),
+                            "{case}: {name} moved in step {}",
+                            index + 1
+                        );
+                    }
+                }
+                let own = if title.is_null() {
+                    vec!["a", "b", "c"]
+                } else {
+                    vec!["g"]
+                };
+                for name in own {
+                    if pair[1].handle(&id(name)).is_none() {
+                        continue;
+                    }
+                    for other in ["t2a", "t2b"] {
+                        assert!(
+                            !bounds(&pair[1], name).intersects(bounds(&pair[1], other)),
+                            "{case}: {name} covers {other} in step {}",
+                            index + 1
+                        );
+                    }
+                }
+            }
+            let last = drawn.last().expect("drawn");
+            let (edge, a, b) = (bounds(last, "ab"), bounds(last, "a"), bounds(last, "b"));
+            assert!(
+                edge.intersects(a.union(b)),
+                "{case}: the arrow joins its boxes"
+            );
+            let ring = bounds(last, "ring");
+            assert!(
+                (ring.center().x - b.center().x).abs() < 1.0
+                    && (ring.center().y - b.center().y).abs() < 1.0,
+                "{case}: the ring is around its box"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_thing_with_no_room_before_the_coordinate_limit_stays() {
+    let wall = json!({"shape":{"id":"wall","kind":"rect","box":[0,0,360,19990]}});
+    let [alone, walled] = [vec![], vec![wall]].map(|first| {
+        let mut scene = new_scene("limit");
+        let put = [first, thing("diagram", 1).0].concat();
+        let empty = LayoutState::new(&scene);
+        let step = json!({"id":"s","put":put});
+        prepared(&mut scene, &mut GlobalBudget::default(), &empty, step).after
+    });
+    assert_eq!(bounds(&alone, "t1a"), bounds(&walled, "t1a"));
+}
+
+#[test]
+fn a_growing_diagram_never_slides_over_its_neighbor() {
+    let surface = OVERLAY;
+    let mut grow = Vec::new();
+    for (from, to) in [("t2a", "c"), ("c", "d"), ("d", "e"), ("e", "f")] {
+        grow.push(node(to, Some("t2")));
+        grow.push(json!({"edge":{"id":format!("to-{to}"),"from":from,"to":to}}));
+    }
+    let drawn = draw(
+        surface,
+        &[thing("diagram", 1).0, thing("diagram", 2).0, grow.clone()],
+    );
+    for name in ["t1a", "t1b", "t2a", "t2b"] {
+        assert_eq!(bounds(&drawn[1], name), bounds(&drawn[2], name), "{name}");
+    }
+    let alone = draw(surface, &[thing("diagram", 2).0, grow]);
+    assert!(
+        bounds(&alone[1], "t2a").origin.x < bounds(&alone[0], "t2a").origin.x,
+        "with no neighbor it still slides, so this drawing is one that would"
+    );
+}
+
+#[test]
+fn a_moved_diagram_grows_where_it_is_after_a_stop_and_when_reopened() {
+    for stop in [false, true] {
+        let mut scene = scene(OVERLAY);
+        let mut budget = GlobalBudget::default();
+        let empty = LayoutState::new(&scene);
+        let put = [thing("chart", 1).0, thing("diagram", 2).0].concat();
+        let value = json!({"id":"first","put":put});
+        let mut before = prepared_on(&mut scene, &mut budget, &empty, value, OVERLAY).after;
+        let first = before.clone();
+        if stop {
+            let late = json!({"id":"late","put":[node("late", Some("t2"))]});
+            let shown = before.revealed_at_rest();
+            prepared_on(&mut scene, &mut budget, &before, late, OVERLAY);
+            let cut = StopCut {
+                activated: 1,
+                revealed: Bounded::new(shown).expect("bounded cut"),
+            };
+            scene.stop(&cut, &mut budget).expect("stopped");
+            before = first.cut(&scene).expect("what was shown");
+        }
+        let value = json!({"id":"grow","put":[node("c", Some("t2"))]});
+        let grown = prepared_on(&mut scene, &mut budget, &before, value, OVERLAY).after;
+        for name in ["t1", "t2a", "t2b"] {
+            assert_eq!(bounds(&first, name), bounds(&grown, name), "{name} moved");
+        }
+        let (above, new) = (bounds(&grown, "t2b"), bounds(&grown, "c"));
+        assert_eq!(
+            new.origin,
+            Vec2::new(above.origin.x, above.max().y + 30.0),
+            "the next box of a rank goes under the others, stop {stop}"
+        );
+        let (_, reopened) = recover(
+            scene.header().clone(),
+            scene.recovery_log(),
+            OVERLAY,
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("reopened");
+        assert_eq!(reopened.items(), grown.items(), "stop {stop}");
+    }
+}

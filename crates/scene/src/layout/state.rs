@@ -155,6 +155,8 @@ pub struct LayoutState {
     /// Shrink-to-fit scales inside placed transforms: each fitted diagram's own, and the product
     /// a cut composed into an object it re-rooted. Paint work divides them out.
     pub(super) fits: BTreeMap<Handle, f32>,
+    /// The part of an untitled root diagram's transform that moved it off its neighbors when new.
+    pub(super) shifts: BTreeMap<Handle, Vec2>,
     /// The halo under its haloed items, from the palette they were prepared in; none before
     /// its first preparation.
     pub(super) halo: Option<Paint>,
@@ -181,6 +183,7 @@ impl LayoutState {
             views: BTreeMap::new(),
             held: BTreeMap::new(),
             fits: BTreeMap::new(),
+            shifts: BTreeMap::new(),
             halo: None,
             canvas: Rect {
                 origin: Vec2::default(),
@@ -376,6 +379,7 @@ impl LayoutState {
             + heap::btree::<WireId, Arc<ViewGeometry>>(self.views.len())
             + heap::btree::<Handle, Option<Handle>>(self.held.len())
             + heap::btree::<Handle, f32>(self.fits.len())
+            + heap::btree::<Handle, Vec2>(self.shifts.len())
             + self.views.keys().map(|id| id.as_str().len()).sum::<usize>()
             + 2 * ids
             + heap::ARC_HEADER
@@ -523,7 +527,9 @@ impl LayoutState {
         // The kept prefix is a subset of this one, so this index bounds the partial map's charge.
         let mut retained = Deferred::new(BTreeMap::new(), self.index_bytes());
         let mut fits = BTreeMap::new();
+        let mut kept = BTreeSet::new();
         for (id, handle, parent) in scene.preparation_objects() {
+            kept.insert(handle);
             let mut object = self
                 .objects
                 .get(id)
@@ -585,6 +591,12 @@ impl LayoutState {
             held: BTreeMap::new(),
             halo: self.halo,
             fits,
+            shifts: self
+                .shifts
+                .iter()
+                .filter(|(handle, _)| kept.contains(handle))
+                .map(|(handle, shift)| (*handle, *shift))
+                .collect(),
         });
         after.prune_extras();
         after.hold_dropped_anchors(self);

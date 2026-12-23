@@ -152,143 +152,302 @@ pub(super) fn member_rect(object: &Placed) -> Rect {
     }
 }
 
-fn plain_root(state: &LayoutState, mut parent: Handle) -> Option<Handle> {
-    for _ in 0..MAX_OBJECT_DEPTH {
-        let group = get(state, parent)?;
-        let Op::Diagram(diagram) = &*group.source else {
-            return None;
-        };
-        if diagram.bounds.is_some() {
-            return None;
-        }
-        let Some(next) = group.item.parent else {
-            return (diagram.title.is_none() && diagram.parent.is_none()).then_some(parent);
-        };
-        parent = next;
-    }
-    None
+/// New things with no position of their own that move together.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Batch {
+    /// One untitled diagram, chart or table.
+    Alone(Handle),
+    /// The step's ungrouped boxes and titled groups, which share one ranking.
+    Loose,
+    /// The boxes and groups a step adds directly to a diagram drawn earlier.
+    Added(Handle),
 }
 
-fn clear_offset(
-    batch: Rect,
-    fixed: Rect,
-    parent: Option<Handle>,
-    surface: SurfaceGeometry,
+/// A resting rectangle nothing should cover: a box, a titled frame, a table, a chart, or
+/// hand-placed text, shape or path.
+struct Area {
+    rect: Rect,
+    owner: Handle,
+    root: Handle,
+    /// The object whose transform places it, when the step may still move it.
+    batch: Option<(Batch, Handle)>,
+}
+
+fn shifted(rect: Rect, by: Vec2) -> Rect {
+    Rect {
+        origin: rect.origin + by,
+        ..rect
+    }
+}
+
+fn areas(state: &LayoutState) -> Result<Vec<Area>, PrepareError> {
+    let fresh = |handle: Handle| handle.revision() > state.revision;
+    let mut areas = Vec::new();
+    for object in state.objects.values() {
+        let covers = match &*object.source {
+            Op::Node(_)
+            | Op::Table(_)
+            | Op::Chart(_)
+            | Op::Text(_)
+            | Op::Shape(_)
+            | Op::Path(_) => true,
+            Op::Row(_) | Op::Series(_) => object.item.parent.is_none(),
+            _ => object.title.is_some(),
+        };
+        if !covers {
+            continue;
+        }
+        let (mut root, mut member) = (object, object);
+        for _ in 0..MAX_OBJECT_DEPTH {
+            let Some(parent) = root.item.parent.and_then(|parent| get(state, parent)) else {
+                break;
+            };
+            member = root;
+            root = parent;
+        }
+        let (top, member) = (root.item.handle, member.item.handle);
+        let batch = match &*root.source {
+            Op::Node(_) if fresh(top) => Some((Batch::Loose, top)),
+            Op::Diagram(diagram) if diagram.bounds.is_none() => {
+                if !fresh(top) {
+                    let ranked = get(state, member).is_some_and(|member| member.rank.is_some());
+                    (fresh(member) && ranked).then_some((Batch::Added(top), member))
+                } else if is_cluster(state, root) {
+                    Some((Batch::Loose, top))
+                } else {
+                    Some((Batch::Alone(top), top))
+                }
+            }
+            Op::Chart(chart) if fresh(top) && chart.bounds.is_none() => {
+                Some((Batch::Alone(top), top))
+            }
+            Op::Table(table) if fresh(top) && table.bounds.is_none() => {
+                Some((Batch::Alone(top), top))
+            }
+            _ => None,
+        };
+        areas.push(Area {
+            rect: state
+                .resting_transform(object.item.handle)?
+                .bounds(object.item.bounds),
+            owner: object.item.handle,
+            root: top,
+            batch,
+        });
+    }
+    Ok(areas)
+}
+
+/// Whether a drawn diagram can glide `by` without covering something it doesn't cover now.
+pub(super) fn can_glide(state: &LayoutState, root: Handle, by: Vec2) -> Result<bool, PrepareError> {
+    let areas = areas(state)?;
+    let hits = |rect: Rect, by: Vec2| {
+        areas
+            .iter()
+            .any(|area| area.root == root && shifted(area.rect, by).intersects(rect))
+    };
+    Ok(!areas
+        .iter()
+        .filter(|area| {
+            area.root != root && !matches!(area.batch, Some((Batch::Alone(_) | Batch::Loose, _)))
+        })
+        .any(|area| hits(area.rect, by) && !hits(area.rect, Vec2::default())))
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+    Below,
+}
+
+/// The nearest move of `batch` toward `side` that leaves `gap` to every obstacle in its way.
+fn slide(batch: Rect, obstacles: &[Rect], side: Side, gap: f32) -> Vec2 {
+    let (from, to) = (batch.origin, batch.max());
+    let span = |rect: Rect| {
+        let (start, end) = (rect.origin, rect.max());
+        match side {
+            Side::Left => (-end.x, -start.x),
+            Side::Right => (start.x, end.x),
+            Side::Below => (start.y, end.y),
+        }
+    };
+    let mut in_the_way: Vec<_> = obstacles
+        .iter()
+        .filter(|rect| match side {
+            Side::Left | Side::Right => rect.origin.y < to.y && from.y < rect.max().y,
+            Side::Below => rect.origin.x < to.x && from.x < rect.max().x,
+        })
+        .map(|rect| span(*rect))
+        .collect();
+    in_the_way.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (start, end) = span(batch);
+    let mut at = start;
+    for (near, far) in in_the_way {
+        if near >= at + (end - start) + gap {
+            break;
+        }
+        at = at.max(far + gap);
+    }
+    match side {
+        Side::Left => Vec2::new(start - at, 0.0),
+        Side::Right => Vec2::new(at - start, 0.0),
+        Side::Below => Vec2::new(0.0, at - start),
+    }
+}
+
+/// The move that takes a batch's `rects` off every obstacle: none when they cover nothing, or when
+/// none of the `sides`, tried in order with their gaps, is free. For boxes added to an earlier
+/// group, `frame` is the one it had, and an obstacle is marked when it is one of its own boxes.
+fn free_move(
+    rects: &[Rect],
+    whole: Rect,
+    frame: Option<Rect>,
+    obstacles: &[(bool, Rect)],
     canvas: Rect,
+    sides: &[(Side, f32)],
 ) -> Vec2 {
+    let clear = |by: Vec2| {
+        let pad = Vec2::new(FRAME_PAD, FRAME_PAD);
+        let grown = frame.map(|frame| {
+            frame.union(Rect {
+                origin: whole.origin + by - pad,
+                size: whole.size + pad * 2.0,
+            })
+        });
+        obstacles.iter().all(|&(own, rect)| {
+            !rects.iter().any(|&area| shifted(area, by).intersects(rect))
+                && (own
+                    || !grown.is_some_and(|grown| grown.intersects(rect))
+                    || frame.is_some_and(|frame| frame.intersects(rect)))
+        })
+    };
+    if clear(Vec2::default()) {
+        return Vec2::default();
+    }
+    let in_the_way: Vec<_> = obstacles.iter().map(|&(_, rect)| rect).collect();
+    let fits = |side, by: Vec2| {
+        let at = shifted(whole, by);
+        at.within_canvas()
+            && match side {
+                Side::Left => at.origin.x >= canvas.origin.x,
+                Side::Right => at.max().x <= canvas.max().x,
+                Side::Below => true,
+            }
+    };
+    // New boxes past a corner of their group's frame would stretch it over a neighbor, so they can
+    // also line up with the group's earlier boxes.
+    let line_up = obstacles
+        .iter()
+        .filter(|&&(own, _)| own)
+        .map(|&(_, rect)| rect)
+        .reduce(Rect::union)
+        .map(|earlier| earlier.origin - whole.origin);
+    std::iter::once(None)
+        .chain(line_up.map(Some))
+        .flat_map(|line_up| sides.iter().map(move |&side| (side, line_up)))
+        .map(|((side, gap), line_up)| {
+            let start = match (side, line_up.unwrap_or_default()) {
+                (Side::Below, line_up) => Vec2::new(line_up.x, 0.0),
+                (_, line_up) => Vec2::new(0.0, line_up.y),
+            };
+            let by = start + slide(shifted(whole, start), &in_the_way, side, gap);
+            (side, by)
+        })
+        .find(|&(side, by)| fits(side, by) && clear(by))
+        .map_or_else(Vec2::default, |(_, by)| by)
+}
+
+/// Moves each batch of new things that has no position off everything else at rest, before
+/// arrows and labels take their anchors, and returns what moved. Nothing drawn earlier, and
+/// nothing the model placed, moves; a batch with no free place stays where it is.
+pub(super) fn place_unplaced(
+    state: &mut LayoutState,
+    before: &LayoutState,
+    surface: SurfaceGeometry,
+) -> Result<BTreeSet<Handle>, PrepareError> {
+    let mut moved = BTreeSet::new();
+    let areas = areas(state)?;
+    let mut batches: Vec<_> = areas.iter().filter_map(|area| area.batch).collect();
+    batches.sort_unstable_by_key(|&(batch, member)| (member, batch));
+    let mut seen = BTreeSet::new();
+    batches.retain(|&(batch, _)| seen.insert(batch));
+    let mut settled: Vec<(Handle, Handle, Rect)> = areas
+        .iter()
+        .filter(|area| area.batch.is_none())
+        .map(|area| (area.owner, area.root, area.rect))
+        .collect();
     let overlay = matches!(surface, SurfaceGeometry::Overlay { .. });
-    let gap = if overlay {
+    let across = if overlay {
         diagram::RANK_GAP
     } else {
         2.0 * PAD
     };
-    let left = fixed.origin.x - gap - batch.size.x;
-    let right = fixed.max().x + gap;
-    if parent.is_some() && left >= canvas.origin.x {
-        Vec2::new(left - batch.origin.x, 0.0)
-    } else if overlay && right + batch.size.x <= canvas.max().x {
-        Vec2::new(right - batch.origin.x, 0.0)
-    } else {
-        Vec2::new(0.0, fixed.max().y + diagram::RANK_GAP - batch.origin.y)
-    }
-}
-
-/// Independent root layouts can share empty space, but not a node or a titled frame.
-/// Keep a new batch together and clear of the earlier picture before edges take their anchors.
-pub(super) fn separate_roots(
-    state: &mut LayoutState,
-    surface: SurfaceGeometry,
-) -> Result<bool, PrepareError> {
-    if !state
-        .objects
-        .values()
-        .any(|object| object.item.parent.is_none() && matches!(&*object.source, Op::Node(_)))
-    {
-        return Ok(false);
-    }
-    let mut loose = Vec::new();
-    let mut grouped = Vec::new();
-    let mut occupied = Vec::new();
-    for object in state.objects.values() {
-        let item = &object.item;
-        let node = matches!(&*object.source, Op::Node(_));
-        if !node && object.title.is_none() {
-            continue;
-        }
-        let rect = state.resting_transform(item.handle)?.bounds(item.bounds);
-        let mut member = item.handle;
-        let root = item.parent.and_then(|parent| plain_root(state, parent));
-        let fresh = if let Some(root) = root {
-            let mut owner = item.parent;
-            while let Some(parent) = owner.filter(|&parent| parent != root) {
-                member = parent;
-                owner = get(state, parent).and_then(|group| group.item.parent);
-            }
-            let fresh = member.revision() > state.revision;
-            grouped.push((root, fresh, rect));
-            fresh
-        } else if node && item.parent.is_none() {
-            let fresh = item.handle.revision() > state.revision;
-            loose.push((fresh, rect));
-            fresh
-        } else {
-            false
-        };
-        occupied.push((member, root, fresh, rect));
-    }
-    let mut batches = BTreeSet::new();
-    for (root, new_member, rect) in grouped {
-        for &(fresh, bounds) in &loose {
-            if !rect.intersects(bounds) {
-                continue;
-            }
-            if fresh {
-                batches.insert(None);
-            } else if new_member {
-                batches.insert(Some(root));
-            }
-        }
-    }
-    let mut moved = BTreeSet::new();
-    for parent in batches {
-        let bounds = |moving| {
-            occupied
-                .iter()
-                .filter(|&&(_, owner, fresh, _)| (fresh && owner == parent) == moving)
-                .map(|&(_, _, _, rect)| rect)
-                .reduce(Rect::union)
-        };
-        let (Some(batch), Some(fixed)) = (bounds(true), bounds(false)) else {
+    let sides = [
+        (Side::Left, across),
+        (Side::Right, across),
+        (Side::Below, diagram::RANK_GAP),
+    ];
+    for (batch, _) in batches {
+        let own: Vec<_> = areas
+            .iter()
+            .filter(|area| area.batch.is_some_and(|(own, _)| own == batch))
+            .collect();
+        let rects: Vec<_> = own.iter().map(|area| area.rect).collect();
+        let Some(whole) = rects.iter().copied().reduce(Rect::union) else {
             continue;
         };
-        let delta = clear_offset(batch, fixed, parent, surface, state.canvas);
-        if !(batch.origin + delta).within_canvas() || !(batch.max() + delta).within_canvas() {
+        let group = match batch {
+            Batch::Added(group) => Some(group),
+            Batch::Alone(_) | Batch::Loose => None,
+        };
+        // A titled group's frame grows around its new boxes, so it must clear its neighbors too.
+        let frame = group
+            .filter(|&group| areas.iter().any(|area| area.owner == group))
+            .and_then(|group| get(before, group))
+            .map(|old| before.world_bounds(old))
+            .transpose()?;
+        // The group's own frame is around its boxes, not in their way.
+        let obstacles: Vec<_> = settled
+            .iter()
+            .filter(|&&(owner, ..)| Some(owner) != group)
+            .map(|&(_, root, rect)| (Some(root) == group, rect))
+            .collect();
+        let sides = match (group, overlay) {
+            (Some(_), _) => &sides[..],
+            (None, true) => &sides[1..],
+            (None, false) => &sides[2..],
+        };
+        let by = free_move(&rects, whole, frame, &obstacles, state.canvas, sides);
+        settled.extend(
+            own.iter()
+                .map(|area| (area.owner, area.root, shifted(area.rect, by))),
+        );
+        if by == Vec2::default() {
             continue;
         }
-        let offset = if let Some(root) = parent {
-            let Some(inverse) = state.resting_transform(root)?.inverse() else {
-                continue;
-            };
-            inverse.point(delta) - inverse.point(Vec2::default())
-        } else {
-            delta
+        let offset = match group {
+            Some(group) => match state.resting_transform(group)?.inverse() {
+                Some(inverse) => inverse.point(by) - inverse.point(Vec2::default()),
+                None => continue,
+            },
+            None => by,
         };
-        for (handle, owner, fresh, rect) in &mut occupied {
-            if *fresh && *owner == parent {
-                rect.origin = rect.origin + delta;
-                if !moved.insert(*handle) {
-                    continue;
-                }
+        for (_, member) in own.iter().filter_map(|area| area.batch) {
+            if moved.insert(member) {
                 let object = state
                     .objects
-                    .get_mut(&state.handles[handle])
+                    .get_mut(&state.handles[&member])
                     .expect("placed member");
                 object.item.transform =
                     Affine::pose(1.0, 0.0, offset).compose(object.item.transform);
+                if group.is_none() && matches!(&*object.source, Op::Diagram(_)) {
+                    state.shifts.insert(member, offset);
+                }
             }
         }
     }
-    Ok(!moved.is_empty())
+    Ok(moved)
 }
 
 /// A titled cluster's rectangle around its children's `contents`, and its title's ink: a band

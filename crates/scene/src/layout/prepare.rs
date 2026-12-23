@@ -281,19 +281,68 @@ pub fn prepare(
     } else {
         0
     };
-    let (mut glides, prebuilt) =
+    let (mut glides, mut prebuilt) =
         nodes::place(&sources, &order, &rests, &mut after, &mut build, surface)?;
-    glides.retain(|glide| {
-        after
-            .handles
-            .get(&glide.target)
-            .is_some_and(|id| !explicit_pos.contains(id))
-    });
+    let pending = |prebuilt: &BTreeSet<WireId>| -> Vec<WireId> {
+        order
+            .iter()
+            .filter(|id| !prebuilt.contains(*id))
+            .filter(|id| {
+                !matches!(
+                    &*sources[*id].1,
+                    Op::Diagram(_)
+                        | Op::Node(_)
+                        | Op::Table(_)
+                        | Op::Row(_)
+                        | Op::Chart(_)
+                        | Op::Series(_)
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    let unplaced = build.screen.is_none()
+        && sources.values().any(|(handle, op)| {
+            handle.revision() == ticket.revision
+                && matches!(
+                    &**op,
+                    Op::Node(_) | Op::Diagram(_) | Op::Table(_) | Op::Chart(_)
+                )
+        });
+    if unplaced {
+        // What the model placed by hand is in the way wherever it comes in the step.
+        let by_hand: Vec<_> = pending(&prebuilt)
+            .into_iter()
+            .filter(|id| {
+                let source = &sources[id].1;
+                matches!(&**source, Op::Text(_) | Op::Shape(_) | Op::Path(_))
+                    && object::reference_ids(source).is_empty()
+            })
+            .collect();
+        prebuilt.extend(by_hand.iter().cloned());
+        build_pending(by_hand, &sources, &rests, &mut after, &mut build, surface)?;
+    }
     for (id, object) in &mut after.objects {
         if let Some(rest) = rests.get(id) {
             object.rest = *rest;
         }
     }
+    let mut kept = Vec::with_capacity(glides.len());
+    for glide in glides {
+        let Some(id) = after.handles.get(&glide.target) else {
+            continue;
+        };
+        if explicit_pos.contains(id) {
+            continue;
+        }
+        let group = &after.objects[id];
+        let world = |pos| group.item.transform.point(pos);
+        let by = world(glide.to) - world(group.rest.pos);
+        if !before.objects.contains_key(id) || compound::can_glide(&after, glide.target, by)? {
+            kept.push(glide);
+        }
+    }
+    glides = kept;
     for Glide { target, to } in &glides {
         let id = after.handles.get(target).ok_or_else(invariant)?;
         let group = after.objects.get_mut(id).ok_or_else(invariant)?;
@@ -310,61 +359,36 @@ pub fn prepare(
             .or_insert(glide);
     }
     update_group_bounds(&mut after);
-    if sources.values().any(|(handle, op)| {
-        handle.revision() == ticket.revision && matches!(&**op, Op::Node(_) | Op::Diagram(_))
-    }) && compound::separate_roots(&mut after, surface)?
-    {
-        update_group_bounds(&mut after);
+    if unplaced {
+        let moved = compound::place_unplaced(&mut after, &before, surface)?;
+        if !moved.is_empty() {
+            // A group's own arrows and marks were built against its boxes before they moved.
+            let mut stale = moved;
+            while let Some(id) = prebuilt
+                .iter()
+                .find(|id| {
+                    object::reference_ids(&sources[*id].1)
+                        .iter()
+                        .filter_map(|id| sources.get(id))
+                        .any(|(target, _)| stale.contains(target))
+                })
+                .cloned()
+            {
+                let handle = sources[&id].0;
+                prebuilt.remove(&id);
+                after.objects.remove(&id);
+                after.handles.remove(&handle);
+                stale.insert(handle);
+            }
+            update_group_bounds(&mut after);
+        }
     }
-    let mut pending: Vec<_> = order
-        .iter()
-        .filter(|id| !prebuilt.contains(*id))
-        .filter(|id| {
-            !matches!(
-                &*sources[*id].1,
-                Op::Diagram(_)
-                    | Op::Node(_)
-                    | Op::Table(_)
-                    | Op::Row(_)
-                    | Op::Chart(_)
-                    | Op::Series(_)
-            )
-        })
-        .cloned()
-        .collect();
+    let mut pending = pending(&prebuilt);
     // On the screen, labels go last, so each one sees every mark of its step.
     if build.screen.is_some() {
         pending.sort_by_key(|id| matches!(&*sources[id].1, Op::Callout(_)));
     }
-    while !pending.is_empty() {
-        build.check_cancel()?;
-        let Some(index) = pending
-            .iter()
-            .position(|id| after.objects.contains_key(id) || ready(&sources[id].1, &after))
-        else {
-            return Err(layout_error(ErrorCode::UnknownRef));
-        };
-        let id = pending.remove(index);
-        let (handle, source) = &sources[&id];
-        let previous = after.objects.get(&id).cloned();
-        let parent = parent(source, &after, previous.as_ref())?;
-        let mut object = if matches!(&**source, Op::Edge(_)) {
-            edges::build(
-                source,
-                *handle,
-                (parent, compound::direction(&after, parent, surface).0),
-                &after,
-                &mut build,
-                previous.as_ref(),
-                std::iter::empty(),
-            )?
-        } else {
-            build.primitive(source, *handle, parent, &after, previous.as_ref())?
-        };
-        object.rest = rests.get(&id).copied().unwrap_or_default();
-        after.handles.insert(*handle, id.clone());
-        after.objects.insert(id, object);
-    }
+    build_pending(pending, &sources, &rests, &mut after, &mut build, surface)?;
     for change in ticket.run.set.iter() {
         if let Some(anchor) = &change.behind {
             let anchor = after.objects.get(anchor).ok_or_else(invariant)?.item.handle;
@@ -397,6 +421,12 @@ pub fn prepare(
     if after.fits.is_empty() {
         // As for `objects`: the last removal leaves a root leaf the index charge misses.
         after.fits = BTreeMap::new();
+    }
+    after
+        .shifts
+        .retain(|handle, _| after.handles.contains_key(handle));
+    if after.shifts.is_empty() {
+        after.shifts = BTreeMap::new();
     }
     let (presentation_scale, mut envelopes) = match validate_bounds(&after) {
         Err(PrepareError::Layout(error))
@@ -783,6 +813,46 @@ fn parent(
                 .ok_or_else(|| layout_error(ErrorCode::UnknownRef))
         })
         .transpose()
+}
+/// Builds what isn't measured with a container, each once everything it refers to is placed.
+fn build_pending(
+    mut pending: Vec<WireId>,
+    sources: &BTreeMap<WireId, (Handle, Arc<Op>)>,
+    rests: &BTreeMap<WireId, Rest>,
+    after: &mut LayoutState,
+    build: &mut Build<'_>,
+    surface: SurfaceGeometry,
+) -> Result<(), PrepareError> {
+    while !pending.is_empty() {
+        build.check_cancel()?;
+        let Some(index) = pending
+            .iter()
+            .position(|id| after.objects.contains_key(id) || ready(&sources[id].1, after))
+        else {
+            return Err(layout_error(ErrorCode::UnknownRef));
+        };
+        let id = pending.remove(index);
+        let (handle, source) = &sources[&id];
+        let previous = after.objects.get(&id).cloned();
+        let parent = parent(source, after, previous.as_ref())?;
+        let mut object = if matches!(&**source, Op::Edge(_)) {
+            edges::build(
+                source,
+                *handle,
+                (parent, compound::direction(after, parent, surface).0),
+                after,
+                build,
+                previous.as_ref(),
+                std::iter::empty(),
+            )?
+        } else {
+            build.primitive(source, *handle, parent, after, previous.as_ref())?
+        };
+        object.rest = rests.get(&id).copied().unwrap_or_default();
+        after.handles.insert(*handle, id.clone());
+        after.objects.insert(id, object);
+    }
+    Ok(())
 }
 fn ready(source: &Op, state: &LayoutState) -> bool {
     let has = |anchor: &Anchor| match anchor {

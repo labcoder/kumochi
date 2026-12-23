@@ -1768,20 +1768,30 @@ An edge's `in` must be exactly that least common diagram, or admission returns
 Preparation indexes children once and caches group depths for bottom-up placement;
 content unions retain identifier order and ranked members retain handle order.
 
-An untitled, unboxed root still fits its own layout independently. Before routing
-cross-group edges, preparation checks its nodes and nested titled frames against
-ungrouped nodes at rest. Faded-out boxes and frames still reserve their space.
-Empty space inside an unframed group is free. On overlap the new ungrouped nodes
-move together, to the right on a wide overlay or below the occupied rows. If the
-ungrouped node was there first, the root's new members move instead, to the left
-when space permits. A new nested group moves with its contents. This placement
-does not move earlier nodes, but a later glide to keep a new box in view can.
-It clears the occupied span rather than finding the nearest gap, and does not
-avoid loose tables, text or shapes. Replay follows the same rule, even if a
-later removal hides the original overlap.
-On a very tall inline drawing, separating groups can push a later step past
-the 20,000-unit coordinate limit, so the step or a saved drawing containing
-it is refused rather than crashing on reopen.
+An untitled, unboxed root still fits its own layout independently, and a chart or table without a
+`box` starts at the canvas origin. Before arrows and labels attach, `compound::place_unplaced` moves
+each new thing without a position off everything else at rest:
+
+- What moves: an untitled diagram, a chart or a table on its own; the step's ungrouped nodes and
+  titled groups together, since they share one ranking; and the nodes and groups a step adds directly
+  to a boxless diagram drawn earlier, together.
+- What is in the way: nodes, titled frames, tables, charts, and hand-placed text, shapes and paths,
+  wherever they come in the step. Faded-out ones count. Lines, arrows, callouts and highlights don't,
+  and empty space inside an unframed group is free. Things still waiting for a place are not in the
+  way; they are placed in the order the model wrote them.
+- Where it goes: a thing that covers nothing keeps its place. Otherwise it goes right of what is in
+  the way if the overlay canvas has room, or below. New boxes of an earlier diagram try left, right
+  and below, first straight across and then in line with the earlier boxes, and a titled group's
+  frame may not grow over a neighbor.
+
+Nothing drawn earlier moves, and nothing the model placed. With no free place, or none before the
+20,000-unit coordinate limit, a thing stays where it was and may cover something. So may a table that
+gains rows, a box added to a group nested in another, and a callout that widens a titled group. The
+move is part of the object's own transform, so later steps keep it. `LayoutState::shifts` holds it
+for a diagram too, which then grows as if it had not moved. A glide that brings a new box into view
+is left out when the diagram would slide over something it doesn't cover now. Replay and a reopened
+drawing follow the same rules, even if a later removal hides the original overlap. Screen marks are
+not touched.
 
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
