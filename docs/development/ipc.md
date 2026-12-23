@@ -2154,6 +2154,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Data, brain to shell | `ScenesReplaced` | One to four unique removed ids and a distinct successor, before its begin/first step; a bounded presentation bridge, not a transaction acknowledgement. |
 | Control, brain to shell | `DrawingReplacementFailed` | Fixed localized loss feedback for the original thread/run, including after its tool result ended. |
 | Control, brain to shell | `MovedToLocal { run, model }` | Appended as tag 53. A live run's move to the model on this computer is stored, and `model` names who answers it now ([runs.md](runs.md#falling-back)). |
+| Control, brain to shell | `LocalSlow { run }` | Appended as tag 54. A live run has waited ten seconds on the model on this computer without a word, said once a run ([engines.md](engines.md)). |
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |

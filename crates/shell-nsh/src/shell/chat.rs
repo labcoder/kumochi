@@ -8,13 +8,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
-    PageEventKind, Phase, RepeatHow, RunId, SavedChoice, SceneId, ScreenRecipient, SettingsView,
-    TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
+    TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
-use kumochi_shell_core::runs::{Applied, Choice, Runs, ScreenTarget, Shown, Target};
+use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::speaker::SEGMENT_WORDS;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -224,20 +224,6 @@ impl fmt::Debug for Chat {
     }
 }
 
-/// How long the model on this computer goes without starting its answer before Chat says so.
-const SLOW: Duration = Duration::from_secs(10);
-
-/// Where a Thinking turn is, and when Chat says the model on this computer is slow to start it.
-#[derive(Clone, Copy, PartialEq)]
-enum Wait {
-    /// Its chat's own choice isn't read yet; the default it was sent under is this connection's.
-    Unread(Option<ConnectionKind>),
-    /// It may still move to this computer.
-    Cloud,
-    Until(Instant),
-    Slow,
-}
-
 struct Model {
     threads: Threads,
     /// The task list and the open task's history, sharing the read slots with `threads`.
@@ -245,10 +231,8 @@ struct Model {
     tasks: Option<Visit>,
     runs: Runs,
     phase: Option<LiveAnswer>,
-    /// The saved default's connection.
-    default: Option<ConnectionKind>,
-    /// The newest run's wait, until it answers or ends.
-    wait: Option<(RunId, Wait)>,
+    /// The run the brain last said still waits for the model on this computer.
+    slow: Option<RunId>,
     day_at: fn(i64) -> Day,
     rows: ChatRows,
     /// Browse's rows, while the conversation shows a task.
@@ -309,24 +293,6 @@ pub(crate) struct StoppedRow {
 }
 
 impl Model {
-    /// Whether a turn of `thread` sent under `default` went to the model on this computer; `None`
-    /// until the chat's choice is read, or a pick of it still out is answered.
-    fn sent_here(&self, thread: ThreadId, default: Option<ConnectionKind>) -> Option<bool> {
-        if self.runs.thread() != Some(thread) {
-            return None;
-        }
-        match self.runs.model_choice() {
-            Choice::Found { choice, .. } => {
-                let sent = match choice {
-                    SavedChoice::Inherit => default,
-                    own => own.own().map(|own| own.connection),
-                };
-                Some(sent == Some(ConnectionKind::LocalChat))
-            }
-            Choice::NoThread | Choice::Unknown | Choice::Missing => None,
-        }
-    }
-
     /// The rows that name `thread`: Kumo's own list, then Browse's.
     fn task_rows(&self, thread: ThreadId) -> impl Iterator<Item = &ThreadRow> {
         [self.threads.row(thread), self.browse.row(thread)]
@@ -507,6 +473,7 @@ impl Model {
         self.threads.select(None);
         self.threads.settings = None;
         self.phase = None;
+        self.slow = None;
         self.handoff = None;
         self.retry_at = None;
         self.previews.disconnected();
@@ -551,8 +518,7 @@ impl Chat {
             drawing: None,
             runs: Runs::for_chat_history(),
             phase: None,
-            default: None,
-            wait: None,
+            slow: None,
             day_at,
             rows: ChatRows::default(),
             task_rows: ChatRows::default(),
@@ -763,8 +729,8 @@ impl Chat {
             .is_some_and(|a| a.answer == Answer::Writing && Some(a.thread) == model.member().0.open)
     }
 
-    /// Whether the conversation's newest turn still waits for the model on this computer, past
-    /// `SLOW`.
+    /// Whether the conversation's newest turn still waits for the model on this computer, past the
+    /// brain's `SLOW`.
     pub(crate) fn slow(&self) -> bool {
         let model = self.0.borrow();
         model.answer().is_none()
@@ -772,7 +738,7 @@ impl Chat {
                 live.answer == Answer::Writing
                     && !model.runs.main_run_cleared(live.run, live.thread)
                     && model.member().0.open == Some(live.thread)
-                    && model.wait == Some((live.run, Wait::Slow))
+                    && model.slow == Some(live.run)
             })
     }
 
@@ -830,11 +796,6 @@ impl Chat {
         m.runs.settings(view.main_thread);
         m.threads.follow(Some(view.main_thread));
         m.threads.set_settings(view.clone());
-        let default = view.default_model.as_ref().map(|choice| choice.connection);
-        if m.default != default {
-            m.default = default;
-            m.runs.model_changed();
-        }
         m.refresh();
     }
 
@@ -1098,7 +1059,7 @@ impl Chat {
             .collect()
     }
 
-    /// `run` of `thread` waits for the model on this computer, past `SLOW`.
+    /// `run` of `thread` waits for the model on this computer, past the brain's `SLOW`.
     #[cfg(test)]
     pub(crate) fn fixture_slow(&self, thread: ThreadId, run: RunId) {
         let mut m = self.0.borrow_mut();
@@ -1108,7 +1069,7 @@ impl Chat {
             created_ms: 0,
             answer: Answer::Writing,
         });
-        m.wait = Some((run, Wait::Slow));
+        m.slow = Some(run);
         m.refresh();
     }
 
@@ -1182,32 +1143,6 @@ impl Shell {
             && let Some(at) = at
         {
             self.owed.push(Owed::Next(Next::Wake(at)));
-        }
-    }
-
-    /// Asks for one wake, `SLOW` after a turn is known to be with the model on this computer.
-    fn settle_wait(&mut self, now: Instant) {
-        let mut m = self.chat.0.borrow_mut();
-        let (Some((run, wait)), Some(live)) = (m.wait, m.phase) else {
-            return;
-        };
-        let due = now + SLOW;
-        let next = match wait {
-            Wait::Until(at) if now >= at => Wait::Slow,
-            Wait::Until(_) | Wait::Slow => return,
-            _ if m.runs.answering_locally().is_some() => Wait::Until(due),
-            Wait::Cloud => return,
-            Wait::Unread(default) => match m.sent_here(live.thread, default) {
-                Some(true) => Wait::Until(due),
-                Some(false) => Wait::Cloud,
-                None => return,
-            },
-        };
-        m.wait = Some((run, next));
-        match next {
-            Wait::Until(at) => self.owed.push(Owed::Next(Next::Wake(at))),
-            Wait::Slow => m.refresh(),
-            Wait::Unread(_) | Wait::Cloud => {}
         }
     }
 
@@ -1368,7 +1303,6 @@ impl Shell {
         self.send_preview_cancels();
         self.follow_drawn();
         self.settle_answer(now);
-        self.settle_wait(now);
         // A host lost this turn moves the target first, so custody follows where input is now.
         let hosts = {
             let m = self.chat.0.borrow();
@@ -1483,6 +1417,7 @@ impl Shell {
             LinkEvent::MovedToLocal { run, model, .. } => {
                 m.runs.moved_to_local(*run, model.clone());
             }
+            &LinkEvent::LocalSlow { run, .. } => m.slow = Some(run),
             LinkEvent::LinkPreview {
                 generation,
                 request,
@@ -1536,11 +1471,7 @@ impl Shell {
                     m.browse.settled(thread, run);
                 }
                 if applied.visible && m.phase.is_none_or(|a| a.run <= run) {
-                    let wait = match origin {
-                        Some(origin) if m.runs.sent_since_change(origin) => Wait::Unread(m.default),
-                        _ => Wait::Cloud,
-                    };
-                    m.wait = (phase == Phase::Thinking).then_some((run, wait));
+                    m.slow = m.slow.filter(|_| phase == Phase::Thinking);
                     let answer = match phase {
                         Phase::Done => Answer::Done,
                         Phase::Interrupted => Answer::Stopped,

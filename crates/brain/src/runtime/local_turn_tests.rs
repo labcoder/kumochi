@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use kumochi_protocol::constants::CONFIG_FILE;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    ConnectionKind, DataToBrain, ErrorKey, LocalModelId, Phase, RepeatHow, RunId, ScreenChoice,
-    ThreadId,
+    ConnectionKind, ControlToShell, DataToBrain, ErrorKey, LocalModelId, Phase, RepeatHow, RunId,
+    ScreenChoice, ThreadId,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -426,6 +426,41 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         }
         brain.close().await;
     }
+}
+
+/// A turn whose model is still loading ten seconds on is said to be slow.
+#[tokio::test]
+async fn a_turn_whose_model_is_still_loading_is_said_to_be_slow() {
+    let scratch = Scratch::new("local-turn-slow-load");
+    let (mut brain, server) = on_ollama(&scratch, 32_768).await;
+    let (hold, loading) = oneshot::channel();
+    *server.loading.lock().expect("kept") = Some(hold);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        shell.scenes().await;
+        let turn = DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(TASK),
+            text: "words".into(),
+        };
+        let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
+        shell.data_out.write_all(&turn).await.expect("sent");
+        assert_eq!(shell.notice().await, (RunId(1), Phase::Thinking, None));
+        let load = loading.await.expect("the server is loading");
+        tokio::time::pause();
+        let from = tokio::time::Instant::now();
+        let slow = ControlToShell::LocalSlow { run: RunId(1) };
+        while shell.control().await.expect("open") != slow {}
+        let waited = from.elapsed().as_secs();
+        assert!((9..=10).contains(&waited), "{waited}");
+        tokio::time::resume();
+        drop((load, shell));
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
 }
 
 /// Stop while the server is still loading the model closes the load's connection, and the stopped

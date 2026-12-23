@@ -3758,35 +3758,10 @@ next"
     }
 
     type End<'a> = &'a dyn Fn(&mut Opened);
-    const TEN: Duration = Duration::from_secs(10);
-    const NONE: [Instant; 0] = [];
-
-    /// Settles at `now` and returns the wakes it asked for.
-    fn wakes_at(opened: &mut Opened, now: Instant) -> Vec<Instant> {
-        opened.shell.chat_settle(now);
-        (opened.shell.owed.drain(..))
-            .filter_map(|owed| match owed {
-                Owed::Next(Next::Wake(at)) => Some(at),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Kumo's chat with `default` saved, its page read, and turn 1 Thinking as run 5.
-    fn thinking(default: ModelChoice) -> Opened {
-        let mut opened = offered(default);
-        opened.stored(PageEventKind::User);
-        let _ = opened.send("my words");
-        let _ = wakes_at(&mut opened, Instant::now());
-        let _ = opened.shell.apply(stop::typed_state(5, 1, Phase::Thinking));
-        opened
-    }
-
-    /// A turn on the model on this computer says it's slow once ten seconds pass without a word,
-    /// on one wake, and stops saying so at the first word and however the turn ends. Mutations:
-    /// ask for the wake again; show it early; keep it past any of these.
+    /// A turn the brain calls slow says so until its first word and however it ends, and a late message
+    /// about an older run changes nothing. Mutations: keep it past any of these; show it for any run.
     #[test]
-    fn a_slow_local_turn_says_so_after_ten_seconds_until_it_answers_or_ends() {
+    fn a_slow_local_turn_says_so_until_it_answers_or_ends() {
         use kumochi_protocol::message::ClearChatOutcome;
         use kumochi_shell_core::link::LinkState;
 
@@ -3832,175 +3807,22 @@ next"
             ("clear", &clear),
         ];
         for (name, end) in ends {
-            let t0 = Instant::now();
-            let mut opened = thinking(choice("here", Low, ConnectionKind::LocalChat));
-            assert_eq!(wakes_at(&mut opened, t0), [t0 + TEN], "{name}");
-            for early in [Duration::ZERO, Duration::from_millis(9_999)] {
-                assert_eq!(wakes_at(&mut opened, t0 + early), NONE, "{name}: one wake");
-                assert!(!opened.shell.chat.slow(), "{name}: early");
-            }
-            for later in [TEN, TEN * 2] {
-                assert_eq!(wakes_at(&mut opened, t0 + later), NONE, "{name}: one wake");
-                assert!(opened.shell.chat.slow(), "{name}: slow");
+            let mut opened = chat_open();
+            opened.stored(PageEventKind::User);
+            let _ = opened.send("my words");
+            let _ = opened.shell.apply(state(Phase::Thinking));
+            for (of, slow) in [(4, false), (5, true)] {
+                let _ = opened.shell.apply(LinkEvent::LocalSlow {
+                    generation: 1,
+                    run: RunId(of),
+                });
+                opened.shell.chat_settle(Instant::now());
+                assert_eq!(opened.shell.chat.slow(), slow, "{name}: run {of}");
             }
             end(&mut opened);
-            opened.shell.chat_settle(t0 + TEN * 2);
+            opened.shell.chat_settle(Instant::now());
             assert!(!opened.shell.chat.slow(), "{name}: over");
-            opened.shell.chat_settle(t0 + TEN * 4);
-            assert!(!opened.shell.chat.slow(), "{name}: stays over");
         }
-    }
-
-    /// A turn whose chat's model isn't read yet, as a new task's first isn't, starts its ten seconds
-    /// once the answer names the model on this computer. So does one sent under a pick of it that is
-    /// still out. Mutations: take an unread one for a cloud model's; take a pick still out for one.
-    #[test]
-    fn a_turn_named_before_its_model_is_read_waits_from_the_answer() {
-        let mut opened = chat_open();
-        let here = choice("here", Low, ConnectionKind::LocalChat);
-        let _ = opened.shell.apply(defaulting(here));
-        let _ = opened.shell.apply(stop::typed_state(5, 1, Phase::Thinking));
-        let now = Instant::now();
-        assert!(!wakes_at(&mut opened, now).contains(&(now + TEN)));
-        (opened.shell).read_answered(1, found(SavedChoice::Inherit, 0));
-        assert!(wakes_at(&mut opened, now + TEN).contains(&(now + TEN * 2)));
-
-        let here = choice("here", Low, ConnectionKind::LocalChat);
-        let mut opened = offered_to(here, SavedChoice::Chosen(choice("gpt-a", High, ChatGpt)));
-        opened.ask(Input::Pick(PickInput::Open));
-        opened.ask(Input::Pick(PickInput::UseDefault));
-        let _ = opened.send("my words");
-        let _ = opened.shell.apply(stop::typed_state(5, 1, Phase::Thinking));
-        assert!(!wakes_at(&mut opened, now).contains(&(now + TEN)));
-        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
-        let _ = opened.shell.apply(default);
-        assert!(wakes_at(&mut opened, now + TEN).contains(&(now + TEN * 2)));
-    }
-
-    /// A pick of the model on this computer made after a cloud turn was sent isn't the turn's: not one
-    /// still being saved as the turn is named, nor one saved before it is named or while its chat's
-    /// choice is unread, nor the chat's own return to a default that is local. A pick of a cloud
-    /// model that is still out as the turn is sent is the turn's, and an Ask again may go before any
-    /// pick still out. Mutations: trust a repeat sent under one; count a pick not saved
-    /// yet; trust a default saved since the send; read the default again with the choice; trust a
-    /// choice picked since the send.
-    #[test]
-    fn a_pick_made_after_a_cloud_turn_was_sent_is_not_the_turns() {
-        let here = || choice("here", Low, ConnectionKind::LocalChat);
-        let cloud = || choice("gpt-a", High, ChatGpt);
-        let named = || stop::typed_state(5, 1, Phase::Thinking);
-        let never = |mut opened: Opened, case| {
-            let t0 = Instant::now();
-            assert!(
-                !wakes_at(&mut opened, t0).contains(&(t0 + TEN)),
-                "{case}: no wake"
-            );
-            opened.shell.chat_settle(t0 + TEN * 2);
-            opened.shell.chat_settle(t0 + TEN * 4);
-            assert!(!opened.shell.chat.slow(), "{case}");
-        };
-
-        let mut opened = offered(cloud());
-        let _ = opened.send("my words");
-        let picked = here();
-        let sent =
-            (opened.shell.prefs).send_default_model(picked.connection, picked.model, |_| true);
-        assert!(sent);
-        let _ = opened.shell.apply(named());
-        never(opened, "a default still being saved");
-
-        let mut opened = offered(cloud());
-        let _ = opened.send("my words");
-        let _ = opened.shell.apply(defaulting(here()));
-        let _ = opened.shell.apply(named());
-        never(opened, "a default saved before the turn is named");
-
-        let mut opened = offered_to(cloud(), SavedChoice::Chosen(here()));
-        opened.ask(Input::Pick(PickInput::Open));
-        opened.ask(Input::Pick(PickInput::UseDefault));
-        let _ = opened.send("my words");
-        let _ = opened.shell.apply(named());
-        opened.shell.chat_settle(Instant::now());
-        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
-        let _ = opened.shell.apply(default);
-        never(
-            opened,
-            "the chat's own pick, still out as the turn was sent",
-        );
-
-        let mut opened = offered_to(here(), SavedChoice::Chosen(cloud()));
-        opened.stored(PageEventKind::FailedUser);
-        opened.ask(Input::Pick(PickInput::Open));
-        opened.ask(Input::Pick(PickInput::UseDefault));
-        opened.repeat();
-        opened.step();
-        assert_eq!(opened.repeats().len(), 1);
-        let _ = opened.shell.apply(named());
-        opened.shell.chat_settle(Instant::now());
-        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
-        let _ = opened.shell.apply(default);
-        assert!(matches!(
-            opened.shell.chat.runs().model_choice(),
-            kumochi_shell_core::runs::Choice::Found {
-                choice: SavedChoice::Inherit,
-                ..
-            }
-        ));
-        never(opened, "an Ask again sent under a pick still out");
-
-        let mut opened = chat_open();
-        let _ = opened.shell.apply(defaulting(cloud()));
-        let _ = opened.shell.apply(named());
-        opened.shell.chat_settle(Instant::now());
-        let _ = opened.shell.apply(defaulting(here()));
-        (opened.shell).read_answered(1, found(SavedChoice::Inherit, 0));
-        never(opened, "a default saved during the read");
-
-        let mut opened = offered_to(here(), SavedChoice::Chosen(cloud()));
-        let _ = opened.send("my words");
-        opened.ask(Input::Pick(PickInput::Open));
-        opened.ask(Input::Pick(PickInput::UseDefault));
-        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
-        let _ = opened.shell.apply(default);
-        let _ = opened.shell.apply(named());
-        assert!(matches!(
-            opened.shell.chat.runs().model_choice(),
-            kumochi_shell_core::runs::Choice::Found {
-                choice: SavedChoice::Inherit,
-                ..
-            }
-        ));
-        never(opened, "the chat's own pick");
-
-        let mut opened = offered_to(here(), SavedChoice::Chosen(cloud()));
-        let _ = opened.send("my words");
-        let _ = opened.shell.apply(named());
-        never(opened, "the chat's own cloud model");
-    }
-
-    /// A cloud turn asks for no wake and never says so, even when the pick moves to the model on
-    /// this computer under it, until the brain says the turn itself moved there. Mutations: read
-    /// the choice again after it named a cloud model; pass over the move.
-    #[test]
-    fn a_cloud_turn_is_never_slow_unless_it_moves_to_this_computer() {
-        let t0 = Instant::now();
-        let mut opened = thinking(choice("gpt-a", High, ChatGpt));
-        assert_eq!(wakes_at(&mut opened, t0), NONE);
-        let here = choice("here", Low, ConnectionKind::LocalChat);
-        let _ = opened.shell.apply(defaulting(here));
-        assert_eq!(wakes_at(&mut opened, t0), NONE);
-        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), NONE);
-        assert!(!opened.shell.chat.slow());
-
-        let _ = opened.shell.apply(LinkEvent::MovedToLocal {
-            generation: 1,
-            run: RunId(5),
-            model: ModelName::new("Qwen").expect("name"),
-        });
-        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), [t0 + TEN * 3]);
-        assert!(!opened.shell.chat.slow());
-        assert_eq!(wakes_at(&mut opened, t0 + TEN * 3), NONE);
-        assert!(opened.shell.chat.slow());
     }
 
     /// A send let go for the local model waits for speech to end, and the default moves to a cloud

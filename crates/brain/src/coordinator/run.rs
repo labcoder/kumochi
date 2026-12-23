@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
     DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId, Work,
 };
 
+use super::availability::LocalWait;
 use super::gate::Response;
 use super::speech::narration;
 use super::{
@@ -87,6 +88,10 @@ impl Coordinator {
             return self.compact_event(run, event, effects);
         }
         current.progress.answered = true;
+        // A model's first output may be thinking, which is no word yet.
+        if event != TurnEvent::Began && matches!(current.local_wait, LocalWait::Until(_)) {
+            current.local_wait = LocalWait::Over;
+        }
         if matches!(event, TurnEvent::Finished(Finish::Completed)) && current.tools.all_ready() {
             self.provider_finished(run, effects)?;
             if !self

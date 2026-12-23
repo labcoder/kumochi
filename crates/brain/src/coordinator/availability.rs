@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    Action, ConnectionKind, DeliveryProof, Effort, ErrorKey, HistoryFailureCause, ModelChoice,
-    ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
+    Action, ConnectionKind, ControlToShell, DeliveryProof, Effort, ErrorKey, HistoryFailureCause,
+    ModelChoice, ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
 };
 
 use super::fallback::Proof;
@@ -40,6 +40,20 @@ pub(super) enum Finding {
     Due,
     /// Its first build found no sign-in for its Claude Code choice; the next report releases it.
     Waiting { until: tokio::time::Instant },
+}
+
+/// How long a turn waits for a word from the model on this computer before the shell hears so.
+const SLOW: Duration = Duration::from_secs(10);
+
+/// A run's one wait for a word from the model on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LocalWait {
+    /// Nothing of it has gone to that model.
+    #[default]
+    NotYet,
+    Until(tokio::time::Instant),
+    /// A word came, or the shell heard.
+    Over,
 }
 
 /// A usable connection and its catalog.
@@ -647,6 +661,34 @@ impl Coordinator {
         if let Ok(current) = self.current(run) {
             current.control.0.end = at.into_std();
             effects.push(Effect::ArmDeadlineAt { run, at });
+        }
+    }
+
+    /// `run` goes to the model on this computer: its deadline allows for a server that is loading it
+    /// or busy, and its first such step starts [`SLOW`].
+    pub(super) fn wait_for_local(&mut self, run: RunId, effects: &mut Vec<Effect>) {
+        self.rearm(run, crate::connections::local::FIRST_OUTPUT, effects);
+        if let Ok(current) = self.current(run)
+            && current.local_wait == LocalWait::NotYet
+        {
+            current.local_wait = LocalWait::Until(tokio::time::Instant::now() + SLOW);
+        }
+    }
+
+    /// When the shell is due to hear that the live run still waits for the model on this computer.
+    pub(crate) fn local_slow_at(&self) -> Option<tokio::time::Instant> {
+        match self.current.live()?.local_wait {
+            LocalWait::Until(at) => Some(at),
+            LocalWait::NotYet | LocalWait::Over => None,
+        }
+    }
+
+    pub(super) fn local_slow(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(run) = self.current.live_mut()
+            && matches!(run.local_wait, LocalWait::Until(_))
+        {
+            run.local_wait = LocalWait::Over;
+            effects.push(Effect::Control(ControlToShell::LocalSlow { run: run.id }));
         }
     }
 

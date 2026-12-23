@@ -161,6 +161,12 @@ fn control_messages_and_error_keys_keep_their_wire_tags() {
             },
             53,
         ),
+        (
+            ControlToShell::LocalSlow {
+                run: crate::message::RunId(7),
+            },
+            54,
+        ),
     ] {
         let encoded = encode(&message, Pipe::Control).unwrap();
         assert_eq!(encoded[HEADER_LEN], tag);

@@ -185,10 +185,6 @@ impl Runs {
             pictured: false,
         });
         self.turns_sent = turn;
-        // A pick goes on another pipe, so the brain may take this turn before one still out.
-        if self.model_asked().is_some() {
-            self.model_changed();
-        }
         self.repeating = Some(Repeating::Sent { event, turn });
         RepeatDecision::Sent
     }

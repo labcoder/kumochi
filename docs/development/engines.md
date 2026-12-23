@@ -887,6 +887,9 @@ applies until some arrives. `ROUND_DEADLINE` (120 s, a guess) then covers the re
 the body and every wait on the sink, so trickled bytes can't stretch it. The run's own wall clock
 follows: binding a local route arms it with `FIRST_OUTPUT` on top, and the round's `Began` event
 starts the usual one, once for the run. The person sees Thinking the whole time, and Stop works.
+Ten seconds (`SLOW`) after the run's first question to the server, the one that may load the model or
+the turn itself, `LocalSlow` tells the shell once if no word or call has come. Reasoning is no word.
+A run that fell back counts from its first question to the local server, and a cloud run has no such wait.
 
 No write of the request is admitted after the send cutoff (the tuning's send wait, or
 `FIRST_OUTPUT`'s end if that's sooner), so a socket that turns writable late can't send more; that

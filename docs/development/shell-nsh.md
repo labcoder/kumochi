@@ -2838,14 +2838,10 @@ screen, which is always so while `TYPED_SCREEN` is off.
   take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
   your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
-- **The line of a slow turn.** A turn that is still Thinking ten seconds after the shell knows the
-  model on this computer has it gets `chat-local-slow` under the last message. Who has it is the
-  turn's own, never a later pick's: the saved default and the chat's own choice, counted only when
-  neither changed since the send (`Runs::sent_since_change`), because the brain can name a turn long
-  after it took one. An Ask again sent while a pick is still out doesn't count either: the two go on
-  different pipes, so the brain may take the turn first. A turn it can't place gets no line. A turn that falls back is here once
-  `MovedToLocal` says so, its ten seconds counting from then.
-  `Shell::settle_wait` asks for one wake, and a cloud turn asks for none. The line goes at the first word and however the turn
+- **The line of a slow turn.** `LocalSlow` names a run that has waited ten seconds on the model on
+  this computer without a word ([engines.md](engines.md)). While that run is the conversation's newest and
+  has shown no words, `chat-local-slow` is under the last message; the shell never works out for
+  itself which model has a turn. The line goes at the first word and however the turn
   ends. It isn't a row: its text stands empty in the list's footer, in a polite live region, and
   only changes, so it is heard once, keeps a reader at the end there and moves no one above it. The
   text stays, folded away, while older pages push the turn out, so coming back isn't heard again.
