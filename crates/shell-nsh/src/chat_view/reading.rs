@@ -219,6 +219,10 @@ impl List {
             return;
         }
         let end = event.offset.y.0 >= (event.content_size.height.0 - event.size.height.0).max(0.0);
+        if end && event.delta.y.0 > 0.0 && tail == Tail::Newest {
+            self.follow_measured_end(mapping);
+            return;
+        }
         let edge = self.page_edge(
             Edges {
                 start: event.offset.y.0 <= 0.0,
@@ -226,10 +230,6 @@ impl List {
             },
             ScrollIntent::after_motion(event.delta.y).preferred(),
         );
-        if end && event.delta.y.0 > 0.0 && tail == Tail::Newest && edge != HistoryEdge::Older {
-            self.follow_measured_end(mapping);
-            return;
-        }
         let index = event.row.as_deref().and_then(|tag| {
             let (host, index) = tag.rsplit_once(':')?;
             (host == event.host)
@@ -340,33 +340,39 @@ impl List {
             && !event.modifiers.shift
             && y.abs() > x.abs()
             && let Some(mapping) = self.current_mapping()
-            && self.rearm_edge(mapping)
+            && (self.rearm_edge(mapping) || self.viewport.with(|state| state.edge_wake == visit))
         {
             self.check_edge(visit);
         }
     }
 
     pub(super) fn check_edge(self, visit: Option<u64>) {
-        if self.accepts(visit)
-            && self
+        if !self.accepts(visit)
+            || self
                 .viewport
                 .with(|state| state.paged.map(|(visit, _)| visit))
-                != visit
-            && self
-                .conversation
-                .page
-                .with_untracked(|p| p.older || p.newer)
+                == visit
         {
-            let serial = self.serial.get();
-            request_animation_frame(move |_| {
-                if self.accepts(visit) && self.serial.get() == serial {
-                    self.read_after(ScrollIntent::CheckEdge);
-                }
-            });
+            return;
         }
+        self.viewport.with(|state| state.edge_wake = visit);
+        if !self
+            .conversation
+            .page
+            .with_untracked(|p| p.older || p.newer)
+        {
+            return;
+        }
+        let serial = self.serial.get();
+        request_animation_frame(move |_| {
+            if self.accepts(visit) && self.serial.get() == serial {
+                self.read_after(ScrollIntent::CheckEdge);
+            }
+        });
     }
 
     fn page_edge(self, edges: Edges, preferred: HistoryEdge) -> HistoryEdge {
+        self.viewport.with(|state| state.edge_wake = None);
         let Some(visit) = self.visit.get_untracked() else {
             return HistoryEdge::Inside;
         };
@@ -412,8 +418,16 @@ impl List {
         };
         self.at_viewport(extent, move |mapping, pos, height, end| {
             let c = self.conversation;
+            if intent == ScrollIntent::FollowAtEnd
+                && end
+                && c.page.with_untracked(|p| p.tail == Tail::Newest)
+            {
+                self.follow_measured_end(mapping);
+                return;
+            }
             let start = pos.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP);
             if intent == ScrollIntent::CheckEdge && !start && !end {
+                self.viewport.with(|state| state.edge_wake = None);
                 return;
             }
             let anchor = pos.and_then(|pos| {
@@ -429,6 +443,7 @@ impl List {
                 })
             });
             if intent == ScrollIntent::CheckEdge && anchor.is_none() {
+                self.viewport.with(|state| state.edge_wake = None);
                 return;
             }
             let edge = self.page_edge(Edges { start, end }, intent.preferred());
@@ -442,14 +457,6 @@ impl List {
                 }
             }
             self.delta_basis.replace(None);
-            if intent == ScrollIntent::FollowAtEnd
-                && end
-                && edge != HistoryEdge::Older
-                && c.page.with_untracked(|p| p.tail == Tail::Newest)
-            {
-                self.follow_measured_end(mapping);
-                return;
-            }
             if let Some(a) = anchor {
                 self.track_viewport(Viewport::Measured);
                 c.passage.replace(self.sizes.with(|sizes| {
@@ -533,6 +540,8 @@ impl List {
     }
 
     fn follow_measured_end(self, mapping: Mapping) {
+        self.delta_basis.replace(None);
+        self.viewport.with(|state| state.edge_wake = None);
         self.track_viewport(self.followed_viewport());
         self.confirm_depth(self.height.get_untracked());
         self.conversation.passage.replace(None);
@@ -655,13 +664,23 @@ impl List {
 
     fn page_by(self, intent: ScrollIntent) {
         let down = intent == ScrollIntent::FollowAtEnd;
-        let extent = if down && self.following_newest() {
+        let extent = if down {
             HistoryEdge::Newer
         } else {
             HistoryEdge::Inside
         };
-        self.at_viewport(extent, move |_, position, height, end| {
-            if down && end && self.following_newest() {
+        self.at_viewport(extent, move |mapping, position, height, end| {
+            if down
+                && end
+                && self
+                    .conversation
+                    .page
+                    .with_untracked(|p| p.tail == Tail::Newest)
+            {
+                if !self.following_newest() {
+                    self.invalidate();
+                    self.follow_measured_end(mapping);
+                }
                 return;
             }
             let distance = if down { height.0 } else { -height.0 };

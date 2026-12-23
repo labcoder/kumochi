@@ -491,6 +491,7 @@ enum Viewport {
 struct ListViewport {
     measured: Option<(u64, Viewport)>,
     paged: Option<(u64, Mapping)>,
+    edge_wake: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -613,7 +614,7 @@ impl List {
                             .filter(|(v, _)| Some(*v) == visit)
                             .map(|(_, state)| state)
                         {
-                            Some(Viewport::OffsetNotInstalled) => {}
+                            Some(Viewport::OffsetNotInstalled) => self.check_edge(visit),
                             Some(Viewport::NeedsMeasurement) => self.remeasure(),
                             Some(Viewport::Measured | Viewport::FollowingEnd(_))
                                 if reading == Reading::Paused =>

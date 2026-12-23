@@ -909,6 +909,27 @@ impl Mounted {
         self.settle();
     }
 
+    fn wheel_at_clamp(&mut self) {
+        let offset = self.physical_sample().offset.y;
+        let wheel = nsh_core::WheelEvent::new(
+            point(px(10.0), px(10.0)),
+            point(px(10.0), px(10.0)),
+            nsh_core::WheelDelta::Lines(point(0.0, -1.0)),
+            nsh_core::keymap::Modifiers::default(),
+        );
+        assert!(
+            self.core
+                .component_event(self.list(), EventKind::Wheel, &EventPayload::Wheel(wheel)),
+            "the clamped viewport still receives a wheel action"
+        );
+        apply_reader_inputs(self);
+        assert_eq!(
+            self.physical_sample().offset.y,
+            offset,
+            "a wheel at the clamp did not produce physical movement"
+        );
+    }
+
     fn selected_message(&self) -> &str {
         let list = self.list();
         let target = self.props[&list]
@@ -3110,21 +3131,43 @@ fn mounting_a_history_shorter_than_the_viewport_loads_at_most_one_extra_page() {
         );
     });
 
-    let wheel = nsh_core::WheelEvent::new(
-        point(px(10.0), px(10.0)),
-        point(px(10.0), px(10.0)),
-        nsh_core::WheelDelta::Lines(point(0.0, -1.0)),
-        nsh_core::keymap::Modifiers::default(),
-    );
-    assert!(
-        m.core
-            .component_event(m.list(), EventKind::Wheel, &EventPayload::Wheel(wheel)),
-        "the clamped viewport still receives a wheel action"
-    );
-    apply_reader_inputs(&mut m);
-    assert_eq!(m.physical_sample().offset.y, px(0.0));
+    m.wheel_at_clamp();
     m.chat.fixture_update(|threads, _| {
         let _ = request(threads, &older(Some(249)));
+    });
+}
+
+#[test]
+fn a_still_clamped_wheel_loads_the_first_older_page_after_a_refresh() {
+    let mut m = Mounted::new(1);
+    let mut pending = 0;
+    m.chat.fixture_update(|threads, _| {
+        threads.events_changed(MAIN);
+        pending = request(threads, &older(None));
+    });
+    m.change(Change::Publish);
+
+    let mut sample = m.sample_to(0.0);
+    assert_eq!(sample.offset.y, px(0.0));
+    sample.host.push_str(":old-mapping");
+    m.native_reader(sample);
+    m.accept_stale_pause();
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        assert!(threads.reading(), "the refresh is still in flight");
+        assert!(
+            threads.requests().is_empty(),
+            "no duplicate read was queued behind the refresh"
+        );
+        receive_history(threads, pending, 201..=250, Some(201));
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert_eq!(m.window(), (201, 250));
+    assert_eq!(m.physical_sample().offset.y, px(0.0));
+    m.wheel_at_clamp();
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(201)));
     });
 }
 
@@ -3158,6 +3201,18 @@ fn restoring_a_saved_position_that_now_fits_loads_at_most_one_extra_page() {
             "restoring an anchor cannot chain reads"
         );
     });
+
+    m.key("PageDown");
+    assert!(matches!(
+        m.inputs
+            .try_recv()
+            .expect("PageDown at the newest end reports following"),
+        Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)
+    ));
+    assert!(
+        m.inputs.is_empty(),
+        "PageDown does not ask for an older page"
+    );
 }
 
 #[test]
