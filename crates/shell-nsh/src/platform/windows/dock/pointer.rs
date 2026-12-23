@@ -24,6 +24,7 @@ use super::super::keys::{DragEscape, EscapeLease, escape_lease};
 use super::{KeysUi, Preview, binding};
 use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
 use crate::platform::shell::pull::Origin;
+use crate::platform::shell::seat;
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
@@ -239,13 +240,13 @@ impl Pointer {
         if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
             let g = self.geometry.get();
             let clean = self.release() && self.geometry.get() == g;
-            binding::tell(if clean {
+            seat::tell(if clean {
                 ended
             } else {
                 NativeEvent::Pull(stamp, PullInput::Lost)
             });
         } else {
-            binding::tell(ended);
+            seat::tell(ended);
             self.release();
         }
         if !self.tracked.inside() {
@@ -316,7 +317,7 @@ impl Pointer {
             && self.capture(hwnd, stamp)
             && let Some(caught_up) = self.rules.hold_kumo(stamp)
         {
-            binding::tell(caught_up);
+            seat::tell(caught_up);
         } else if self.rules.asked(stamp) {
             self.cancel_pull();
         }
@@ -418,7 +419,7 @@ impl Pointer {
         };
         match self.rules.pulled(event) {
             Some(moved @ NativeEvent::Pull(_, PullInput::Move(_))) => {
-                binding::tell(moved);
+                seat::tell(moved);
                 return;
             }
             Some(ended) => {
@@ -468,6 +469,7 @@ impl Pointer {
                     .is_some_and(|msg| msg.message == WM_LBUTTONUP && msg.hwnd == hwnd)
             },
         );
+        seat::still();
         true
     }
 

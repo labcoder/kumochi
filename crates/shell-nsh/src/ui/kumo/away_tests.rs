@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use kumochi_shell_core::platform::host::fixture::sentinel;
 use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::access::Access;
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
@@ -15,7 +16,7 @@ use nsh_core::{
 use super::super::tests::{PULL, Peek, open as peek};
 use super::*;
 use crate::platform::shell::pointer::PullInput;
-use crate::platform::shell::pull::Origin;
+use crate::platform::shell::pull::{Origin, offer};
 
 thread_local! {
     /// Every frame the window was sent to.
@@ -24,7 +25,7 @@ thread_local! {
 
 /// Where `place` draws his floor's centre on the desktop, in a window at `frame`.
 fn floor(place: Place, frame: [i32; 4], scale: f64) -> [f64; 2] {
-    [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.k[i]) * scale)
+    [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.frame[i] + place.k[i]) * scale)
 }
 
 /// Mutations: round the window at home; size it for the hand alone; keep his width in pixels.
@@ -91,6 +92,8 @@ struct Desktop {
     window: Option<NodeId>,
     /// Each layer's floor centre across its box and his unit, the peek's first.
     layers: Vec<(NodeId, [f32; 2])>,
+    /// Every text on screen.
+    texts: Vec<(NodeId, String)>,
     /// Whether the renderer has drawn a frame of his window's layer.
     draws: bool,
 }
@@ -114,6 +117,7 @@ impl Desktop {
             clock,
             window: None,
             layers: Vec::new(),
+            texts: Vec::new(),
             draws: false,
         }
     }
@@ -170,7 +174,12 @@ impl Desktop {
                     assert_eq!(got.transparent, Some(true));
                     self.window = Some(id);
                 }
+                MountItem::Text { id, text, .. } => {
+                    self.texts.retain(|(node, _)| *node != id);
+                    self.texts.push((id, text.text.to_string()));
+                }
                 MountItem::Delete { id } => {
+                    self.texts.retain(|(node, _)| *node != id);
                     self.layers.retain(|(node, _)| *node != id);
                     self.window.take_if(|window| *window == id);
                 }
@@ -316,4 +325,48 @@ fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {
     desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
     desktop.run(1);
     assert_eq!(desktop.draws_him(), [false, true]);
+}
+
+/// Mutations: name the window before his own shows; leave the name up over nothing.
+#[test]
+fn the_label_shows_with_him_while_a_window_would_take_him() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    let named = |desktop: &Desktop| {
+        let name = "Drop on SENTINEL-TITLE-7f3a";
+        desktop.texts.iter().any(|(_, text)| text == name)
+    };
+    tell.try_send(|pulls, _| pulls.offered(7, Some(offer())))
+        .expect("pumped");
+    desktop.run(5);
+    assert!(!named(&desktop), "his window isn't up yet");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+    desktop.draws = true;
+    desktop.run(5);
+    assert!(named(&desktop));
+    tell.try_send(|pulls, _| pulls.offered(7, None))
+        .expect("pumped");
+    desktop.run(5);
+    assert!(!named(&desktop), "over nothing");
+}
+
+/// Mutation: name an app that gave no name.
+#[test]
+fn the_label_names_the_app_or_says_so_without_one() {
+    with_catalog(|words| {
+        assert_eq!(drop_on(words, &sentinel()), "Drop on SENTINEL-TITLE-7f3a");
+        assert_eq!(drop_on(words, &Label::new(&[])), "Drop on this app");
+    });
 }
