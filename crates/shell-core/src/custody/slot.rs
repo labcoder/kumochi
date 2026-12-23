@@ -5,7 +5,7 @@
 use std::fmt;
 use std::mem;
 
-use kumochi_protocol::message::{Content, ErrorKey, RunId, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId};
 
 use super::reader::{Audience, Reader, Reminded};
 use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
@@ -22,7 +22,7 @@ pub enum Why {
 /// What brought back the words a slot's draft or item still is, for the line beside the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Back {
-    /// The brain was lost with a hold's spoken words.
+    /// The brain was lost with a hold's spoken words, or never kept them and gave no reason.
     Hold,
     /// The brain turned the turn down, for this reason if it gave one.
     Turn(Option<ErrorKey>),
@@ -55,6 +55,29 @@ pub(super) struct Claim {
     /// Esc or Stop ended it, so it holds nothing up; its words wait only for the brain's word.
     pub(super) stopped: bool,
     pub(super) sent: Draft,
+    /// A hold's turn, not a press's: `sent` is empty until the brain says what it heard.
+    pub(super) spoken: Option<Spoken>,
+}
+
+/// What a hold's claim has beside its words.
+#[derive(Clone, Debug)]
+pub(super) struct Spoken {
+    pub(super) gesture: GestureId,
+    pub(super) to: Reader,
+    pub(super) pictured: bool,
+    /// The brain refused the hold or never kept its turn, and its words, on the other pipe, aren't
+    /// here yet.
+    pub(super) over: Option<Back>,
+    /// The peek was told that the brain's loss brings them home.
+    pub(super) told: bool,
+}
+
+impl Claim {
+    /// Whether a turn is still out for `slot`. A hold that is over waits only for words that may
+    /// never come, so it holds nothing up.
+    pub(super) fn out_for(&self, slot: SlotKey) -> bool {
+        self.slot == slot && self.spoken.as_ref().is_none_or(|s| s.over.is_none())
+    }
 }
 
 /// Words on their way home, and whose they were.
@@ -79,6 +102,7 @@ impl fmt::Debug for Claim {
             .field("stopped", &self.stopped)
             .field("local", &self.sent.local)
             .field("len", &self.sent.words.len())
+            .field("spoken", &self.spoken)
             .finish()
     }
 }

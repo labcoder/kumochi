@@ -38,7 +38,7 @@ doesn't confirm an empty [chat history](chat-rows.md).
 
 `Runs::unconfirmed` says what an unanswered privacy request may have removed, and a lost brain
 gives back none of it. The voice owner asks it before restoring held words, and NativeShell before
-custody brings [typed words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
+custody brings [typed or spoken words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
 through a restart receipt, so both an acknowledged restart and an unanswered erase suppress all
 recovery. A refusal does not discard the words.
 

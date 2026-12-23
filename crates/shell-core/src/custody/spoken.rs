@@ -2,9 +2,12 @@
 //! value retiring it returns. A hold is named by its gesture and pair: the shell never reuses a
 //! gesture id, but a late event from an earlier pair must not move a hold on the next.
 
-use kumochi_protocol::message::{Content, GestureId, HoldStatus, RunId};
+use kumochi_protocol::message::{Content, GestureId, HoldStatus, MAX_TRANSCRIPT_BYTES, RunId};
 
-use super::{Custody, Draft, Provisional, Reader, SlotKey, Told, Write};
+use super::slot::Spoken;
+use super::{
+    Back, Claim, Custody, Draft, Field, Gen, Kind, Provisional, Reader, SlotKey, Told, Why, Write,
+};
 use crate::runs::RunTail;
 
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +167,138 @@ impl Custody {
         self.step(gesture, pair, Stage::Staged, Stage::Open);
     }
 
+    /// Whatever the brain hears of the live hold is its slot's from now on, as a sent turn's words
+    /// are: the hold's own end doesn't drop them. `to` is who it is for.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the hold asked for a picture"
+    )]
+    pub fn listens(&mut self, gesture: GestureId, pair: u64, to: Reader, pictured: bool) {
+        let Some(slot) = (self.hold.filter(|hold| hold.is(gesture, pair))).map(|hold| hold.slot)
+        else {
+            return;
+        };
+        self.claims.push(Claim {
+            slot,
+            pair,
+            // A press's turn counts from 1, so none settles this one.
+            turn: 0,
+            target: None,
+            spent: Gen::UNWRITTEN,
+            kind: Kind::Plain,
+            field: Field::Box,
+            run: None,
+            // A hold never holds up a press.
+            stopped: true,
+            sent: Draft {
+                words: Content::default(),
+                local: false,
+            },
+            spoken: Some(Spoken {
+                gesture,
+                to,
+                pictured,
+                over: None,
+                told: false,
+            }),
+        });
+    }
+
+    fn spoke(&self, gesture: GestureId, pair: u64) -> Option<usize> {
+        (self.claims.iter())
+            .position(|c| c.pair == pair && c.spoken.as_ref().is_some_and(|s| s.gesture == gesture))
+    }
+
+    /// What the brain heard of a hold. Once the hold is over they come home at once, unless a clear
+    /// or erase that is unanswered `covers` them.
+    #[must_use]
+    pub fn words(
+        &mut self,
+        gesture: GestureId,
+        pair: u64,
+        words: Content,
+        covers: impl Fn(SlotKey) -> bool,
+    ) -> Vec<Told> {
+        let mut told = Vec::new();
+        if words.len() > MAX_TRANSCRIPT_BYTES {
+            tracing::warn!("held words over the bound");
+            return told;
+        }
+        // The brain tells holds' words in order, so none can come for one over before this.
+        self.claims.retain(|c| {
+            (c.spoken.as_ref()).is_none_or(|s| s.over.is_none() || s.gesture.0 >= gesture.0)
+        });
+        let Some(at) = self.spoke(gesture, pair) else {
+            return told;
+        };
+        let claim = &mut self.claims[at];
+        if claim.sent.words.is_empty() {
+            claim.sent.words = words;
+        }
+        if let Some(back) = claim.spoken.as_ref().and_then(|spoken| spoken.over) {
+            self.over(at, back, covers, &mut told);
+        }
+        told
+    }
+
+    /// The brain stored a hold's turn.
+    pub fn stored(&mut self, gesture: GestureId, pair: u64) {
+        if let Some(at) = self.spoke(gesture, pair) {
+            self.kept(at);
+        }
+    }
+
+    /// A negative status for a hold with no run: the words it heard come home, unless a clear or
+    /// erase that is unanswered `covers` them.
+    #[must_use]
+    pub fn refused(
+        &mut self,
+        gesture: GestureId,
+        pair: u64,
+        status: HoldStatus,
+        covers: impl Fn(SlotKey) -> bool,
+    ) -> Vec<Told> {
+        let mut told = Vec::new();
+        let at = (self.spoke(gesture, pair)).filter(|&at| self.claims[at].run.is_none());
+        match (at, status) {
+            (Some(at), HoldStatus::Empty) => drop(self.claims.remove(at)),
+            (Some(at), HoldStatus::Cancelled | HoldStatus::Failed(_)) => {
+                self.over(at, Back::Hold, covers, &mut told);
+            }
+            _ => {}
+        }
+        told
+    }
+
+    /// The brain won't keep the spoken claim `at`: its words come home as `back`, or once they are
+    /// here.
+    pub(super) fn over(
+        &mut self,
+        at: usize,
+        back: Back,
+        covers: impl Fn(SlotKey) -> bool,
+        told: &mut Vec<Told>,
+    ) {
+        if let Some(spoken) = &mut self.claims[at].spoken {
+            spoken.over = Some(back);
+        }
+        let claim = (!self.claims[at].sent.words.is_empty()).then(|| self.claims.remove(at));
+        self.settle(told);
+        if let Some(claim) = claim.filter(|claim| !covers(claim.slot)) {
+            self.home(claim, Why::NotSent, told);
+        }
+    }
+
+    /// Whether losing the brain now brings a hold's words back to the box, and if so, whether that
+    /// hold asked for a picture. Said once.
+    pub fn spoken_lost(&mut self) -> Option<bool> {
+        let slot = self.box_slot()?;
+        let spoken = (self.claims.iter_mut().rev())
+            .filter(|c| c.slot == slot && !c.sent.words.is_empty())
+            .find_map(|c| c.spoken.as_mut())?;
+        (!std::mem::replace(&mut spoken.told, true)).then_some(spoken.pictured)
+    }
+
     /// The proof a `KeyUp` or a PCM frame for `gesture` needs.
     pub fn speaks(&self, gesture: GestureId, pair: u64) -> bool {
         self.hold
@@ -175,11 +310,15 @@ impl Custody {
         self.step(gesture, pair, Stage::Open, Stage::Released);
     }
 
-    /// `Thinking` named the released hold's run. Spoken from a New box, the box becomes the
+    /// `Thinking` named a hold's run, whose word on the turn settles what it heard, also once the
+    /// hold was retired. Spoken by the live, released one from a New box, the box becomes the
     /// run's task as a typed turn's would: provisionally, and reported as `Told::Moved`.
     #[must_use]
     pub fn adopted(&mut self, gesture: GestureId, pair: u64, run: RunTail) -> Vec<Told> {
         let mut told = Vec::new();
+        if let Some(at) = self.spoke(gesture, pair) {
+            self.claims[at].run = Some(run.run);
+        }
         if !self.step(gesture, pair, Stage::Released, Stage::Adopted(run)) {
             return told;
         }
@@ -221,9 +360,8 @@ impl Custody {
         self.retire(|hold| hold.slot == slot)
     }
 
-    /// A lost brain gave back a hold's words for `key`: they come home by `Slot::spoken`. The
-    /// write is a fill, which its editor applies only to an empty field. `to` is who the hold was
-    /// for.
+    /// A hold's words come home to `key` by `Slot::spoken`. The write is a fill, which its editor
+    /// applies only to an empty field. `to` is who the hold was for.
     #[must_use]
     pub fn spoken_home(&mut self, key: SlotKey, words: Content, to: &Reader) -> Option<Write> {
         self.make(key);

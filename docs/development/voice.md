@@ -1785,7 +1785,10 @@ sequenceDiagram
   on as before. The coordinator turns `TurnStored` for a held run into a receipt that names
   the hold's key, and the runtime sends `HoldStored` only when that key's connection epoch is
   the live one. `StoreFailed` and Thinking never send it.
-- **The shell** keeps one slot (`shell-core`'s `voice.rs`, held by `presence/voice.rs`): the session, gesture, target, whether
+- **NativeShell** keeps them in custody, by the rules of a sent message: a Stop, an Esc, a switch or a newer
+  hold doesn't drop them, and they come home once the brain won't keep them or is lost
+  (custody.md, "The spoken path"). The next two points are the GPUI shell's.
+- **The GPUI shell** keeps one slot (`shell-core`'s `voice.rs`, held by `presence/voice.rs`): the session, gesture, target, whether
   the hold asked for a picture, and the words. See [Presence](presence.md#held-words-after-a-lost-brain).
 - A hold whose input was revoked after recognition (Esc, a choice change, or a Show Screen change
   on a queued pair) never gives its words back: the link remembers whether the copy's own gesture
@@ -1793,7 +1796,7 @@ sequenceDiagram
 - A [privacy clear or erase](runs.md#clearing-kumos-chat) drops the copy for what was cleared
   before the shell can recover it, including when the brain may have committed without replying.
 - Nothing is resubmitted. The words wait in the composer. The copy's lifetime is bounded by
-  events, not time, and a failed or interrupted held run drops it.
+  events, not time; in the GPUI shell a failed or interrupted held run drops it.
 
 Two limits are known. A brain lost before `HoldWords` reaches the shell still loses the words.
 Between the store's commit and the receipt reaching the shell, the words can be both stored

@@ -144,15 +144,6 @@ const UNKEPT: [ErrorKey; 3] = [
     ErrorKey::LocalUnsent,
 ];
 
-/// A turn the brain never kept, or a hold it refused: its words exist only in the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Unkept {
-    /// Its run's thread, or the one a refused hold was for; none for New.
-    pub thread: Option<ThreadId>,
-    /// The brain's own, if it gave one.
-    pub reason: Option<ErrorKey>,
-}
-
 /// The words an unanswered clear or erase covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unconfirmed {
@@ -342,8 +333,6 @@ pub struct Applied {
     /// The text of a turn that failed before answering, given back once for an empty
     /// composer.
     pub restore: Option<Content>,
-    /// The brain said it never kept the turn of this failed run, whose feedback may show.
-    pub unkept: Option<Unkept>,
 }
 
 impl fmt::Debug for Applied {
@@ -356,7 +345,6 @@ impl fmt::Debug for Applied {
             .field("hold", &self.hold)
             .field("visible", &self.visible)
             .field("restore_len", &self.restore.as_ref().map(|text| text.len()))
-            .field("unkept", &self.unkept)
             .finish()
     }
 }
@@ -948,7 +936,7 @@ impl Runs {
     }
 
     /// The target that addresses `thread`.
-    pub fn addressed(&self, thread: ThreadId) -> Target {
+    fn addressed(&self, thread: ThreadId) -> Target {
         if Some(thread) == self.main {
             Target::Kumo
         } else {
@@ -1908,10 +1896,6 @@ impl Runs {
             }
         }
         applied.visible = run > self.fence && !stopped;
-        applied.unkept = (unkept && applied.visible).then(|| Unkept {
-            thread: Some(thread),
-            reason: error.map(UserError::key),
-        });
         applied
     }
 

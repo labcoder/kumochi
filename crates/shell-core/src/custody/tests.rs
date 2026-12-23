@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{
-    Content, GestureId, HoldFailure, HoldStatus, RunId, ThreadId, WorkingTask,
+    Content, GestureId, HoldFailure, HoldStatus, MAX_TRANSCRIPT_BYTES, RunId, ThreadId, WorkingTask,
 };
 
 use super::*;
@@ -851,7 +851,7 @@ fn a_clear_or_erase_takes_the_stopped_and_replaced_words_it_covers_and_no_others
                             c.forget_sent((!erase).then_some(SlotKey::Kumo));
                             c.lost(PAIR).0
                         }
-                        _ => c.heard_under(unkept, covers),
+                        _ => c.heard_under(unkept, None, covers),
                     };
                     assert_eq!(told.is_empty(), covers(slot), "{case}: {told:?}");
                 }
@@ -862,7 +862,11 @@ fn a_clear_or_erase_takes_the_stopped_and_replaced_words_it_covers_and_no_others
     let field = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let _ = send(&mut c, field, 1);
     let refused = refused(PAIR, 1, Some(MAIN));
-    assert_eq!(c.heard_under(refused, |_| true), NOTHING, "a refusal too");
+    assert_eq!(
+        c.heard_under(refused, None, |_| true),
+        NOTHING,
+        "a refusal too"
+    );
 }
 
 /// A New draft whose turn was stopped before it had a name stays New: no task opens for it, and its
@@ -1878,6 +1882,251 @@ fn the_next_hold_waits_for_the_cancel_to_be_enqueued_or_the_pair_to_close() {
         Err(HoldRefused::Owed),
         "erase keeps the cancel owed"
     );
+}
+
+/// A hold released on the box's slot, whose words the brain heard.
+fn heard_on(slot: SlotKey) -> Custody {
+    let mut c = Custody::default();
+    if slot != SlotKey::Kumo {
+        show(&mut c, Shown::Detail(slot));
+    }
+    let _none = c.hold(G, PAIR).expect("admitted");
+    c.opened(G, PAIR);
+    c.listens(G, PAIR, CLOUD, false);
+    c.released(G, PAIR);
+    assert_eq!(hears(&mut c, G, "spoken"), NOTHING);
+    c
+}
+
+fn hears(c: &mut Custody, gesture: GestureId, words: &str) -> Vec<Told> {
+    c.words(gesture, PAIR, words.into(), |_| false)
+}
+
+/// Where spoken words came home, and what is parked there.
+fn spoken(c: &Custody, told: &[Told]) -> Option<(SlotKey, Why, String)> {
+    told.iter().find_map(|told| match told {
+        Told::Spoken { slot, why, .. } => Some((*slot, *why, parked(c, *slot))),
+        _ => None,
+    })
+}
+
+/// A hold's words outlive the hold, however it ended: a Stop, an Esc, a move to another conversation
+/// or a newer hold. The brain's word or its loss settles them, before or after it named the run, and
+/// they go only to the conversation they were spoken in, New included. Mutations: drop them with the
+/// hold; miss the run named after it; send them to the box's slot; promote a stopped New draft.
+#[test]
+fn a_holds_words_outlive_it_until_the_brain_settles_them() {
+    let new = Custody::default().new_draft();
+    for slot in [SlotKey::Kumo, SlotKey::Task(A), new] {
+        for how in ["live", "esc", "stop", "left", "newer"] {
+            for run in ["none", "before", "after"] {
+                for word in ["not kept", "lost", "kept"] {
+                    let case = format!("{slot:?}, {how}, run {run}, {word}");
+                    let mut c = heard_on(slot);
+                    let thread = match slot {
+                        SlotKey::Kumo => MAIN,
+                        _ => A,
+                    };
+                    if run == "before" {
+                        let _ = c.adopted(G, PAIR, tail_in(9, thread));
+                    }
+                    let stop = Veto::StopFor {
+                        pair: PAIR,
+                        through: 0,
+                        hold: Some(G),
+                    };
+                    match how {
+                        "esc" => drop(c.veto(Veto::Stop)),
+                        "stop" => drop(c.veto(stop)),
+                        "left" => drop(c.intent(Shown::Detail(SlotKey::Task(B)))),
+                        "newer" => drop(c.hold(GestureId(4), PAIR)),
+                        _ => {}
+                    }
+                    if run == "after" {
+                        let _ = c.adopted(G, PAIR, tail_in(9, thread));
+                    }
+                    let _ = c.heard(ended(9, thread, End::Other));
+                    let told = match word {
+                        "kept" => {
+                            c.stored(G, PAIR);
+                            c.lost(PAIR).0
+                        }
+                        "lost" => c.lost(PAIR).0,
+                        _ if run == "none" => c.refused(G, PAIR, HoldStatus::Cancelled, |_| false),
+                        _ => c.heard(ended(9, thread, End::Unkept)),
+                    };
+                    let why = if word == "lost" {
+                        Why::DeliveryUnknown
+                    } else {
+                        Why::NotSent
+                    };
+                    let home = (word != "kept").then(|| (slot, why, "spoken".to_owned()));
+                    assert_eq!(spoken(&c, &told), home, "{case}: {told:?}");
+                    assert_eq!(spoken(&c, &c.clone().lost(PAIR).0), None, "{case}: once");
+                }
+            }
+        }
+    }
+}
+
+/// A clear, an erase or a delete takes the words of a stopped hold it covers and no others, answered
+/// or not. Mutation: leave a hold's words out of any of them.
+#[test]
+fn a_clear_erase_or_delete_takes_the_spoken_words_it_covers_and_no_others() {
+    type Way = fn(&mut Custody) -> Vec<Told>;
+    for slot in [SlotKey::Kumo, SlotKey::Task(A)] {
+        let kumo = slot == SlotKey::Kumo;
+        let ways: [(&str, bool, Way); 7] = [
+            ("clear", kumo, |c| {
+                let _ = c.veto(Veto::ClearMain);
+                c.lost(PAIR).0
+            }),
+            ("erase", true, |c| {
+                let _ = c.veto(Veto::Erase);
+                c.lost(PAIR).0
+            }),
+            ("delete", !kumo, |c| {
+                let _ = c.veto(Veto::Delete(A));
+                c.lost(PAIR).0
+            }),
+            ("clear unanswered, lost", kumo, |c| {
+                c.forget_sent(Some(SlotKey::Kumo));
+                c.lost(PAIR).0
+            }),
+            ("erase unanswered, lost", true, |c| {
+                c.forget_sent(None);
+                c.lost(PAIR).0
+            }),
+            ("clear unanswered, refused", kumo, |c| {
+                c.refused(G, PAIR, HoldStatus::Cancelled, |at| at == SlotKey::Kumo)
+            }),
+            ("clear unanswered, not kept", kumo, |c| {
+                let thread = if c.box_slot() == Some(SlotKey::Kumo) {
+                    MAIN
+                } else {
+                    A
+                };
+                let _ = c.adopted(G, PAIR, tail_in(9, thread));
+                let unkept = ended(9, thread, End::Unkept);
+                c.heard_under(unkept, None, |at| at == SlotKey::Kumo)
+            }),
+        ];
+        for (case, gone, way) in ways {
+            let mut c = heard_on(slot);
+            let _ = c.veto(Veto::Stop);
+            let told = way(&mut c);
+            assert_eq!(told.is_empty(), gone, "{slot:?}, {case}: {told:?}");
+        }
+    }
+}
+
+/// Words told after the brain refused the hold or never kept its turn, on the other pipe, still come
+/// home with its reason. A hold that is over and has none holds nothing up, and is gone at the next
+/// hold's words. Mutations: drop the claim at the refusal; keep the slot busy or its New draft named;
+/// keep the claim for good.
+#[test]
+fn words_told_after_the_refusal_come_home_and_none_hold_nothing_up() {
+    let listening = |c: &mut Custody, gesture| {
+        let _ = c.hold(gesture, PAIR).expect("admitted");
+        c.opened(gesture, PAIR);
+        c.listens(gesture, PAIR, CLOUD, false);
+        c.released(gesture, PAIR);
+    };
+    let mut c = Custody::default();
+    listening(&mut c, G);
+    assert!(!c.idle(SlotKey::Kumo));
+    let _ = c.adopted(G, PAIR, tail(9));
+    let reason = ErrorKey::ModelUnavailable;
+    let unkept = ended(9, MAIN, End::Unkept);
+    assert_eq!(c.heard_under(unkept, Some(reason), |_| false), NOTHING);
+    assert!(c.idle(SlotKey::Kumo));
+    let told = hears(&mut c, G, "late");
+    let home = (SlotKey::Kumo, Why::NotSent, "late".to_owned());
+    assert_eq!(spoken(&c, &told), Some(home));
+    let back = Back::Turn(Some(reason));
+    assert_eq!(c.given_back(SlotKey::Kumo), Some(back));
+
+    let mut c = Custody::default();
+    listening(&mut c, G);
+    let failed = HoldStatus::Failed(HoldFailure::Busy);
+    assert_eq!(c.refused(G, PAIR, failed, |_| false), NOTHING);
+    c.status(G, PAIR, failed);
+    listening(&mut c, GestureId(4));
+    assert_eq!(hears(&mut c, GestureId(4), "next"), NOTHING);
+    assert_eq!(c.claims.len(), 1, "the first hold's is gone");
+    let empty = c.refused(GestureId(4), PAIR, HoldStatus::Empty, |_| false);
+    assert_eq!(empty, NOTHING);
+    assert!(c.claims.is_empty());
+
+    let mut c = Custody::default();
+    let new = c.new_draft();
+    show(&mut c, Shown::Detail(new));
+    let field = typed(boxed(&mut c, 1, new), 1);
+    let _ = send(&mut c, field, 1);
+    let _ = c.heard(named(1, 5, A));
+    listening(&mut c, G);
+    assert_eq!(c.refused(G, PAIR, failed, |_| false), NOTHING);
+    let told = c.heard(ended(5, A, End::Unkept));
+    let moved = Told::Moved {
+        from: SlotKey::Task(A),
+        to: new,
+    };
+    assert!(told.contains(&moved), "the task was never made: {told:?}");
+}
+
+/// A hold's claim takes its first words within the bound, holds up no press, and once its run is
+/// named waits for that run's word. Mutations: hold up a press; take later words or longer ones; let a
+/// late status settle a named run's.
+#[test]
+fn a_holds_claim_takes_its_words_once_and_waits_for_its_run() {
+    let mut c = heard_on(SlotKey::Kumo);
+    let field = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let permit = permit(c.press(field, Kind::Plain, &facts()));
+    let _ = c.unsent(permit);
+    assert_eq!(hears(&mut c, G, "again"), NOTHING);
+    let _ = c.adopted(G, PAIR, tail(9));
+    let late = c.refused(G, PAIR, HoldStatus::Cancelled, |_| false);
+    assert_eq!(late, NOTHING);
+    let told = c.lost(PAIR).0;
+    let [Told::Spoken { write, .. }] = told.as_slice() else {
+        panic!("the words come home once: {told:?}");
+    };
+    let write = write.as_ref().expect("the field is quiet");
+    assert_eq!(write.words.as_str(), "spoken");
+
+    for (over, home) in [(0, true), (1, false)] {
+        let mut c = Custody::default();
+        let _none = c.hold(G, PAIR).expect("admitted");
+        c.opened(G, PAIR);
+        c.listens(G, PAIR, CLOUD, false);
+        let words = "a".repeat(MAX_TRANSCRIPT_BYTES + over);
+        assert_eq!(hears(&mut c, G, &words), NOTHING);
+        assert_eq!(!c.lost(PAIR).0.is_empty(), home, "{over} over the bound");
+    }
+}
+
+/// A hold whose turn failed on this computer's model server comes home as that model's words.
+/// Mutation: keep whom the hold was taken for.
+#[test]
+fn an_unkept_local_holds_words_stay_the_local_models() {
+    for (end, local) in [(End::Unkept, false), (End::UnkeptLocal, true)] {
+        let mut c = heard_on(SlotKey::Kumo);
+        let _ = c.adopted(G, PAIR, tail(9));
+        let _ = c.heard(ended(9, MAIN, end));
+        assert_eq!(c.was_local(SlotKey::Kumo), local, "{end:?}");
+    }
+}
+
+/// The loss is told once, and only of words the box will show. Mutations: tell it at every loss
+/// event; tell it of another conversation's.
+#[test]
+fn a_loss_tells_the_peek_once_of_the_words_the_box_gets() {
+    let mut c = heard_on(SlotKey::Kumo);
+    let _ = c.veto(Veto::Stop);
+    assert_eq!((c.spoken_lost(), c.spoken_lost()), (Some(false), None));
+    let mut c = heard_on(SlotKey::Kumo);
+    let _ = c.intent(Shown::Detail(SlotKey::Task(B)));
+    assert_eq!(c.spoken_lost(), None);
 }
 
 #[test]
