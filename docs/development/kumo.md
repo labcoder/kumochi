@@ -884,5 +884,6 @@ hop's light would otherwise end in a straight edge at the square.
 He is mounted only while About shows in a window that is neither hidden nor minimized, and NativeShell's
 `lifecycle()` isn't `Background`: Windows still calls a window visible while the display is off.
 Otherwise he has no shader, frame or timer. Reduced motion shows the smile, still. Where shaders
-don't draw he keeps the smile's still plain views, with no timer. About draws its page again only when the documents it
+don't draw he keeps the smile's still plain views: with no timer once NativeShell reports no shaders
+at all, and with the moves' timer still running if only his own is refused. About draws its page again only when the documents it
 found change, so nothing else on the screen restarts him.
