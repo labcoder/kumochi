@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::host::{Facts, HostChange, PhysicalRect};
+use super::host::{AboveError, Facts, HostChange, PhysicalRect};
 use crate::presence::desktop::Desktop;
 
 /// A standard title bar's height, in points.
@@ -63,6 +63,21 @@ pub(crate) fn ours_above(list: &[Listed], number: u32, own: i32) -> Option<u32> 
         .rev()
         .find(|window| window.layer == 0 && window.on_screen && window.owner == own)
         .map(|window| window.number)
+}
+
+/// Whether our window number `own` must be ordered above `host`, with `above` the nearest
+/// window of ours in front of it: not while it's that window already. A host that isn't on
+/// screen is refused: ordering works on the screen's list, and a reader that last saw it on
+/// screen may ask just as its Space slides away.
+pub(crate) fn must_order(
+    host: &Listed,
+    above: Option<u32>,
+    own: usize,
+) -> Result<bool, AboveError> {
+    if !host.on_screen {
+        return Err(AboveError);
+    }
+    Ok(above.and_then(|number| usize::try_from(number).ok()) != Some(own))
 }
 
 /// The perch's facts for a window with these `bounds` (desktop points), on physical pixels.
@@ -208,7 +223,8 @@ enum Pace {
     /// same since `still` for [`SETTLE`], so he never rides the animation.
     Holding { since: Instant, still: Instant },
     /// It kept changing for [`HOLD_LIMIT`]: each change is told again, and nothing is held
-    /// until its bounds have stayed the same since `still` for [`SETTLE`].
+    /// until its bounds have stayed the same since `still` for [`SETTLE`], whatever the mouse
+    /// does meanwhile.
     Restless { still: Instant },
 }
 
@@ -378,7 +394,6 @@ impl Follow {
         let still_since = |still: Instant| if moved { now } else { still };
         let (pace, told) = match self.pace {
             Pace::Holding { .. } if pressed => (Pace::Following, true),
-            Pace::Restless { .. } if pressed => (Pace::Following, moved),
             Pace::Following if before[2..] != after[2..] && !pressed => (
                 Pace::Holding {
                     since: now,
@@ -423,13 +438,14 @@ impl Follow {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
     use super::{
-        Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, ours_above,
-        shown, under,
+        Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, must_order,
+        ours_above, shown, under,
     };
-    use crate::platform::host::{Facts, HostChange, PhysicalRect};
+    use crate::platform::host::{AboveError, Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
 
     fn window(number: u32, owner: i32, layer: i32, bounds: [f64; 4]) -> Listed {
@@ -614,6 +630,23 @@ mod tests {
         assert_eq!(ours_above(&list, 7, 11), None, "nothing of that app's");
         assert_eq!(ours_above(&list, 99, 7), None, "not listed");
         assert_eq!(ours_above(&[], 7, 7), None);
+    }
+
+    /// Ours is ordered only when it isn't already the nearest of ours in front, and never
+    /// against a host that isn't on screen. Mutations: order against an off-screen host; order
+    /// when ours is in front; don't order when another of ours is the nearest.
+    #[test]
+    fn ours_is_ordered_only_above_a_shown_host_it_is_not_already_in_front_of() {
+        let host = window(4, 9, 0, AT);
+        assert_eq!(must_order(&host, None, 2), Ok(true), "under it");
+        assert_eq!(must_order(&host, Some(2), 2), Ok(false), "in front");
+        assert_eq!(must_order(&host, Some(3), 2), Ok(true), "another of ours");
+        let away = Listed {
+            on_screen: false,
+            ..host
+        };
+        assert_eq!(must_order(&away, None, 2), Err(AboveError));
+        assert_eq!(must_order(&away, Some(2), 2), Err(AboveError));
     }
 
     /// A recorded host has a small window of its own app directly above it, which comes
@@ -1013,7 +1046,9 @@ mod tests {
 
     /// A window that keeps resizing itself isn't held past the limit: it's told then, each
     /// change after it is told, and only once it has been still can a change be held again.
-    /// Mutations: no limit; the limit one tick early; hold again straight after the limit.
+    /// A press doesn't end that: only stillness does.
+    /// Mutations: no limit; the limit one tick early; hold again straight after the limit;
+    /// let a press end the lockout.
     #[test]
     fn a_window_still_changing_after_the_limit_is_followed_again() {
         let start = Instant::now();
@@ -1021,15 +1056,24 @@ mod tests {
         let limit = u64::try_from(HOLD_LIMIT.as_millis()).expect("fits");
         let mut follow = Follow::new(&sized(10.0, 300.0), None, start);
         let mut width = 300.0;
+        let mouse = Cell::new(Mouse::Up);
         let mut look = |grow: f64, at| {
             width += grow;
-            follow.poll(Some(&sized(10.0, width)), None, Mouse::Up, start + ms(at))
+            follow.poll(Some(&sized(10.0, width)), None, mouse.get(), start + ms(at))
         };
         for at in (0..limit).step_by(50) {
             assert_eq!(look(1.0, at), None, "{at}");
         }
         assert_eq!(look(1.0, limit - 1), None);
         assert_eq!(look(1.0, limit), Some(HostChange::Moved), "the limit");
+        mouse.set(Mouse::Down);
+        assert_eq!(look(1.0, limit + 8), Some(HostChange::Moved), "a press");
+        mouse.set(Mouse::Up);
+        assert_eq!(
+            look(1.0, limit + 16),
+            Some(HostChange::Moved),
+            "the press didn't let the next change be held"
+        );
         assert_eq!(look(1.0, limit + 50), Some(HostChange::Moved));
         assert_eq!(look(0.0, limit + 60), None, "nothing changed");
         assert_eq!(look(1.0, limit + 100), Some(HostChange::Moved));

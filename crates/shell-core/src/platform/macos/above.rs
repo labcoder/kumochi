@@ -10,20 +10,21 @@ use objc2_app_kit::{NSApplication, NSNormalWindowLevel, NSWindowOrderingMode};
 
 use super::host::looked;
 use crate::platform::host::{AboveError, HostId};
+use crate::platform::mac_host::must_order;
 
 /// Orders our window number `own` directly above host `id`. Nothing is ordered while it's
 /// already the nearest window of ours in front of the host, whatever stands between them, so
 /// ordering never fights the system or another app over the place directly above. Our window
 /// must be on the ordinary level: on a floating one the level wins and it shows over every
-/// window, so that is refused. Off the main thread, or for a window number that isn't ours,
-/// nothing happens.
+/// window, so that is refused, and so is a host that isn't on screen now. Off the main thread,
+/// or for a window number that isn't ours, nothing happens.
 // shortcut: another app's window that ends up between ours and the host, as when all our
 // windows are brought forward at once, covers the host and not ours until the host is next
 // raised; the list can't tell it from a window kept there on purpose.
 pub(crate) fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
     let mtm = MainThreadMarker::new().ok_or(AboveError)?;
-    let (_, over) = looked(id).ok_or(AboveError)?;
-    if over.and_then(|number| usize::try_from(number).ok()) == Some(own) {
+    let (host, over) = looked(id).ok_or(AboveError)?;
+    if !must_order(&host, over, own)? {
         return Ok(());
     }
     let window = NSApplication::sharedApplication(mtm)
