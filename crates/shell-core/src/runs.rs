@@ -426,6 +426,8 @@ pub struct Runs {
     /// state or the pair. The shell resolves the target only when it moved.
     screen_epoch: u64,
     turns_sent: u32,
+    /// The newest turn and hold when the default last changed or the chat's own model was picked.
+    model_changed: (u32, u32),
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
     /// The newest run that moved to a model on this computer, and that model's name.
@@ -652,6 +654,7 @@ impl Runs {
         self.choice.sync(self.revision, self.thread());
         let write = self.choice.write(choice, now);
         if write.is_some() {
+            self.model_changed();
             self.screen_moved();
         }
         write
@@ -668,6 +671,20 @@ impl Runs {
         self.choice.sync(self.revision, self.thread());
         self.choice.apply(reply, now);
         self.screen_moved();
+    }
+
+    /// The default changed, or a chat's own model was picked.
+    pub fn model_changed(&mut self) {
+        self.model_changed = (self.turns_sent, self.hold_high);
+    }
+
+    /// Whether the run `origin` admitted was sent since then, so the models read now are the ones it
+    /// was sent under. The brain may name a run long after it took its turn.
+    pub fn sent_since_change(&self, origin: RunOrigin) -> bool {
+        match origin {
+            RunOrigin::Typed { turn } => turn > self.model_changed.0,
+            RunOrigin::Hold { gesture } => gesture.0 > self.model_changed.1,
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -1621,6 +1638,7 @@ impl Runs {
         self.erase.connected(generation);
         self.reset_screen_offer();
         self.turns_sent = 0;
+        self.model_changed = Default::default();
         self.drawing.connected(generation);
     }
 

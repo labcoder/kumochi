@@ -14,7 +14,9 @@ use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
-use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey, Tail};
+use kumochi_shell_core::threads::chat::{
+    Answer, Delivery, Mine, Notice, Reading, Row, RowKey, Tail,
+};
 use nsh_base::text_view::Document;
 use nsh_base::theme;
 use nsh_core::element::{
@@ -144,17 +146,19 @@ pub(super) fn footer(list: List) -> impl IntoElement {
     let Foot { bottom, line: room } = list.foot.get();
     let slow = computed(move || c.page.with(|p| p.slow));
     let shown = computed(move || c.page.with(|p| p.slow && p.tail == Tail::Newest));
-    let following = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
+    let paused = computed(move || {
+        c.page.with(|p| p.tail) == Tail::Newest && c.reading.get() != Reading::Following
+    });
     let line = c.strings.with(|s| s.get(Text::ChatLocalSlow));
     let said = move || SharedString::from(String::from(if slow.get() { &line } else { "" }));
     let fold = centered(caption(said).text_center())
         .accessibility_live_region(|| LiveRegion::Polite)
         .overflow_hidden()
         .h(move || {
-            if following.get() {
-                px(0.0)
-            } else {
+            if paused.get() {
                 room.get_untracked()
+            } else {
+                px(0.0)
             }
         })
         .style_when(shown, |style| style.h(Length::Auto).pt(px(8.0)))

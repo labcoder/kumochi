@@ -786,6 +786,19 @@ impl Mounted {
         })
     }
 
+    /// The height left to the slow turn's line by whatever holds it in the list.
+    fn slow_line_room(&self) -> f32 {
+        let list = self.list();
+        let (&line, _) = (self.text.iter())
+            .find(|(_, text)| text.text == SLOW_LINE)
+            .expect("the line's text");
+        std::iter::successors(Some(line), |id| self.parents.get(id).copied())
+            .take_while(|&id| id != list)
+            .filter_map(|id| self.core.measure(id))
+            .map(|bounds| bounds.frame.size.height.0)
+            .fold(f32::INFINITY, f32::min)
+    }
+
     fn words(&self) -> Vec<&str> {
         let mut words: Vec<_> = self
             .text
@@ -5456,7 +5469,8 @@ fn a_reader_paused_inside_a_slow_turns_line_stays_as_it_goes() {
 }
 
 /// Older pages that push the slow turn out and the way back to it say nothing again, and the line
-/// takes no room under another page's end. Mutation: empty the text while the turn is out.
+/// takes no room under another page's end. Mutations: empty the text while the turn is out; keep a
+/// paused reader's room there.
 #[test]
 fn a_slow_turns_line_is_not_heard_again_after_older_pages() {
     let mut m = Mounted::new(4);
@@ -5473,6 +5487,7 @@ fn a_slow_turns_line_is_not_heard_again_after_older_pages() {
     m.chat.fixture_slow(MAIN, RunId(7));
     publish_hearing(&mut m, &mut said);
     assert_eq!(m.window(), (50, 249));
+    assert_eq!(m.slow_line_room(), 0.0);
     for _ in 0..4 {
         m.key("PageDown");
         apply_reader_inputs(&mut m);
@@ -5487,6 +5502,7 @@ fn a_slow_turns_line_is_not_heard_again_after_older_pages() {
     publish_hearing(&mut m, &mut said);
     assert_eq!(said.len(), 1, "heard once: {said:?}");
     assert!(m.words().contains(&SLOW_LINE));
+    assert!(m.slow_line_room() > 0.0);
 }
 
 /// A held-back repeat's row shows its line and stays pressable, and the press says which model that

@@ -3798,9 +3798,11 @@ next"
     }
 
     /// A pick of the model on this computer made after a cloud turn was sent isn't the turn's: not one
-    /// still being saved as the turn is named, nor one saved while its chat's choice is unread, nor
-    /// the chat's own return to a default that is local. Mutations: count a pick not saved yet; read
-    /// the default again with the choice; take a choice whose write is still out.
+    /// still being saved as the turn is named, nor one saved before it is named or while its chat's
+    /// choice is unread, nor the chat's own return to a default that is local. A local chat's own pick
+    /// of a cloud model may be the turn's while it's still out. Mutations: count a pick not saved yet;
+    /// trust a default saved since the send; read the default again with the choice; trust a choice
+    /// picked since the send; take a choice whose write is still out.
     #[test]
     fn a_pick_made_after_a_cloud_turn_was_sent_is_not_the_turns() {
         let here = || choice("here", Low, ConnectionKind::LocalChat);
@@ -3826,6 +3828,19 @@ next"
         let _ = opened.shell.apply(named());
         never(opened, "a default still being saved");
 
+        let mut opened = offered(cloud());
+        let _ = opened.send("my words");
+        let _ = opened.shell.apply(defaulting(here()));
+        let _ = opened.shell.apply(named());
+        never(opened, "a default saved before the turn is named");
+
+        let mut opened = offered_to(cloud(), SavedChoice::Chosen(here()));
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::UseDefault));
+        let _ = opened.send("my words");
+        let _ = opened.shell.apply(named());
+        never(opened, "the chat's own pick, sent under while still out");
+
         let mut opened = chat_open();
         let _ = opened.shell.apply(defaulting(cloud()));
         let _ = opened.shell.apply(named());
@@ -3838,10 +3853,9 @@ next"
         let _ = opened.send("my words");
         opened.ask(Input::Pick(PickInput::Open));
         opened.ask(Input::Pick(PickInput::UseDefault));
-        let _ = opened.shell.apply(named());
-        opened.shell.chat_settle(Instant::now());
         let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
         let _ = opened.shell.apply(default);
+        let _ = opened.shell.apply(named());
         assert!(matches!(
             opened.shell.chat.runs().model_choice(),
             kumochi_shell_core::runs::Choice::Found {

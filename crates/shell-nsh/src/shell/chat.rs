@@ -245,6 +245,8 @@ struct Model {
     tasks: Option<Visit>,
     runs: Runs,
     phase: Option<LiveAnswer>,
+    /// The saved default's connection.
+    default: Option<ConnectionKind>,
     /// The newest run's wait, until it answers or ends.
     wait: Option<(RunId, Wait)>,
     day_at: fn(i64) -> Day,
@@ -308,8 +310,7 @@ pub(crate) struct StoppedRow {
 
 impl Model {
     /// Whether a turn of `thread` sent under `default` went to the model on this computer; `None`
-    /// until the chat's choice is read. A pick still out may have changed that choice since, so it
-    /// proves nothing.
+    /// until the chat's choice is read. A pick of it still out may be the one the turn took.
     fn sent_here(&self, thread: ThreadId, default: Option<ConnectionKind>) -> Option<bool> {
         if self.runs.thread() != Some(thread) {
             return None;
@@ -545,6 +546,7 @@ impl Chat {
             drawing: None,
             runs: Runs::for_chat_history(),
             phase: None,
+            default: None,
             wait: None,
             day_at,
             rows: ChatRows::default(),
@@ -823,6 +825,11 @@ impl Chat {
         m.runs.settings(view.main_thread);
         m.threads.follow(Some(view.main_thread));
         m.threads.set_settings(view.clone());
+        let default = view.default_model.as_ref().map(|choice| choice.connection);
+        if m.default != default {
+            m.default = default;
+            m.runs.model_changed();
+        }
         m.refresh();
     }
 
@@ -1524,10 +1531,10 @@ impl Shell {
                     m.browse.settled(thread, run);
                 }
                 if applied.visible && m.phase.is_none_or(|a| a.run <= run) {
-                    // The brain names a run before any later change of the default, so the saved one
-                    // here is the one it was sent under. A pick not saved yet isn't.
-                    let default = (self.prefs.view()).and_then(|view| view.default_model.as_ref());
-                    let wait = Wait::Unread(default.map(|choice| choice.connection));
+                    let wait = match origin {
+                        Some(origin) if m.runs.sent_since_change(origin) => Wait::Unread(m.default),
+                        _ => Wait::Cloud,
+                    };
                     m.wait = (phase == Phase::Thinking).then_some((run, wait));
                     let answer = match phase {
                         Phase::Done => Answer::Done,
