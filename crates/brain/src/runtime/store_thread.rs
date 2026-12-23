@@ -870,7 +870,7 @@ fn serve_op(
                     tracing::warn!("a tool call wasn't stored");
                     Committed::Failed
                 });
-            let refresh = outcome == Committed::Done
+            let drafted = outcome == Committed::Done
                 && matches!(call.write, crate::dispatch::LocalWrite::DraftIssue { .. });
             answer(
                 acks,
@@ -880,8 +880,16 @@ fn serve_op(
                     then: call.then,
                 },
             );
+            if drafted {
+                answer(
+                    acks,
+                    Input::LineNoted {
+                        thread: call.thread,
+                    },
+                );
+            }
             purger.op_arrived(store);
-            refresh
+            drafted
         }
         StoreOp::SetModel {
             session,
@@ -981,12 +989,13 @@ fn serve_op(
         }
         StoreOp::NoteTaskStopped { thread, task, run } => {
             purger.op_arriving();
-            if store
+            match store
                 .reconnect()
                 .and_then(|()| store.note_task_stopped(thread, task, run))
-                .is_err()
             {
-                tracing::warn!("Kumo's note that a task stopped wasn't stored");
+                Ok(true) => answer(acks, Input::LineNoted { thread }),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("Kumo's note that a task stopped wasn't stored"),
             }
             purger.op_arrived(store);
             false

@@ -500,7 +500,8 @@ pub enum StoreOp {
         revealed: Vec<u32>,
     },
     /// Kumo's note that a turn in `thread` stopped `task`'s working run, after that run's
-    /// outcome: nothing is written unless the run is stored ended `replaced`.
+    /// outcome: nothing is written unless the run is stored ended `replaced`. `LineNoted` answers
+    /// once it's stored.
     NoteTaskStopped {
         /// The thread the turn was sent in.
         thread: ThreadId,

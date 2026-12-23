@@ -12,7 +12,7 @@ use kumochi_protocol::message::{
     Phase, RunId, StateVersion, ThreadId,
 };
 use tokio::io::AsyncWriteExt as _;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use super::{PATIENCE, duplex, patient_brain_with};
@@ -257,6 +257,12 @@ async fn a_model_draft_commits_and_replays_with_a_correlated_card_without_http()
         assert_eq!(shell.state().await, (RunId(1), Phase::Done));
         assert_eq!(
             shell.data().await,
+            DataToShell::EventsChanged {
+                thread: ThreadId(2),
+            }
+        );
+        assert_eq!(
+            shell.data().await,
             DataToShell::AssistantText {
                 run: RunId(1),
                 delta: "done".into(),
@@ -384,15 +390,15 @@ async fn a_sql_committed_draft_notifies_history_after_stop_without_restarting_th
     );
     let (forward, routed) = mpsc::unbounded_channel();
     let mut actual = std::mem::replace(&mut brain.inputs, routed);
-    let (committed, acknowledgement) = oneshot::channel();
+    let (hold_back, mut held) = mpsc::unbounded_channel();
     let forwarded = forward.clone();
     let relay = async move {
-        let mut committed = Some(committed);
         while let Some(input) = actual.recv().await {
-            if matches!(&input, Input::CallCommitted { .. }) {
-                committed
-                    .take()
-                    .expect("one draft call")
+            if matches!(
+                &input,
+                Input::CallCommitted { .. } | Input::LineNoted { .. }
+            ) {
+                hold_back
                     .send(input)
                     .expect("the client awaits the real SQL acknowledgement");
             } else {
@@ -405,7 +411,7 @@ async fn a_sql_committed_draft_notifies_history_after_stop_without_restarting_th
     let client = async {
         shell.submit("draft before stop").await;
         assert_eq!(shell.state().await, (RunId(1), Phase::Thinking));
-        let acknowledgement = acknowledgement.await.expect("SQL committed");
+        let acknowledgement = held.recv().await.expect("SQL committed");
         let Input::CallCommitted { key, outcome, then } = &acknowledgement else {
             panic!("the store's actual call acknowledgement");
         };
@@ -434,6 +440,15 @@ async fn a_sql_committed_draft_notifies_history_after_stop_without_restarting_th
             .send(acknowledgement)
             .expect("deliver after cancellation");
         assert_eq!(shell.control().await, Some(ControlToShell::ThreadsChanged));
+        let noted = timeout(PATIENCE / 4, held.recv())
+            .await
+            .expect("the open chat is told of its draft")
+            .expect("the relay is open");
+        forward.send(noted).expect("deliver after cancellation");
+        let changed = DataToShell::EventsChanged {
+            thread: ThreadId(2),
+        };
+        while shell.data().await != changed {}
         drop(shell);
     };
     let lifecycle = Box::pin(async {
@@ -535,6 +550,12 @@ async fn a_model_draft_binds_the_committed_default_not_the_account_views_default
         assert_eq!(shell.control().await, Some(ControlToShell::ThreadsChanged));
         assert_eq!(shell.state().await, (RunId(1), Phase::Answering));
         assert_eq!(shell.state().await, (RunId(1), Phase::Done));
+        assert_eq!(
+            shell.data().await,
+            DataToShell::EventsChanged {
+                thread: ThreadId(2),
+            }
+        );
         assert_eq!(
             shell.data().await,
             DataToShell::AssistantText {

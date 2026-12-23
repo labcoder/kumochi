@@ -379,8 +379,8 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// `thread` holds a new line: the default model's in Kumo's conversation, or that older turns
-    /// were left out.
+    /// `thread` holds a new line: the default model's or a stopped task's in Kumo's conversation,
+    /// that older turns were left out, or an issue draft.
     LineNoted {
         /// The conversation it landed in.
         thread: ThreadId,

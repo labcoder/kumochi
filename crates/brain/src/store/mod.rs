@@ -1115,24 +1115,25 @@ fn insert_turn(
         None,
         now,
     )?;
-    note_stopped_task(conn, thread, replaced, now)
+    note_stopped_task(conn, thread, replaced, now)?;
+    Ok(())
 }
 
 /// Kumo's note that a turn in its thread stopped a working task: written only for the exact run
 /// the coordinator named as replaced, when it is stored ended `replaced` in a task. Run ids can be
-/// issued again after a restart, so nothing is inferred from them.
+/// issued again after a restart, so nothing is inferred from them. Whether it was written.
 fn note_stopped_task(
     conn: &Connection,
     thread: i64,
     replaced: Option<WorkingTask>,
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let Some((Ok(task), Ok(stopped))) =
         replaced.map(|r| (i64::try_from(r.thread.0), i64::try_from(r.run.0)))
     else {
-        return Ok(());
+        return Ok(false);
     };
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO events (thread, run, kind, body, created_ms)
          SELECT ?1, NULL, 'task_stopped', json_object('thread', s.thread, 'run', s.id), ?4
          FROM runs s JOIN threads t ON t.id = s.thread AND t.kind = 'thread'
@@ -1141,19 +1142,19 @@ fn note_stopped_task(
          AND EXISTS (SELECT 1 FROM threads m WHERE m.id = ?1 AND m.kind = 'main')",
         params![thread, task, stopped, now],
     )?;
-    Ok(())
+    Ok(written > 0)
 }
 
 impl Store {
     /// Kumo's note that a turn in `thread` stopped `task`'s working run, written after that
     /// run's outcome is stored. Nothing is written unless the run is stored ended `replaced` in
-    /// a task thread and `thread` is Kumo's chat.
+    /// a task thread and `thread` is Kumo's chat. Whether it was written.
     pub(crate) fn note_task_stopped(
         &mut self,
         thread: ThreadId,
         task: ThreadId,
         run: RunId,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let thread = sql_id(thread.0, StoreError::NoThread)?;
         let stopped = WorkingTask { thread: task, run };
         note_stopped_task(&self.conn, thread, Some(stopped), now_ms())
