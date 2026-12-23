@@ -2360,7 +2360,7 @@ async fn a_message_with_no_chatgpt_models_listed_is_answered_here() {
     };
     let mut brain = test_support::brain_on(&scratch, selected, accounts);
     finish_catalog(&mut brain).await;
-    let serving = serving_here(&mut brain, 1).await;
+    let serving = serving_here(&mut brain, 1, 32_768).await;
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {

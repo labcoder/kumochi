@@ -231,6 +231,20 @@ impl Drawing {
 /// admits, and none otherwise; one whose arguments don't read or parse whole keeps none. Any other
 /// item is stored as it came.
 pub(crate) fn stored_item(item: Opaque) -> Opaque {
+    store_draw_item(item, DrawDialect::Full)
+}
+
+pub(crate) fn stored_small_item(item: Opaque) -> Opaque {
+    store_draw_item(item, DrawDialect::Small)
+}
+
+#[derive(Clone, Copy)]
+enum DrawDialect {
+    Full,
+    Small,
+}
+
+fn store_draw_item(item: Opaque, dialect: DrawDialect) -> Opaque {
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(item.bytes()) else {
         return item;
     };
@@ -246,19 +260,33 @@ pub(crate) fn stored_item(item: Opaque) -> Opaque {
     }
     let written = value
         .pointer(&arguments)
-        .and_then(serde_json::Value::as_str);
-    let Some(records) = kept(written.unwrap_or_default().as_bytes()) else {
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .as_bytes();
+    if matches!(dialect, DrawDialect::Small) {
+        if super::small::screen_safe(written) {
+            return item;
+        }
+        return with_arguments(&mut value, &arguments, "{}".to_owned()).unwrap_or(item);
+    }
+    let Some(records) = kept(written) else {
         return item;
-    };
-    let mut with = |records: Vec<serde_json::Value>| {
-        *value.pointer_mut(&arguments)? =
-            serde_json::json!({ "records": records }).to_string().into();
-        Opaque::new(serde_json::to_vec(&value).ok()?).ok()
     };
     // shortcut: the last fallback keeps the item as it came, which holds no box only because the
     // Responses parser and the chat mapper each serialise an item before `Opaque::new`, whose only
     // refusal is length, so emptying its arguments shrinks it; recheck for another producer.
-    with(records).or_else(|| with(Vec::new())).unwrap_or(item)
+    with_arguments(
+        &mut value,
+        &arguments,
+        serde_json::json!({ "records": records }).to_string(),
+    )
+    .or_else(|| with_arguments(&mut value, &arguments, r#"{"records":[]}"#.to_owned()))
+    .unwrap_or(item)
+}
+
+fn with_arguments(value: &mut serde_json::Value, arguments: &str, args: String) -> Option<Opaque> {
+    *value.pointer_mut(arguments)? = args.into();
+    Opaque::new(serde_json::to_vec(value).ok()?).ok()
 }
 
 /// The records a `draw` call's arguments are stored with; `None` when the envelope reads whole,
@@ -313,9 +341,11 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
         {
             step.remove("id");
         }
-        for &slot in input.edge_positions() {
-            if let Some(edge) = value["step"]["put"][slot]["edge"].as_object_mut() {
-                edge.remove("id");
+        for &slot in input.omitted_ids() {
+            if let Some(op) = value["step"]["put"][slot].as_object_mut() {
+                for object in op.values_mut().filter_map(|object| object.as_object_mut()) {
+                    object.remove("id");
+                }
             }
         }
         kept.push(value);
