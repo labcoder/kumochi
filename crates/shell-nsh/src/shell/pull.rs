@@ -169,7 +169,7 @@ impl KumoPull {
     }
 
     /// Whether he is off his perch or still has a window of his own, which no capture leaves out.
-    pub(super) fn away(&self) -> bool {
+    pub(crate) fn away(&self) -> bool {
         self.0.live.get().is_some() || self.0.window.get()
     }
 

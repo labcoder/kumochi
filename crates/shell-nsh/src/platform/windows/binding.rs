@@ -808,6 +808,23 @@ pub(super) mod tests {
         marker
     }
 
+    /// Mutations: move the panel's window; move it only once; keep the first size.
+    #[test]
+    fn only_kumo_s_own_window_is_moved_and_only_while_its_marker_is_in_it() {
+        let (panel, window) = (Window::top_level(), Window::top_level());
+        let _panel = panel_under(panel.0);
+        let still = bounds(panel.0);
+        let marker = adopted_as(Kind::Kumo, window.0);
+        for frame in [[10, 20, 120, 90], [-40, 35, 120, 90], [300, 200, 150, 110]] {
+            place_kumo(frame);
+            assert_eq!(bounds(window.0), Some(frame));
+        }
+        drop(marker);
+        place_kumo([0, 0, 50, 50]);
+        assert_eq!(bounds(window.0), Some([300, 200, 150, 110]));
+        assert_eq!(bounds(panel.0), still);
+    }
+
     #[test]
     fn a_quit_marker_drop_is_not_its_windows_destruction() {
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;

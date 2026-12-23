@@ -177,7 +177,7 @@ impl Desktop {
 }
 
 /// Mutations: leave him on the peek too; vacate the peek before his window shows him; close the
-/// window as he lands; keep it open after.
+/// window as he lands; keep it open after; tell the pump nothing of it.
 #[test]
 fn he_is_drawn_once_from_the_grab_to_the_landing() {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
@@ -188,7 +188,7 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
     pulls.step(PullInput::Move([830, 360]), clock.now());
     let (tell, inputs) = async_channel::unbounded();
-    PULL.replace(Some((pulls, inputs)));
+    PULL.replace(Some((pulls.clone(), inputs)));
     PLACED.take();
 
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
@@ -250,9 +250,14 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     let window = desktop.window;
     tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
         .expect("pumped");
-    while !desktop.draws_him()[0] {
-        desktop.run(1);
-    }
+    assert!(
+        (0..90).any(|_| {
+            desktop.run(1);
+            desktop.draws_him()[0]
+        }),
+        "he comes home"
+    );
+    assert!(pulls.away(), "his window is still open");
     tell.try_send(|pulls, at| {
         assert!(pulls.grab(8, Origin::Dock, [800, 60], at));
         pulls.step(PullInput::Move([830, 360]), at);
@@ -277,4 +282,5 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     assert_eq!(PLACED.take().last(), Some(&sheet.frame(home)));
     assert_eq!(desktop.draws_him(), [true], "home, and his window gone");
     assert!(desktop.window.is_none());
+    assert!(!pulls.away(), "a capture may go ahead");
 }
