@@ -747,7 +747,8 @@ fn esc_delete_clear_and_erase_end_a_claim_before_any_return() {
 
 /// An unanswered clear or erase takes the sent words and the unsent item it covers before the pair
 /// is lost, and leaves the box it may not have reached able to send. Mutations: cover every slot on
-/// a clear; keep the claims; keep the item; forget the editors.
+/// a clear; keep the claims; keep the item; forget the editors; drop every slot's item on a clear;
+/// empty a parked draft.
 #[test]
 fn what_an_unanswered_clear_or_erase_covers_stays_gone_and_its_box_still_sends() {
     for (slot, target) in [(SlotKey::Kumo, MAIN), (SlotKey::Task(A), A)] {
@@ -770,12 +771,20 @@ fn what_an_unanswered_clear_or_erase_covers_stays_gone_and_its_box_still_sends()
                 c.forget_sent(covers);
                 let (told, _) = c.lost(PAIR);
                 assert_eq!(told.is_empty(), gone || came_home, "{case}");
+                assert_eq!(c.held(slot).is_some(), !gone && came_home, "{case}");
                 if gone {
-                    assert_eq!(c.held(slot), None, "{case}");
                     let _ = permit(c.press(typed(field, 2), Kind::Plain, &facts()));
                 }
             }
         }
+    }
+    for covers in [None, Some(SlotKey::Kumo)] {
+        let mut c = Custody::default();
+        let field = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        assert_eq!(c.leave(field, "draft".into()), None);
+        c.forget_sent(covers);
+        let _ = c.lost(PAIR);
+        assert_eq!(parked(&c, SlotKey::Kumo), "draft", "{covers:?}");
     }
 }
 
