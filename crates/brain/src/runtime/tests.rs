@@ -1234,6 +1234,51 @@ async fn turns_beyond_the_queue_while_the_store_is_behind_end_the_connection() {
     brain.close().await;
 }
 
+/// An app's name reaches the store with the turn it was sent for, takes no place in the turn
+/// queue, and goes with a pair that ends before that turn. Mutation: keep the last name instead
+/// of the next turn's, or keep it past the pair.
+#[tokio::test]
+async fn an_app_is_stored_with_the_task_its_turn_starts() {
+    let scratch = Scratch::new("task-app");
+    let mut brain = test_support::brain(&scratch, "0 text a\n0 text b");
+    let mut tap = Tap::from_env();
+    for (names, submits, stored) in [
+        (vec!["Notes"; 2 * MAX_PENDING_TURNS], false, None),
+        (vec![], true, None),
+        (vec!["Mail", "Notes"], true, Some("Notes")),
+    ] {
+        let ((control, data), mut shell) = duplex();
+        let client = async {
+            for name in names {
+                let named = DataToBrain::TaskApp {
+                    turn: 1,
+                    app: kumochi_protocol::message::AppName::new(name).expect("a name"),
+                };
+                let frame = frame::encode(&named, Pipe::Data).expect("encodes");
+                shell.data_out.write_all(&frame).await.expect("sent");
+            }
+            if submits {
+                shell.submit("go").await;
+                while shell.state().await.1 != Phase::Answering {}
+                let thread = shell.thread.expect("the new task").0;
+                let app: Option<String> = rusqlite::Connection::open(scratch.db())
+                    .expect("reader")
+                    .query_row(
+                        "SELECT app FROM threads WHERE id = ?1",
+                        [i64::try_from(thread).expect("small")],
+                        |row| row.get(0),
+                    )
+                    .expect("the task");
+                assert_eq!(app.as_deref(), stored);
+            }
+            drop(shell);
+        };
+        let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert_eq!(ended, Ended::Lost);
+    }
+    brain.close().await;
+}
+
 #[tokio::test]
 async fn a_full_control_queue_still_applies_store_effects() {
     let scratch = Scratch::new("full-control");

@@ -1063,6 +1063,21 @@ recorded failure. A plain `Repeat` of one that a cloud model would answer, or a 
 another model would, is refused with `LocalUnsent` and changes nothing. Hello
 requires the same build on both sides, so no older peer meets either.
 
+### The app a task is linked to
+
+`DataToBrain::TaskApp { turn, app }` appends data-to-brain tag 19. It names the app that turn `turn`'s
+new task was started from, just before that turn. `AppName` is 1 to 64 characters on one line, with no
+control, direction or hidden tag character, checked on both sides; its `Debug` prints only a length.
+
+- The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
+  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). Any other turn drops it, and
+  so does a refused one or the pair's end.
+- A second name before that turn replaces the first. It's never answered, and takes no place in the
+  turn queue.
+- It permits nothing: no capture, control or microphone.
+
+No shell sends it yet.
+
 ### Repeating a message
 
 `DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It

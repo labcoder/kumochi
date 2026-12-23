@@ -195,6 +195,7 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: MAIN,
                 title: None,
+                app: None,
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,

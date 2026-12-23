@@ -1,8 +1,8 @@
 //! What the core loop asks of the store thread, and the answer a failed write gets.
 
 use kumochi_protocol::message::{
-    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId,
-    ScreenRecipient, Step, ThreadId, ThreadTitle, UserError, WorkingTask,
+    AppName, Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId,
+    SceneId, ScreenRecipient, Step, ThreadId, ThreadTitle, UserError, WorkingTask,
 };
 
 use std::{fmt, ops::Deref};
@@ -396,6 +396,8 @@ pub enum StoreOp {
         thread: ThreadId,
         /// The new thread's title, or `None` for an existing thread.
         title: Option<Content>,
+        /// The app the new task is linked to.
+        app: Option<AppName>,
         /// The run.
         run: RunId,
         /// The user's text.
