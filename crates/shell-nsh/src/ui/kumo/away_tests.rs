@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use kumochi_shell_core::platform::host::WatchGen;
 use kumochi_shell_core::platform::host::fixture::sentinel;
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::geometry::peek::Visibility;
 use nsh_core::access::{Access, Capabilities};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
 use nsh_core::element::{Environment, Root};
@@ -14,15 +16,18 @@ use nsh_core::{
     ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size,
 };
 
-use super::super::tests::{PULL, Peek, open as peek};
+use super::super::tests::{DOCK, PULL, Peek, open as peek};
 use super::*;
 use crate::platform::app::app_capabilities;
 use crate::platform::shell::pointer::PullInput;
 use crate::platform::shell::pull::{Origin, offer};
+use crate::platform::shell::seat::Perched;
 
 thread_local! {
     /// Every frame the window was sent to.
     pub(super) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    /// The watches whose label was told as shown.
+    pub(super) static LABELLED: RefCell<Vec<WatchGen>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
     static REFUSED: Cell<bool> = const { Cell::new(false) };
 }
@@ -68,7 +73,7 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
             "{scale}: {frame:?}"
         );
         let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
-        let drawn = sheet.place(home, perch, wide);
+        let drawn = sheet.place(home, perch.k[3], wide);
         let at = floor(drawn, frame, wide);
         assert!(
             (at[0] - home.floor[0])
@@ -88,7 +93,7 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
         };
         let away = sheet.frame(held);
         assert_eq!(away[2..], frame[2..], "it moves and never resizes");
-        let drawn = sheet.place(held, perch, wide);
+        let drawn = sheet.place(held, perch.k[3], wide);
         let at = floor(drawn, away, wide);
         assert!(
             (at[0] - held.floor[0])
@@ -125,7 +130,7 @@ struct Desktop {
 }
 
 impl Desktop {
-    /// The peek mounted with whatever `PULL` holds.
+    /// The peek mounted with whatever `PULL` and `DOCK` hold.
     fn mounted(clock: Clock) -> Self {
         Self::mounted_with(clock, access(app_capabilities()))
     }
@@ -384,6 +389,76 @@ fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {
     assert_eq!(desktop.draws_him(), [false, true]);
 }
 
+/// Mutations: end his window with the peek he left; draw him nowhere on a closed dock; tell a label
+/// as shown before it could be, or for a pull with none.
+#[test]
+fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls.clone(), inputs)));
+    let (confirm, docks) = async_channel::unbounded();
+    DOCK.replace(Some(docks));
+    LABELLED.take();
+    let mut desktop = Desktop::mounted(clock);
+    desktop.run(3);
+    tell.try_send(|pulls, _| pulls.offered(7, Some(offer())))
+        .expect("pumped");
+    desktop.run(10);
+    assert!(LABELLED.take().is_empty(), "his window isn't up yet");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    let width = Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32;
+    desktop.shown(width);
+    desktop.draws = true;
+    desktop.run(10);
+    assert_eq!(LABELLED.take(), [offer().watch], "once it could be read");
+
+    tell.try_send(|pulls, at| {
+        let body = Body {
+            floor: [500.0, 300.0],
+            width: 32.0,
+        };
+        pulls.step(PullInput::Landed(Perched { revision: 1, body }), at);
+    })
+    .expect("pumped");
+    let shut = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..g
+    };
+    pulls.placed(Some(shut), desktop.clock.now());
+    confirm.try_send(shut).expect("heard");
+    let window = desktop.window;
+    desktop.run(120);
+    assert_eq!(
+        desktop.window, window,
+        "the same window, the peek long gone"
+    );
+    desktop.reported(width, [false; 2]);
+    desktop.run(5);
+    let him = desktop.layers.last().expect("drawn").1;
+    assert!(
+        him[0] > 0.0 && (him[1] * BODY - 32.0).abs() < 0.3,
+        "his own still, hidden with the window he sits on: {him:?}"
+    );
+    assert_eq!(LABELLED.take(), [], "no label to show");
+
+    tell.try_send(|pulls, at| pulls.perched(None, at))
+        .expect("pumped");
+    desktop.run(120);
+    assert!(
+        desktop.window.is_none() && !pulls.away(),
+        "home, in the bar"
+    );
+}
+
 /// Mutations: name the window before his own shows; leave the name up over nothing; keep its size in
 /// points where his window keeps pixels.
 #[test]
@@ -437,15 +512,18 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
         let g = peek(Position::TopCenter, opened);
         let sheet = Sheet::new(pull_body(g).expect("open"), opened);
         let [wide, high] = sheet.size.map(f64::from);
-        let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
         let body = Body {
             floor: [900.0, 400.0],
             width: 48.0 * f64::from(opened),
         };
+        let area = PhysicalRect {
+            right: 1920,
+            bottom: 1040,
+            ..PhysicalRect::default()
+        };
         for here in [1.0_f32, 1.5, 2.0] {
-            let drawn = sheet.place(body, perch, f64::from(here));
-            let [left, top, width, height] =
-                hung(drawn, opened / here).map(|part| f64::from(part * here));
+            let [left, top, width, height] = hung(sheet, body, area, [opened, here].map(f64::from))
+                .map(|part| f64::from(part * here));
             let near = |a: f64, b: f64| (a - b).abs() < 0.01;
             assert!(near(width, 320.0 * f64::from(opened)), "{opened} on {here}");
             assert!(
@@ -454,6 +532,59 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
             );
             assert!(near(top, sheet.foot[1] + 10.0 * f64::from(opened)));
             assert!(top + height <= high, "{opened} on {here}");
+        }
+    }
+}
+
+/// Mutations: hang it under him whatever is there; let a side of the screen cut it.
+#[test]
+fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
+    for scale in [1.0_f32, 1.5, 2.0] {
+        let wide = f64::from(scale);
+        let sheet = Sheet::new(
+            pull_body(peek(Position::TopCenter, scale)).expect("open"),
+            scale,
+        );
+        let width = 48.0 * wide;
+        // A second display, down and right of the main one, with no taskbar.
+        let area = PhysicalRect {
+            left: 1920,
+            top: 200,
+            right: 3840,
+            bottom: 1280,
+        };
+        let [low, high] =
+            [[area.left, area.top], [area.right, area.bottom]].map(|corner| corner.map(f64::from));
+        for pointer in [
+            [1921.0, 215.0],
+            [2800.0, 1265.0],
+            [3839.0, 1279.0],
+            [2800.0, 700.0],
+        ] {
+            for grip in [[-0.5, 0.25], [0.5, 0.0], [0.0, 0.68]] {
+                let floor = [0, 1].map(|i| pointer[i] + grip[i] * width);
+                let body = Body { floor, width };
+                let [x, y, ..] = sheet.frame(body).map(f64::from);
+                let [left, top, across, down] = hung(sheet, body, area, [wide, 1.0]).map(f64::from);
+                let near = |a: f64, b: f64| (a - b).abs() < 0.51;
+                let at = format!("{scale} {pointer:?} {grip:?}");
+                assert!(near(down, 32.0 * wide), "{at}");
+                assert!(across >= 130.0 * wide, "room to read it: {at}");
+                assert!(x + left > low[0] - 0.51 && y + top > low[1] - 0.51, "{at}");
+                assert!(
+                    x + left + across < high[0] + 0.51 && y + top + down < high[1] + 0.51,
+                    "{at}"
+                );
+                assert!(
+                    y + top > floor[1] || y + top + down < floor[1] - 0.68 * width,
+                    "never over him: {at}"
+                );
+                let [w, h] = sheet.size.map(f64::from);
+                assert!(
+                    left > -0.01 && top > -0.01 && left + across < w && top + down <= h,
+                    "inside his window: {at}"
+                );
+            }
         }
     }
 }
