@@ -766,8 +766,8 @@ and buttons stay in view.
 
 The question opens `AboveDock`, as the dock and its panel do, so an open dock stays open behind it.
 On Windows each of those windows goes over the others as it comes forward, so `binding::quit_on_top`
-puts a shown question back on top, without activating it, after the panel moves or is clicked and
-after a confirmed dock pass. A hidden question is left alone. On macOS nothing puts it back: a click
+puts the panel back behind a shown question after the panel moves or is clicked, and the dock and
+its proxy after a confirmed dock pass, without activating any of them. A hidden question is left alone. On macOS nothing puts it back: a click
 on the panel can still cover it.
 
 While a working-task quit question can still be canceled, General replaces Quit with
