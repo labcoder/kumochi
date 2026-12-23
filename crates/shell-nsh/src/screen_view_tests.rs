@@ -148,6 +148,48 @@ fn the_chips_button_takes_the_screen_off_and_the_field_gets_the_focus() {
     assert_eq!(mounted.focuses(), before + 1);
 }
 
+/// A press is queued by its button, and heard after what the pump changed meanwhile. Mutations: keep
+/// one button for every ask; leave the focus on a button that's gone.
+#[test]
+fn a_press_on_a_button_that_has_changed_asks_nothing() {
+    let newer = ScreenCheck {
+        notice: OFFERED.notice.next(),
+        ..OFFERED
+    };
+    let gone = Some(Text::TypedScreenRemoved);
+    let include = catalog().get(Text::TypedScreenInclude);
+    for (before, after) in [
+        // Taken off, as a clear or a new offer dropped it.
+        (
+            boxed(Ok(OFFERED), Some(OFFERED), None),
+            boxed(Ok(newer), None, gone),
+        ),
+        // Included, as the offer moved.
+        (boxed(Ok(OFFERED), None, None), boxed(Ok(newer), None, None)),
+    ] {
+        let mut mounted = mounted(before);
+        let held = [include.clone(), catalog().get(Text::TypedScreenRemove)];
+        let old = (held.iter())
+            .flat_map(|name| mounted.all_named(name))
+            .max_by(|a, b| {
+                let [a, b] = [a, b].map(|id| mounted.edges(*id)[1]);
+                a.total_cmp(&b)
+            })
+            .expect("the button");
+        let focuses = mounted.focuses();
+        (mounted.core).set_states(old, nsh_core::tailwind::state::FOCUSED);
+        mounted.settle();
+        mounted.step(move |shown, _| shown.set(after));
+        mounted.core.run_frame(nsh_core::time::now());
+        mounted.settle();
+        assert_eq!(mounted.focuses(), focuses + 1, "the words are next");
+        mounted.press_on(old);
+        assert_eq!(SCREENED.take(), []);
+        mounted.press(&include);
+        assert_eq!(SCREENED.take(), [ScreenInput::Include(newer)]);
+    }
+}
+
 /// Both buttons, the model, Send and the row above keep apart in the smallest dock with large text.
 /// Mutations: leave the row out of the card's least height; let the model's name take the row.
 #[test]

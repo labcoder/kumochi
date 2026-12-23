@@ -10,7 +10,8 @@ use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, Element, Interactive, IntoElement, ParentElement, SharedString, Styled, View,
-    canvas, element_ref, px, view, when,
+    canvas, computed, dynamic, effect, element_ref, px, request_animation_frame, stored, view,
+    when,
 };
 
 use crate::platform::attach_view::{Attaching, GLYPH, chip_pill, glyph_button};
@@ -24,30 +25,47 @@ use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
 /// The screen button, right of the picture button. Its name says what a press does or why it's off,
-/// and so does its note.
+/// and so does its note. What a press asks makes the button: a press queued before that changed is
+/// for a button that's gone, so a late one never does the opposite of what it showed.
 pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     let (composer, admitted) = (attaching.composer, attaching.admitted);
     let (field, compose) = (attaching.field, Rc::clone(&attaching.compose));
-    let press = move || composer.with(|c| c.screen.as_ref().and_then(asked));
+    let drawn = computed(move || composer.with(|c| c.screen.as_ref().map(asked)));
+    let (part, inside) = (element_ref(), stored(false));
+    part.on_focus_in(move || {
+        inside.replace(true);
+    });
+    part.on_focus_out(move || {
+        inside.replace(false);
+    });
+    effect(move || {
+        drawn.with(|_| ());
+        if inside.get() {
+            drop(request_animation_frame(move |_| field.focus()));
+        }
+    });
+    let button = move || {
+        let asked = drawn.get().flatten();
+        let compose = Rc::clone(&compose);
+        glyph_button(
+            move || composer.with(button_name).into(),
+            glyph::screen,
+            move || asked == Some(ScreenInput::Remove),
+            move || !admitted.get() || asked.is_none(),
+            move || {
+                if let Some(asked) = asked
+                    && admitted.get_untracked()
+                {
+                    compose(compose::Input::Screen(asked));
+                }
+                field.focus();
+            },
+        )
+        .key(format!("{asked:?}"))
+    };
     when(
-        move || composer.with(|c| c.screen.is_some()),
-        move || {
-            let compose = Rc::clone(&compose);
-            glyph_button(
-                move || composer.with(button_name).into(),
-                glyph::screen,
-                move || composer.with(included),
-                move || !admitted.get() || press().is_none(),
-                move || {
-                    if let Some(asked) = press()
-                        && admitted.get_untracked()
-                    {
-                        compose(compose::Input::Screen(asked));
-                    }
-                    field.focus();
-                },
-            )
-        },
+        move || drawn.with(Option::is_some),
+        move || view().element_ref(&part).child(dynamic(button.clone())),
     )
 }
 
