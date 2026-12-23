@@ -839,6 +839,14 @@ impl Drawing {
             Bound::Held(scene) => Some(*scene),
             Bound::None | Bound::New(_) => None,
         };
+        let state = match &self.calls[at].scene {
+            Bound::Held(scene) => self.live(*scene).map(|held| &self.scenes[held].state),
+            Bound::New(state) => Some(&**state),
+            Bound::None => None,
+        };
+        if let Some(rest) = state.and_then(|state| state.without_lone_anims(&step, &self.global)) {
+            step = rest;
+        }
         if self.make_room_for_write(existing, out) {
             let call = &mut self.calls[at];
             call.redraw = Some(RedrawPolicy::Legacy);

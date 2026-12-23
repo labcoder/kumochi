@@ -464,6 +464,39 @@ impl SceneState {
     pub fn handle(&self, id: &WireId) -> Option<Handle> {
         self.objects.get(id).map(|o| o.handle)
     }
+    /// A new step without its animations of objects the scene doesn't have, when it has any and
+    /// the rest can be admitted. Otherwise the step stands as written, so a refusal names the
+    /// positions the model wrote. Any other reference to a missing object stays refused.
+    #[must_use]
+    pub fn without_lone_anims(&self, step: &Step, global: &GlobalBudget) -> Option<Step> {
+        // shortcut: beside a Mermaid, whose node ids are read later, a lone animation is refused.
+        if step
+            .put
+            .iter()
+            .any(|op| matches!(op, crate::Op::Mermaid(_)))
+        {
+            return None;
+        }
+        let put: BTreeSet<&WireId> = step
+            .put
+            .iter()
+            .filter_map(object::model)
+            .map(|o| o.id)
+            .collect();
+        let lone = |op: &crate::Op| {
+            matches!(op, crate::Op::Anim(anim)
+                if !put.contains(&anim.target) && !self.objects.contains_key(&anim.target))
+        };
+        if !step.put.iter().any(lone) {
+            return None;
+        }
+        let mut rest = step.clone();
+        rest.put.retain(|op| !lone(op));
+        match self.admit(&rest, global) {
+            Ok(_) => Some(rest),
+            Err(error) => matches!(error.code, ErrorCode::OverBudget(_)).then_some(rest),
+        }
+    }
     /// Returns a kept step by zero-based lifetime commit index.
     pub fn step(&self, index: u32) -> Option<&Step> {
         let stored = self.steps.get(&index.checked_add(1)?)?;

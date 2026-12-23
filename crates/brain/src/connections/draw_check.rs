@@ -185,6 +185,7 @@ fn check(arguments: &[u8]) -> Verdict {
                 if let Err(error) = refuse_three_dimensional(&next) {
                     return step(error);
                 }
+                let next = scene.without_lone_anims(&next, &budget).unwrap_or(next);
                 match scene.admit_checked(&next, &budget) {
                     Ok(Admission::New(candidate)) => {
                         if scene.commit(candidate, &mut budget).is_err() {

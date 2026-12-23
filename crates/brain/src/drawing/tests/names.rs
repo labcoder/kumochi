@@ -253,3 +253,39 @@ fn a_recorded_call_naming_a_shape_the_format_lacks_is_drawn_with_a_plain_box() {
         assert_eq!(shape("ocean"), Some(NodeShape::Cylinder));
     }
 }
+
+#[test]
+fn an_animation_of_something_never_drawn_is_left_out_of_a_new_step() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let anim = |target: &str| serde_json::json!({"anim":{"target":target,"track":"x","keys":[[0,0],[400,9]]}});
+    let shape = serde_json::json!({"shape":{"id":"home","kind":"rect","box":[0,0,80,40]}});
+    let step = |put: serde_json::Value| serde_json::json!({"put":put}).to_string();
+    let first = step(serde_json::json!([anim("ghost"), shape, anim("home")]));
+    let second = step(serde_json::json!([anim("home"), anim("ghost")]));
+    let out = store.run(
+        &mut drawing,
+        call(1, "draw", args("scene", &[first, second])),
+    );
+    assert!(out.calls[0].complete(), "{}", out.calls[0].tool_text());
+    let kept: Vec<usize> = out
+        .effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::SceneStepCommit { step, .. }) => Some(step.put.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept, [2, 1]);
+
+    let broken = step(serde_json::json!([
+        anim("ghost"),
+        {"arrow":{"id":"go","from":{"ref":"home"},"to":{"ref":"missing"}}}
+    ]));
+    let out = store.run(&mut drawing, call(1, "again", args("scene", &[broken])));
+    let text = out.calls[0].tool_text();
+    assert!(
+        text.contains("put[0].anim.target: scene.UnknownRef"),
+        "{text}"
+    );
+}
