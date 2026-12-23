@@ -1641,7 +1641,7 @@ const EVENT_KINDS: [EventKind; 11] = [
 #[test]
 fn every_written_kind_is_shown_or_hidden_once_and_shown_kinds_quote_as_plain_words() {
     // The kinds written as raw strings: issue drafts and actions (actions.rs), the deleted
-    // task's note and the left-out line (mod.rs) and the model line (threads.rs); each is shown.
+    // task's note and the left-out line (mod.rs), and the model and older-turns lines (threads.rs); each is shown.
     let raw = [
         ("draft", true),
         ("action", true),
@@ -1649,6 +1649,7 @@ fn every_written_kind_is_shown_or_hidden_once_and_shown_kinds_quote_as_plain_wor
         ("model_changed", true),
         ("task_stopped", true),
         ("turns_left_out", true),
+        ("older_left_out", true),
     ];
     let mut shown: Vec<&str> = EVENT_KINDS
         .map(|kind| (kind.as_str(), shown_on_a_page(kind)))

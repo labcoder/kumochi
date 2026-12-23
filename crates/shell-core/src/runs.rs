@@ -114,7 +114,7 @@ struct PendingStop {
 /// Failures that may restore a submission before its run starts answering, whether or not the brain
 /// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
 /// image that could no longer go before any send.
-const RECONNECT: [ErrorKey; 10] = [
+const RECONNECT: [ErrorKey; 11] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -124,6 +124,7 @@ const RECONNECT: [ErrorKey; 10] = [
     ErrorKey::RenewalUnconfirmed,
     ErrorKey::LocalNotAnswering,
     ErrorKey::LocalModelGone,
+    ErrorKey::LocalTooLong,
     ErrorKey::ImageUnavailable,
 ];
 /// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
@@ -601,8 +602,16 @@ impl Runs {
         self.choice.asked(self.revision, self.thread())
     }
 
+    /// `EventsChanged`: a turn may have tied `thread` to its local model for good, so its choice is
+    /// read again while it's the target; the last answer shows until then.
+    pub fn events_changed(&mut self, thread: ThreadId) {
+        self.choice.sync(self.revision, self.thread());
+        self.choice.changed(thread);
+    }
+
     /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,
-    /// reconnect, or a write whose answer was lost. Send it on the control pipe.
+    /// reconnect, a change to the chat's stored events, or a write whose answer was lost. Send it on
+    /// the control pipe.
     pub fn model_read(&mut self, now: Instant) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
         // A read, and a read's retry, move no screen target: only an answer does. Counting

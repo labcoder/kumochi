@@ -312,6 +312,13 @@ pub enum Input {
     },
     /// A round's context was built, or failed to be.
     ContextBuilt(ContextBuilt),
+    /// The answer to [`Effect::SizeLocal`].
+    LocalSized {
+        /// The build that waits for it.
+        key: BuildKey,
+        /// The size, none from a server that doesn't say, or why the server didn't answer.
+        size: Result<Option<u32>, UserError>,
+    },
     /// The transport is about to send this build's or job's body and waits for `Grant` or
     /// `Rebuild`.
     SendReady {
@@ -369,9 +376,15 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// Kumo's conversation `thread` holds a new note of the default model.
-    DefaultModelNoted {
-        /// Kumo's conversation.
+    /// `thread` holds a new line: the default model's in Kumo's conversation, or that older turns
+    /// were left out.
+    LineNoted {
+        /// The conversation it landed in.
+        thread: ThreadId,
+    },
+    /// A committed turn tied this task to its local model, so its choice can't change again.
+    TaskTied {
+        /// The task.
         thread: ThreadId,
     },
     /// The shell asked for a thread's committed model choice.
@@ -717,6 +730,14 @@ pub enum Effect {
         cards: std::sync::Arc<Cards>,
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
+    },
+    /// Ask a local server for its model's context size, which its list doesn't give; it reports
+    /// `LocalSized`. `CancelEngine` ends it.
+    SizeLocal {
+        /// The build that waits for it.
+        key: BuildKey,
+        /// The server its run arrived under.
+        local: LocalArrival,
     },
     /// Start the engine's round with an admitted build.
     StartEngine {
@@ -1576,6 +1597,7 @@ impl Coordinator {
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
+            Input::LocalSized { key, size } => self.local_sized(key, size, &mut effects)?,
             Input::SendReady { key, hold } => {
                 self.request_send(key, hold, None, &mut effects);
             }
@@ -1606,7 +1628,7 @@ impl Coordinator {
                 thread,
                 result,
             } => self.model_set(session, request, thread, result, &mut effects),
-            Input::DefaultModelNoted { thread } => {
+            Input::LineNoted { thread } | Input::TaskTied { thread } => {
                 effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
             }
             Input::ReadModel { request, thread } => self.read_model(request, thread, &mut effects),
@@ -1644,6 +1666,7 @@ impl Coordinator {
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
             Input::ShellLost => {
+                self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {

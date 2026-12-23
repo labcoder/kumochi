@@ -398,6 +398,7 @@ struct Node {
     inherited: f32,
     paint_scale: f32,
     halo: SourceHalo,
+    grounded: bool,
     timing: Timing,
     /// Put by the step this view activated, so [`SceneView::delay_entrance`] moves its timing.
     fresh: bool,
@@ -481,6 +482,7 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
                 } else {
                     SourceHalo::Page
                 },
+                grounded: item.grounded,
                 timing: timing(item),
                 fresh: false,
                 owners: [None; 10],
@@ -737,11 +739,12 @@ impl SceneView {
     }
     /// Every object's handle, the composed scale its rect fallbacks were charged at, its
     /// primitives as the shared list its frames carry, for paint state that outlives a borrow,
-    /// how the layout's [halo](LayoutState::halo) paints under its ink, and the index of
-    /// its late label plate (the list's length if it has none).
+    /// how the layout's [halo](LayoutState::halo) paints under its ink, the index of its late
+    /// label plate (the list's length if it has none), and whether its labels lie on its own
+    /// [fill](Item::grounded).
     pub fn shared_sources(
         &self,
-    ) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, SourceHalo, usize)> {
+    ) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, SourceHalo, usize, bool)> {
         self.nodes.iter().map(|node| {
             let halo = match node.halo {
                 SourceHalo::StaticText
@@ -757,6 +760,7 @@ impl SceneView {
                 &node.primitives,
                 halo,
                 node.label_start,
+                node.grounded,
             )
         })
     }
@@ -850,10 +854,7 @@ impl SceneView {
         // shortcut: explicit tracks keep the step clock under delayed parents; revisit when model instructions need parent-relative timing.
         for op in &*source.put {
             if let Op::Anim(anim) = op
-                && let Some(target) = step
-                    .after
-                    .handle(&anim.target)
-                    .or_else(|| step.after.is_three(&anim.target))
+                && let Some(target) = step.after.animated(&anim.target, anim.track)
             {
                 let start = origin(anim.at_word, anim.delay);
                 candidates.push(Live::new(anim, target, start, step.theme()));

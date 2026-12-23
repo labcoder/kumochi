@@ -126,6 +126,7 @@ pub(super) fn build(
             transform: Affine::default(),
             opacity: callout.opacity.map_or(1.0, crate::Finite::get),
             halo: crate::state::object::Kind::Callout.haloed(),
+            grounded: true,
         },
         Arc::clone(op),
         cached,

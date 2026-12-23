@@ -253,7 +253,7 @@ pub(crate) fn shape_label<T>(
     };
     let weight = if bold { Weight::Bold } else { Weight::Regular };
     let halo = page_halo.map_or(LabelHalo::Off, |_| halo);
-    let ring = halo != LabelHalo::Off;
+    let ring = halo.rings();
     units(text, text16);
     let shaped = native(text16, size, weight, max_width, align);
     text16.fill(0);
