@@ -428,6 +428,7 @@ pub(crate) enum Step {
 
 pub(crate) enum CallInput<'a> {
     Complete(&'a [u8]),
+    SmallDraw(&'a [u8]),
     Draw(DrawAction),
 }
 
@@ -451,6 +452,7 @@ impl<'a> From<&'a Vec<u8>> for CallInput<'a> {
 
 pub(crate) enum DrawAction {
     Complete(Result<draw::DrawArgs, crate::drawing::CallError>),
+    Small(Vec<u8>),
     Start,
     Record { index: u32, bytes: Vec<u8> },
     Finish(Option<crate::drawing::CallError>),
@@ -460,6 +462,7 @@ impl fmt::Debug for DrawAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Complete(_) => "CompleteDraw",
+            Self::Small(_) => "SmallDraw",
             Self::Start => "StartDraw",
             Self::Record { .. } => "DrawRecord",
             Self::Finish(_) => "FinishDraw",
@@ -470,7 +473,9 @@ impl fmt::Debug for DrawAction {
 impl fmt::Debug for CallInput<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Complete(bytes) => f.debug_tuple("CompleteCall").field(&bytes.len()).finish(),
+            Self::Complete(bytes) | Self::SmallDraw(bytes) => {
+                f.debug_tuple("CompleteCall").field(&bytes.len()).finish()
+            }
             Self::Draw(action) => action.fmt(f),
         }
     }
@@ -644,8 +649,14 @@ pub(crate) fn call<'a>(
     name: ToolName,
     input: impl Into<CallInput<'a>>,
 ) -> Step {
-    let args = match input.into() {
-        CallInput::Complete(args) => args,
+    let (args, small) = match input.into() {
+        CallInput::Complete(args) => (args, false),
+        CallInput::SmallDraw(args)
+            if name == ToolName::Draw && !matches!(caller, Caller::Mcp { .. }) =>
+        {
+            (args, true)
+        }
+        CallInput::SmallDraw(_) => return Step::Answer(ToolOutput::Error(ToolError::NotHere)),
         CallInput::Draw(action) => {
             if !matches!(caller, Caller::Model { .. } | Caller::ModelRound { .. })
                 || name != ToolName::Draw
@@ -675,8 +686,41 @@ pub(crate) fn call<'a>(
         }
     }
     let key = caller.key();
-    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, args) {
+    let small_hash = || {
+        (args.len() <= MAX_ARGS).then(|| {
+            let mut hash = Sha256::new();
+            hash.update(b"small-draw\0");
+            hash.update(args);
+            hash.finalize().into()
+        })
+    };
+    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, || {
+        if small {
+            small_hash()
+        } else {
+            rehash(key.route, name, args)
+        }
+    }) {
         return step;
+    }
+    if small {
+        let admitted = permitted(run, key.route, name)
+            .and_then(|_| run.control.check().map_err(ToolError::from))
+            .and_then(|_| small_hash().ok_or(ToolError::TooLarge));
+        return match admitted {
+            Ok(hash) => {
+                run.ledger.reserve(&key, caller);
+                run.ledger.bind_draw(&key, hash);
+                Step::Screen {
+                    key,
+                    draw: DrawAction::Small(args.to_vec()),
+                }
+            }
+            Err(error) => {
+                run.ledger.refuse(&key, name, error);
+                Step::Answer(ToolOutput::Error(error))
+            }
+        };
     }
     match first(run, key.route, name, args) {
         Err(error) => {

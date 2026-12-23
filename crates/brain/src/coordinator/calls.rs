@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::{CallOutcome, ControlToShell, RunId, ThreadId};
+use kumochi_protocol::message::{CallOutcome, ConnectionKind, ControlToShell, RunId, ThreadId};
 
 use super::admission::origin;
 use super::{BuildKey, Coordinator, Effect, Run, Stale, StoreOp};
@@ -404,6 +404,19 @@ impl Coordinator {
         if run.finishing {
             return ended;
         }
+        let input = if tool == ToolName::Draw
+            && run
+                .route
+                .is_some_and(|route| route.kind == ConnectionKind::LocalChat)
+            && !matches!(caller, Caller::Mcp { .. })
+        {
+            match input {
+                dispatch::CallInput::Complete(args) => dispatch::CallInput::SmallDraw(args),
+                _ => return Dispatch::Answered(ToolOutput::Error(ToolError::NotHere)),
+            }
+        } else {
+            input
+        };
         let voided = build.voided(build.sources());
         if !voided.is_empty() {
             let key = build.key();

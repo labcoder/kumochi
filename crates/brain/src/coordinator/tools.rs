@@ -284,7 +284,13 @@ impl Coordinator {
         if let Some(key) = key {
             super::reply_mood::closed(current, key, effects);
         }
-        if calling && round >= rounds && !current.tools.draws_only() {
+        if calling
+            && round >= rounds
+            && (!current.tools.draws_only()
+                || current
+                    .route
+                    .is_some_and(|route| route.kind == ConnectionKind::LocalChat))
+        {
             return self.fail(run, Failure::Budget, effects);
         }
         if !calling && current.tools.items.is_empty() {
@@ -361,6 +367,7 @@ impl Coordinator {
         let calling = current.tools.calling();
         // A clean draw-only round ends the run: its says were the closing words.
         let closes = calling
+            && connection.kind != ConnectionKind::LocalChat
             && current
                 .tools
                 .open
@@ -423,7 +430,9 @@ impl Coordinator {
             items: items
                 .into_iter()
                 .map(|(_, item)| {
-                    if screen {
+                    if screen && connection.kind == ConnectionKind::LocalChat {
+                        crate::drawing::stored_small_item(item)
+                    } else if screen {
                         crate::drawing::stored_item(item)
                     } else {
                         item

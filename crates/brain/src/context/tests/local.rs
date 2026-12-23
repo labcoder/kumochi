@@ -211,6 +211,13 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     );
     let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
     assert_eq!(offered, ["draw"]);
+    let properties = built.request.tools[0].parameters["properties"]
+        .as_object()
+        .expect("closed tool properties");
+    assert_eq!(
+        properties.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["alt", "links", "shapes"]
+    );
 }
 
 /// A result that quotes history or recalls other threads, however its call pairs up, is never

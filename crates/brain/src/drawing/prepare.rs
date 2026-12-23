@@ -339,7 +339,9 @@ impl Drawing {
                 return false;
             }
         };
-        if let Some((after, _)) = &step.laid {
+        if self.calls[at].small.is_none()
+            && let Some((after, _)) = &step.laid
+        {
             let work = after.paint_work();
             let hidden = self.hidden_from(&step.author);
             // Scenes the run may learn nothing of leave before it hears there's no room.

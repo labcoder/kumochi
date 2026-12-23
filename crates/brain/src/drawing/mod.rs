@@ -16,7 +16,6 @@ mod reaccount;
 mod ready;
 mod scenes;
 mod screen;
-#[cfg(test)]
 mod small;
 mod snapshot;
 #[cfg(test)]
@@ -40,11 +39,12 @@ use crate::coordinator::{BuildKey, Effect, Stale, StoreOp};
 use crate::engines::CallId;
 
 pub use call::{CallEnd, CallError, Remaining};
-pub(crate) use digest::{Digest, PrivateScene};
+pub(crate) use digest::Digest;
+pub use digest::PrivateScene;
 pub use io::{Reply, StoredScene, Target, Write};
 pub use prepare::{PrepareJob, Prepared, Shared};
 pub(crate) use reaccount::{ReaccountJob, Reaccounted};
-pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item};
+pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item, stored_small_item};
 pub use snapshot::Snapshot;
 pub(crate) use snapshot::{CHUNK_TARGET, preview_chunks};
 
@@ -102,6 +102,19 @@ pub enum Input {
         call: CallId,
         /// The typed records in tokenizer order.
         records: crate::dispatch::DrawRecords,
+    },
+    /// A local create/add call, with the eligible target set captured for its request.
+    SmallCall {
+        /// The resolved thread.
+        thread: ThreadId,
+        /// The owning run.
+        run: RunId,
+        /// The host's internal call id.
+        call: CallId,
+        /// The eligible target revisions when the request was built.
+        targets: Vec<PrivateScene>,
+        /// The complete native arguments.
+        args: Vec<u8>,
     },
     /// One closed record of a streamed call, in tokenizer order.
     Record {
@@ -673,6 +686,22 @@ impl Drawing {
                 call::CompleteArgs::Checked(records),
                 &mut out,
             )?,
+            Input::SmallCall {
+                thread,
+                run,
+                call,
+                targets,
+                args,
+            } => self.complete_call(
+                thread,
+                run,
+                call,
+                call::CompleteArgs::Small {
+                    targets,
+                    args: &args,
+                },
+                &mut out,
+            )?,
             Input::Record {
                 thread,
                 run,
@@ -1108,6 +1137,7 @@ impl fmt::Debug for Input {
             Self::Rejected { .. } => "Rejected",
             Self::Call { .. } => "Call",
             Self::CheckedCall { .. } => "CheckedCall",
+            Self::SmallCall { .. } => "SmallCall",
             Self::Record { .. } => "Record",
             Self::CallFinished { .. } => "CallFinished",
             Self::StopScenes { .. } => "StopScenes",

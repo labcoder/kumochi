@@ -1,0 +1,132 @@
+use super::*;
+use crate::context::ConnectionTag;
+
+const LOCAL: ConnectionTag = ConnectionTag(7);
+const PARK: &str =
+    r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"},{"from":"Park","to":"Lake"}]}"#;
+
+#[test]
+fn small_call_carriers_do_not_format_arguments() {
+    let marker = "zqxlocaldrawprivacysentinel";
+    let bytes = marker.as_bytes().to_vec();
+    for shown in [
+        format!("{:?}", crate::dispatch::CallInput::SmallDraw(&bytes)),
+        format!("{:?}", crate::dispatch::DrawAction::Small(bytes.clone())),
+        format!("{:?}", local(1, marker, Vec::new(), marker)),
+    ] {
+        crate::test_support::assert_no_preview(&shown, marker);
+        assert!(!shown.contains(format!("{bytes:?}").trim_matches(['[', ']'])));
+    }
+}
+
+fn local(run: u64, id: &str, targets: Vec<super::super::PrivateScene>, args: &str) -> Input {
+    Input::SmallCall {
+        thread: THREAD,
+        run: RunId(run),
+        call: CallId::new(id).expect("short fixture id"),
+        targets,
+        args: args.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+
+    let created = store.run(&mut drawing, local(1, "draw-0", Vec::new(), PARK));
+    assert_eq!(
+        trace(&created),
+        [
+            "lookup",
+            "write step 1",
+            "begin 1",
+            "step 1#0",
+            "end 1 true"
+        ]
+    );
+    assert_eq!(created.calls[0].drawn, [wire("small-6")]);
+    let zoo = handle(&drawing, 1, "small-2");
+    let original = store.visible();
+
+    for (call, arguments) in [
+        (
+            "arrow",
+            r#"{"alt":"Remove the Zoo arrow","redraw":true,"links":[{"from":"Park","to":"Lake"},{"from":"Zoo"}]}"#,
+        ),
+        (
+            "box",
+            r#"{"alt":"Remove Zoo","redraw":true,"links":[{"from":"Park","to":"Lake"}]}"#,
+        ),
+    ] {
+        let targets = drawing.small_targets(THREAD, LOCAL);
+        let out = store.run(&mut drawing, local(1, call, targets, arguments));
+        assert!(trace(&out).is_empty());
+        assert_eq!(
+            out.calls[0].tool_text(),
+            "drawn: []; stopped: Redraw is not available.; This tool cannot remove existing boxes or arrows."
+        );
+        assert_eq!(store.visible(), original);
+    }
+
+    store.run(&mut drawing, closed(1));
+    drawing.local_author(RunId(2), LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let addition =
+        r#"{"alt":"Add Bay","links":[{"from":"Park","to":"Lake"},{"from":"Lake","to":"Bay"}]}"#;
+    let added = store.run(&mut drawing, local(2, "draw-1", targets.clone(), addition));
+    assert_eq!(trace(&added), ["write step 2", "step 1#1", "end 1 true"]);
+    assert_eq!(added.calls[0].drawn, [wire("small-9")]);
+    assert_eq!(handle(&drawing, 1, "small-2"), zoo);
+    let visible = store.visible();
+    let [SceneEvent::Step { step, .. }] = &visible[0].log[1..] else {
+        panic!("added step");
+    };
+    let [kumochi_scene::Op::Node(bay), kumochi_scene::Op::Edge(arrow)] = step.put.as_ref() else {
+        panic!("one new box and arrow");
+    };
+    assert_eq!(
+        (bay.label.as_str(), arrow.from.as_str(), arrow.to.as_str()),
+        ("Bay", "small-4", "small-7")
+    );
+    assert_eq!(store.cleared, []);
+
+    let stale = store.run(&mut drawing, local(2, "draw-2", targets, addition));
+    assert!(trace(&stale).is_empty());
+    assert_eq!(
+        stale.calls[0].tool_text(),
+        "drawn: []; stopped: The diagram changed while this request was running.; This tool cannot remove existing boxes or arrows."
+    );
+    let current = drawing.small_targets(THREAD, LOCAL);
+    let duplicate = store.run(&mut drawing, local(2, "draw-3", current, addition));
+    assert!(trace(&duplicate).is_empty());
+    assert_eq!(
+        duplicate.calls[0].tool_text(),
+        "drawn: []; Links already shown. Nothing changed.; This tool cannot remove existing boxes or arrows."
+    );
+}
+
+#[test]
+fn a_local_creation_at_full_capacity_does_not_evict_another_servers_diagram() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    for run in 1..=4 {
+        let tag = ConnectionTag(run);
+        drawing.local_author(RunId(run), tag);
+        store.run(&mut drawing, local(run, "draw-0", Vec::new(), PARK));
+        store.run(&mut drawing, closed(run));
+    }
+    let before = store.visible();
+    assert_eq!(before.len(), 4);
+    drawing.local_author(RunId(5), LOCAL);
+    let out = store.run(&mut drawing, local(5, "draw-0", Vec::new(), PARK));
+    assert_eq!(trace(&out), ["lookup"]);
+    assert_eq!(out.calls[0].scene, None);
+    assert!(matches!(
+        &out.calls[0].error,
+        Some(CallError::Step(step)) if step.code == ErrorCode::OverBudget(Budget::VisibleScenes)
+    ));
+    assert_eq!(store.visible(), before);
+    assert_eq!(store.cleared, []);
+}

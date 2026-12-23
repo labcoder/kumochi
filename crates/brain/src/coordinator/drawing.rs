@@ -46,7 +46,9 @@ impl Coordinator {
             .expect("the resolved run is current");
         let allocating = matches!(
             draw,
-            dispatch::DrawAction::Complete(_) | dispatch::DrawAction::Start
+            dispatch::DrawAction::Complete(_)
+                | dispatch::DrawAction::Small(_)
+                | dispatch::DrawAction::Start
         );
         if allocating
             && current.draw_calls.len()
@@ -103,6 +105,25 @@ impl Coordinator {
                 call,
                 error,
             },
+            dispatch::DrawAction::Small(args) => {
+                let Some(route) = current
+                    .route
+                    .filter(|route| route.kind == ConnectionKind::LocalChat)
+                else {
+                    return ended;
+                };
+                let targets = current
+                    .build
+                    .as_ref()
+                    .map_or(&[][..], |build| build.drawings.small_targets_on(route.tag));
+                crate::drawing::Input::SmallCall {
+                    thread,
+                    run: key.run,
+                    call,
+                    targets: targets.to_vec(),
+                    args,
+                }
+            }
             dispatch::DrawAction::Start => return Dispatch::Committing,
             dispatch::DrawAction::Record { index, bytes } => crate::drawing::Input::Record {
                 thread,
@@ -286,6 +307,7 @@ impl Coordinator {
         match &input {
             Input::Call { thread, run, .. }
             | Input::CheckedCall { thread, run, .. }
+            | Input::SmallCall { thread, run, .. }
             | Input::Rejected { thread, run, .. }
             | Input::Record { thread, run, .. }
             | Input::CallFinished { thread, run, .. } => {

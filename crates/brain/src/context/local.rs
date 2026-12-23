@@ -11,7 +11,7 @@ use super::bound::{fixed_bytes, item_bytes};
 use super::build::{append_drawings, instructions, render, runs};
 use super::{
     Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, PictureRecipient,
-    RunSnapshot,
+    RunSnapshot, ToolSchema,
 };
 use crate::drawing::Digest;
 use crate::engines::DRAW;
@@ -89,10 +89,12 @@ fn assemble(
     if !items.iter().all(|item| holds(&item.body, run.connection)) {
         return Err(BuildError::LocalContent);
     }
-    let tools: Vec<_> = super::tools(run.origin)
-        .into_iter()
-        .filter(|tool| tool.name == DRAW)
-        .collect();
+    let tools = vec![ToolSchema {
+        name: DRAW,
+        description: include_str!("../../prompts/draw-local.md"),
+        parameters: serde_json::from_str(include_str!("../../prompts/draw-local.json"))
+            .expect("the local draw schema is valid JSON"),
+    }];
     let instructions = instructions(run);
     let mut total = fixed_bytes(&instructions, &tools);
     let mut kept: Vec<Vec<InputItem>> = Vec::new();

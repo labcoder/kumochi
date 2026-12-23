@@ -909,9 +909,11 @@ instructions, those runs, and `draw` alone as the offer, keeping the newest whol
 local model, so a current run alone over the bound fails its budget. Its only source is the thread.
 Kumo's chat gets a role of its own (`prompts/kumo-local.md`), which says it can't reach the tasks.
 
-**What it draws.** A scene a local run drew in is `Author::Local` with the server's tag: only that
-server's runs get it on their `Drawings on screen` line, whoever draws in it later. Its steps are
-stored `protected`, so after a restart no model does.
+**What it draws.** The local `draw` offer creates diagrams and shapes, or adds boxes and arrows
+without removing anything. It dispatches only after the native round finishes and returns its
+result to the model. The cloud and MCP keep their full drawing tool. A scene a local run drew
+in is `Author::Local` with the server's tag: only that server's runs get it on their
+`Drawings on screen` line. Its steps are stored `protected`, so after a restart no model does.
 
 The other tools either quote a local task as unavailable or leave the machine, so none is
 offered.
@@ -935,10 +937,10 @@ written. A screen that went as not included is kept with its turn, which goes on
 A picture that may no longer go, such as one whose server stopped taking pictures before
 admission, goes as not included with its fixed line, as on every route. The request then holds the picture after the newest user message, its screen lines
 after it, and the lease carries the coordinator's picture grant, without which the transport
-connects to nothing. A pictured round's calls and results are stored as the task's own rows, its
-screen draws without their boxes (`drawing::stored_item` reads a chat call's `function` as it
-reads a Responses call), and they replay only to the same server, so no `screen_model` scrubbing
-is needed.
+connects to nothing. A pictured local round's calls and results are stored as the task's own
+rows and replay only to that server. A valid compact `draw` call keeps its original arguments;
+an invalid compact call's argument object is emptied so it cannot keep screen coordinates from
+a refused full envelope.
 
 **What it refuses.** Admission fails an oversized local run rather than compacting. No title
 or summary job starts on a local route, and the store-side job and compaction reads refuse one

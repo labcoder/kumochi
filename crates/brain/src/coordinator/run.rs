@@ -7,7 +7,8 @@ use std::fmt;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId, Work,
+    ConnectionKind, DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId,
+    Work,
 };
 
 use super::gate::Response;
@@ -129,6 +130,9 @@ impl Coordinator {
             self.start_activity(key, caller.key(), *name, effects);
         }
         let current = self.current(run)?;
+        let local = current
+            .route
+            .is_some_and(|route| route.kind == ConnectionKind::LocalChat);
         match event {
             TurnEvent::Began => {
                 if std::mem::take(&mut current.loading) {
@@ -143,7 +147,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if trusted_draw
+            } if !local
+                && trusted_draw
                 && current.draw.is_none()
                 && current
                     .build
@@ -160,7 +165,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if !trusted_draw
+            } if !local
+                && !trusted_draw
                 && current
                     .build
                     .as_ref()

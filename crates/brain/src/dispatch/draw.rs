@@ -20,7 +20,7 @@ pub(super) fn stream(
         super::DrawAction::Record { index, bytes } if record(bytes, *index).is_err() => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
-        super::DrawAction::Complete(_) => {
+        super::DrawAction::Complete(_) | super::DrawAction::Small(_) => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
         _ => {}

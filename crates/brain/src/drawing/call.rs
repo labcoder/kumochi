@@ -16,7 +16,7 @@ use kumochi_scene::record::Surface;
 use kumochi_scene::screen::without_boxes;
 
 use super::io::{Target, Write};
-use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
+use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, PrivateScene, StepWait, Wait, small};
 use crate::coordinator::{Effect, Stale};
 use crate::dispatch::DrawRecords;
 use crate::engines::CallId;
@@ -24,6 +24,10 @@ use crate::engines::CallId;
 pub(super) enum CompleteArgs<'a> {
     Raw(&'a [u8]),
     Checked(DrawRecords),
+    Small {
+        targets: Vec<PrivateScene>,
+        args: &'a [u8],
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +137,9 @@ pub enum CallError {
     /// picture.
     #[error("drawing.ScreenChanged")]
     ScreenChanged,
+    /// A refusal from the local create/add vocabulary.
+    #[error(transparent)]
+    Small(Box<small::SmallError>),
 }
 
 /// A call that ended: the steps it drew and, unless it completed, why the rest didn't.
@@ -159,6 +166,7 @@ pub struct CallEnd {
     pub confirmed: bool,
     /// The picture's size, when the call began a screen scene on it.
     pub picture: Option<[u32; 2]>,
+    pub(super) small: Option<Vec<&'static str>>,
 }
 
 /// What a run still accepts once one of its calls ends.
@@ -254,7 +262,7 @@ impl CallEnd {
                 }
                 _ => "",
             });
-        } else {
+        } else if self.small.is_none() || !self.drawn.is_empty() {
             text.push_str(if self.anonymous.is_empty() {
                 "; complete: drawn lists step ids, not object ids"
             } else {
@@ -264,6 +272,13 @@ impl CallEnd {
         }
         if self.picture.is_some() {
             text.push_str(NOT_KEPT_NOTE);
+        }
+        if let Some(notes) = &self.small {
+            for note in notes {
+                text.push_str("; ");
+                text.push_str(note);
+            }
+            text.push_str("; This tool cannot remove existing boxes or arrows.");
         }
         text
     }
@@ -306,6 +321,7 @@ pub(super) struct Call {
     pub(super) after_records: bool,
     /// The shell refused one of its steps before the queued cut reached it.
     pub(super) refusal: Option<CallError>,
+    pub(super) small: Option<Vec<&'static str>>,
 }
 
 impl Call {
@@ -431,22 +447,12 @@ impl Drawing {
                 }
                 after_records
             }
-            CompleteArgs::Checked(args) => {
-                let (records, after_records) = args.into_parts();
-                for record in records {
-                    self.intake(
-                        at,
-                        |surface, _| {
-                            if matches!(surface, RecordSurface::OverlayOnly) {
-                                check_overlay_draw_record(&record.record)
-                                    .map_err(|error| error.for_draw_step(record.step_position))?;
-                            }
-                            Ok(record)
-                        },
-                        out,
-                    );
-                }
-                after_records
+            CompleteArgs::Checked(args) => self.intake_checked(at, args, out),
+            CompleteArgs::Small { targets, args } => {
+                let Some(records) = self.small_records(at, &targets, args, out) else {
+                    return Ok(());
+                };
+                self.intake_checked(at, records, out)
             }
         };
         self.enqueue(
@@ -458,6 +464,81 @@ impl Drawing {
             out,
         );
         Ok(())
+    }
+
+    fn intake_checked(&mut self, at: usize, args: DrawRecords, out: &mut Output) -> bool {
+        let (records, after_records) = args.into_parts();
+        for record in records {
+            self.intake(
+                at,
+                |surface, _| {
+                    if matches!(surface, RecordSurface::OverlayOnly) {
+                        check_overlay_draw_record(&record.record)
+                            .map_err(|error| error.for_draw_step(record.step_position))?;
+                    }
+                    Ok(record)
+                },
+                out,
+            );
+        }
+        after_records
+    }
+
+    fn small_records(
+        &mut self,
+        at: usize,
+        targets: &[PrivateScene],
+        args: &[u8],
+        out: &mut Output,
+    ) -> Option<DrawRecords> {
+        self.calls[at].small = Some(Vec::new());
+        let call = &self.calls[at];
+        let Some(tag) = self
+            .author_of(call.run)
+            .tag()
+            .filter(|_| self.settled() && !self.clearing)
+        else {
+            self.end(at, Some(small::SmallError::Busy.call_error()), out);
+            return None;
+        };
+        let name = WireId::try_from(format!("small-{}-{}", call.run.0, call.id.as_str()))
+            .expect("the run and host draw call form a bounded scene id");
+        let current = if self.small_targets(call.thread, tag) != targets {
+            Err(small::SmallError::StaleTarget)
+        } else {
+            match targets {
+                [] => Ok(None),
+                [target] => self
+                    .live(target.scene)
+                    .map(|index| Some(&self.scenes[index].state))
+                    .ok_or(small::SmallError::StaleTarget),
+                _ => Err(small::SmallError::AmbiguousTarget),
+            }
+        };
+        match small::create_or_add(args, &name, current) {
+            Ok(small::Expansion { plan, notes }) => {
+                self.calls[at].small = Some(notes);
+                match plan {
+                    small::Plan::Draw(records) => Some(records),
+                    small::Plan::Unchanged => {
+                        self.end(at, None, out);
+                        None
+                    }
+                    small::Plan::Replace(_) => {
+                        self.end(
+                            at,
+                            Some(small::SmallError::RedrawUnavailable.call_error()),
+                            out,
+                        );
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                self.end(at, Some(error.call_error()), out);
+                None
+            }
+        }
     }
 
     /// One closed record of a streamed call.
@@ -568,6 +649,7 @@ impl Drawing {
                 after_records: false,
                 confirmed: false,
                 picture: None,
+                small: None,
             });
             return Ok(None);
         }
@@ -591,6 +673,7 @@ impl Drawing {
             heard: false,
             after_records: false,
             refusal: None,
+            small: None,
         });
         let at = self.calls.len() - 1;
         if exhausted {
@@ -856,7 +939,8 @@ impl Drawing {
         {
             return Err(in_step(&step, ErrorCode::SceneCleared));
         }
-        if self.crowded_out(at, &step, &author)? {
+        let small = self.calls[at].small.is_some();
+        if !small && self.crowded_out(at, &step, &author)? {
             let job = Job::Record {
                 run,
                 call: self.calls[at].id.clone(),
@@ -892,7 +976,16 @@ impl Drawing {
                 begin: state.header().clone(),
                 layout_version: LAYOUT_VERSION,
             };
-            let victims = self.replacement_victims(thread, header.begin.others, &author);
+            let victims = if small {
+                if self.scenes.iter().filter(|held| !held.gone).count()
+                    >= kumochi_protocol::message::MAX_VISIBLE_SCENES
+                {
+                    return Err(in_step(&step, ErrorCode::OverBudget(Budget::VisibleScenes)));
+                }
+                Vec::new()
+            } else {
+                self.replacement_victims(thread, header.begin.others, &author)
+            };
             let states: Vec<_> = self
                 .scenes
                 .iter()
@@ -1186,6 +1279,7 @@ impl Drawing {
             after_records: false,
             confirmed: false,
             picture: call.picture,
+            small: call.small.take(),
         });
     }
 

@@ -5440,12 +5440,10 @@ fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
     assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
 }
 
-/// A local round whose draw painted closed steps and then failed, or was cut short at its length
-/// limit inside the next one, leaves exactly what a key round ending at the same place leaves: the
-/// closed steps shown and stored, the scene ended incomplete, no round stored and the run over.
-/// Progressive drawing is the shared provider path; only `ToolCallReady` waits for a clean end.
+/// Key rounds retain closed records on failure. Local rounds dispatch only complete calls from
+/// a finished native round, so the same partial output must not reach either the store or shell.
 #[test]
-fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
+fn a_failed_local_draw_round_does_not_keep_the_prefix_a_key_round_keeps() {
     use crate::connections::{
         anthropic::error::Failure as KeyFailure, local::Failure as LocalFailure,
     };
@@ -5477,7 +5475,14 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
         let stored_round = failed
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))));
-        assert_prefix(&store, steps);
+        if steps.is_empty() {
+            assert_eq!(
+                store.drawing_scenes().expect("durable scenes").scenes.len(),
+                0
+            );
+        } else {
+            assert_prefix(&store, steps);
+        }
         (
             shown,
             ends(&failed),
@@ -5510,13 +5515,82 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
             ConnectionKind::LocalChat,
             "local-model",
             args,
-            steps,
+            &[],
             EngineFailure::Local(local),
         );
         let shown = steps.iter().map(|&step| step.to_owned()).collect();
         assert_eq!(key, (shown, vec![false], false, true));
-        assert_eq!(local, key);
+        assert_eq!(local, (Vec::new(), Vec::new(), false, true));
     }
+}
+
+#[test]
+fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() {
+    use crate::engines::Opaque;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let scratch = Scratch::new("provider-local-draw");
+    let mut store = store(&scratch);
+    let mut core = offered_on(ConnectionKind::LocalChat, "local-model");
+    let args = r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let opaque = Opaque::new(
+        serde_json::to_vec(&json!({
+            "id":"call_0", "type":"function",
+            "function":{"name":"draw","arguments":args}
+        }))
+        .expect("native call JSON"),
+    )
+    .expect("bounded native call");
+    start(&mut core, "call_0");
+    assert_eq!(delta(&mut core, "call_0", args), []);
+    assert_eq!(ready(&mut core, "call_0", args), []);
+    assert_eq!(
+        send(
+            &mut core,
+            TurnEvent::OutputItem {
+                index: 0,
+                item: opaque.clone()
+            }
+        ),
+        []
+    );
+    assert_eq!(
+        store
+            .drawing_scenes()
+            .expect("no partial scene")
+            .scenes
+            .len(),
+        0
+    );
+
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let mut effects = drain(&mut core, &mut store, finished);
+    assert_prefix(&store, &["small-4"]);
+    let scene = store.drawing_scenes().expect("local scene").scenes[0].scene;
+    effects.extend(
+        core.handle(Input::Drawing(crate::drawing::Input::StepReady {
+            run: R,
+            scene,
+            index: 0,
+        }))
+        .expect("first step prepared"),
+    );
+    let committed = result(&effects);
+    assert_eq!(
+        committed.output,
+        ToolOutput::Text("drawn: [small-4]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; This tool cannot remove existing boxes or arrows.".into())
+    );
+    let stored = commit_result(&mut core, &mut store, &scratch, &committed);
+    let round = stored
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+            _ => None,
+        })
+        .expect("native round with its result");
+    assert_eq!(round.connection.kind, ConnectionKind::LocalChat);
+    assert_eq!(round.items, [opaque]);
+    assert_eq!(round.calls, [(id("call_0"), committed.output)]);
 }
 
 /// A streamed call's scene that the shell couldn't prepare stops the call and logs the shell's
