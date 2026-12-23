@@ -1401,7 +1401,8 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   same 750 ms for its notice. shortcut: a Space change inside the 750 ms for any other reason
   keeps the window too; the list can't tell the two apart. A change of the displays is told as
   `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
-  once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
+  once the screens settle. So is Kumochi being shown again after it was hidden, since a window of
+  ours that was hidden before that stays hidden. Only macOS 26.5 is measured. `HostId` is the window's number and
   its process, with no thread.
 - `place_above(own, id)` puts windows of ours directly above the host in the stacking order,
   so the system itself hides them when another window covers the host, and shows them over the

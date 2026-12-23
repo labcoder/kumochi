@@ -292,11 +292,13 @@ sequenceDiagram
   for the rest of the drag.
 - **The handle on the Mac** is a panel whose pixels are the faintest shade that takes a press. It
   gets them only once the screen's own list shows his window, then the handle, above the host's
-  (`stands_above`), and loses them whenever it moves or the two are ordered again. `AppKit` sends the
+  (`stands_above`), and loses them before the two are ordered again. A move changes no order, so it
+  follows his host with them on, and is drawn again only for another shape. `AppKit` sends the
   whole drag to the panel that was pressed, so while he is pulled off his seat it stays, clear, and
   goes as the pull ends. While Kumochi is hidden there is no handle and nothing is ordered, and he
-  keeps his seat. shortcut: macOS tests a press by whole points (seen on 26.5), so on a display of
-  two pixels to a point up to one pixel along his outline can go to him or to the app.
+  keeps his seat; the host's watch tells as it is shown again, and he is put there. shortcut: macOS
+  tests a press by whole points (seen on 26.5), so on a display of two pixels to a point up to one
+  pixel along his outline can go to him or to the app.
 - **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
   press gives it back where the host is by then, unless that window is gone or the dock is open. A
   release that lands nowhere ends it, and he goes home.

@@ -162,10 +162,11 @@ pub(super) fn place_puffs(frame: [i32; 4], scale: f32) -> bool {
     let (Some(mtm), Some(sheet)) = (MainThreadMarker::new(), moved(&PUFFS, frame, scale)) else {
         return false;
     };
-    if let Some(kumo) = kumo(mtm) {
-        sheet.orderWindow_relativeTo(NSWindowOrderingMode::Below, kumo.windowNumber());
-    }
-    true
+    kumo(mtm).is_none_or(|kumo| {
+        handle::unless_hidden(|| {
+            sheet.orderWindow_relativeTo(NSWindowOrderingMode::Below, kumo.windowNumber());
+        })
+    })
 }
 
 /// The window `named`'s marker sits in, once moved to `frame`.
@@ -184,11 +185,13 @@ fn moved(named: &'static Named, frame: [i32; 4], scale: f32) -> Option<Retained<
 pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
     let window = kumo(MainThreadMarker::new()?)?;
     let Some(host) = host else {
-        window.setLevel(NSStatusWindowLevel);
-        window.orderFrontRegardless();
-        // Sent now: the next order goes by how the system's list has him standing.
-        CATransaction::flush();
-        return Some(());
+        let raised = handle::unless_hidden(|| {
+            window.setLevel(NSStatusWindowLevel);
+            window.orderFrontRegardless();
+            // Sent now: the next order goes by how the system's list has him standing.
+            CATransaction::flush();
+        });
+        return raised.then_some(());
     };
     // On any other level he would show over every window.
     window.setLevel(NSNormalWindowLevel);

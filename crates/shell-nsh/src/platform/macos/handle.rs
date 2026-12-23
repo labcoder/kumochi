@@ -25,6 +25,16 @@ pub(super) fn shown() -> Option<usize> {
     SEAT.get().and_then(|_| native::number())
 }
 
+/// Has `order` put a window of ours somewhere, which shows it, unless Kumochi is hidden; whether it
+/// did.
+pub(super) fn unless_hidden(order: impl FnOnce()) -> bool {
+    let shows = !native::app_hidden();
+    if shows {
+        order();
+    }
+    shows
+}
+
 /// Puts his window `own` directly above `host`'s, with this one while it is up; whether he is there.
 /// Ordering a window shows it, so with Kumochi hidden nothing is: he keeps his seat, and as he comes
 /// back the host's watch tells of it and he is put there.
@@ -231,8 +241,8 @@ mod tests {
         assert_eq!(up(), gone);
     }
 
-    /// Mutations: order him, or the handle, while Kumochi is hidden, which would show them; say he
-    /// lost his place over it.
+    /// Mutations: order him, the handle, or him above everything, while Kumochi is hidden, which would
+    /// show them; say he lost his place over it, or that he was raised.
     #[test]
     fn nothing_is_shown_while_kumochi_is_hidden_and_he_keeps_his_seat() {
         let seat = Some((HOST, sat(300.0)));
@@ -245,8 +255,11 @@ mod tests {
             assert!(step());
             assert_eq!((ORDERED.get(), UP.get(), shown()), (None, false, None));
         }
+        assert!(!unless_hidden(|| panic!("this would show him")));
         APP_HIDDEN.set(false);
         PICTURE.set(true);
+        let raised = Cell::new(false);
+        assert!(unless_hidden(|| raised.set(true)) && raised.get());
         assert!(stand(KUMO, HOST) && grip(seat));
         assert_eq!(shown(), Some(HANDLE));
     }

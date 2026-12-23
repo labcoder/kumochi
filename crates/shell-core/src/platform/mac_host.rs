@@ -343,8 +343,9 @@ impl Follow {
         }
     }
 
-    /// The displays changed, so the same window may read as other facts now: told as a move,
-    /// since a look compares only the window. Nothing once it's gone.
+    /// The displays changed, so the same window may read as other facts now, or our own app was shown
+    /// again and a window it had hidden before is still hidden: told as a move, since a look compares
+    /// only the window. Nothing once it's gone.
     pub(crate) fn displays_changed(&mut self, now: Instant) -> Option<HostChange> {
         (self.sight != Sight::Gone).then(|| {
             self.stir(now);
