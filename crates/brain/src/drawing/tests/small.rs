@@ -163,6 +163,34 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
 }
 
 #[test]
+fn a_refused_edit_counts_as_no_drawing_until_the_turn_draws_something() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    store.run(&mut drawing, local(1, "park", vec![], PARK));
+    store.run(&mut drawing, closed(1));
+    let original = store.visible();
+
+    let edit = RunId(2);
+    drawing.local_author(edit, LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    assert_eq!(targets.len(), 1);
+    let remove = r#"{"alt":"Remove the Zoo arrow","redraw":true,"links":[{"from":"Park","to":"Lake"},{"from":"Zoo"}]}"#;
+    let refused = store.run(&mut drawing, local(edit.0, "edit", targets, remove));
+    assert_eq!(
+        refused.calls[0].tool_text(),
+        "drawn: []; stopped: Redraw is not available.; This tool cannot remove existing boxes or arrows."
+    );
+    assert_eq!(store.visible(), original);
+    assert!(drawing.drew_nothing(edit));
+
+    let drew = store.run(&mut drawing, local(edit.0, "new", vec![], TEA));
+    assert_eq!(drew.calls[0].drawn, [wire("small-4")]);
+    assert_eq!(store.visible().len(), 2);
+    assert!(!drawing.drew_nothing(edit));
+}
+
+#[test]
 fn new_links_choose_a_new_diagram_or_the_one_with_the_named_boxes() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();

@@ -963,7 +963,8 @@ fn notice_rows(
         composer.with(|c| notice(said, c))
     });
     let live = said_once(composer, move || {
-        refusal.with(Option::is_none) && given_back.with(Option::is_some)
+        (refusal.with(Option::is_none) && given_back.with(Option::is_some))
+            || shown.get() == Some(Said::Text(Text::DrawingNotReturned))
     });
     let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
         key,
@@ -2880,9 +2881,9 @@ pub(super) mod tests {
     }
 
     /// The box under a feed of the pump's projections.
-    struct Projected;
+    struct Projected<const SCROLLED: bool = false>;
 
-    impl Component for Projected {
+    impl<const SCROLLED: bool> Component for Projected<SCROLLED> {
         type Props = ();
         type Event = NoEvent;
 
@@ -2903,7 +2904,15 @@ pub(super) mod tests {
                 element_ref(),
                 &state,
                 || false,
-                text(HISTORY),
+                if SCROLLED {
+                    nsh_core::element::scroll()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .child(view().h(px(1200.0)).child(text(HISTORY)))
+                        .into_element()
+                } else {
+                    text(HISTORY).into_element()
+                },
                 (view(), || false),
                 quiet(),
             )
@@ -2936,6 +2945,95 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_drawing_notice_is_polite_once_without_moving_the_reader() {
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::custody::{Custody, SlotKey};
+        use nsh_core::Command;
+
+        const LINE: &str = "No drawing came back.";
+        let (send, updates) = async_channel::unbounded();
+        PROJECTED.set(Some(updates));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(360.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Projected<true>>(|| ()));
+        let mounted = core.commit().expect("the box mounted").items;
+        let find_text = |items: &[MountItem], words| {
+            items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+                _ => None,
+            })
+        };
+        let history = find_text(&mounted, HISTORY).expect("earlier answer");
+        let scroll = mounted
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if size.height == px(1200.0) => Some(*id),
+                _ => None,
+            })
+            .expect("history viewport with room to scroll");
+        let project = |core: &mut Core<TextEngine>, slot, drawing_notice| {
+            send.try_send(compose::Composer {
+                slot: Some((slot, Custody::default().pane())),
+                online: true,
+                drawing_notice,
+                ..compose::Composer::default()
+            })
+            .unwrap();
+            core.run_component_tasks();
+            core.commit()
+                .into_iter()
+                .flat_map(|b| b.items)
+                .collect::<Vec<_>>()
+        };
+        drop(project(&mut core, SlotKey::Kumo, None));
+        let before_scroll = core.measure(history).expect("earlier answer").page.y;
+        core.set_scroll_offset(scroll, nsh_core::element::point(px(0.0), px(130.0)), 0);
+        let resting = core
+            .measure(history)
+            .expect("scrolled earlier answer")
+            .page
+            .y;
+        assert_eq!(before_scroll - resting, px(130.0));
+
+        let notice = Some(Text::DrawingNotReturned);
+        let changed = project(&mut core, SlotKey::Kumo, notice);
+        let node = find_text(&changed, LINE).expect("the mounted warning got its text");
+        let region = |items: &[MountItem]| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => {
+                    Some(props.accessibility.live_region)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(region(&mounted), Some(LiveRegion::Polite));
+        assert_eq!(
+            region(&changed),
+            None,
+            "the updated text was already polite"
+        );
+        assert!(!changed.iter().any(|item| matches!(
+            item,
+            MountItem::ScrollBy { .. }
+                | MountItem::Command {
+                    command: Command::Focus | Command::Blur | Command::ScrollTo { .. },
+                    ..
+                }
+        )));
+        assert_eq!(
+            core.measure(history).expect("the same answer").page.y,
+            resting
+        );
+        drop(project(&mut core, SlotKey::Task(ThreadId(9)), None));
+        let back = project(&mut core, SlotKey::Kumo, notice);
+        assert_eq!(find_text(&back, LINE), Some(node));
+        assert_eq!(region(&back), Some(LiveRegion::None));
     }
 
     /// What the draft says, the unsent item with the brain's reason and whether a picture was lost
