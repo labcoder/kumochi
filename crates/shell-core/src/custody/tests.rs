@@ -865,6 +865,39 @@ fn a_clear_or_erase_takes_the_stopped_and_replaced_words_it_covers_and_no_others
     assert_eq!(c.heard_under(refused, |_| true), NOTHING, "a refusal too");
 }
 
+/// Deleting a task takes the words of its stopped or replaced turn too, and of no other task's, whether
+/// the brain then says it never kept them or is lost first. Mutation: spare a stopped turn's words.
+#[test]
+fn deleting_a_task_takes_its_stopped_and_replaced_words_and_no_others() {
+    for replaced in [false, true] {
+        for deleted in [A, B] {
+            for lost in [false, true] {
+                let mut c = Custody::default();
+                show(&mut c, Shown::Detail(SlotKey::Task(A)));
+                let field = typed(boxed(&mut c, 1, SlotKey::Task(A)), 1);
+                let cleared = send(&mut c, field, 1);
+                let _ = c.heard(named(1, 5, A));
+                if replaced {
+                    let _ = send(&mut c, typed(cleared, 1), 2);
+                } else {
+                    let _ = c.veto(Veto::Stop);
+                }
+                assert_eq!(c.heard(ended(5, A, End::Other)), NOTHING);
+                assert_eq!(c.veto(Veto::Delete(deleted)).0, NOTHING);
+                assert_eq!(c.idle(SlotKey::Task(A)), deleted == A, "nothing waits");
+                let told = if lost {
+                    c.lost(PAIR).0
+                } else {
+                    c.heard(ended(5, A, End::Unkept))
+                };
+                let case =
+                    format!("replaced {replaced}, deleted {deleted:?}, lost {lost}: {told:?}");
+                assert_eq!(told.is_empty(), deleted == A, "{case}");
+            }
+        }
+    }
+}
+
 /// A New draft whose turn was stopped before it had a name stays New: no task opens for it, and its
 /// words come home there. Mutation: name it all the same.
 #[test]
