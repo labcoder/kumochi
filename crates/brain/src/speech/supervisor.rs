@@ -8,7 +8,8 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::wire::{
-    MAX_PCM_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest, check_audio,
+    MAX_PCM_BYTES, MAX_SPOKEN_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
+    VoiceLanguage, check_audio, check_speech, check_text,
 };
 use crate::platform::Job;
 use crate::supervise::{self, Completion, Dispatch, Exit, Generation, Handle, Kind, Retirement};
@@ -21,8 +22,8 @@ impl Kind for Speech {
     const NAME: &'static str = "speech";
     /// The PCM ceiling plus room for two paths and the encoding.
     const MAX_REQUEST: usize = MAX_PCM_BYTES + 256 * 1024;
-    /// A transcript and its encoding.
-    const MAX_REPLY: usize = MAX_TRANSCRIPT_BYTES + 1024;
+    /// The longest speech and its encoding; a transcript is far smaller.
+    const MAX_REPLY: usize = MAX_SPOKEN_BYTES + 1024;
     type Request = SpeechRequest;
     type Reply = SpeechReply;
     type Assembly = crate::supervise::Assembly;
@@ -38,16 +39,19 @@ pub struct Deadlines {
     pub decode: Duration,
     /// A decode's share of the audio's length, in thousandths.
     pub decode_per_mille: u32,
+    /// Speaking one piece of text, after the one before it.
+    pub speak: Duration,
     /// Freeing the model and the natives.
     pub unload: Duration,
 }
 
-/// Load 30 s; decode 2 s plus a quarter of the audio's length; unload 5 s [guess]. A 30 s clip
-/// decoded in 1.9 s on the reference machine.
+/// Load 30 s; decode 2 s plus a quarter of the audio's length; speak 15 s; unload 5 s [guess]. A
+/// 30 s clip decoded in 1.9 s on the reference machine.
 pub const DEADLINES: Deadlines = Deadlines {
     load: Duration::from_secs(30),
     decode: Duration::from_secs(2),
     decode_per_mille: 250,
+    speak: Duration::from_secs(15),
     unload: Duration::from_secs(5),
 };
 
@@ -157,6 +161,65 @@ impl SpeechHandle {
         }
     }
 
+    /// Loads Supertonic's voice from `models` in place of any model, as [`Self::load`] does.
+    ///
+    /// # Errors
+    /// As [`Self::load`].
+    pub async fn load_voice(
+        &self,
+        natives: PathBuf,
+        models: PathBuf,
+    ) -> Result<Generation, SpeechError> {
+        let until = Instant::now() + self.deadlines.load;
+        loaded(
+            self.inner
+                .request_resource(
+                    SpeechRequest::LoadVoice { natives, models },
+                    until,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(SpeechError::from)?,
+        )
+    }
+
+    /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked before anything is
+    /// sent. Dropping this doesn't stop a synthesis that began; the next request waits for it.
+    ///
+    /// # Errors
+    /// Returns `WorkerLost`, `ExitUnconfirmed`, `NotLoaded`, or the native failure, which is
+    /// `Input` for text that's empty, too long or holds a NUL.
+    pub async fn speak(
+        &self,
+        text: String,
+        language: VoiceLanguage,
+    ) -> Result<(u32, Vec<i16>), SpeechError> {
+        check_text(&text)?;
+        let until = Instant::now() + self.deadlines.speak;
+        match self
+            .send(SpeechRequest::Speak { text, language }, until)
+            .await?
+            .0
+        {
+            SpeechReply::Spoken { rate, pcm } => {
+                let (samples, odd) = pcm.as_chunks::<2>();
+                check_speech(rate, samples.len())?;
+                if !odd.is_empty() {
+                    return Err(SpeechError::Native(NativeError::Synthesis));
+                }
+                Ok((
+                    rate,
+                    samples
+                        .iter()
+                        .map(|sample| i16::from_le_bytes(*sample))
+                        .collect(),
+                ))
+            }
+            other => Err(refusal(&other)),
+        }
+    }
+
     /// Drops the model and the natives in the worker.
     ///
     /// # Errors
@@ -251,8 +314,9 @@ fn refusal(reply: &SpeechReply) -> SpeechError {
     match reply {
         SpeechReply::Failed(error) => SpeechError::Native(*error),
         SpeechReply::NotLoaded => SpeechError::NotLoaded,
-        SpeechReply::Loaded | SpeechReply::Text(_) | SpeechReply::Unloaded => {
-            SpeechError::WorkerLost
-        }
+        SpeechReply::Loaded
+        | SpeechReply::Text(_)
+        | SpeechReply::Spoken { .. }
+        | SpeechReply::Unloaded => SpeechError::WorkerLost,
     }
 }

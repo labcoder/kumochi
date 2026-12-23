@@ -6,7 +6,10 @@ use kumochi_protocol::message::{ConnectionKind, ModelChoice};
 use kumochi_scene::{DrawRecord, StepError, TokenError, Tokenizer, parse_draw_input};
 use sha2::{Digest as _, Sha256};
 
-use super::{Caller, DrawAction, Ledger, LedgerKey, Prepared, Step, Tool};
+use super::{
+    Caller, DrawAction, Ledger, LedgerKey, MAX_ARGS, Prepared, RunCtx, Step, Tool, ToolError,
+    ToolOutput, permitted,
+};
 use crate::context::ToolSchema;
 use crate::drawing::CallError;
 use crate::engines::ToolName;
@@ -22,7 +25,7 @@ pub(super) fn stream(
         super::DrawAction::Record { index, bytes } if record(bytes, *index).is_err() => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
-        super::DrawAction::Complete(_) => {
+        super::DrawAction::Complete(_) | super::DrawAction::Small(_) => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
         _ => {}
@@ -83,6 +86,38 @@ pub(super) fn complete(
     Step::Screen {
         key,
         draw: DrawAction::Complete(draw),
+    }
+}
+
+pub(super) fn small(run: &mut RunCtx<'_>, caller: Caller, name: ToolName, args: &[u8]) -> Step {
+    if name != ToolName::Draw || matches!(caller, Caller::Mcp { .. }) {
+        return Step::Answer(ToolOutput::Error(ToolError::NotHere));
+    }
+    let key = caller.key();
+    let hash = (args.len() <= MAX_ARGS).then(|| {
+        let mut hash = Sha256::new();
+        hash.update(b"small-draw\0");
+        hash.update(args);
+        hash.finalize().into()
+    });
+    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, || hash) {
+        return step;
+    }
+    let admitted = permitted(run, key.route, name)
+        .and_then(|_| run.control.check().map_err(ToolError::from))
+        .and_then(|()| hash.ok_or(ToolError::TooLarge));
+    let hash = match admitted {
+        Ok(hash) => hash,
+        Err(error) => {
+            run.ledger.refuse(&key, name, error);
+            return Step::Answer(ToolOutput::Error(error));
+        }
+    };
+    run.ledger.reserve(&key, caller);
+    run.ledger.bind_draw(&key, hash);
+    Step::Screen {
+        key,
+        draw: DrawAction::Small(args.to_vec()),
     }
 }
 
@@ -165,12 +200,12 @@ pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
     };
     let canonical = if records
         .iter()
-        .any(|input| input.step_position.is_some() || !input.edge_positions().is_empty())
+        .any(|input| input.step_position.is_some() || !input.omitted_ids().is_empty())
     {
         serde_json::to_vec(
             &records
                 .iter()
-                .map(|input| (&input.record, input.step_position, input.edge_positions()))
+                .map(|input| (&input.record, input.step_position, input.omitted_ids()))
                 .collect::<Vec<_>>(),
         )
     } else {

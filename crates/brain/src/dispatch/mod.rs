@@ -431,6 +431,7 @@ pub(crate) enum Step {
 
 pub(crate) enum CallInput<'a> {
     Complete(&'a [u8]),
+    SmallDraw(&'a [u8]),
     Draw(DrawAction),
 }
 
@@ -454,6 +455,7 @@ impl<'a> From<&'a Vec<u8>> for CallInput<'a> {
 
 pub(crate) enum DrawAction {
     Complete(Result<draw::DrawArgs, crate::drawing::CallError>),
+    Small(Vec<u8>),
     Start,
     Record { index: u32, bytes: Vec<u8> },
     Finish(Option<crate::drawing::CallError>),
@@ -463,6 +465,7 @@ impl fmt::Debug for DrawAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Complete(_) => "CompleteDraw",
+            Self::Small(_) => "SmallDraw",
             Self::Start => "StartDraw",
             Self::Record { .. } => "DrawRecord",
             Self::Finish(_) => "FinishDraw",
@@ -473,7 +476,9 @@ impl fmt::Debug for DrawAction {
 impl fmt::Debug for CallInput<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Complete(bytes) => f.debug_tuple("CompleteCall").field(&bytes.len()).finish(),
+            Self::Complete(bytes) | Self::SmallDraw(bytes) => {
+                f.debug_tuple("CompleteCall").field(&bytes.len()).finish()
+            }
             Self::Draw(action) => action.fmt(f),
         }
     }
@@ -649,6 +654,7 @@ pub(crate) fn call<'a>(
 ) -> Step {
     let args = match input.into() {
         CallInput::Complete(args) => args,
+        CallInput::SmallDraw(args) => return draw::small(run, caller, name, args),
         CallInput::Draw(action) => {
             if !matches!(caller, Caller::Model { .. } | Caller::ModelRound { .. })
                 || name != ToolName::Draw
@@ -678,7 +684,10 @@ pub(crate) fn call<'a>(
         }
     }
     let key = caller.key();
-    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, args) {
+    if let Some(step) = run
+        .ledger
+        .retry(&key, caller.clone(), name, || rehash(key.route, name, args))
+    {
         return step;
     }
     match first(run, key.route, name, args) {
