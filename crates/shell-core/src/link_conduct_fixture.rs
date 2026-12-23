@@ -142,6 +142,7 @@ impl Pair {
                     Effect::Recover(job) => {
                         self.presenter.completed(job.run(&mut fixture::Shaper), now)
                     }
+                    Effect::RecoveryRejected => panic!("the fixture's saved drawing must recover"),
                     Effect::ConsumptionReady { scene, index } => self
                         .presenter
                         .consumption_ready(generation, scene, index, now),

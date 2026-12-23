@@ -685,6 +685,7 @@ screen-history-changed = Screen not included: it changed while the screenshot wa
 screen-note-cant = Hold to talk can't include a screenshot right now.
 screen-note-can = At this point, holding to talk could send a screenshot to { $model }.
 marks-skipped = Marks skipped: your screen changed
+saved-drawing-rejected = A saved drawing couldn't be shown.
 # macOS Screen Recording access, asked for only from a press in the app's own window.
 screen-access-title = Screen Recording
 screen-access-explain = When you ask to share your screen, { $app } can include one screenshot with your request. macOS needs your permission first.
