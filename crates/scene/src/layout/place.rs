@@ -219,23 +219,39 @@ impl LayoutState {
         fits.then_some(placed)
     }
 
-    /// The scale that fits the whole drawing with its pad into `band`, never rounded up.
-    pub fn scale_in(&self, band: CardBand) -> f32 {
-        let (placed, ..) = self.project_in_band(band, band);
-        placed.transform.0[0].next_down()
+    /// `band` limited to the largest scale at which the whole drawing fits it with its pad, if it
+    /// does at any.
+    pub fn fitted(&self, stage: Rect, mut band: CardBand) -> Option<CardBand> {
+        band.most = self.project_in_band(band, band).0.transform.0[0];
+        if self.place_in_band(stage, band).is_none() {
+            band.most = band.most.next_down();
+        }
+        self.place_in_band(stage, band).map(|_| band)
     }
 
-    /// The size of the smallest words drawn, before the presentation scale: infinite for none.
+    /// The smallest size the words drawn ever have once they are in, before the presentation
+    /// scale: infinite for none.
     pub fn smallest_words(&self) -> f32 {
-        let sizes = self.objects.values().flat_map(|object| {
-            let pose = self.resting_transform(object.item.handle);
-            let [a, b, c, d, ..] = pose.unwrap_or_default().0;
-            let scale = (a * d - b * c).abs().sqrt();
-            let primitives = object.item.primitives.iter();
-            primitives.filter_map(move |primitive| match primitive {
-                Prim::Text { style, .. } => Some(style.size * scale),
-                _ => None,
-            })
+        let sizes = self.objects.values().map(|object| {
+            let words = object
+                .item
+                .primitives
+                .iter()
+                .map(|primitive| match primitive {
+                    Prim::Text { style, .. } => style.size,
+                    _ => f32::INFINITY,
+                });
+            let mut size = words.fold(f32::INFINITY, f32::min);
+            let mut next = Some(object).filter(|_| size.is_finite());
+            while let Some(object) = next {
+                let [a, b, ..] = object.item.transform.0;
+                let motion = object.motion.as_ref().and_then(|all| all.get("scale"));
+                let rest = object.rest.scale;
+                size *= a.hypot(b) * motion.map_or(rest, |scale| scale.min[0].min(rest));
+                let parent = object.item.parent.and_then(|id| self.handles.get(&id));
+                next = parent.and_then(|id| self.objects.get(id));
+            }
+            size
         });
         sizes.fold(f32::INFINITY, f32::min)
     }

@@ -238,12 +238,13 @@ A kept drawing on screen doesn't move for a place that opens later. One that had
 an older drawing stays there too when that one finishes; a stage change or a recovery places it
 afresh.
 
-If none fits and the drawing isn't on screen yet, or a stage change places it afresh, it is made
+If none fits and the drawing hasn't been on screen since the stage last changed, it is made
 smaller: of the bands beside what the older ones show, it takes the one that keeps it largest. It
 is never made smaller than 60% of its full-stage scale, or so small that words in its steps so far
-are under 12 logical pixels. It keeps that scale limit through later steps and in any new band,
-even when room opens, until the next stage change. Growing past its canvas can still shrink it to
-fit the stage, as it does any drawing. A recovery sizes it afresh.
+are under 12 logical pixels, also at the smallest their own or an ancestor's scale track makes
+them. Entrances don't count. It keeps that scale limit through later steps and in any new band,
+even when room opens or while it shows nothing, until the next stage change. Growing past its
+canvas can still shrink it to fit the stage, as it does any drawing. A recovery sizes it afresh.
 
 If that is too small, the drawing is centered on the whole stage at its full-stage scale and can
 overlap older ones; its backing is then left out when it would draw over an older

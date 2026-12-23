@@ -97,16 +97,17 @@ fn occupies_band(id: SceneId, slot: &Slot, previously_selected: &[Option<SceneId
 /// misses what the older ones show, or while no other place is better. Any other goes where its
 /// whole canvas misses their reserved cards at its normal scale, or else what they show, or else
 /// at the bottom of the stage if only its empty canvas covers what they show there: a drawing
-/// mostly fills its canvas from the top, so it grows away from them. One not `placed` can be made
-/// smaller instead. A placed one keeps its size.
+/// mostly fills its canvas from the top, so it grows away from them. One with no size yet can
+/// be made smaller instead. Any other keeps `most`, its scale limit.
 fn kept_stage(
     stage: Rect,
     older: impl Iterator<Item = Occupied> + Clone,
     view: &SceneView,
     placed: Option<CardBand>,
+    most: Option<f32>,
 ) -> CardBand {
     let mut whole = CardBand::from(stage);
-    whole.most = placed.map_or(whole.most, |placed| placed.most);
+    whole.most = most.unwrap_or(whole.most);
     if view.card().is_none() {
         return whole;
     }
@@ -126,7 +127,7 @@ fn kept_stage(
                 .or_else(|| Some(whole.bottom(canvas)).filter(misses))
         })
         .or(placed.filter(|&band| card_in(band).is_some()))
-        .or_else(|| smaller(stage, whole, shown.clone(), view).filter(|_| placed.is_none()))
+        .or_else(|| smaller(stage, whole, shown.clone(), view).filter(|_| most.is_none()))
         .unwrap_or(whole)
 }
 
@@ -145,15 +146,15 @@ fn smaller(
 ) -> Option<CardBand> {
     let layout = view.layout();
     let best = Cell::new(None::<CardBand>);
-    free_region(whole, older, &|mut region| {
-        region.most = layout.scale_in(region);
-        let fits = layout.place_in_band(stage, region).is_some();
-        if fits && best.get().is_none_or(|best| region.most > best.most) {
+    free_region(whole, older, &|region| {
+        let better = |region: &CardBand| best.get().is_none_or(|best| region.most > best.most);
+        if let Some(region) = layout.fitted(stage, region).filter(better) {
             best.set(Some(region));
         }
         false
     });
-    let least = (layout.scale_in(whole) * LEAST_SIZE).max(LEAST_WORDS / layout.smallest_words());
+    let usual = layout.place_in_band(stage, whole)?.transform.0[0];
+    let least = (usual * LEAST_SIZE).max(LEAST_WORDS / layout.smallest_words());
     best.get().filter(|best| best.most >= least)
 }
 
@@ -267,7 +268,9 @@ impl Presenter {
         cards.sort_unstable_by_key(|slot| slot.map(|(peer, _)| peer));
         let older = cards.into_iter().flatten().map(|(_, card)| card);
         let placed = view.band().filter(|_| shown);
-        Some((stage, kept_stage(stage, older, view, placed)))
+        let sized = self.scenes.get(&id).and_then(|scene| scene.most);
+        let most = placed.map(|band| band.most).or(sized);
+        Some((stage, kept_stage(stage, older, view, placed, most)))
     }
 
     pub(super) fn recovery_stage_for(
@@ -281,7 +284,7 @@ impl Presenter {
             .scenes
             .range(..id)
             .filter_map(|(_, scene)| scene.occupied());
-        Some((stage, kept_stage(stage, older, view, None)))
+        Some((stage, kept_stage(stage, older, view, None, None)))
     }
 
     pub(super) fn refresh_kept_after(&mut self, id: SceneId) {
@@ -340,11 +343,11 @@ impl Presenter {
                 continue;
             };
             let theme = std::sync::Arc::clone(&scene.theme);
-            let view = &mut self
-                .scenes
-                .get_mut(&peer)
-                .expect("the peer was just read")
-                .view;
+            let scene = self.scenes.get_mut(&peer).expect("the peer was just read");
+            if self.selected_cards.contains(&Some(peer)) {
+                scene.most = Some(band.most);
+            }
+            let view = &mut scene.view;
             if view.set_band(stage, band) {
                 self.frames
                     .borrow_mut()
@@ -400,6 +403,7 @@ impl Presenter {
         restage_preview(self.preview.as_mut(), stage, &mut frames);
         for (id, scene) in &mut self.scenes {
             if scene.state.view().header().surface == Surface::Overlay {
+                scene.most = None;
                 scene.view.set_stage(stage);
                 frames.reposition(*id, &scene.view, &scene.theme, None);
             }

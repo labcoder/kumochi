@@ -10,7 +10,7 @@ use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES,
 use kumochi_scene::{
     Frame, WireId,
     geom::{Affine, Rect, Vec2},
-    layout::{CardBand, CardRect},
+    layout::CardRect,
     record::Others,
     theme::Theme,
 };
@@ -961,11 +961,13 @@ fn a_pixel_missing_on_each_side_of_a_wide_card_still_forces_the_fallback() {
 }
 
 fn full_scale_trio(area: Rect, older: [u16; 2], kept: [u16; 2], scale: f32) -> [Rect; 3] {
-    trio(area, older, kept, [scale; 2])
+    let (cards, scales) = trio(area, older, kept);
+    assert_eq!(scales.map(f32::to_bits), [scale.to_bits(); 3]);
+    cards
 }
 
-/// Two kept cards beside an older one, at the scales given for it and for them.
-fn trio(area: Rect, older: [u16; 2], kept: [u16; 2], scales: [f32; 2]) -> [Rect; 3] {
+/// An older card and two kept ones, and the scale of each.
+fn trio(area: Rect, older: [u16; 2], kept: [u16; 2]) -> ([Rect; 3], [f32; 3]) {
     let (mut presenter, now) = live();
     presenter.set_stage(area);
     draw(&mut presenter, LIVE, Others::Clear, older, now);
@@ -977,10 +979,11 @@ fn trio(area: Rect, older: [u16; 2], kept: [u16; 2], scales: [f32; 2]) -> [Rect;
     };
     let inks = painted(&presenter);
     assert_eq!(inks.len(), 3);
-    for ((transform, _), scale) in inks.into_iter().zip([scales[0], scales[1], scales[1]]) {
-        assert!((transform.0[0] - scale).abs() < 1e-6, "{transform:?}");
+    let scales = [0, 1, 2].map(|ink: usize| {
+        let (transform, _) = inks[ink];
         assert_eq!(transform.0[3].to_bits(), transform.0[0].to_bits());
-    }
+        transform.0[0]
+    });
     let cards = [a.0, b.0, c.0];
     let rects = painted_rects(&presenter);
     assert_eq!(rects.len(), 3);
@@ -988,7 +991,7 @@ fn trio(area: Rect, older: [u16; 2], kept: [u16; 2], scales: [f32; 2]) -> [Rect;
         assert!(card.origin.x < ink.origin.x && card.origin.y < ink.origin.y);
         assert!(ink.max().x < card.max().x && ink.max().y < card.max().y);
     }
-    cards
+    (cards, scales)
 }
 
 #[test]
@@ -1018,13 +1021,18 @@ fn a_fractional_top_keeps_the_exact_lower_then_upper_fits() {
 #[test]
 fn translating_a_stage_does_not_hide_a_pixel_missing_from_each_band() {
     let narrow = at(80.0 / 1.5 + 32.0, 40.0 / 1.5 + 32.0, 1134.0, 572.0);
-    let scale = 4.0 / 3.0;
-    let less = scale - 1.0 / 163.0;
-    assert_disjoint(&trio(narrow, [436, 399], [163, 399], [scale, less]));
-
     let short = at(32.0, 176.8, 960.0, 958.0);
-    let less = 0.8 - 1.0 / 291.0;
-    assert_disjoint(&trio(short, [1150, 468], [1150, 291], [0.8, less]));
+    for (area, older, kept, usual, missing) in [
+        (narrow, [436, 399], [163, 399], 4.0_f32 / 3.0, 1.0 / 163.0),
+        (short, [1150, 468], [1150, 291], 0.8, 1.0 / 291.0),
+    ] {
+        let (cards, [first, second, third]) = trio(area, older, kept);
+        assert_disjoint(&cards);
+        assert_eq!(first.to_bits(), usual.to_bits());
+        for scale in [second, third] {
+            assert!((scale - (usual - missing)).abs() < 1e-6, "{scale}");
+        }
+    }
 }
 
 #[test]
@@ -2348,7 +2356,8 @@ fn a_second_drawing_shrinks_beside_the_first_when_the_chat_is_open_and_keeps_its
     }
 }
 
-/// Mutations: drop either limit; leave out how far the words are already scaled.
+/// Mutations: drop either limit; leave out how far the words are already scaled, by themselves or
+/// by what holds them, or how far they once were; always round the scale down.
 #[test]
 fn a_second_drawing_too_small_to_read_is_centred_at_its_usual_size() {
     let usual = 2.0_f32.to_bits();
@@ -2372,6 +2381,24 @@ fn a_second_drawing_too_small_to_read_is_centred_at_its_usual_size() {
         1.0_f32.to_bits(),
         "and so would these"
     );
+    let grown = r#",{"anim":{"target":"t","track":"scale","keys":[[0,0.5],[2000,0.5],[2100,1]]}}"#;
+    assert_eq!(
+        words(16, grown).to_bits(),
+        usual,
+        "and these, for two seconds"
+    );
+    let held = r#"{"step":{"id":"t","put":[{"diagram":{"id":"d","enter":"none"}},{"text":{"id":"t","in":"d","at":[200,10],"text":"hi","size":16}},{"anim":{"target":"d","track":"scale","keys":[[0,0.5],[2000,0.5],[2100,1]]}}]}}"#;
+    let (.., scale) = over_chat(OVER_CHAT, 55, step(held));
+    assert_eq!(scale.to_bits(), usual, "or in a diagram that is");
+
+    let exact = Rect {
+        size: Vec2::new(2496.0, 860.0),
+        ..OVER_CHAT
+    };
+    let text =
+        r#"{"step":{"id":"t","put":[{"text":{"id":"t","at":[200,10],"text":"hi","size":8}}]}}"#;
+    let (.., scale) = over_chat(exact, 55, step(text));
+    assert_eq!(scale.to_bits(), 1.5_f32.to_bits(), "exactly 12 px");
 }
 
 /// Mutation: try its last place at its last size.
@@ -2411,11 +2438,34 @@ fn a_drawing_fits_every_band_at_the_scale_that_fits_it_there() {
     let layout = &presenter.scenes[&LIVE].rest;
     for height in 0_u16..2000 {
         let free = at(0.0, 0.0, 4000.0, 1000.0 + f32::from(height) / 100.0);
-        let mut band = CardBand::from(free);
-        band.most = layout.scale_in(band);
         let stage = at(0.0, 0.0, 4000.0, 4000.0);
-        assert!(layout.place_in_band(stage, band).is_some(), "{height}");
+        assert!(layout.fitted(stage, free.into()).is_some(), "{height}");
     }
+}
+
+/// Mutation: size it again when it next shows something, or keep the size of a stage that is gone.
+#[test]
+fn a_smaller_drawing_emptied_and_drawn_again_keeps_its_size() {
+    let next = SceneId(LIVE.0 + 1);
+    let (mut presenter, now, scale) = over_chat(OVER_CHAT, 55, row("r0", 10));
+    assert!(scale < 1.5, "{scale}");
+    let scenes = vec![LIVE];
+    data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("removed");
+    settled(&mut presenter);
+    let empty = step(r#"{"step":{"id":"empty","remove":["r0"]}}"#);
+    activate_step(&mut presenter, next, 1, empty, now);
+    assert_eq!(settled(&mut presenter), []);
+    activate_step(&mut presenter, next, 2, row("r2", 10), now);
+    settled(&mut presenter);
+    assert_eq!(scale_of(&presenter, next).to_bits(), scale.to_bits());
+
+    let empty = step(r#"{"step":{"id":"none","remove":["r2"]}}"#);
+    activate_step(&mut presenter, next, 3, empty, now);
+    settled(&mut presenter);
+    presenter.set_stage(UNDER_DOCK);
+    activate_step(&mut presenter, next, 4, row("r4", 10), now);
+    settled(&mut presenter);
+    assert_eq!(scale_of(&presenter, next).to_bits(), 2.0_f32.to_bits());
 }
 
 /// Mutations: shrink a drawing at its own next step; let one grow back there; keep the size of a
