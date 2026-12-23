@@ -142,6 +142,8 @@ fn described(process: &OwnedHandle) -> Option<String> {
     if !on_disk(&image_of(process, PROCESS_NAME_NATIVE).ok()?) {
         return None;
     }
+    // shortcut: a folder redirected to a share since the program started, or a language file on one,
+    // is still read; parse the details from a checked handle if that ever matters.
     let image = image_of(process, PROCESS_NAME_WIN32).ok()?;
     let image: Vec<u16> = image.as_os_str().encode_wide().chain([0]).collect();
     let image = PCWSTR(image.as_ptr());
