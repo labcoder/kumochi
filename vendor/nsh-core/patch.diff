@@ -4170,11 +4170,11 @@ index e21f60f..6313e8d 100644
                  // The app's classes changed: the styles go again.
                  let restyle = (attrs.class != old.class).then(|| {
 diff --git a/src/element/builder.rs b/src/element/builder.rs
-index 081dde1..cf588d8 100644
+index 081dde1..1e7cf91 100644
 --- a/src/element/builder.rs
 +++ b/src/element/builder.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: retained text bindings for appends (docs/development/shell-nsh.md).
++// Modified for Kumochi: retained text bindings for appends; reactive native IDs (docs/development/shell-nsh.md).
  //! The elements a view is made of ([`view`], [`text`], [`image`], other
  //! components, slots and children).
  
@@ -4212,7 +4212,20 @@ index 081dde1..cf588d8 100644
              bound_attrs: Vec::new(),
              bound_list: Vec::new(),
          }
-@@ -3291,6 +3298,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
+@@ -2625,8 +2632,10 @@ pub trait Interactive: Element {
+
+     /// `nativeID`: names the view for others: inputs find an input accessory
+     /// by it, and the embedding app a scroll view it watches (`watchScroll`).
+-    fn native_id(mut self, id: &str) -> Self {
+-        super::host::set(self.node(), Prop::NativeId(Some(id.into())));
++    fn native_id(mut self, id: impl IntoReactive<String>) -> Self {
++        super::host::bind_prop(self.node(), id, |id: String| {
++            Prop::NativeId(Some(id.into_boxed_str()))
++        });
+         self
+     }
+
+@@ -3291,6 +3300,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
      Text(node)
  }
  
@@ -5947,11 +5960,11 @@ index 3548b43..a67fbe1 100644
 +    dispose(Test, reader);
 +}
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 63aed7a..c343b14 100644
+index 63aed7a..794c00b 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: reader scroll provenance (docs/development/shell-nsh.md).
++// Modified for Kumochi: reader scroll provenance; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
  //! Scroll views without a toolkit: offsets, wheel / touchpad / touch /
  //! keyboard scrolling with momentum, snapping, paging, rubber banding,
  //! sticky cells, the indicator as a scroll bar, the refresh spinner's
@@ -6446,7 +6459,46 @@ index 63aed7a..c343b14 100644
          }
          _ => {}
      }
-@@ -1677,7 +1975,7 @@ pub fn scroll_by(host: &impl ScrollHost, delta: Point<Points>) {
+@@ -1637,13 +1935,9 @@ pub fn config(
+ /// the next frame, once the rest of the batch (the `ScrollBy` that keeps
+ /// the visible content in place) is applied.
+ pub fn content(host: &impl ScrollHost, content: Size<Points>) {
+-    let Some((past, zooms)) = host.scroll_mut(|s, size| {
++    let Some(zooms) = host.scroll_mut(|s, _| {
+         s.content = content;
+-        let (p, (min, max)) = (s.pos(), s.range(size));
+-        (
+-            p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5,
+-            s.zooms(),
+-        )
++        s.zooms()
+     }) else {
+         return;
+     };
+@@ -1651,10 +1945,20 @@ pub fn content(host: &impl ScrollHost, content: Size<Points>) {
+         // Centered content moves with its size.
+         host.relayout();
+     }
+-    if past {
++    resized(host);
++    host.redraw();
++}
++
++/// The content or the viewport changed size: an offset now past the end goes
++/// back to it on the next frame, as [`content`] says.
++pub fn resized(host: &impl ScrollHost) {
++    let past = host.scroll(|s, size| {
++        let (p, (min, max)) = (s.pos(), s.range(size));
++        p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5
++    });
++    if past == Some(true) {
+         ensure_ticking(host);
+     }
+-    host.redraw();
+ }
+ 
+ /// `ScrollBy`: the core keeps the visible content in place (items above
+@@ -1677,7 +1981,7 @@ pub fn scroll_by(host: &impl ScrollHost, delta: Point<Points>) {
          return;
      };
      if d != Offset::default() {
@@ -6455,7 +6507,7 @@ index 63aed7a..c343b14 100644
      }
      report(host);
  }
-@@ -1727,7 +2025,7 @@ pub fn behavior(host: &impl ScrollHost, behavior: &ScrollBehavior) {
+@@ -1727,7 +2031,7 @@ pub fn behavior(host: &impl ScrollHost, behavior: &ScrollBehavior) {
          host.redraw();
      }
      if let Some(room) = held {
@@ -6464,7 +6516,7 @@ index 63aed7a..c343b14 100644
      }
  }
  
-@@ -1761,9 +2059,9 @@ pub fn refreshing(host: &impl ScrollHost, refreshing: bool) {
+@@ -1761,9 +2065,9 @@ pub fn refreshing(host: &impl ScrollHost, refreshing: bool) {
          return;
      }
      if refreshing && pos <= 0.5 {
@@ -6476,7 +6528,7 @@ index 63aed7a..c343b14 100644
      }
  }
  
-@@ -1812,9 +2110,9 @@ pub fn command(host: &impl ScrollHost, command: &Command) {
+@@ -1812,9 +2116,9 @@ pub fn command(host: &impl ScrollHost, command: &Command) {
      };
      interrupt(host);
      if animated {
@@ -6488,7 +6540,7 @@ index 63aed7a..c343b14 100644
      }
      report(host);
  }
-@@ -1854,7 +2152,7 @@ fn zoom_at(host: &impl ScrollHost, scale: f32, c: Offset, at: Offset) {
+@@ -1854,7 +2158,7 @@ fn zoom_at(host: &impl ScrollHost, scale: f32, c: Offset, at: Offset) {
          s.showing(size, c, at)
      });
      if let Some(to) = to {
@@ -6497,7 +6549,7 @@ index 63aed7a..c343b14 100644
      }
  }
  
-@@ -2029,7 +2327,7 @@ fn drag(host: &impl ScrollHost, dx: f32, dy: f32, since_begin: bool) {
+@@ -2029,7 +2333,7 @@ fn drag(host: &impl ScrollHost, dx: f32, dy: f32, since_begin: bool) {
          return;
      };
      set_phase(host, Phase::Drag { start, moved });
@@ -6506,7 +6558,7 @@ index 63aed7a..c343b14 100644
  }
  
  /// The drag ended with a velocity of `(vx, vy)` points per second: a
-@@ -2142,7 +2440,7 @@ pub fn thumb_move(host: &impl ScrollHost, moved: Point<Points>) {
+@@ -2142,7 +2446,7 @@ pub fn thumb_move(host: &impl ScrollHost, moved: Point<Points>) {
      }) else {
          return;
      };
@@ -6515,7 +6567,7 @@ index 63aed7a..c343b14 100644
  }
  
  /// The grabbed indicator was let go: it fades from now, snapping views
-@@ -2298,7 +2596,7 @@ fn wheel_by(host: &impl ScrollHost, delta: Point<Points>, smooth: bool) {
+@@ -2298,7 +2602,7 @@ fn wheel_by(host: &impl ScrollHost, delta: Point<Points>, smooth: bool) {
          },
      );
      if !smooth {
@@ -6524,7 +6576,7 @@ index 63aed7a..c343b14 100644
      }
      ensure_ticking(host);
  }
-@@ -2398,7 +2696,7 @@ pub fn wheel_step(host: &impl ScrollHost, delta: Point<Points>) {
+@@ -2398,7 +2702,7 @@ pub fn wheel_step(host: &impl ScrollHost, delta: Point<Points>) {
          return;
      }
      interrupt(host);
@@ -6533,7 +6585,7 @@ index 63aed7a..c343b14 100644
  }
  
  // The keyboard.
-@@ -2501,7 +2799,7 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
+@@ -2501,7 +2805,7 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
      };
      let to = key_target(moved, base, viewport, min, max);
      interrupt(host);
@@ -6542,7 +6594,7 @@ index 63aed7a..c343b14 100644
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it. The key's own move,
      // as the backends with a key scroll of their own report it.
-@@ -2560,9 +2858,14 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+@@ -2560,9 +2864,14 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
          return Points(0.0);
      }
      let (start, len) = (start.0, len.0);
@@ -6559,7 +6611,7 @@ index 63aed7a..c343b14 100644
      }) else {
          return Points(0.0);
      };
-@@ -2574,7 +2877,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+@@ -2574,7 +2883,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
          return Points(0.0);
      }
      interrupt(host);
@@ -6568,7 +6620,7 @@ index 63aed7a..c343b14 100644
      Points(to - base)
  }
  
-@@ -2854,6 +3157,7 @@ mod tests {
+@@ -2854,6 +3163,7 @@ mod tests {
              to: y(100.0),
              start: 1.0,
              duration: 300.0,
@@ -6576,7 +6628,7 @@ index 63aed7a..c343b14 100644
              momentum: false,
              end: true,
          };
-@@ -3279,6 +3583,7 @@ mod tests {
+@@ -3279,6 +3589,7 @@ mod tests {
          /// The key moves it was told of, in order.
          key_moves: std::cell::RefCell<Vec<KeyMove>>,
          events: std::cell::RefCell<Vec<EventKind>>,
@@ -6584,7 +6636,7 @@ index 63aed7a..c343b14 100644
      }
  
      impl TestHost {
-@@ -3294,6 +3599,7 @@ mod tests {
+@@ -3294,6 +3605,7 @@ mod tests {
                  reports: Default::default(),
                  key_moves: Default::default(),
                  events: Default::default(),
@@ -6592,7 +6644,7 @@ index 63aed7a..c343b14 100644
              }
          }
  
-@@ -3330,6 +3636,9 @@ mod tests {
+@@ -3330,6 +3642,9 @@ mod tests {
              self.key_moves.borrow_mut().push(key_move);
          }
          fn moved(&self, _: Point<Points>) {}
@@ -6602,7 +6654,7 @@ index 63aed7a..c343b14 100644
          fn pulled(&self, _: Points) {}
          fn relayout(&self) {}
          fn redraw(&self) {
-@@ -3504,6 +3813,22 @@ mod tests {
+@@ -3504,6 +3819,22 @@ mod tests {
          thumb_end(&host);
      }
  
@@ -6625,7 +6677,7 @@ index 63aed7a..c343b14 100644
      #[test]
      fn a_key_scroll_tells_the_host_every_key_move() {
          let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
-@@ -3668,6 +3993,7 @@ mod tests {
+@@ -3668,6 +3999,7 @@ mod tests {
                  to: Offset::new(0.0, 400.0),
                  start: 0.0,
                  duration: ANIMATION,

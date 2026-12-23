@@ -14,7 +14,7 @@ use nsh_core::element::{
 use nsh_core::geometry::auto;
 use nsh_core::keymap::When;
 use nsh_core::overlay::{DEFAULT_SNAP_TO_WINDOW_MARGIN as EDGES, Placement};
-use nsh_core::{AccessibilityState, RevealOptions, ScrollAlignment};
+use nsh_core::{AccessibilityState, EllipsizeMode, RevealOptions, ScrollAlignment};
 
 use kumochi_shell_core::button::Size as ButtonSize;
 
@@ -92,7 +92,14 @@ pub(crate) fn model_chip(
             if height == ChipHeight::Label {
                 growing(compact(words, Kind::Quiet, off), ButtonSize::Compact)
             } else {
-                cut_to_fit(words, Kind::Quiet, ButtonSize::Compact, off)
+                // The level ends the label, so the cut is in the middle.
+                cut_to_fit(
+                    words,
+                    Kind::Quiet,
+                    ButtonSize::Compact,
+                    EllipsizeMode::Middle,
+                    off,
+                )
             }
             .accessibility_label(move || {
                 Some(SharedString::from(chip.with(|c| chip_label(&c.model))))

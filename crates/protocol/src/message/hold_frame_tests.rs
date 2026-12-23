@@ -309,6 +309,7 @@ fn task_titles_stay_out_of_control_diagnostics_and_recordings() {
                 state: super::TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: Some(super::AppName::new(title).unwrap()),
         })),
     };
     let payload = postcard::to_allocvec(&message).unwrap();
@@ -413,6 +414,18 @@ fn fixture_engine_appends_a_fieldless_control_tag() {
     assert_eq!(postcard::to_allocvec(&message).unwrap(), [38]);
     round_trip(&message, Pipe::Control, 1);
     redacted(&message, Direction::ToShell, "FixtureEngineActive", 1);
+}
+
+#[test]
+fn a_kept_or_unkept_turn_appends_a_control_tag() {
+    for (kept, tag) in [(false, 0), (true, 1)] {
+        let message = ControlToShell::TurnKept {
+            run: super::RunId(5),
+            kept,
+        };
+        assert_eq!(postcard::to_allocvec(&message).unwrap(), [51, 5, tag]);
+        round_trip(&message, Pipe::Control, 3);
+    }
 }
 
 #[test]

@@ -2053,7 +2053,8 @@ delivery, or no recorded delivery), labelled Ask again without the image when it
 move mends it. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
-it to that model only. If the model has changed since, the line changes and nothing goes.
+it to that model only. If the model has changed since, the line changes and nothing goes. A turn that
+fell back wasn't written for that model, so its line starts "I moved this one to the model on this computer."
 The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -2516,6 +2517,37 @@ sequenceDiagram
     end
 ```
 
+#### The box's image
+
+`attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "An attached image"): the
+picture button left of the model chip, and a row above the words with the image's chip, or why there's
+none and **Choose an image…** and **Continue without it**. The row is always the field's sibling, so an
+image never makes the field again. Nothing shows while the pump offers no image.
+
+- **Off always says why.** One decision per control (`pick_off`, `send_off`) turns it off, names it and is
+  its note: an open file window or question counts as much as the image. With an image held and no
+  words, the empty box ends in Send rather than the talk keys, and its hint asks for words.
+- **The file window opens over the host that asked.** The press leaves its window in
+  `Presses::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
+  double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
+  the focus.
+- **The file's name** is one line that loses its middle at the width there is, so its extension shows; a
+  screen reader hears all of it. It hears who the image goes to only while it could go.
+- **Room.** The model's name gives way to row two's right end, losing its middle, which keeps its level.
+  The card's least height grows by the image's row (`BoxState::composer_min`), and so does the room a
+  dock needs before the chat's recovery card scrolls apart from the box.
+- **A press carries what it was made on** ([custody.md](custody.md), "An attached image"), so Enter is
+  refused for the reason Send shows. A held Return submits nothing: × and **Continue without it** hand the
+  focus to the field, and only a fresh press sends.
+
+| Change | Motion | Reduced motion |
+|---|---|---|
+| The button and × under the pointer or pressed | the shared control states | the press lands at once |
+| The row arrives | fades in over `LIGHT_MS`; its height changes at once, so the words never drift | at once |
+| The row leaves, or an image is refused or removed | at once | the same |
+| Preparing to ready | the spinner and the picture cross-fade in place, `LIGHT_MS` | at once |
+| The spinner | turns only while an image is prepared | still |
+
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
   way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
@@ -2556,7 +2588,8 @@ sequenceDiagram
 - **Notice.** A refusal stays above the box. With none, the same line says
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
-  with Chat open there is no peek. Of a message the brain turned down (`TurnRefused`, or a run that
+  with Chat open there is no peek; so too of a hold the brain refused or never kept without saying why.
+  Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
   sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
   card's reply say it after "Not sent. Your message is kept.". The chat shows no answer for such a
@@ -2739,10 +2772,15 @@ sequenceDiagram
 - **The model line.** A committed choice comes back as a stored `ModelChanged` event and is shown
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
-  by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
+  by its id; a mounted line updates as soon as its catalog arrives.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
+- **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
+  is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
+  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
+  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -4441,12 +4479,21 @@ sample time through retargets, so repeated starts between samples do not stall a
 
 A window's size reaches the core as `Core::set_root_size`, not `set_viewport`. Upstream, only
 `set_viewport` counted as a resize, so a window resized in one step took no resize anchors. A
-scroll view then kept an offset its grown viewport no longer had, because no backend clamps on a
+scroll view then kept an offset its grown viewport no longer had, because no backend clamped on a
 frame change. Welcome's Ready page showed this on the Mac after its tour scrolled it (OSC-1869).
 The `nsh-core` patch makes a root size change a resize too. One core hosts every window, so the
 layout that follows covers the scrolled plain vertical scroll views of every window, not only the
 resized one. Each one with a visible in-flow view to anchor on keeps that view in place and is
 clamped to its content. A window drag already got this from its second step.
+
+A resize isn't the only way a viewport changes height: a page that hides and shows again gives its
+scroll views no height and then their old one. Upstream, both backends brought a resting offset back
+within its range only when the content's size changed, so a footer scrolled to its end while hidden
+came back with its box scrolled out of view (OSC-1942). With the patches, `scroll::resized` applies
+the same rule when a scroll view's own frame changes size: an offset past the end goes back to it on
+the next frame, after the rest of the batch. An offset within the range doesn't move, so a reader
+stays in place while a page hides and returns. The Mac case opens a small window, so it's a
+main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
@@ -4502,7 +4549,8 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
-starts; macOS registers none, so it refuses there. Nothing in the shell asks yet.
+starts; macOS registers none, so it refuses there. The
+shell asks only for an attached image ("The box's image"), so not while `ATTACH_IMAGES` is off.
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
@@ -5056,6 +5104,11 @@ Only that measurement can confirm an edge and ask for an older or newer page. A 
 mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
 measured older edge; further motion at a native clamp need not produce another sample.
 The ordinary coalesced `on_scroll` is unchanged.
+
+The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
+row IDs to the mapping instead of rebuilding their contents when the mapping changes.
+This keeps focus on an older answer's controls when a later answer finishes, while a
+scroll sample from the previous mapping still carries its old IDs.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three

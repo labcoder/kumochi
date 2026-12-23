@@ -655,6 +655,7 @@ fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
                             choice: None,
                             task: None,
                             last_line: String::new(),
+                            app: None,
                         }],
                         next: None,
                     },

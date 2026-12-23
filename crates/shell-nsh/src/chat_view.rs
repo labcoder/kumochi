@@ -9,13 +9,13 @@ use kumochi_protocol::{
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
 };
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
-    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
+    ListLayout, Memo, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString, Signal,
+    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
     provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
@@ -115,7 +115,6 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 /// One list cell's inputs.
 #[derive(Clone, PartialEq)]
 struct Cell {
-    index: usize,
     key: RowKey,
     row: Row,
     previous: Option<Row>,
@@ -395,6 +394,9 @@ impl Conversation {
         if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
         }
+        if matches!(key, RowKey::Notice(Notice::ModelChanged, Some(_))) {
+            self.version.get();
+        }
         self.chat.with(|chat| {
             chat.read(|threads, _, shown| match key {
                 RowKey::Day(day) => (
@@ -419,8 +421,6 @@ impl Conversation {
                         .into(),
                     false,
                 ),
-                // shortcut: a line drawn before its connection's catalog arrives keeps the model's
-                // id until the row is drawn again; make the catalog a signal if that shows.
                 RowKey::Notice(Notice::ModelChanged, Some(id)) => threads
                     .events
                     .iter()
@@ -437,6 +437,19 @@ impl Conversation {
                                 })
                             })
                             .into(),
+                            false,
+                        ),
+                        _ => Default::default(),
+                    }),
+                RowKey::Notice(Notice::FellBack, Some(id)) => threads
+                    .events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map_or_default(|e| match &e.kind {
+                        PageEventKind::FellBack { why, from, model } => (
+                            self.strings
+                                .with(|s| fell_back_line(s, *why, *from, model))
+                                .into(),
                             false,
                         ),
                         _ => Default::default(),
@@ -649,7 +662,6 @@ impl List {
         self.conversation.page.with(|p| {
             let &(key, row) = p.rows.get(index)?;
             Some(Cell {
-                index,
                 key,
                 row,
                 previous: index.checked_sub(1).map(|i| p.rows[i].1),
@@ -659,10 +671,14 @@ impl List {
         })
     }
 
-    fn cell(self, cell: &Cell, first_visible: Signal<bool>) -> impl IntoElement + use<> {
+    fn cell(
+        self,
+        at: Position,
+        cell: &Cell,
+        first_visible: Signal<bool>,
+    ) -> impl IntoElement + use<> {
         let visit = self.visit.get();
         let &Cell {
-            index,
             key,
             row,
             previous,
@@ -675,7 +691,7 @@ impl List {
             _ => 8.0,
         };
         let mut view = view()
-            .native_id(&self.tag.with(|host| format!("{host}:{index}")))
+            .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
@@ -702,11 +718,13 @@ impl List {
                 move || c.page.with(|p| p.rows.len()),
                 move |at| {
                     let cell = computed(move || self.cell_of(at.index()));
-                    dynamic(move || cell.with(|c| c.as_ref().map(|c| self.cell(c, first_visible))))
+                    dynamic(move || {
+                        cell.with(|c| c.as_ref().map(|c| self.cell(at, c, first_visible)))
+                    })
                 },
             )
             .element_ref(&self.element)
-            .native_id(&self.tag.get())
+            .native_id(self.tag)
             .viewability(Viewability {
                 item_visible_threshold: Some(percentage(1.0)),
                 ..Default::default()

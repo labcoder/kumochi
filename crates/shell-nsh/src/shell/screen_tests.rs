@@ -1559,6 +1559,7 @@ fn listed(shell: &mut Shell, choice: Option<ModelChoice>) {
             choice,
             task: None,
             last_line: String::new(),
+            app: None,
         };
         let list = DataToShell::ThreadList {
             request,
