@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
     PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
     TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
-use kumochi_shell_core::custody::Veto;
+use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
@@ -1354,6 +1354,22 @@ impl Shell {
                     .filter(|s| s.generation() == *generation)?;
                 let reading = m.reading();
                 m.previews.settle(reading, *request, result.clone());
+            }
+            &LinkEvent::TurnKept {
+                generation,
+                run,
+                kept,
+            } => {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.generation() == generation)?;
+                if kept {
+                    let pair = generation;
+                    m.box_heard(Some(Heard::Kept { pair, run }), None);
+                } else {
+                    m.runs.turn_unkept(run);
+                }
+                return None;
             }
             &LinkEvent::RunState {
                 generation,

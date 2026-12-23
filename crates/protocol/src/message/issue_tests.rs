@@ -159,7 +159,7 @@ fn control_messages_and_error_keys_keep_their_wire_tags() {
                 run: crate::message::RunId(7),
                 model: crate::message::ModelName::new("Qwen").unwrap(),
             },
-            51,
+            53,
         ),
     ] {
         let encoded = encode(&message, Pipe::Control).unwrap();

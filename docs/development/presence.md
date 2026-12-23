@@ -1259,12 +1259,18 @@ selection revision, whether the hold asked for a picture, and the words once a m
 - The hold owner's `end` discards its pending gesture's copy before any cancel goes to the brain;
   `cancel_voice` discards recovery as part of ordinary cancellation, so
   Esc, a cancel, a typed submit, a target change, deleting the thread, quitting and the brain's
-  Empty, Cancelled and failures (Busy and ChoiceChanged included) all drop it. `escape` also
+  Empty and Cancelled all drop it. `escape` also
   drops it when no hold is pending, for an Esc during the answer. A newer accepted hold
   replaces it. Late words for a dropped slot have nothing to fill.
 - A held run's `Failed` or `Interrupted` drops it too, matched by the hold's gesture or by the
-  run its Thinking named, so a run that wasn't stored never gives its words back, even after
-  Answering ended the microphone hold. Another run's failure leaves a newer hold's slot alone.
+  run its Thinking named, even after Answering ended the microphone hold. Another run's failure
+  leaves a newer hold's slot alone.
+- The exceptions are a hold the brain refuses (`HoldStatus::Failed`: Busy or ChoiceChanged can follow
+  its words) and a run whose turn it never kept (`TurnKept` with `kept` false, `Applied::unkept`): the words exist
+  only here. NativeShell brings them home once the failure and the words, which come on two pipes,
+  are both here (`Owner::unkept`), to the conversation the hold was for, New included. A Stop or an
+  Esc before the failure still drops them. The peek says "Not sent. Your words are in the box."; a
+  loss after either adds nothing.
 - The shared voice owner does not recover words covered by a privacy request that may have
   committed before the link ended. A refused request does not block recovery.
 - Its lifetime is bounded by events, not time: a receipt that never comes keeps the one
@@ -1290,15 +1296,25 @@ a loss before that shows the plain notice.
 The perch (C2b) drops Kumo on another app's title bar. C2b-1 adds the reads and the geometry.
 C2b-2's carry calls them; kumo.md, "The carry", says how.
 
-- `platform::host` in shell-core holds the plain data and the three calls both shells make, with
+- `platform::host` in shell-core holds the plain data and the calls both shells make, with
   one meaning on Windows and the Mac: `host_at(point)` is the window of another app under a
   point, `read(id)` is that same window again, and `watch_host(id, w, heard)` tells `heard` each
-  `HostChange`, tagged `w`, until the watch drops. Every call is the UI thread's, and nothing
+  `HostChange`, tagged `w`, until the watch drops. Each of those is the UI thread's, and nothing
   runs while no watch is alive. The data is `PhysicalRect`, `HostId`, `WatchGen`, `HostChange`,
   the raw caption `Facts`, `Reading` and `Label`. A `Label` is another app's window title on
   Windows and the app's name on the Mac, so it's screen text. It sits in an inline buffer of 64
   UTF-16 units, cut at a unit boundary without half of a surrogate pair, and its `Debug` prints
   only its length. Nothing logs it or sends it to the brain.
+- `app_name(id)` is the name of the app that window belongs to, for a task to be
+  [linked to](store.md#the-app-a-task-is-linked-to). It can wait on a file, so it's never called on
+  the UI thread. It's never the window's title: an app with no name, or one `AppName` refuses, has
+  none. On the Mac it's the label's name. On Windows it's what the Start menu's list calls a packaged
+  app, and nothing if the list has none. Any other program's is the description in its file, in
+  the language that file names first; a program that runs from a share has none, since reading its
+  file would reach the network. A Store app's window sits in a frame of the system's own process,
+  so its name comes from the app's window inside. Programs that run on a shared runtime, such as
+  Java's, are named by that runtime.
+  Nothing calls it yet.
 - `read` answers `Seen` with fresh facts, `Covered` while the window is still that window but
   isn't on screen here, or nothing once it's gone or can't be proved to be that window. A
   `Moved` follows under the watch when `Covered` ends, so a reader only reads after a change.

@@ -2,7 +2,7 @@ use std::mem::ManuallyDrop;
 use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0};
 use windows::core::GUID;
 
-use super::{Mix, capture_cutoff_100ns, read_format};
+use super::{Mix, capture_cutoff_100ns, key_up_100ns, read_format};
 use crate::platform::microphone::MicError;
 
 fn extensible(channels: u16, bits: u16, mask: u32, subtype: u32) -> WAVEFORMATEXTENSIBLE {
@@ -55,4 +55,14 @@ fn collection_cutoff_excludes_the_ambiguous_tick_and_rounds_forward() {
     );
     assert_eq!(capture_cutoff_100ns(100, 0), Err(MicError::Timestamp));
     assert_eq!(capture_cutoff_100ns(i64::MAX, 1), Err(MicError::Timestamp));
+}
+
+#[test]
+fn key_up_rounds_back_so_later_audio_stays_out() {
+    assert_eq!(key_up_100ns(100, 10_000_000), Ok(100));
+    assert_eq!(key_up_100ns(5, 3_000_000), Ok(16));
+    assert_eq!(key_up_100ns(10, 24_000_000), Ok(4));
+    assert_eq!(key_up_100ns(-1, 10_000_000), Err(MicError::Timestamp));
+    assert_eq!(key_up_100ns(100, 0), Err(MicError::Timestamp));
+    assert_eq!(key_up_100ns(i64::MAX, 1), Err(MicError::Timestamp));
 }

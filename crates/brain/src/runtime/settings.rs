@@ -442,6 +442,17 @@ impl Brain {
                     self.check_saved_server(link.as_deref_mut())?;
                     continue;
                 }
+                Change::User(SettingsOp::ListLocalModels(address)) => {
+                    let outcome = match (self.local.endpoint)(address) {
+                        Ok(endpoint) => {
+                            self.list_local_models(address, endpoint, epoch);
+                            Outcome::Accepted
+                        }
+                        Err(failure) => Outcome::Refused(failure.user_error().key()),
+                    };
+                    self.settled(epoch, outcome, link.as_deref_mut())?;
+                    continue;
+                }
                 Change::SupersededVoiceSetup => {
                     self.settled(epoch, Outcome::Accepted, link.as_deref_mut())?;
                     continue;

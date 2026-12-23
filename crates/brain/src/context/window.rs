@@ -2,14 +2,14 @@
 //! the answer, and the drawing tool a request that size is offered.
 
 use super::bound::tool_bytes;
-use super::{BOUND, Origin, ToolSchema};
+use super::{BOUND, ToolSchema};
 use crate::connections::chat::request::MAX_OUTPUT_TOKENS;
 use crate::engines::DRAW;
 
 /// The size a server that reports none is taken to have: Ollama's default on a small computer.
 const ASSUMED: u32 = 4_096;
-/// A token's worth of a request's JSON, low so an estimate sends too little rather than too much
-/// [guess].
+/// A token's worth of a request's JSON, low so an estimate sends too little rather than too much:
+/// `qwen2.5` on `llama-server` measured 3.5 with the compact drawing tool and 3.05 with the full one.
 const BYTES_PER_TOKEN: usize = 3;
 const SMALL_DRAW: &str = include_str!("../../prompts/draw-local.md");
 
@@ -28,13 +28,13 @@ impl Window {
         (self.0 / 4).clamp(1, MAX_OUTPUT_TOKENS)
     }
 
-    /// What a request of `origin` may hold: the rest of the context.
-    pub(crate) fn limits(self, origin: Origin) -> Limits {
+    /// What a request may hold: the rest of the context.
+    pub(crate) fn limits(self) -> Limits {
         let left = usize::try_from(self.0 - self.answer().min(self.0)).unwrap_or(usize::MAX);
         let bound = left.saturating_mul(BYTES_PER_TOKEN).min(BOUND);
         Limits {
             bound,
-            draw: drawing(origin, bound),
+            draw: drawing(bound),
         }
     }
 }
@@ -47,23 +47,17 @@ pub(crate) struct Limits {
     pub(crate) draw: Option<ToolSchema>,
 }
 
-/// The one place that picks the drawing tool a local request of at most `bound` bytes is offered:
-/// none once its description would take over half of it.
-fn drawing(origin: Origin, bound: usize) -> Option<ToolSchema> {
-    let fits = |tool: &ToolSchema| tool_bytes(tool) <= bound / 2;
-    super::tools(origin)
-        .into_iter()
-        .find(|tool| tool.name == DRAW)
-        .filter(fits)
-        .or_else(|| {
-            let small = ToolSchema {
-                name: DRAW,
-                description: SMALL_DRAW,
-                parameters: serde_json::from_str(include_str!("../../prompts/draw-local.json"))
-                    .expect("the compact draw schema is JSON"),
-            };
-            fits(&small).then_some(small)
-        })
+/// The one place that picks the drawing tool a local request of at most `bound` bytes is offered: the
+/// compact one whatever the context, since a computer with no GPU can take minutes to read the full
+/// one, and none once its description would take over half of the request.
+fn drawing(bound: usize) -> Option<ToolSchema> {
+    let small = ToolSchema {
+        name: DRAW,
+        description: SMALL_DRAW,
+        parameters: serde_json::from_str(include_str!("../../prompts/draw-local.json"))
+            .expect("the compact draw schema is JSON"),
+    };
+    (tool_bytes(&small) <= bound / 2).then_some(small)
 }
 
 pub(crate) fn is_small_draw(tool: &ToolSchema) -> bool {
@@ -89,7 +83,7 @@ mod tests {
             (Some(u32::MAX), 4_096, BOUND, true),
         ] {
             let window = Window::of(reported);
-            let limits = window.limits(Origin::Kumo);
+            let limits = window.limits();
             assert_eq!(
                 (window.answer(), limits.bound, limits.draw.is_some()),
                 (answer, bound, draws),
@@ -99,15 +93,8 @@ mod tests {
     }
 
     #[test]
-    fn a_local_draw_offer_counts_its_description_and_schema_before_picking() {
-        let full = super::super::tools(Origin::Kumo)
-            .into_iter()
-            .find(|tool| tool.name == DRAW)
-            .expect("full draw offer");
-        let small = Window::of(None)
-            .limits(Origin::Kumo)
-            .draw
-            .expect("compact draw");
+    fn a_local_request_is_offered_compact_drawing_at_any_size_that_holds_it() {
+        let small = Window::of(None).limits().draw.expect("compact draw");
         assert!(is_small_draw(&small));
         let arguments = small.parameters["properties"]
             .as_object()
@@ -116,11 +103,15 @@ mod tests {
             arguments.keys().map(String::as_str).collect::<Vec<_>>(),
             ["alt", "links", "shapes"]
         );
-        let small_bound = tool_bytes(&small) * 2;
-        let full_bound = tool_bytes(&full) * 2;
-        assert_eq!(drawing(Origin::Kumo, small_bound - 1), None);
-        assert_eq!(drawing(Origin::Kumo, small_bound), Some(small.clone()));
-        assert_eq!(drawing(Origin::Kumo, full_bound - 1), Some(small));
-        assert_eq!(drawing(Origin::Kumo, full_bound), Some(full));
+        let least = tool_bytes(&small) * 2;
+        assert_eq!(drawing(least - 1), None);
+        assert_eq!(drawing(least), Some(small.clone()));
+        for size in [16_384, 32_768, 262_144, u32::MAX] {
+            assert_eq!(
+                Window::of(Some(size)).limits().draw.as_ref(),
+                Some(&small),
+                "{size}"
+            );
+        }
     }
 }

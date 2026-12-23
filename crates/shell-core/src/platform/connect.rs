@@ -445,6 +445,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::ProfileErase { .. }
             | ControlToShell::VoicePreview { .. }
             | ControlToShell::TurnRefused { .. }
+            | ControlToShell::TurnKept { .. }
             | ControlToShell::Settings { .. }
             | ControlToShell::SpokenRepliesDefaulted(_)
             | ControlToShell::Error(_)
@@ -480,6 +481,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::ScreenHolds(_)
             | ControlToShell::ScreenOfferAnswered(_)
             | ControlToShell::LocalServer(_)
+            | ControlToShell::LocalModels { .. }
             | ControlToShell::MovedToLocal { .. }
             | ControlToShell::FixtureEngineActive
             | ControlToShell::ShellTuning { .. }

@@ -10,7 +10,16 @@ impl Custody {
     /// Settles one event.
     #[must_use]
     pub fn heard(&mut self, event: Heard) -> Vec<Told> {
+        self.heard_under(event, |_| false)
+    }
+
+    /// Settles one event while a clear or erase the user confirmed is unanswered: words sent from a
+    /// slot it `covers` end here instead of coming home.
+    #[must_use]
+    pub fn heard_under(&mut self, event: Heard, covers: impl Fn(SlotKey) -> bool) -> Vec<Told> {
         let mut told = Vec::new();
+        // Only the server on this computer fails so, whatever the shell took the model for.
+        let mut local = false;
         let (pair, run, why) = match event {
             Heard::Ready { pair } => {
                 if let Some(intent) = self
@@ -27,8 +36,11 @@ impl Custody {
                 };
                 if let Some(at) = self.claims.iter().position(matches) {
                     let claim = self.claims.remove(at);
+                    let gone = covers(claim.slot);
                     self.settle(&mut told);
-                    self.home(claim, Why::NotSent, &mut told);
+                    if !gone {
+                        self.home(claim, Why::NotSent, &mut told);
+                    }
                 }
                 return told;
             }
@@ -39,6 +51,14 @@ impl Custody {
                 thread,
             } => {
                 self.named(pair, turn, run, thread, &mut told);
+                return told;
+            }
+            Heard::Kept { pair, run } => {
+                if let Some(at) = self.claim(pair, run) {
+                    let kept = self.claims.remove(at).slot;
+                    self.provisional
+                        .retain(|p| p.pair != pair || SlotKey::Task(p.thread) != kept);
+                }
                 return told;
             }
             Heard::Answering { pair, run, thread }
@@ -56,8 +76,9 @@ impl Custody {
                 pair,
                 run,
                 thread,
-                end: End::Unkept,
+                end: end @ (End::Unkept | End::UnkeptLocal),
             } => {
+                local = end == End::UnkeptLocal;
                 for p in &mut self.provisional {
                     if p.thread == thread && p.pair == pair {
                         p.unstored = true;
@@ -68,30 +89,26 @@ impl Custody {
             Heard::Ended {
                 pair,
                 run,
-                end: End::Unsent,
-                ..
-            } => (pair, run, Some(Why::NotSent)),
-            Heard::Ended {
-                pair,
-                run,
-                end: End::Unproven,
-                ..
-            } => (pair, run, Some(Why::DeliveryUnknown)),
-            Heard::Ended {
-                pair,
-                run,
                 end: End::Other,
                 ..
             } => (pair, run, None),
         };
         self.ran(pair, run);
-        let at = self
-            .claims
-            .iter()
-            .position(|c| c.pair == pair && c.run == Some(run));
-        let mut claim = at.map(|at| self.claims.remove(at));
-        // Only the server on this computer fails so, whatever the shell took the model for.
-        if let Some(claim) = claim.as_mut().filter(|_| why == Some(Why::DeliveryUnknown)) {
+        // The brain's word may still come after such an end. Canned words never come home, so they
+        // don't wait for it.
+        let waits = matches!(
+            event,
+            Heard::Ended {
+                end: End::Other,
+                ..
+            }
+        );
+        let mut claim = self
+            .claim(pair, run)
+            .filter(|&at| !waits || self.claims[at].kind == Kind::Canned)
+            .map(|at| self.claims.remove(at))
+            .filter(|claim| !covers(claim.slot));
+        if let Some(claim) = claim.as_mut().filter(|_| local) {
             claim.sent.local = true;
         }
         self.settle(&mut told);
@@ -99,6 +116,17 @@ impl Custody {
             self.home(claim, why, &mut told);
         }
         told
+    }
+
+    fn claim(&self, pair: u64, run: RunId) -> Option<usize> {
+        (self.claims.iter()).position(|c| c.pair == pair && c.run == Some(run))
+    }
+
+    /// Esc or Stop on the claims `covers` names.
+    pub(super) fn stop(&mut self, covers: impl Fn(&Claim) -> bool) {
+        for claim in &mut self.claims {
+            claim.stopped |= covers(claim);
+        }
     }
 
     fn named(&mut self, pair: u64, turn: u32, run: RunId, thread: ThreadId, told: &mut Vec<Told>) {
@@ -112,6 +140,7 @@ impl Custody {
         };
         claim.run = Some(run);
         if let SlotKey::New(new) = claim.slot
+            && !claim.stopped
             && self.slot(SlotKey::Task(thread)).is_none()
         {
             self.rekey(SlotKey::New(new), SlotKey::Task(thread), told);

@@ -3138,6 +3138,7 @@ impl Shell {
             | LinkEvent::TaskAttention { .. }
             | LinkEvent::TaskCounts { .. }
             | LinkEvent::TurnRefused { .. }
+            | LinkEvent::TurnKept { .. }
             | LinkEvent::TextReady { .. }
             // None of the shipped NativeShell flows asks the brain to move input.
             | LinkEvent::Focus { .. }
