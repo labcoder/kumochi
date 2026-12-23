@@ -793,6 +793,33 @@ before-and-after on the reference machine. The workload is the ignored test
 through a fresh reader 20,000 times, printing nanoseconds per stream. Its `#[ignore]` names the
 optimized command.
 
+## The local tiers
+
+Kumochi suggests three chat models for this computer. `fitting` in
+`crates/protocol/src/local_tier.rs` is the one place that decides which of them to offer: every tier
+up to the heaviest its memory holds, and none above. The heaviest that fits is the default. The brain
+reads the memory (`platform::installed_memory`) with each model list Settings asks for and sends it
+along, for the shell to call `fitting` with. No screen shows it yet.
+
+| Tier | Model | Offered from, graphics card | Offered from, unified memory |
+|---|---|---|---|
+| Light | LFM3-VL-2B `Q4_K_M`, on the processor | always | always |
+| Balanced | Gemma 4 12B `Q4_K_M` | 10,025 MiB | 24 GiB |
+| Strong | Inkling 2 Mini `UD-Q2_K_XL` | 15,637 MiB | 32 GiB |
+
+- **The card sizes** are what each model used at a 32K context on the reference machine (8,468 and
+  14,080 MiB) plus the 1,557 MiB its desktop used [measured]. That machine has a 24 GiB card: neither
+  model has run on a smaller one.
+- **The unified sizes** are guesses. No tier has run on a Mac.
+- **A server's model is one of the three by its exact name** (`LocalTier::named`), in any case: the
+  measured file's, its Hugging Face name, or a tag Ollama lists the same quantization under
+  (`gemma4:12b`, `lfm3-vl:2b`). That's the whole name, not the shortened one that's shown. The file
+  itself isn't compared. Ollama's own `inkling-2-mini` is a larger build, so it isn't Strong.
+- **Installed memory counts, not free memory**, so the offer doesn't change while another app uses
+  some. With several cards the largest counts, never their sum. Memory that can't be read offers
+  Light alone. Windows gives each card's dedicated memory through DXGI, and Apple silicon its one
+  memory as `hw.memsize`. An Intel Mac's isn't read.
+
 ## The local Chat Completions transport
 
 `connections/local/` sends one streamed request of the [Chat Completions
@@ -1041,6 +1068,7 @@ a cloud recovery:
 | `Incomplete` | `LocalIncomplete` |
 | `Protocol` | `LocalUnreadable` |
 | `Unreachable` | `LocalNotAnswering` |
+| `OldOllama` | `LocalOllamaOld` |
 | `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
 
 `Unreachable` means nothing accepted the connection within its 3 s cap, so nothing was sent: the
@@ -1106,7 +1134,7 @@ sequenceDiagram
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
   Serde reads only `data[].id`, `data[].architecture.input_modalities` and `data[].meta.n_ctx`,
   from objects (a positional array, or a repeated `data` or `id`, is `Protocol`), and counts
-  every entry against 64 as it reads, before any is skipped or repeated. `architecture` and
+  every entry against 1,024 as it reads, before any is skipped or repeated. `architecture` and
   `input_modalities` may be absent or null; when given, the modalities are a list of strings,
   and the model reads text alone unless one is exactly `image`. An `architecture` in any other
   shape (a repeated `architecture` or `input_modalities`, a non-object, modalities that aren't a
@@ -1118,11 +1146,44 @@ sequenceDiagram
   smallest counts when several are given. A missing `data`, a missing or non-string id, nesting
   deeper than 128 levels or malformed JSON is `Protocol`. The model counts as listed only by its
   exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
-  The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
-  no server id reaches an event, a log or an error. `llama-server` lists `["text","image","video"]`
-  with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
+  The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`). Server ids
+  reach an event only in the list Settings asks for (below), and never a log or an error.
+  `llama-server` lists `["text","image","video"]` with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
+- **An Ollama too old to answer.** Every request to Ollama uses a name that Ollama before v0.18.0 refuses
+  (below), so an older one would list its model and then fail each turn. The check therefore reads
+  `GET /api/version` in what's left of its 5 s, and a version under `OLDEST_OLLAMA`
+  (`protocol::constants`) ends it as `LocalOllamaOld`, never Ready. The sentence names that same version.
+  - Only a listed model whose entry gives no context size leads to the question. `llama-server` gives
+    one, so it isn't asked.
+  - Some other servers answer Ollama's paths with an old version of their own, as KoboldCpp does with
+    `0.7.0`, and Applerum greets with `Ollama is running` too. So an old version counts only when `GET /`
+    gives that greeting and `POST /api/show` then answers the name a run would use, `<id>:local`, with
+    500. That's what Ollama from 0.5.4 to 0.17.7 says of a name it can't read (0.17.7 seen, the others
+    from its source).
+  - Any other answer isn't counted: a 404 only says the name is unknown, and a 429 or 503 says nothing
+    of it. By its source an Ollama as old as 0.5.0 answers 404, so it still shows Ready and then fails
+    each turn.
+  - Accepted limit: another server with an old version and the same greeting that answers 500 there for
+    a reason of its own is called an old Ollama too, until a check it answers otherwise.
+  - Anything but three numbers, a development build's `0.0.0`, and a server that refuses the path or
+    doesn't answer it all count as new enough.
+- **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then
+  `/api/tags` for the address in Settings, saved or not, both within one 5 s deadline
+  (`catalog::offers`). It saves nothing and leaves the saved server and its check alone. It's refused
+  as `LocalOff` while `LOCAL_CHAT` is off. A newer request closes the one before it, and only the last
+  is answered, in `ControlToShell::LocalModels`, to the connection that asked.
+  - Each row has the server's exact id, the name to show for it, whether the list says it reads text
+    alone, whether it runs on Ollama's servers, and which suggested model it is
+    ([The local tiers](#the-local-tiers)). An id or a name prints only its length.
+  - A model runs on Ollama's servers when any `/api/tags` entry of its exact name has a `remote_host`
+    or `remote_model`, or when its tag is `cloud` or ends in `-cloud`. The tag counts only on a server
+    that answers `/api/tags`; one that refuses it with a 4xx, or whose answer isn't that list, marks
+    no model. This is what was true when it was read, and each run still asks again.
+  - At most 64 rows are sent, and fewer when long ids would fill the control pipe's 64 KiB frame. When
+    some are left out, `more` says so and the saved model comes first, then the suggested ones from the
+    strongest down.
 - **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds
   nothing. The coordinator, once it has accepted that build, has the runtime ask
   (`Effect::SizeLocal`), and the answer (`LocalSized`) builds the run's request. Nothing keeps it past

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use kumochi_protocol::message::{MAX_SAY_BYTES, MAX_SEGMENT_SECONDS};
+use kumochi_protocol::message::{MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, SpokenLanguage};
 
 use crate::supervise::WorkerLost;
 
@@ -20,17 +20,6 @@ pub(crate) const MAX_VOICE_RATE: u32 = 48_000;
 /// The most PCM one Speak answers with: the longest segment at [`MAX_VOICE_RATE`], 16-bit.
 #[expect(clippy::as_conversions, reason = "a small constant; const has no From")]
 pub(crate) const MAX_SPOKEN_BYTES: usize = (MAX_VOICE_RATE * MAX_SEGMENT_SECONDS * 2) as usize;
-
-/// A language Supertonic speaks for Kumochi. English has its own voice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VoiceLanguage {
-    /// Spanish.
-    Spanish,
-    /// French.
-    French,
-    /// Brazilian Portuguese.
-    BrazilianPortuguese,
-}
 
 /// Why the speech worker's native side failed. It carries no native text and no paths.
 #[derive(
@@ -173,7 +162,7 @@ pub(crate) enum SpeechRequest {
     /// Speak `text` whole.
     Speak {
         text: String,
-        language: VoiceLanguage,
+        language: SpokenLanguage,
     },
 }
 
@@ -237,7 +226,7 @@ mod tests {
 
     use super::{
         MAX_PCM_BYTES, MAX_SAY_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
-        VoiceLanguage, check_audio, check_text,
+        SpokenLanguage, check_audio, check_text,
     };
 
     #[test]
@@ -293,7 +282,7 @@ mod tests {
             },
             SpeechRequest::Speak {
                 text: String::new(),
-                language: VoiceLanguage::Spanish,
+                language: SpokenLanguage::Spanish,
             },
         ];
         assert_eq!(requests.each_ref().map(tag), [0, 1, 2, 3, 4, 5]);
@@ -334,7 +323,7 @@ mod tests {
         assert_eq!(format!("{text:?}"), "Text(18 bytes)");
         let speak = SpeechRequest::Speak {
             text: "a private sentence".into(),
-            language: VoiceLanguage::Spanish,
+            language: SpokenLanguage::Spanish,
         };
         assert_eq!(format!("{speak:?}"), "SpeechRequest(***)");
         let spoken = SpeechReply::Spoken {

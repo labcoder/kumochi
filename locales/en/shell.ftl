@@ -1125,6 +1125,7 @@ error-local-model-gone = The model chosen for this task isn't on this computer's
 error-local-unsent = The model changed, so this wasn't sent. You wrote it for the model on this computer.
 error-local-too-long = That message is too long for the model on this computer. Shorten it, or start the model with a larger context.
 error-local-remote = That model runs on Ollama's servers, not on this computer, so this wasn't sent.
+error-local-ollama-old = Kumochi needs Ollama { $ollama } or later. Update Ollama, then try again.
 error-local-unfinished = The request to the model on this computer didn't finish.
 error-local-refused = The model on this computer didn't accept that request.
 error-local-incomplete = The answer was cut short because it reached its length limit.

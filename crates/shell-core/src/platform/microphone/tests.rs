@@ -132,11 +132,53 @@ fn the_acceptance_edge_is_written_once_and_only_while_running() {
     );
     assert_eq!(generation.accept_edge(|| Ok(7)), Ok(()));
     assert_eq!(generation.accept_edge(|| Ok(9)), Err(MicError::Stale));
-    assert_eq!(generation.capture_cutoff(&session), None);
+    assert_eq!(generation.committed_cutoff(&session), None);
     generation.advance(RUNNING, COLLECTING).unwrap();
-    assert_eq!(generation.capture_cutoff(&session), Some(7));
-    gate.release(GestureId(1));
-    assert_eq!(generation.capture_cutoff(&session), None);
+    assert_eq!(generation.committed_cutoff(&session), Some(7));
+    gate.cancel(GestureId(1));
+    assert_eq!(generation.committed_cutoff(&session), None);
+}
+
+#[test]
+fn released_audio_ends_at_key_up_or_the_hold_limit_and_only_once_timed() {
+    /// 100 ns units.
+    const SECOND: u64 = 10_000_000;
+    let ended = |collecting: bool, releases: &[Result<u64, MicError>]| {
+        let gate = CollectionGate::default();
+        let session = AtomicBool::new(true);
+        let at = Instant::now();
+        let generation = gate.arm_at(GestureId(1), at).unwrap();
+        generation.advance(ARMED, OPENING).unwrap();
+        generation.running().unwrap();
+        // Accepted a second into the hold, so 59 of its 60 seconds are left.
+        generation
+            .startup
+            .accepted_at
+            .set(at + Duration::from_secs(1))
+            .unwrap();
+        generation.accept_edge(|| Ok(7)).unwrap();
+        if collecting {
+            generation.advance(RUNNING, COLLECTING).unwrap();
+        }
+        assert_eq!(generation.audio_end(&session), None, "before release");
+        for &release in releases {
+            gate.release_at(GestureId(1), || release);
+        }
+        let end = generation.audio_end(&session);
+        assert_eq!(generation.mode(&session, at), Ok(Mode::Release));
+        gate.cancel(GestureId(1));
+        assert_eq!(generation.audio_end(&session), None, "after a cancel");
+        end
+    };
+    let limit = 7 + 59 * SECOND;
+    assert_eq!(ended(true, &[Ok(SECOND)]), Some(SECOND));
+    assert_eq!(ended(true, &[Ok(limit - 1)]), Some(limit - 1));
+    assert_eq!(ended(true, &[Ok(limit)]), Some(limit));
+    assert_eq!(ended(true, &[Ok(limit + 1)]), Some(limit));
+    assert_eq!(ended(true, &[Ok(SECOND), Ok(2 * SECOND)]), Some(SECOND));
+    assert_eq!(ended(true, &[Err(MicError::Timestamp)]), None);
+    assert_eq!(ended(true, &[Ok(7)]), None);
+    assert_eq!(ended(false, &[Ok(SECOND)]), None);
 }
 
 #[expect(
@@ -1305,6 +1347,43 @@ fn unconfirmed_teardown_outweighs_a_latched_timestamp_error() {
     assert_eq!(boundary.finish(Ok(())), Err(MicError::Unconfirmed));
 }
 
+/// The Mac drains what its ring committed after it has seen the release.
+#[test]
+fn a_committed_packet_drained_after_key_up_is_judged_as_before_it() {
+    let kept = |boundary: &mut PacketBoundary| {
+        boundary.observe(Mode::Collecting);
+        let packet = PacketStatus { frames: 9, ..CLEAN };
+        assert_eq!(boundary.packet(Some(ACCEPTED_EDGE), packet), Ok(true));
+        boundary.kept(packet, Instant::now());
+        boundary.observe(Mode::Release);
+    };
+    let mut boundary = PacketBoundary::default();
+    kept(&mut boundary);
+    let behind_a_gap = PacketStatus {
+        frames: 3,
+        position: 12,
+        ..CLEAN
+    };
+    assert_eq!(boundary.packet(Some(ACCEPTED_EDGE), behind_a_gap), Ok(true));
+    boundary.kept(behind_a_gap, Instant::now());
+    assert_eq!((boundary.kept_frames, boundary.missing_frames), (12, 3));
+    assert_eq!(boundary.finish(Ok(())), Ok(()));
+
+    let mut boundary = PacketBoundary::default();
+    kept(&mut boundary);
+    let untimed = PacketStatus {
+        frames: 3,
+        position: 9,
+        captured_at: 0,
+        ..CLEAN
+    };
+    assert_eq!(
+        boundary.packet(Some(ACCEPTED_EDGE), untimed),
+        Err(MicError::Timestamp)
+    );
+    assert_eq!(boundary.finish(Ok(())), Err(MicError::Timestamp));
+}
+
 #[test]
 fn revocation_does_not_reclassify_discarded_packets_as_before_listening() {
     let mut boundary = PacketBoundary::default();
@@ -1337,7 +1416,7 @@ fn ending(
 /// Waits until `gate` is the last handle on its fence: every worker and reaper of it has ended.
 fn reaped(gate: &CollectionGate) {
     let by = Instant::now() + Duration::from_secs(2);
-    while Arc::strong_count(&gate.0) > 1 {
+    while Arc::strong_count(&gate.state) > 1 {
         assert!(Instant::now() < by, "the reaper must end");
         thread::sleep(Duration::from_millis(1));
     }

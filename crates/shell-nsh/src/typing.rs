@@ -2608,6 +2608,7 @@ pub(super) mod tests {
                 text: "hello there".into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             };
             core.component_event(input, EventKind::ChangeText, &typed);
             assert_eq!(ASKED.with_borrow(Clone::clone), closed);
@@ -2630,6 +2631,7 @@ pub(super) mod tests {
             text: "hello".into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
@@ -2650,6 +2652,7 @@ pub(super) mod tests {
             text: "for task".into(),
             count: 1,
             stamp: core.input_stamp(input) - 1,
+            splice: None,
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
@@ -2672,6 +2675,7 @@ pub(super) mod tests {
                 text: words.into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             };
             core.component_event(input, EventKind::SubmitEditing, &submit);
         }
@@ -3422,6 +3426,7 @@ pub(super) mod tests {
                     text: "mine".into(),
                     count: 0,
                     stamp: core.input_stamp(input),
+                    splice: None,
                 };
                 core.component_event(input, EventKind::SubmitEditing, &text);
             }
@@ -3626,6 +3631,7 @@ pub(super) mod tests {
             text: text.into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         core.run_component_tasks();
@@ -3653,6 +3659,7 @@ pub(super) mod tests {
             text: late.into(),
             count: 1,
             stamp: shown,
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
     }
@@ -3734,6 +3741,7 @@ pub(super) mod tests {
                     text: text.into(),
                     count,
                     stamp,
+                    splice: None,
                 },
             );
             assert_eq!(values(&mut core, input), []);
@@ -3831,6 +3839,7 @@ pub(super) mod tests {
             text: "ab".into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         assert_eq!(

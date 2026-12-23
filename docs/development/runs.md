@@ -38,7 +38,7 @@ doesn't confirm an empty [chat history](chat-rows.md).
 
 `Runs::unconfirmed` says what an unanswered privacy request may have removed, and a lost brain
 gives back none of it. The voice owner asks it before restoring held words, and NativeShell before
-custody brings [typed words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
+custody brings [typed or spoken words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
 through a restart receipt, so both an acknowledged restart and an unanswered erase suppress all
 recovery. A refusal does not discard the words.
 
@@ -64,19 +64,20 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalMoved, LocalUnfinished,
-LocalRefused or LocalUnreadable),
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalOllamaOld, LocalMoved,
+LocalUnfinished, LocalRefused or LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
-again once no turn sent to that thread still waits for an answer. A run stopped before the
+again once no turn sent to that thread still waits for an answer, unless `TurnKept` said the brain kept
+the turn. A run stopped before the
 refusal still gets the key, so New returns without the stopped text or a notice. The typing view restores it only into an empty
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
 the composer at the same selection and no newer turn or edit has replaced it. Only
-LocalNotAnswering, LocalModelGone, LocalTooLong and LocalRemote prove that server never had the
-turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
+LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote and LocalOllamaOld prove that server
+never had the turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
 delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
 ends LocalUnfinished. A Tasks card
 reply is a claimed turn, so its words come back only through custody (see Claimed turns).

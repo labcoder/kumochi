@@ -1404,6 +1404,8 @@ pub enum EventPayload {
         /// this ([`StampedValue`]); 0 before any stamped value, and for an
         /// input whose value is plain.
         stamp: u64,
+        /// What the edit replaced, when the input knows ([`StampedEdit::splice`]).
+        splice: Option<InputSplice>,
     },
     /// Touches (`onTouch`).
     Touch(Box<TouchEvent>),
@@ -1507,6 +1509,14 @@ impl std::fmt::Debug for EventPayload {
                         .field("path_count", &paths.len())
                         .field("failed", &error.is_some())
                         .finish(),
+                    // An input's text is the user's: its length (Modified for Kumochi).
+                    Self::Text { text, count, stamp, splice } => f
+                        .debug_struct("Text")
+                        .field("len", &text.len())
+                        .field("count", count)
+                        .field("stamp", stamp)
+                        .field("splice", splice)
+                        .finish(),
                     $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
                     $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
                         $(.field(stringify!($field), $field))+.finish(),)+
@@ -1519,7 +1529,7 @@ impl std::fmt::Debug for EventPayload {
             Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
             Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
             PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
-            Error { message }, Text { text, count, stamp }, FileDropAt { uris, page_position },
+            Error { message }, FileDropAt { uris, page_position },
             Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
             Native { name, data },
         )
@@ -3719,7 +3729,7 @@ pub struct StampedValue {
     pub stage: Option<InputStage>,
 }
 
-/// A replacement in UTF-16 units, relative to the input before a join.
+/// A replacement in UTF-16 units, relative to the input's text before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputSplice {
     /// First replaced position.
@@ -3741,6 +3751,25 @@ impl InputSplice {
             }
         };
         (map(a, b), map(b, a))
+    }
+
+    /// The one replacement that covers this one and then `next`, which is relative to the text
+    /// this one made: text between the two counts as replaced by itself.
+    pub fn then(self, next: Self) -> Option<Self> {
+        let made = self.start.checked_add(self.inserted)?;
+        let start = self.start.min(next.start);
+        let end = self.end.checked_add(next.end.max(made) - made)?;
+        let grown = |edit: Self| {
+            Some(i64::from(edit.inserted) - i64::from(edit.end.checked_sub(edit.start)?))
+        };
+        let inserted = i64::from(end.checked_sub(start)?) + grown(self)? + grown(next)?;
+        let inserted = u32::try_from(inserted).ok()?;
+        start.checked_add(inserted)?;
+        Some(Self {
+            start,
+            end,
+            inserted,
+        })
     }
 }
 
@@ -3854,6 +3883,10 @@ pub struct StampedEdit {
     pub text: String,
     /// The stamp the input showed.
     pub stamp: u64,
+    /// The range of the text before the edit that it replaced, and how much it put there: an
+    /// edit that types `a` over a selected `a` says so, though the text is the same. `None`
+    /// when the input can't say, never a guess from the two texts.
+    pub splice: Option<InputSplice>,
 }
 
 impl std::fmt::Debug for StampedEdit {
@@ -3861,6 +3894,7 @@ impl std::fmt::Debug for StampedEdit {
         f.debug_struct("StampedEdit")
             .field("len", &self.text.len())
             .field("stamp", &self.stamp)
+            .field("splice", &self.splice)
             .finish()
     }
 }

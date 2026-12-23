@@ -20,8 +20,8 @@ use kumochi_shell_core::speaker::SEGMENT_WORDS;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
-    Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
-    MineFacts, Reading, RowKey, RunPreview, Tail,
+    Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, Edges, LiveAnswer, Mapping,
+    MineFacts, Reading, RowKey, RunPreview, Tail, Wants,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads, Turn};
 
@@ -96,7 +96,11 @@ impl Eq for Visit {}
 pub(crate) enum Input {
     Enter,
     Leave,
-    Scrolled(Mapping, Reading, HistoryEdge),
+    /// The reader moved toward an edge of the history: a scroll, a key, or a wheel notch that
+    /// could move nothing at the clamp.
+    Heading(HistoryEdge),
+    /// Where the reader is, and the edges of the list a settled look found in view.
+    Scrolled(Mapping, Reading, Edges),
     Latest,
     Retry,
     /// Pick another model, on the card or on a message its model's data retention failed: open the
@@ -233,6 +237,8 @@ struct Model {
     task_rows: ChatRows,
     handoff: Option<AnswerHandoff>,
     visit: Option<Visit>,
+    /// The page of history the visit's reader is owed, and the conversation it was owed on.
+    wants: (Option<(u64, ThreadId)>, Wants),
     version: u64,
     sent: u64,
     retired_at: u64,
@@ -337,6 +343,7 @@ impl Model {
             let history = self.conversation();
             if history.chat_tail() != Tail::Unknown || !history.reading() {
                 history.latest_chat();
+                self.wants = (None, Wants::Fitting);
             }
             self.sent = self.sent.wrapping_add(1);
             self.refresh();
@@ -507,6 +514,7 @@ impl Chat {
             task_rows: ChatRows::default(),
             handoff: None,
             visit: None,
+            wants: (None, Wants::Nothing),
             version: 0,
             sent: 0,
             retired_at: 0,
@@ -796,17 +804,45 @@ impl Chat {
                 }
                 return;
             }
-            Input::Enter => m.visit = Some(visit),
+            Input::Enter => {
+                m.visit = Some(visit);
+                m.wants = (None, Wants::Fitting);
+            }
             _ if m.visit.as_ref() != Some(&visit) => return,
-            Input::Scrolled(mapping, reading, edge) => {
+            Input::Heading(edge) => {
+                m.wants = (m.reading(), Wants::Toward(*edge));
+                return;
+            }
+            // The one place a page of history is asked for: a look at the current rows.
+            Input::Scrolled(mapping, reading, at) => {
                 m.project();
-                if *mapping != m.member().1.mapping()
-                    || !m.conversation().chat_scrolled(*reading, *edge)
-                {
+                // Another conversation in the same visit is opened, not headed for.
+                if m.wants.0 != m.reading() {
+                    m.wants = (m.reading(), Wants::Fitting);
+                }
+                let (threads, rows) = m.member();
+                if *mapping != rows.mapping() {
+                    return;
+                }
+                let more = Edges {
+                    older: threads.before.is_some(),
+                    newer: threads.has_newer_events(),
+                };
+                let (more, mut wants) = ((!threads.reading()).then_some(more), m.wants.1);
+                let admitted = wants.look(*at, more, |edge| {
+                    let edge = edge.unwrap_or(HistoryEdge::Inside);
+                    m.conversation().chat_scrolled(*reading, edge)
+                });
+                m.wants.1 = wants;
+                if !admitted {
                     return;
                 }
             }
-            Input::Latest => m.conversation().latest_chat(),
+            // A jump to the newest is owed what an opened list is: a page only if it fits.
+            Input::Latest => {
+                m.conversation().latest_chat();
+                m.wants = (None, Wants::Fitting);
+            }
             Input::Retry => m.conversation().retry_chat_history(),
             Input::Repeat(..)
             | Input::CarryOn(_)
@@ -1361,6 +1397,7 @@ impl Shell {
                     .as_ref()
                     .filter(|s| s.generation() == generation)?;
                 if kept {
+                    m.runs.turn_kept(run);
                     let pair = generation;
                     m.box_heard(Some(Heard::Kept { pair, run }), None);
                 } else {

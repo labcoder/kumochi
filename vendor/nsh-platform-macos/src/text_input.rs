@@ -622,7 +622,7 @@ impl Ctx {
         surface.event(
             view.id(),
             EventKind::ChangeText,
-            EventPayload::Text { text, count, stamp },
+            EventPayload::Text { text, count, stamp, splice: None },
         );
         if !composing {
             self.composition_changed();
@@ -978,6 +978,7 @@ impl Ctx {
                 text: String::new(),
                 count: 0,
                 stamp: 0,
+                splice: None,
             });
             return true;
         }
@@ -988,6 +989,7 @@ impl Ctx {
             text,
             count,
             stamp,
+            splice: None,
         });
         if blur {
             self.unfocus();

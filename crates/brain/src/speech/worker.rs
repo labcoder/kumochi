@@ -5,9 +5,10 @@ use std::sync::{Mutex, mpsc};
 use std::thread::{Scope, ScopedJoinHandle};
 
 use kumochi_protocol::frame::FrameError;
+use kumochi_protocol::message::SpokenLanguage;
 
 use super::supervisor::Speech;
-use super::wire::{SpeechReply, SpeechRequest, VoiceLanguage, check_audio};
+use super::wire::{SpeechReply, SpeechRequest, check_audio};
 use super::{reply, reply_unloaded};
 use crate::platform::sherpa::{NativeError, Recognizer, Sherpa, Voice, c_path, staging_root};
 #[cfg(test)]
@@ -120,7 +121,7 @@ fn voiced<W: io::Write>(
     };
     let warm = sherpa.voice(models).and_then(|voice| {
         voice
-            .speak(VOICE_WARM_UP, VoiceLanguage::Spanish)
+            .speak(VOICE_WARM_UP, SpokenLanguage::Spanish)
             .map(|_| voice)
     });
     if warm.is_err() {
@@ -320,7 +321,7 @@ fn decode(recognizer: &Recognizer<'_>, rate: u32, pcm: &[u8]) -> SpeechReply {
     }
 }
 
-fn spoken(voice: &Voice<'_>, text: &str, language: VoiceLanguage) -> SpeechReply {
+fn spoken(voice: &Voice<'_>, text: &str, language: SpokenLanguage) -> SpeechReply {
     match voice.speak(text, language) {
         Ok((rate, samples)) => SpeechReply::Spoken {
             rate,

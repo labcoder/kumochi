@@ -25,16 +25,19 @@ use crate::platform::shell::seat::Perched;
 
 thread_local! {
     /// Every frame the window was sent to.
-    pub(super) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    pub(in crate::ui::kumo) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    /// The last pose it was sent to, and the revision of the seat it was for.
+    static POSED: Cell<Option<(Body, Option<u64>)>> = const { Cell::new(None) };
     /// The watches whose label was told as shown.
     pub(super) static LABELLED: RefCell<Vec<WatchGen>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
     static REFUSED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The window sent to `frame`, and whether it got there.
-pub(super) fn placed(frame: [i32; 4]) -> bool {
-    PLACED.with_borrow_mut(|placed| placed.push(frame));
+/// The window sent to `pose`, and whether it got there.
+pub(super) fn placed(pose: &Pose) -> bool {
+    PLACED.with_borrow_mut(|placed| placed.push(pose.sheet.frame(pose.body)));
+    POSED.set(Some((pose.body, pose.seat)));
     !REFUSED.get()
 }
 
@@ -457,6 +460,47 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
         desktop.window.is_none() && !pulls.away(),
         "home, in the bar"
     );
+}
+
+/// The spring's last frames are in the whole pixels he sits in, a little off his seat. Mutation: send
+/// no pose for a change within the same pixels, so nobody hears that he sits still.
+#[test]
+fn the_last_pose_as_he_lands_is_his_seat_itself() {
+    /// Ten pixels off the hand each way, on whole ones.
+    fn seat() -> Body {
+        let (held, _) = POSED.get().expect("moved");
+        Body {
+            floor: held.floor.map(|side| side.round() + 10.0),
+            width: 32.0,
+        }
+    }
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    pulls.step(PullInput::Move([830, 360]), clock.now());
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted(clock);
+    desktop.draws = true;
+    desktop.run(3);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+    desktop.run(90);
+    let there = seat();
+    tell.try_send(|pulls, at| {
+        let body = seat();
+        pulls.step(PullInput::Landed(Perched { revision: 4, body }), at);
+    })
+    .expect("pumped");
+    desktop.run(90);
+    assert_eq!(POSED.take(), Some((there, Some(4))));
 }
 
 /// Mutations: name the window before his own shows; leave the name up over nothing; keep its size in

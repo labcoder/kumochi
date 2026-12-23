@@ -2010,9 +2010,11 @@ Today's date comes from the same conversion on the engine's clock. A list re-rea
 when it mounts and on each quarter hour, where every zone's midnight falls, so the labels turn
 over at midnight. Timers don't count sleep, so after resume or a clock or zone change a label
 can lag by up to a quarter hour.
-Local day keys and the live-to-stored handoff keep row identity stable. The view publishes
-streamed text and its caret together on the next display frame. Arrow keys move the message
-cursor without adding a Tab stop per row.
+Local day keys and the live-to-stored handoff keep row identity stable. Each stored row
+keeps its original list key while it stays in this conversation's loaded window. Otherwise
+finishing another answer discards the older row's measured height and can shrink the list
+past the passage being read. The view publishes streamed text and its caret together on the
+next display frame. Arrow keys move the message cursor without adding a Tab stop per row.
 
 Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
 none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
@@ -2576,8 +2578,9 @@ screen, which is always so while `TYPED_SCREEN` is off.
   another control keeps it).
 - **Custody.** Each press carries the source it was made at, never the words a native submit
   reported, so custody refuses a stale press, and a write applies only while the field is still
-  at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
-  otherwise it takes only the sent words off a field that still begins with them. Words that
+  at its `if_at`. A sent press's clear follows what the field's edits since made of the sent
+  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole and takes
+  them off one that only added after them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
@@ -3909,18 +3912,15 @@ applies each call's steps at once.
   pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), or a cut
   hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
   cross.
-- **Held words after a lost brain.** `HoldWords` and `HoldStored` go to shell-core's
-  `voice::State` (`Shell::hold_data`), which keeps an accepted hold's words until its turn is
-  stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
-  `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
-  with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
-  same through `Shell::pair_lost`. The closed pair alone ends nothing: the wake that comes before the
-  link's loss leaves the hold as it is (custody.md, "The pump"). Words it gives back go through custody (`Custody::spoken_home`,
-  custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
+- **Held words after a lost brain.** `HoldWords` and `HoldStored` go to custody (`Shell::hold_data`), which
+  keeps a hold's words until its turn is stored, also once the hold was stopped or left
+  (custody.md, "The spoken path"). A lost link runs `hold_lost` after `forget_unconfirmed` and before
+  `Runs::disconnected`, so the peek says what becomes of them without what a clear or erase may cover; a pair
+  the shell ends itself (`end_session`, the drawing owner's seal) does the same through `Shell::pair_lost`. The closed pair alone ends nothing: the wake that comes before the
+  link's loss leaves the hold as it is (custody.md, "The pump"). The words go into their box's empty field, its idle draft, or otherwise its
   unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
-  loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`. The
-  refresh that shows `lost` takes it, so a failed reconnect attempt or a new pair's connect
-  doesn't show it again. "Your words are in the box" also stands when the box held words and
+  loss with no pending hold and no words for the shown box shows no `HoldLost`. Each is said once, so a failed
+  reconnect attempt or a new pair's connect doesn't show it again. "Your words are in the box" also stands when the box held words and
   they wait behind Restore instead. A scene control refused because the link had already closed the
   pair makes the drawing owner drop the session; `Shell::drive` sees it gone and runs `pair_lost`
   there too.
@@ -4986,7 +4986,12 @@ Windows no longer makes the field report its text again. So the message box can 
 its newest write from one made on older text, and merge the older one (custody.md, "The write
 handshake"). Plain values,
 JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
-both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
+both types prints the length, the stamp and an edit's range, never the text, as does that of
+`EventPayload::Text`, the event that carries an edit. `EventPayload::Text` and `StampedEdit` also carry
+`splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
+(custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
+input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
+that covers both. No backend reports a range yet. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
 
@@ -5037,6 +5042,11 @@ when it is turned on, so a row growing in that commit is followed; upstream anch
 end and stays a line short. And a reported offset at either end of the range is taken as it is:
 within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
 last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
+
+When a row returns in its own spare cell, the list needs no new render. The core checks that
+cell's current size against its last measurement. If it changed while out of view, the normal
+measurement and anchoring pass runs again in the same batch. Otherwise Latest can stop at
+the end of a partial answer even though the full answer is already drawn (OSC-1932).
 
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
@@ -5112,14 +5122,36 @@ row; it never consults a newer engine layout. Both backends find that row with t
 `scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
 runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
-changing the viewport. A stale mapping carries only direction; a partial mount cannot
-authorize paging. The handler may measure the offset only when the engine installed it and
+changing the viewport. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. If the current list's offset was installed but row geometry
-was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
-Only that measurement can confirm an edge and ask for an older or newer page. A stale
-mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
-measured older edge; further motion at a native clamp need not produce another sample.
+was unavailable, or the sample's mapping or viewport size is stale, Chat measures the
+viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
+
+Chat's list never decides to load history. It tells the shell two things, and
+`Wants::look` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
+place a page is asked for:
+
+- `Input::Heading`: the reader moved toward an edge. Every reader sample, each key that
+  scrolls the list and each wheel notch sends one, the notch included because at a native
+  clamp it moves nothing and so produces no sample.
+- `Input::Scrolled`: a look at the settled list, with the reader's place and which edges are
+  in view. A reader sample with current geometry is a look. `List::look` takes one, moving
+  nothing, on the frame after the mapping, the viewport or what can load changes, and on the
+  frame after a notch that no sample followed. A look is dropped if the visit, mapping,
+  viewport or reader moved while it was measured. Older messages is a look from the start of
+  the list, where the button is drawn.
+
+An edge is in view from half a point short of its clamp, for a sample and for a measured look
+alike: the engine moves a list no nearer than that, so a notch from there moves nothing.
+
+So a page that arrives is looked at, but asks for nothing: only the reader's next move does.
+
+A look that arrives while another read is in flight can't ask. If that read then changes
+nothing the list shows, no new look follows it, and the page comes with the reader's next notch.
+
+The list hears every notch over it, including one the composer's own scroll still owns. At a
+clamp under the pointer that notch loads one page, and the reader's place is kept.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.

@@ -1559,6 +1559,7 @@ impl Strings {
     /// The text for an error the brain sent, with its typed arguments.
     pub fn error(&self, error: &UserError) -> String {
         let mut args = FluentArgs::new();
+        args.set("ollama", kumochi_protocol::constants::OLDEST_OLLAMA);
         for arg in error.args() {
             match *arg {
                 ErrorArg::Seconds(seconds) => args.set("seconds", seconds),
@@ -1641,6 +1642,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalUnsent => "error-local-unsent",
         ErrorKey::LocalTooLong => "error-local-too-long",
         ErrorKey::LocalRemote => "error-local-remote",
+        ErrorKey::LocalOllamaOld => "error-local-ollama-old",
         ErrorKey::ImageUnreadable => "error-image-unreadable",
         ErrorKey::ImageBusy => "error-image-busy",
         ErrorKey::ImageModelChanged => "error-image-model-changed",
