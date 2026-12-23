@@ -16,9 +16,11 @@ use crate::strings::Text;
 mod card;
 mod fell_back;
 mod handoff;
+mod wants;
 
 pub use card::{Card, CardFacts, Connected, card};
 pub use fell_back::fell_back_line;
+pub use wants::{Edges, Wants};
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

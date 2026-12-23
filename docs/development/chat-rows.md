@@ -119,7 +119,7 @@ infer a run outcome from a saved assistant segment.
 
 `Tail` says whether the window reaches the newest event, or is not yet known.
 `Reading` is the user's intent.
-Follow only when both say to follow. Pass scrolling intent and the reached edge separately
+Follow only when both say to follow. Pass the reader's place and the page `Wants::ask` chose
 to `Threads::chat_scrolled`; a reader near the last loaded row is still reading. Latest
 sets the caller's intent back to following and calls `Threads::latest_chat`. If the newest
 page is loaded, it stays loaded; an incompatible older read is retired without freeing its
@@ -135,6 +135,27 @@ or history revision invalidates it. The host also checks that the surface and vi
 still match. `measured_anchor` accepts a current index and returns a retained event ID and
 offset; for a non-message row it snaps to the nearest stored message. If the event is
 evicted, there is no anchor to restore.
+
+## Asking for a page
+
+`Wants` is the page of history a reader is owed, and `Wants::ask` is the only rule that asks
+for one, the same for both edges. It knows nothing about how the list is drawn.
+
+| Part | What it is | Who changes it |
+| --- | --- | --- |
+| `Wants` | The edge the reader is heading for, or `Fitting`, or nothing | Any reader motion sets the edge, and turning round replaces it. Opening the conversation sets `Fitting`. An admitted page sets nothing. |
+| `at` | The edges in view at the host's last settled look, for the current visit and `Mapping` | The host, each time the list settles |
+| `more` | Whether each side has more to load | `Threads` |
+| `pending` | Whether a read is in flight | `Threads` |
+
+A page is asked for when the reader is heading for an edge, the look found that edge in view,
+that side has more and nothing is pending. A list that fits its viewport shows both edges and
+no motion can reach either, so `Fitting` asks for one page, older first, each time the
+conversation is opened.
+
+The caller clears `Wants` only when `Threads::chat_scrolled` admits the page. So a page that
+arrives never asks for the next by itself, however the list settles, and a refused page or a
+move made while another read was in flight is still owed at the next look.
 
 The greeting offers typing alone while the dock's keys aren't heard: the backend has none, or
 they were refused or lost. The same goes while the shortcut is off, because its keys refused it or
