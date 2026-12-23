@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use kumochi_protocol::message::{
     AppearanceSettings, AssistantName, Backdrop, Category, ControlToBrain, DockPosition,
-    EraseState, Incarnation, KumoRate, Look, Remaining, SettingsOp,
+    EraseState, ErrorKey, Incarnation, KumoRate, Look, Remaining, SettingsOp, UserError,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::onboarding::Welcome;
@@ -2591,6 +2591,40 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
             _ => None,
         }),
         Some(KumoRate::Uncapped),
+    );
+}
+
+/// A refused microphone or frame rate reaches its row with the brain's own reason.
+#[test]
+fn a_refused_microphone_or_frame_rate_reaches_its_row_with_its_reason() {
+    use kumochi_shell_core::settings::Save;
+
+    let (mut shell, heard, _panel) = with_panel(Instant::now());
+    sent(&heard);
+    let id = kumochi_protocol::message::MicrophoneId::new("usb").unwrap();
+    for save in [
+        Save::Microphone(Some(id)),
+        Save::Appearance(AppearanceChange::KumoRate(KumoRate::Uncapped)),
+    ] {
+        let session = shell.session.as_ref();
+        let pair = session.map(|session| (&shell.link, session));
+        assert_eq!(shell.prefs.apply_save(save, pair).result, Ok(true));
+        shell.apply(LinkEvent::Error {
+            generation: 1,
+            error: ErrorKey::ConfigUnreadable.into(),
+        });
+        let mut kept = settings_at(1, DockPosition::Center);
+        if let LinkEvent::Settings { answer, .. } = &mut kept {
+            *answer = true;
+        }
+        shell.apply(kept);
+    }
+    shell.erase_screen();
+    let microphone = shell.microphone_view().refused;
+    let rate = shell.screen.general.rate_error.clone();
+    assert_eq!(
+        [microphone, rate].map(|error| error.as_ref().map(UserError::key)),
+        [Some(ErrorKey::ConfigUnreadable); 2]
     );
 }
 

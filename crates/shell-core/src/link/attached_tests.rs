@@ -3,18 +3,18 @@ use std::io;
 use async_channel::bounded;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    AccountOp, ConnectionKind, ConnectionOp, ControlToBrain, DataToBrain, Effort, ImageBytes,
-    Incarnation, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, ModelChoice, ModelSlug, ScreenChoice,
-    ScreenRecipient, SettingsOp,
+    AccountOp, AppName, ConnectionKind, ConnectionOp, ControlToBrain, DataToBrain, Effort,
+    ImageBytes, Incarnation, LeaseGeneration, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, ModelChoice,
+    ModelSlug, ScreenChoice, ScreenRecipient, SettingsOp,
 };
 use zeroize::Zeroizing;
 
 use super::attached::{Attached, Guarded};
 use super::reader::DataEnd;
-use super::{DataOut, LinkHandle, SendDenied, Session, write_data};
+use super::{DataOut, LinkHandle, Outgoing, SendDenied, Session, write_data};
 use crate::attach::sealed_of;
 
-fn submit(turn: u32, text: &str) -> DataToBrain {
+pub(super) fn submit(turn: u32, text: &str) -> DataToBrain {
     DataToBrain::TextSubmit {
         turn,
         screen: ScreenChoice::Attached(ScreenRecipient {
@@ -32,7 +32,7 @@ fn jpeg(len: usize) -> Vec<u8> {
 }
 
 fn item(submit: DataToBrain, image: &[u8]) -> DataOut {
-    let attached = Attached::new(submit, sealed_of(image)).expect("an attached submit");
+    let attached = Attached::new(submit.into(), sealed_of(image)).expect("an attached submit");
     DataOut::Attached(Some(Box::new(attached)))
 }
 
@@ -169,6 +169,24 @@ fn an_attached_submit_goes_only_with_its_image_and_an_image_only_with_one() {
     assert_eq!(sent[2], submit(1, "look"));
 }
 
+/// Mutation: leave `Include` to the arm that queues a turn.
+#[test]
+fn a_queued_pair_refuses_a_turn_that_includes_the_screen() {
+    let (link, sent) = LinkHandle::recording();
+    let session = Session::detached_queued(1, Incarnation(1));
+    let turn = DataToBrain::TextSubmit {
+        turn: 1,
+        screen: ScreenChoice::Include {
+            lease: LeaseGeneration(1),
+        },
+        thread: None,
+        text: "look".into(),
+    };
+    assert_eq!(link.send_data(&session, turn), Err(SendDenied::Busy));
+    assert!(sent.try_recv().is_err());
+    assert_eq!(link.send_data(&session, plain(1)), Ok(()));
+}
+
 /// Words sent on with an image go as any attached submit does: with it, never without. Mutations:
 /// let `send_data` queue one; refuse it its image.
 #[test]
@@ -291,4 +309,79 @@ fn the_longest_chunk_frame_fits_its_guarded_buffer() {
         (guarded.bytes.as_ptr(), guarded.bytes.capacity()),
         (start, room)
     );
+}
+
+pub(super) fn plain(turn: u32) -> DataToBrain {
+    DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::None,
+        thread: None,
+        text: "look".into(),
+    }
+}
+
+pub(super) fn from_notes(message: DataToBrain) -> Outgoing {
+    let app = AppName::new("Notes").expect("a name");
+    Outgoing::linked(message, Some(app))
+}
+
+fn notes(turn: u32) -> DataToBrain {
+    let app = AppName::new("Notes").expect("a name");
+    DataToBrain::TaskApp { turn, app }
+}
+
+/// The name goes directly before the turn's submit, after its upload, so an upload cut short has
+/// named nothing. Mutations: write the name first, or after the submit.
+#[test]
+fn a_linked_turns_app_goes_directly_before_its_submit() {
+    let linked = || {
+        let sealed = sealed_of(&jpeg(3));
+        let attached = Attached::new(from_notes(submit(7, "look")), sealed).expect("attached");
+        DataOut::Attached(Some(Box::new(attached)))
+    };
+    let mut wire = Vec::new();
+    assert_eq!(written(&mut wire, vec![linked()]), DataEnd::Drained);
+    let [
+        DataToBrain::ImageBegin { turn: 7, len: 3 },
+        DataToBrain::ImageChunk { turn: 7, .. },
+        name,
+        last,
+    ] = &frames(&wire)[..]
+    else {
+        panic!("an upload, a name and a submit");
+    };
+    assert_eq!((name, last), (&notes(7), &submit(7, "look")));
+
+    let mut pipe = Breaks {
+        left: 2,
+        wire: Vec::new(),
+    };
+    assert_eq!(written(&mut pipe, vec![linked()]), DataEnd::Failed);
+    let sent = frames(&pipe.wire);
+    assert_eq!(sent.len(), 2);
+    assert!(!sent.contains(&notes(7)), "a cut upload names no app");
+}
+
+/// Mutation: let the writer go on after a name whose turn it couldn't write.
+#[test]
+fn nothing_follows_an_app_whose_turn_failed() {
+    let linked = |text: String| {
+        let message = DataToBrain::TextSubmit {
+            turn: 7,
+            screen: ScreenChoice::None,
+            thread: None,
+            text: text.as_str().into(),
+        };
+        DataOut::Linked(Box::new([notes(7), message]))
+    };
+    let mut wire = Vec::new();
+    let items = vec![linked("look".into()), DataOut::Submit(plain(8))];
+    assert_eq!(written(&mut wire, items), DataEnd::Drained);
+    assert_eq!(frames(&wire), [notes(7), plain(7), plain(8)]);
+
+    let long = "x".repeat(Pipe::Data.max_payload());
+    let mut wire = Vec::new();
+    let items = vec![linked(long), DataOut::Submit(plain(7))];
+    assert_eq!(written(&mut wire, items), DataEnd::Partial);
+    assert_eq!(frames(&wire), [notes(7)]);
 }

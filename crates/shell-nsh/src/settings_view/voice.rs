@@ -26,7 +26,9 @@ use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::{dropdown, fitting_dropdown};
 use crate::ui::question::agreement;
-use crate::ui::setting::{Placement, action_strip, large_text, row, row_with_placement, title};
+use crate::ui::setting::{
+    Placement, action_strip, large_text, row, row_with_placement, saving_notes, title,
+};
 use crate::ui::switch::switch;
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{Size, length};
@@ -109,9 +111,9 @@ impl From<VoiceModel<'_>> for Model {
 
 /// The language choice, and the row of the voice for every language but English.
 #[derive(Clone, PartialEq, Eq)]
-struct Languages {
+pub(crate) struct Languages {
     choice: Preference<SpokenLanguage>,
-    voice_missing: bool,
+    pub(crate) voice_missing: bool,
     model: Model,
 }
 
@@ -120,11 +122,11 @@ pub(crate) struct VoiceDisplay {
     link_notice: Option<Text>,
     use_voice: Preference<bool>,
     hearing_you: Model,
-    microphone: MicrophoneView,
+    pub(crate) microphone: MicrophoneView,
     speak_answers: Preference<bool>,
     speak_restart_needed: bool,
     talking_back: Model,
-    languages: Option<Languages>,
+    pub(crate) languages: Option<Languages>,
     sample: SampleView,
     can_play: bool,
     idle: Preference<SttUnload>,
@@ -225,6 +227,21 @@ impl VoiceDisplay {
         shown
     }
 
+    /// Every setting of the page with its save where `idle`'s is.
+    pub(crate) fn saves(&mut self, idle: Preference<SttUnload>) {
+        for choice in [&mut self.use_voice, &mut self.speak_answers] {
+            choice.pending = idle.pending;
+            choice.error.clone_from(&idle.error);
+        }
+        self.microphone.saving = idle.pending;
+        self.microphone.failed = idle.error.is_some();
+        if let Some(languages) = &mut self.languages {
+            languages.choice.pending = idle.pending;
+            languages.choice.error.clone_from(&idle.error);
+        }
+        self.idle = idle;
+    }
+
     fn with_models(bytes: [u64; 2], state: PartState) -> Self {
         use kumochi_protocol::message::MicrophoneId;
         use kumochi_shell_core::settings::MicrophoneDevice;
@@ -280,6 +297,8 @@ impl VoiceDisplay {
                 revision: 1,
                 selected: None,
                 busy: false,
+                saving: false,
+                refused: None,
                 failed: false,
                 captures: true,
             },
@@ -543,23 +562,40 @@ fn microphone(
     let disabled = move || {
         read().is_none_or(|mic| mic.busy) || screen.with(|s| s.appearance_generation.is_none())
     };
-    let notes = view()
-        .child(line(move || read()?.current().notice().map(local)))
-        .child(line(move || {
-            read()?
-                .failed
-                .then(|| local(Text::VoiceMicrophoneActionFailed))
-        }))
-        .child(line(move || {
-            let mic = read()?;
-            if let (Some(selected), Observation::Available { devices, .. }) =
-                (mic.selected, mic.observed)
-                && !devices.iter().any(|device| device.id == selected)
-            {
-                return Some(local(Text::VoiceMicrophoneSelectedUnavailable));
-            }
-            None
-        }));
+    let notes = line(move || {
+        let mic = read()?;
+        let gone = match &mic.observed {
+            Observation::Available { devices, .. } => mic
+                .selected
+                .as_ref()
+                .is_some_and(|selected| devices.iter().all(|device| device.id != *selected)),
+            _ => false,
+        };
+        let state = [
+            mic.current().notice(),
+            gone.then_some(Text::VoiceMicrophoneSelectedUnavailable),
+            (mic.failed && !mic.chooses()).then_some(Text::VoiceMicrophoneActionFailed),
+        ];
+        let state: Vec<_> = state.into_iter().flatten().map(local).collect();
+        Some(if state.is_empty() {
+            local(Text::VoiceMicrophoneHelp)
+        } else {
+            state.join("\n")
+        })
+    });
+    let status = move || {
+        let mic = read()?;
+        if mic.saving {
+            return Some(local(Text::SettingsSaving));
+        }
+        if !mic.chooses() {
+            return None;
+        }
+        let refused = mic.refused.map(|error| catalog().error(&error));
+        let failed = || mic.failed.then(|| local(Text::VoiceMicrophoneActionFailed));
+        refused.or_else(failed)
+    };
+    let notes = saving_notes(notes, status, []);
     let control = move |notes: ElementRef| {
         dynamic(move || match inventory.get() {
             Some((revision, Observation::Available { devices, .. })) => {
@@ -581,6 +617,7 @@ fn microphone(
                         });
                     },
                 )
+                .flex_grow(1.0)
                 .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
                 .into_element()
             }
@@ -649,7 +686,7 @@ pub(super) fn toggle(
 ) -> impl IntoElement {
     row(
         label.clone(),
-        view().child(note).child(line(move || feedback(&read()))),
+        saving_notes(note, move || feedback(&read()), []),
         |notes| {
             switch(
                 label,
@@ -808,15 +845,15 @@ fn language(
             .map_or_else(Default::default, |v| (v.choice, v.voice_missing))
     };
     let label = local(Text::VoiceLanguage);
-    let notes = view()
-        .child(line(move || {
-            Some(local(if read().1 {
-                Text::VoiceLanguageMissing
-            } else {
-                Text::VoiceLanguageHelp
-            }))
+    let help = line(move || {
+        Some(local(if read().1 {
+            Text::VoiceLanguageMissing
+        } else {
+            Text::VoiceLanguageHelp
         }))
-        .child(line(move || feedback(&read().0)));
+    });
+    let kept = [Text::VoiceLanguageMissing, Text::VoiceLanguageHelp].map(local);
+    let notes = saving_notes(help, move || feedback(&read().0), kept);
     row_with_placement(label.clone(), notes, Placement::Beside, |notes| {
         dropdown(
             label,
@@ -955,11 +992,8 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
         })
     };
     let label = local(Text::VoiceFreeMemory);
-    let notes = view()
-        .child(line(move || {
-            (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp))
-        }))
-        .child(line(move || feedback(&read())));
+    let help = line(move || (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp)));
+    let notes = saving_notes(help, move || feedback(&read()), []);
     row_with_placement(label.clone(), notes, Placement::Beside, |notes| {
         dropdown(
             label,
@@ -1034,6 +1068,8 @@ mod tests {
                     revision: 1,
                     selected: Some(id("gone")),
                     busy: false,
+                    saving: false,
+                    refused: None,
                     failed: false,
                     captures: true,
                 },
@@ -1105,6 +1141,35 @@ mod tests {
         (core, items)
     }
 
+    /// The microphone's row where the system blocks it and its settings didn't open.
+    struct Blocked;
+
+    impl Component for Blocked {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let mut screen = unplugged();
+            let voice = Arc::make_mut(screen.voice.as_mut().expect("offered"));
+            voice.microphone.observed = Observation::Blocked;
+            voice.microphone.failed = true;
+            microphone(signal(screen), |_| {}, Mode::Settings)
+        }
+    }
+
+    /// Settings that didn't open are no save's refusal: the row says so, under why it is blocked.
+    #[test]
+    fn blocked_microphone_settings_that_fail_to_open_say_so() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(tokens::tokens().expect("the theme reads"));
+        core.mount_root(&Root::new::<Blocked>(|| ()));
+        let items = core.commit().map_or_default(|batch| batch.items);
+        text_id(
+            &items,
+            "Microphone access is blocked.\nThe microphone action could not be completed.",
+        );
+    }
+
     /// The control named `label`, with what screen readers hear of it.
     fn control<'a>(items: &'a [MountItem], label: &str) -> (u32, &'a nsh_core::Accessibility) {
         items
@@ -1143,8 +1208,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 MountItem::Text { id, text, .. }
-                    if std::iter::successors(Some(*id), |&id| parent(items, id))
-                        .any(|id| id == root) =>
+                    if !text.text.is_empty()
+                        && std::iter::successors(Some(*id), |&id| parent(items, id))
+                            .any(|id| id == root) =>
                 {
                     Some(&*text.text)
                 }

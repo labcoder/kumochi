@@ -157,6 +157,12 @@ chat-show-code = Show code
 chat-show-picture = Show picture
 chat-larger = Larger
 chat-smaller = Smaller
+chat-video-play = Play video
+chat-video-pause = Pause
+chat-video-position = Position in the video
+chat-video-missing = That file isn't there.
+chat-video-not-a-file = Kumochi can't open that. The path is a folder or goes through a link.
+chat-video-cant-play = Kumochi can't play that file. It may be damaged, or in a format this computer can't play.
 chat-copied = Copied
 chat-copy-failed = Couldn't copy
 chat-copied-mark = ✓
@@ -223,6 +229,7 @@ work-error = ended in an error
 work-call-stopped = stopped
 turn-busy = Still answering earlier messages. Try again in a moment.
 turn-not-sent = Not sent. Try again.
+turn-not-sent-pictured = { turn-not-sent } { picture-not-kept }
 turn-unsent-kept = Not sent. Your message is kept.
 turn-delivery-unknown = Delivery unknown; check history.
 turn-unsent-restore = Restore
@@ -467,8 +474,10 @@ tasks-all = All tasks
 tasks-next = Next: { $task } ›
 # Beside the open task's name and Rename; it asks first.
 tasks-delete = Delete…
-# Under an open task's state: the app it was started from.
+# Under an open task's state: the app it was started from. Over a new task's box: the app it will be
+# linked to, beside the button that removes the link.
 tasks-linked = Linked to { $app }
+tasks-unlink = Remove link
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # In a wide window: a card's cue that it opens its task, the sidebar's way back, and a count
@@ -661,6 +670,7 @@ voice-install = Install
 voice-remove = Remove
 voice-download-offline = Connect to the internet to download this model.
 voice-microphone = Microphone
+voice-microphone-help = Which one Kumo hears
 voice-microphone-default = System default
 voice-microphone-unknown = Microphone access could not be checked.
 voice-microphone-unasked = Kumochi hasn’t asked for microphone access yet.
@@ -701,7 +711,7 @@ voice-license-agree = Agree and download { $megabytes } MB
 voice-play = Play
 voice-stop-preview = Stop
 voice-preview-failed = The voice preview could not play.
-voice-free-memory = Free up memory when idle
+voice-free-memory = Free memory when idle
 voice-free-memory-help = Keep loaded for the fastest replies
 voice-local-note = Voice runs on this computer. Only your words go to the model, as text.
 voice-idle-kept = Keep loaded
@@ -733,9 +743,9 @@ hold-failed = Speech input failed. Try again.
 hold-no-connection = No account is ready to answer. Open Settings → Connections to check or connect one.
 hold-lost = Not sent. Hold to try again.
 hold-lost-restored = Not sent. Your words are in the box.
-hold-lost-picture = The picture wasn't kept.
-hold-lost-pictured = { hold-lost } { hold-lost-picture }
-hold-lost-restored-pictured = { hold-lost-restored } { hold-lost-picture }
+picture-not-kept = The picture wasn't kept.
+hold-lost-pictured = { hold-lost } { picture-not-kept }
+hold-lost-restored-pictured = { hold-lost-restored } { picture-not-kept }
 screen-not-included-model = Screen not included: screen sharing isn't available with this model
 screen-not-included-not-ready = Screen not included: the screen wasn't ready
 screen-not-included-nothing-there = Screen not included: nothing under the pointer
@@ -805,9 +815,9 @@ settings-help-empty = Type something, or clear the box.
 settings-help-too-long = Use { $max } characters or fewer.
 settings-help-control = Use plain text, without control characters.
 settings-bar-position = Bar position
-settings-bar-position-help = Or drag the bar along any edge
+settings-bar-position-help = Or drag it along any edge
 settings-bar-position-custom = Custom position
-settings-bar-position-nearest = Nearest preset: { $position }
+settings-bar-position-nearest = Nearest: { $position }
 settings-show-in-taskbar = Show in the taskbar
 settings-taskbar-help = This setting doesn’t change the tray icon
 settings-taskbar-unavailable = This setting is unavailable right now.
@@ -850,6 +860,7 @@ settings-working-quit-warning-help = Quitting interrupts the task.
 # The sign-in switch speaks of the system's own setting: Startup apps on Windows, Login Items on a Mac.
 settings-open-at-login-windows = Open when Windows starts
 settings-open-at-login-macos = Open at login
+settings-open-at-login-help = Starts { $app } when you sign in
 settings-login-refused-windows = Windows said no to that one.
 settings-login-refused-macos = macOS said no to that one.
 settings-login-startup-apps = Turned off in Task Manager's Startup apps. Turn it back on there.
@@ -862,6 +873,8 @@ settings-offline = Reconnect to change settings.
 rename-busy = The assistant's name is still saving. Try again in a moment.
 settings-unavailable = Couldn't send that change. Try again in a moment.
 settings-not-saved = Settings not saved
+# In place of a row's description; the reason is in its tooltip.
+settings-row-not-saved = Not saved. Try again.
 error-settings-refused = Couldn't save that setting. Try again.
 error-config-unreadable = Your settings file can't be read, so changes aren't saved. Repair or delete config.toml, then restart.
 

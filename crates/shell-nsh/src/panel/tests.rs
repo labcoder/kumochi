@@ -1,5 +1,6 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, SystemTime};
 
 use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate, Permille};
 use kumochi_shell_core::custody::SlotKey;
@@ -12,6 +13,7 @@ use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
+use nsh_core::time::Clock;
 use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
     Points, PressEvent, ROOT_ID, Size,
@@ -1041,6 +1043,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
 fn taskbar_display_fixture<const OFFLINE: bool>() -> TaskbarDisplay {
     TaskbarDisplay {
         choice: (!OFFLINE).then_some(kumochi_shell_core::settings::TaskbarChoice::Hidden),
+        saving: false,
         notice: OFFLINE.then_some(kumochi_shell_core::strings::Text::SettingsTaskbarUnavailable),
         save_notice: None,
     }
@@ -1091,6 +1094,7 @@ impl<
                     value: String::new(),
                     saving: true,
                     status: Some("Saving…".to_owned()),
+                    state: None,
                 },
                 quit_warning: Preference {
                     choice: if WARNING {
@@ -1783,7 +1787,9 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(&*text.text)
             }
             _ => None,
@@ -4660,7 +4666,7 @@ fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
             .expect("the position dropdown has notes");
         let has_hint = items.iter().any(|item| {
             matches!(item, MountItem::Text { id, text, .. }
-                if text.text == "Nearest preset: Top left" && path_from_root(&items, *id).contains(&notes))
+                if text.text == "Nearest: Top left" && path_from_root(&items, *id).contains(&notes))
         });
 
         choose_bar_position(
@@ -4717,6 +4723,23 @@ fn choose_bar_position(
     }
 }
 
+/// Whether screen readers pass over `id`, by its latest style and properties.
+fn unread(items: &[MountItem], id: NodeId) -> bool {
+    let hidden = |of: fn(&MountItem) -> Option<(NodeId, bool)>| {
+        let mut latest = items.iter().rev().filter_map(of);
+        latest
+            .find(|(node, _)| *node == id)
+            .is_some_and(|(_, hidden)| hidden)
+    };
+    hidden(|item| match item {
+        MountItem::ViewStyle { id, style } => Some((*id, style.hidden)),
+        _ => None,
+    }) || hidden(|item| match item {
+        MountItem::ViewProps { id, props } => Some((*id, props.accessibility.hidden)),
+        _ => None,
+    })
+}
+
 fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes: &[&str]) {
     let order = items
         .iter()
@@ -4752,13 +4775,17 @@ fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes:
     let described_by = access.described_by.expect("the picker has notes");
     let described: Vec<_> = order
         .iter()
-        .filter(|&&id| path_from_root(items, id).contains(&described_by))
+        .filter(|&&id| {
+            let path = path_from_root(items, id);
+            path.contains(&described_by) && !path.iter().any(|&around| unread(items, around))
+        })
         .filter_map(|node| {
             items.iter().rev().find_map(|item| match item {
                 MountItem::Text { id, text, .. } if id == node => Some(&*text.text),
                 _ => None,
             })
         })
+        .filter(|text| !text.is_empty())
         .collect();
     assert_eq!(
         described.as_slice(),
@@ -4772,18 +4799,20 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
 
-    const HELP: &str = "Or drag the bar along any edge";
+    const HELP: &str = "Or drag it along any edge";
     const CUSTOM: &str = "Custom position";
-    const NEAREST: &str = "Nearest preset: Top center";
+    const NEAREST: &str = "Nearest: Top center";
 
     GENERAL_PRESSES.with_borrow_mut(Vec::clear);
     let (send, receive) = async_channel::bounded(1);
     POSITION_UPDATES.set(Some(receive));
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount_on::<BareSettings<false, true, false, true>>(Os::MacOs);
     let trigger = labelled(&items, "Bar position");
     core.set_tree_order_tracking(true);
     items.extend(core.commit().expect("initial tree order").items);
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, "Nearest preset: Top left"]);
+    assert_bar_position(&items, trigger, CUSTOM, &["Nearest: Top left"]);
 
     let update =
         |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, change: PositionUpdate| {
@@ -4809,7 +4838,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(view, Update::Unsolicited);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST]);
+    assert_bar_position(&items, trigger, CUSTOM, &[NEAREST]);
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a new hint isn't a selection"
@@ -4846,6 +4875,10 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
         }),
     );
     assert_bar_position(&items, trigger, "Top center", &[HELP]);
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
+    items.extend(core.commit().expect("the save shows").items);
+    assert_bar_position(&items, trigger, "Top center", &["Saving…"]);
 
     update(
         &mut core,
@@ -4855,7 +4888,12 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(saved, Update::Answer);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST, "Check settings"]);
+    assert_bar_position(
+        &items,
+        trigger,
+        CUSTOM,
+        &["Couldn't save that setting. Try again."],
+    );
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a refusal isn't a selection"
@@ -4866,7 +4904,6 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::Text;
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -4890,7 +4927,10 @@ fn a_refused_preset_save_restores_the_custom_projection() {
 
     let restored = GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
-    assert_eq!(restored.position_notice, Some(Text::DockError));
+    assert_eq!(
+        restored.position_save.error,
+        Some(ErrorKey::SettingsRefused.into())
+    );
     assert_eq!(restored.position, None);
 }
 
@@ -5095,6 +5135,8 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     use nsh_core::{Checked, LiveRegion, tailwind::state::FOCUSED};
 
     GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount::<BareSettings<false, true, true>>();
     let switch = labelled(&items, "Ask before quitting during a task");
     let state = |items: &[MountItem]| {
@@ -5113,6 +5155,9 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     };
     core.set_states(switch, FOCUSED);
     activate_tab(&mut core, switch);
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
     items.extend(core.commit().expect("the warning is saving").items);
     let (focusable, checked, notes) = state(&items);
     assert!(focusable, "saving must not remove the focused switch");
@@ -5284,7 +5329,9 @@ fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(text.text.as_str())
             }
             _ => None,

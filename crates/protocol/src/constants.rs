@@ -684,6 +684,12 @@ pub const ATTACH_IMAGES: bool = false;
 // shortcut: dormant until erase sees the last worker gone and the Windows 11 check passes (OSC-959).
 pub const DIAGRAM_PICTURES: bool = false;
 
+/// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
+/// drawn and no file is opened (OSC-961).
+// shortcut: dormant until the desk checks on Windows and the Mac pass, and until a stored turn says
+// whether the person wrote it: an ask about a drawing's part quotes the model's words (OSC-961).
+pub const CHAT_VIDEO: bool = false;
+
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.
 pub const LIVE_BUDGET_ENV: &str = "KUMOCHI_LIVE_BUDGET";
