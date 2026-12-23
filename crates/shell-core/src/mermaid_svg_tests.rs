@@ -65,8 +65,11 @@ fn the_group_title_and_its_plate_follow_the_entering_arrow_in_svg() {
         .find(|node| node.attribute("fill") == Some("none"))
         .expect("group frame");
     let arrow = named(&svg, "polyline")[0];
-    assert!(outline.range().start < arrow.range().start);
-    assert!(arrow.range().start < plate.range().start);
+    let paint_order: Vec<_> = svg
+        .descendants()
+        .filter(|node| [outline, arrow, plate, title].contains(node))
+        .collect();
+    assert_eq!(paint_order, [outline, arrow, plate, title]);
 }
 
 fn view_box(svg: &Document<'_>) -> [f32; 4] {

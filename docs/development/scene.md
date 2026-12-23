@@ -1970,6 +1970,11 @@ ports, but a group's title and its surface plate paint above it. The frame keeps
 its usual place; the title uses the same handle, motion and bounds as before.
 Reopening a drawing does not move its objects. The allocation-free iterator
 also keeps a later edge from striking through an earlier edge's label.
+Like edge labels, group titles paint over shapes placed across them. The NativeShell
+renderer animates the outline and label ink but keeps the group-title and edge-label plates
+in their surface colour; both the plate and ink still fade with the item.
+Each group-title plate also uses fill vertices, so a dense drawing near the shared
+2,048-vertex limit can exceed that limit even if it fit without the plates.
 `Frame::items()` still exposes one object per handle for inspection, not the
 foreground paint sequence.
 At the 0.8 floor, default edge labels are 11.2px and subtitles 10.4px, not 12px.

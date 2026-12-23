@@ -1033,6 +1033,7 @@ const DASHED: u32 = 1;
 const REVEALED: u32 = 2;
 const RETRACE: u32 = 4;
 const HALO: u32 = 8;
+const PLATE: u32 = 16;
 
 /// A vertex as drawing reads it, field by field.
 fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
@@ -1056,11 +1057,15 @@ fn piece_words(piece: &Piece) -> [u32; PIECE_WORDS] {
         (piece.dashed, DASHED),
         (piece.revealed, REVEALED),
         (piece.retrace, RETRACE),
-        (piece.layer == Layer::Halo, HALO),
     ]
     .into_iter()
     .filter_map(|(set, flag)| set.then_some(flag))
-    .sum();
+    .sum::<u32>()
+        | match piece.layer {
+            Layer::Ink => 0,
+            Layer::Halo => HALO,
+            Layer::Plate => PLATE,
+        };
     [
         red,
         green,
