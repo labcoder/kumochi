@@ -160,8 +160,9 @@ still include your screen in a message you type; holds still send none, and the 
 If the model or account changes before you send, your screen comes off the message and a line says so.
 Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
 It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If the
-screenshot can't be taken, a line says so, nothing is sent and your words stay. If another task is
-working, stop it first.
+screenshot can't be taken, a line says so, nothing is sent and your words are kept. If you press Esc
+before the message goes, nothing is sent, and your words and the tag stay. If another task is working,
+stop it first; the tag stays then too.
 
 The button is off, and hovering over it says why, while the model can't take screenshots, Chat is
 open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.

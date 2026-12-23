@@ -3329,6 +3329,7 @@ struct Typed {
     shell: Shell,
     stage: fixture::Stage,
     sent: Receiver<DataToBrain>,
+    heard: Receiver<ControlToBrain>,
     visit: chat::Visit,
     /// The box on Kumo's slot once [`Typed::field`] mounted it, at its latest source.
     at: Option<kumochi_shell_core::custody::Source>,
@@ -3366,6 +3367,7 @@ fn typed_ready(now: Instant) -> Typed {
         shell,
         stage,
         sent,
+        heard,
         visit,
         at: None,
     }
@@ -4016,8 +4018,9 @@ fn restored(typed: &mut Typed, now: Instant) {
 }
 
 /// With the check ticked, a send that would stop a working task is refused locally: no lease is
-/// taken and the words stay. With no offer left it is refused the same way, never asked plain.
-/// Mutation: let a ticked press that custody would ask ask as a plain one does.
+/// taken and the words and the check stay. With no offer left it is refused the same way, never
+/// asked plain. Mutations: let a ticked press that custody would ask ask as a plain one does; drop
+/// the check with the refusal.
 #[test]
 fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     let now = Instant::now();
@@ -4029,8 +4032,7 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     assert!(refused_with(&typed.told_box(now), Text::TypedScreenWorking));
     assert!(given_back(&typed.shell));
     assert_eq!(exclusions(&mut typed.shell), []);
-    typed.tick(now);
-    assert!(typed.checked());
+    assert!(typed.checked(), "nothing was captured, so the check stays");
     typed.shell.counter = None;
     typed.press(WORDS, now);
     assert!(refused_with(&typed.told_box(now), Text::TypedScreenWorking));
@@ -4661,6 +4663,126 @@ fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
         panic!("the words back, then the notice: {told:?}");
     };
     assert_eq!((refill.words.as_str(), refill.if_at), (WORDS, Some(at)));
+}
+
+/// How the box's field, or the chat it is in, stands when a stopped pictured send's words come home.
+#[derive(Clone, Copy, Debug)]
+enum Refills {
+    /// The field takes them back.
+    Taken,
+    /// Something was typed since, so they wait behind Restore.
+    TypedSince,
+    /// Another conversation shows.
+    Elsewhere,
+}
+
+/// Esc, or the box's Stop, after a pictured send was written and before its run is named: the person
+/// cancelled, so the words come back with their check and no line, and the next Send takes a fresh
+/// lease. The check never comes back to other words. Mutations: say the capture failed; say the
+/// words weren't sent; put the check back before the field answers; put it back wherever the box is.
+#[test]
+fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
+    use chat::boxed::{BoxInput, BoxTold};
+    use kumochi_shell_core::custody::{Answer, Source};
+
+    for (panel, refills) in [
+        (false, Refills::Taken),
+        (true, Refills::Taken),
+        (true, Refills::TypedSince),
+        (true, Refills::Elsewhere),
+    ] {
+        let state = format!("panel: {panel}, {refills:?}");
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        typed.send_pictured(WORDS, now);
+        let first = typed.covered(now);
+        watch_started(&mut typed.shell, first, now);
+        assert_eq!(typed.turns().len(), 1, "{state}: it went");
+        drop(typed.told_box(now));
+        if panel {
+            assert!(!typed.shell.escape(Panel::Open, now));
+        } else {
+            typed.ask(typed.shell.stop_for_tests(), now);
+        }
+        let told = typed.told_box(now);
+        assert!(
+            told.is_empty(),
+            "{state}: the words are still out: {told:?}"
+        );
+        assert!(!typed.checked(), "{state}: until the brain answers");
+        let cancel = ControlToBrain::CancelPictured { through: 1 };
+        let told = std::iter::from_fn(|| typed.heard.try_recv().ok());
+        assert_eq!(told.filter(|told| *told == cancel).count(), 1, "{state}");
+        if let Refills::Elsewhere = refills {
+            assert!(typed.shell.chat.runs_mut().select_thread(None));
+            typed.tick(now);
+        }
+        typed.shell.apply(LinkEvent::CaptureDone {
+            generation: 1,
+            capture_for: CaptureFor::Turn(1),
+        });
+        typed.shell.apply(LinkEvent::TurnRefused {
+            generation: 1,
+            turn: 1,
+            thread: Some(ThreadId(1)),
+            reason: None,
+        });
+        let told = typed.told_box(now);
+        let [chat::compose::Told::Box(BoxTold::Write(refill))] = &told[..] else {
+            panic!("{state}: the words and nothing else: {told:?}");
+        };
+        assert_eq!(refill.words.as_str(), WORDS, "{state}");
+        match refills {
+            Refills::Taken => typed.apply(refill, now),
+            Refills::TypedSince => {
+                assert!(!typed.checked(), "{state}: until the field answers");
+                let at = typed.at.expect("the clear applied");
+                let id = refill.id;
+                let answer = Answer::Declined(Source { edits: 1, ..at });
+                let answered = chat::compose::Input::Box(BoxInput::Answered { id, answer });
+                typed.ask(answered, now);
+            }
+            Refills::Elsewhere => {}
+        }
+        let told = typed.told_box(now);
+        assert!(told.is_empty(), "{state}: {told:?}");
+        let shown = (typed.shell.composer_for_tests()).expect("the box shows");
+        let screen = shown.screen.expect("the button shows");
+        match refills {
+            Refills::Taken => {
+                assert!(typed.checked() && screen.included.is_some(), "{state}");
+                assert_eq!((shown.given_back, screen.gone), (None, None), "{state}");
+            }
+            Refills::TypedSince => {
+                assert!(!typed.checked() && shown.held.is_some(), "{state}");
+                assert_eq!(screen.gone, Some(Text::TypedScreenRemoved), "{state}");
+                continue;
+            }
+            Refills::Elsewhere => {
+                assert_eq!(screen.gone, None, "{state}: this message lost nothing");
+                assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+                let back = typed.screen(now).expect("the button shows");
+                assert_eq!(back.included, None, "{state}");
+                assert_eq!(back.gone, Some(Text::TypedScreenRemoved), "{state}");
+                continue;
+            }
+        }
+        restored(&mut typed, now);
+        typed.shell.owed.clear();
+        typed.press(WORDS, now);
+        let second = typed.covered(now);
+        assert_ne!(second, first, "{state}: a fresh lease");
+        watch_started(&mut typed.shell, second, now);
+        let turns = typed.turns();
+        assert!(
+            matches!(
+                &turns[..],
+                [DataToBrain::TextSubmit { turn: 2, screen: ScreenChoice::Screen(release), text, .. }]
+                    if text == WORDS && release.lease == second
+            ),
+            "{state}: {turns:?}"
+        );
+    }
 }
 
 /// A ticked press that waits for the pair's registration resumes when the pair is ready; a settle

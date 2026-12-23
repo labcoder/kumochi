@@ -179,7 +179,7 @@ to the Anthropic model you chose, if the key's current model list says it accept
 To stop holds sharing screenshots, turn off **Kumo can see what you see** in **Settings → Privacy**.
 If a hold's picture can't be included, Kumochi can still send the words on their own.
 A message you type sends your screen only when you include it. If that picture can't be taken,
-nothing is sent and your words stay.
+nothing is sent and your words are kept.
 If the reply uses tools, Kumochi sends the picture again in each follow-up round, up to eight
 pictured rounds in all. Anthropic bills for the picture each time it's sent.
 

@@ -336,8 +336,11 @@ pub(super) struct Compose {
     pub(super) typed_screen: Option<bool>,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
-    /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
-    pub(super) pictured: Option<(u64, u32, custody::EditorId)>,
+    /// The newest pictured send written, until it is refused.
+    pub(super) pictured: Option<super::screen_send::Pictured>,
+    /// The conversation a pictured send the person stopped came home to, and the check it used,
+    /// until the field answers for its words.
+    pub(super) stopped: Option<(SlotKey, ScreenCheck)>,
     /// What the box was last told, while a visit shows it.
     pub(super) shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
@@ -645,6 +648,7 @@ impl Shell {
                 .is_some_and(|s| s.generation() == generation) =>
             {
                 let mut m = self.chat.0.borrow_mut();
+                let stopped = m.runs.cancelled(turn);
                 // Every turn sent here is claimed, so custody brings its words home; `Runs` only
                 // settles its ledger.
                 drop(m.runs.refused(turn, thread, reason.as_ref()));
@@ -654,11 +658,16 @@ impl Shell {
                     turn,
                     target: thread,
                 };
-                m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
-                let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
-                if let Some((_, _, editor)) = pictured.filter(|_| reason.is_none()) {
-                    let text = Text::TypedScreenFailed;
-                    m.tell(super::boxed::BoxTold::Kept { editor, text });
+                let home = m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
+                let pictured =
+                    (m.compose.pictured).take_if(|p| (p.pair, p.turn) == (generation, turn));
+                if let Some(pictured) = pictured.filter(|_| reason.is_none()) {
+                    if stopped {
+                        m.compose.stopped = home.map(|slot| (slot, pictured.check));
+                    } else {
+                        let (editor, text) = (pictured.editor, Text::TypedScreenFailed);
+                        m.tell(super::boxed::BoxTold::Kept { editor, text });
+                    }
                 }
                 m.refresh();
             }

@@ -10,7 +10,7 @@ use std::time::Instant;
 use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
-use kumochi_shell_core::custody::Source;
+use kumochi_shell_core::custody::{EditorId, SlotKey, Source};
 use kumochi_shell_core::link::Outgoing;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
@@ -88,6 +88,14 @@ pub(super) struct ScreenSend {
     excluded_qpc: Option<u64>,
 }
 
+/// A pictured send written on `pair` as `turn` from `editor`'s box, under the check it used.
+pub(super) struct Pictured {
+    pub(super) pair: u64,
+    pub(super) turn: u32,
+    pub(super) editor: EditorId,
+    pub(super) check: ScreenCheck,
+}
+
 /// The box's check at a decided send: `Ok` asks for the screen, `Err` refuses the send, and none
 /// leaves it plain. With no offer now a ticked check is spent, and a send that would go refused.
 pub(super) fn taken(
@@ -138,6 +146,30 @@ impl Model {
                 .is_some_and(|slot| self.compose.screen_gone.contains(&slot))
                 .then_some(Text::TypedScreenRemoved),
         })
+    }
+}
+
+impl Model {
+    /// The words of a pictured send the person stopped came home: once they are the untouched draft
+    /// again its check is back with them and nothing is said, as Esc before the write leaves both.
+    /// Words that wait behind Restore, or beside a check ticked elsewhere, lose it and say so.
+    fn stopped_settle(&mut self) {
+        let compose = &mut self.compose;
+        let custody = &mut compose.boxes.custody;
+        let settled = |stopped: &mut (SlotKey, ScreenCheck)| !custody.carrying(stopped.0);
+        let Some((slot, check)) = compose.stopped.take_if(settled) else {
+            return;
+        };
+        let back = custody.given_back(slot).is_some();
+        custody.end_given_back(slot);
+        if back && compose.screen.is_none() {
+            compose.screen = Some(check);
+            compose.screen_at = Some(slot);
+        } else if (back || custody.held(slot).is_some())
+            && (compose.screen.is_none() || compose.screen_at != Some(slot))
+        {
+            compose.screen_gone.push(slot);
+        }
     }
 }
 
@@ -342,7 +374,12 @@ impl Shell {
         }
         self.capture.publish(lease, pair, CaptureFor::Turn(turn));
         let mut m = self.chat.0.borrow_mut();
-        m.compose.pictured = Some((pair, turn, source.editor));
+        m.compose.pictured = Some(Pictured {
+            pair,
+            turn,
+            editor: source.editor,
+            check,
+        });
         let clear = m.sent(owed.take(), turn, words.as_str().into()).clear;
         if let Some(write) = clear {
             m.tell(BoxTold::Clear { write, sent: words });
@@ -390,6 +427,7 @@ impl Shell {
     /// The check stands only under the very offer it was ticked under, and a covering
     /// send only while its visit and pair do and its image doesn't change.
     pub(super) fn screen_settle(&mut self) {
+        self.chat.0.borrow_mut().stopped_settle();
         let m = self.chat.0.borrow();
         if m.compose.screen.is_none() && m.compose.covering.is_none() {
             return;
