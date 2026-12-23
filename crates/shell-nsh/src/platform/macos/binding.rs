@@ -205,8 +205,8 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
 pub(super) fn hide_kumo() {
     if let Some(window) = MainThreadMarker::new().and_then(kumo) {
         window.orderOut(None);
-        handle::retire();
     }
+    handle::retire();
 }
 
 /// The text view of the multi-line input `node` mounts in `window`. Single-line,
@@ -491,7 +491,9 @@ impl Drop for NamingMarker {
         if self.owner {
             self.named.try_with(RefCell::take).ok();
             // Nothing takes a press for a Kumo whose window nobody finds any more.
-            if MainThreadMarker::new().is_some_and(|mtm| kumo(mtm).is_none()) {
+            if handle::seat().is_some()
+                && MainThreadMarker::new().is_some_and(|mtm| kumo(mtm).is_none())
+            {
                 handle::retire();
             }
         }

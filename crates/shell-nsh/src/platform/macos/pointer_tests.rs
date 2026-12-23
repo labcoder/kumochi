@@ -1454,7 +1454,8 @@ fn a_press_on_the_handle_asks_for_his_seat_and_keeps_its_panel_until_the_drag_is
             act(heard);
         }
     };
-    let at = [300, 190];
+    // Where a press on the dock would take him off the peek.
+    let at = KUMO;
     press(Contact::Down(at));
     assert!(heard.try_recv().is_err(), "nobody sits there");
 
