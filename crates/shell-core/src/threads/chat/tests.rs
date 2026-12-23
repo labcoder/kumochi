@@ -2329,7 +2329,8 @@ fn a_fell_back_line_stands_between_its_turn_and_the_answer() {
 }
 
 /// A turn's move can take away the left-out line above it, or leave it when it's another server's.
-/// The open chat then shows what a reopened one does. Mutation: keep every row the open chat has.
+/// The open chat then shows what a reopened one does, even when Stop had it read the page again before
+/// it heard of the move. Mutation: keep every row the open chat has.
 #[test]
 fn an_open_chat_drops_a_line_the_store_took_away_as_a_reopened_one_does() {
     let left_out = PageEvent {
@@ -2360,11 +2361,12 @@ fn an_open_chat_drops_a_line_the_store_took_away_as_a_reopened_one_does() {
         page(&mut threads, id, was, None);
         let mut chat = ChatRows::default();
         update(&mut chat, &threads);
-        threads.run_state(MAIN);
-        threads.events_changed(MAIN);
-        let (id, _) = request(&mut threads);
-        page(&mut threads, id, stored, None);
-        update(&mut chat, &threads);
+        for changed in [Threads::run_state, Threads::events_changed] {
+            changed(&mut threads, MAIN);
+            let (id, _) = request(&mut threads);
+            page(&mut threads, id, stored.clone(), None);
+            update(&mut chat, &threads);
+        }
         assert_eq!(keys(&chat), expected, "open, kept: {kept}");
     }
 }

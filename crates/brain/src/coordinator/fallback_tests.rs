@@ -568,9 +568,9 @@ fn a_move_that_isnt_stored_ends_the_run_with_the_first_error() {
 }
 
 /// Stop, a newer message or the run's deadline ends a run that is moving, and the store's late answer
-/// builds nothing. Before and after that answer, only a message no cloud model was sent ends as
-/// unsent. Mutations: let the deadline wait for the store; keep the cloud's grant, or its failure as
-/// an answer; forget them only once the store answers.
+/// builds nothing but still tells the open chat its lines changed. Before and after that answer, only
+/// a message no cloud model was sent ends as unsent. Mutations: let the deadline wait for the store; keep the cloud's grant, or its failure as
+/// an answer; forget them only once the store answers; say nothing of a move whose run has ended.
 #[test]
 fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
     let stop = || Input::Stop {
@@ -613,7 +613,8 @@ fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
                 run: R,
                 stored: true,
             });
-            assert!(late.is_err());
+            let changed = DataToShell::EventsChanged { thread: MAIN };
+            assert_eq!(late, Ok(vec![Effect::Data(changed)]), "{answered}");
         }
     }
 }

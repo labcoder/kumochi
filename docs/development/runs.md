@@ -694,7 +694,8 @@ sequenceDiagram
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.
 - **Late events are stale.** The local build has a new attempt number and a fresh deadline. Stop, a
-  newer message and a lost shell end the run during the move as at any other time.
+  newer message and a lost shell end the run during the move as at any other time. The store's late
+  answer then builds nothing, but still sends `EventsChanged`, since the chat's lines changed.
 - **Limits.** A gateway's error page or an empty 5xx isn't a `Whole` refusal, since a gateway can
   fail after the model behind it began to answer, so that message doesn't move. Claude Code reports a
   used-up plan and a lost connection alike, so nothing moves once its question went in. An Anthropic
