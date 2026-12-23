@@ -46,7 +46,7 @@ fn card(state: ActionState) -> IssueCard {
     }
 }
 
-struct Shown {
+pub(in crate::platform) struct Shown {
     shell: Shell,
     visit: Visit,
     sent: Receiver<DataToBrain>,
@@ -138,7 +138,7 @@ fn listed_page(events: Vec<PageEvent>) -> (Shown, u32) {
 }
 
 /// Kumo's conversation showing draft 7's card in `state`, with what was sent so far drained.
-fn shown(state: ActionState) -> Shown {
+pub(in crate::platform) fn shown(state: ActionState) -> Shown {
     shown_card(card(state))
 }
 
@@ -528,7 +528,7 @@ fn question(s: &Shown) -> Option<(Ticket, String, String)> {
 const OFFERED: ApprovalRev = ApprovalRev(2);
 
 /// The File issue question open on draft 7, reviewed by request 1 at version 7.
-fn offered() -> (Shown, Ticket) {
+pub(in crate::platform) fn offered() -> (Shown, Ticket) {
     let mut s = fileable();
     review(&mut s, 1, 6);
     let ticket = reviewed(&mut s, 1, 7, OFFERED);
@@ -549,41 +549,47 @@ fn file_issue_sends_one_consent_with_the_offered_approval() {
     assert_eq!(controls(&s.heard), [], "a second press finds nothing");
 }
 
+thread_local! {
+    pub(in crate::platform) static OFFER: std::cell::RefCell<Option<Shown>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Kumo's conversation in `OFFER`, drawn.
+pub(in crate::platform) struct FileIssue;
+
+impl nsh_core::element::Component for FileIssue {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view(
+        (): (),
+        _: nsh_core::element::Scope<Self::Event>,
+    ) -> impl nsh_core::element::IntoElement {
+        use crate::platform::chat_view::{Conversation, Moves, content};
+        use nsh_core::element::{computed, element_ref, signal};
+
+        let offer = OFFER.take().expect("the issue offer");
+        content(
+            Conversation::new(offer.shell.chat.clone()),
+            element_ref(),
+            || true,
+            signal(Some(offer.visit)),
+            |_, _| panic!("reading the confirmation sends nothing"),
+            || panic!("reading the confirmation opens nothing"),
+            Moves {
+                manage_usage: computed(|| false),
+                pick_model: computed(|| false),
+            },
+        )
+    }
+}
+
 #[test]
 fn the_file_issue_confirmation_can_scroll_to_its_consequence() {
-    use crate::platform::chat_view::{Conversation, Moves, content};
-    use nsh_core::element::{
-        Component, Environment, IntoElement, NoEvent, Root, Scope, computed, element_ref, signal,
-    };
+    use nsh_core::element::{Environment, Root};
     use nsh_core::geometry::{point, px, size};
     use nsh_core::platform::{Idiom, Os};
     use nsh_core::{Core, MountItem};
-    use std::cell::RefCell;
-
-    thread_local! {
-        static OFFER: RefCell<Option<Shown>> = const { RefCell::new(None) };
-    }
-    struct FileIssue;
-    impl Component for FileIssue {
-        type Props = ();
-        type Event = NoEvent;
-
-        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let offer = OFFER.take().expect("the issue offer");
-            content(
-                Conversation::new(offer.shell.chat.clone()),
-                element_ref(),
-                || true,
-                signal(Some(offer.visit)),
-                |_, _| panic!("reading the confirmation sends nothing"),
-                || panic!("reading the confirmation opens nothing"),
-                Moves {
-                    manage_usage: computed(|| false),
-                    pick_model: computed(|| false),
-                },
-            )
-        }
-    }
     let (offer, _) = offered();
     OFFER.set(Some(offer));
     let window = size(px(520.0), px(360.0));

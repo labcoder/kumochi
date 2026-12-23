@@ -302,4 +302,4 @@ fn content(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
 
 #[cfg(test)]
 #[path = "grant_helper_tests.rs"]
-mod tests;
+pub(in crate::platform) mod tests;

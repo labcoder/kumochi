@@ -33,7 +33,7 @@ use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
 use crate::platform::shell::connections::{Inline, Projection};
 use crate::words::catalog;
 
-const SECTIONS: [(Section, &str); 8] = [
+pub(super) const SECTIONS: [(Section, &str); 8] = [
     (Section::General, "General"),
     (Section::Appearance, "Appearance"),
     (Section::Connections, "Connections"),
@@ -47,7 +47,7 @@ const SECTIONS: [(Section, &str); 8] = [
 thread_local! {
     /// The section shown, and whether it takes its other form: the key's own entry, the model
     /// picker open, no voice models.
-    static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
+    pub(super) static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
 }
 
 /// The panel open on one Settings section with every row that section can show.
@@ -83,7 +83,7 @@ impl Component for FullSettings {
     }
 }
 
-fn settings() -> Settings {
+pub(super) fn settings() -> Settings {
     const BYTES: [u64; 2] = [670_478_772, 65_051_089];
     let (_, other) = SHOWN.get();
     let on = || Preference {
@@ -167,7 +167,7 @@ fn settings() -> Settings {
 }
 
 /// The model picker open on a model with every level.
-fn open_picker() -> PickerShown {
+pub(super) fn open_picker() -> PickerShown {
     PickerShown {
         query: String::new(),
         groups: vec![(

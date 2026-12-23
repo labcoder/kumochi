@@ -1014,10 +1014,10 @@ fn welcome_permission_handoff_keeps_its_text_and_actions_inside_the_window() {
     }
 }
 
-struct WelcomeArtPage;
+pub(in crate::platform) struct WelcomeArtPage;
 
 thread_local! {
-    static WELCOME_ART_STEP: Cell<Welcome> = const { Cell::new(Welcome::Language) };
+    pub(in crate::platform) static WELCOME_ART_STEP: Cell<Welcome> = const { Cell::new(Welcome::Language) };
     static WELCOME_ART_PAGES: Cell<Option<async_channel::Receiver<Welcome>>> = const { Cell::new(None) };
 }
 
@@ -2932,7 +2932,7 @@ fn mounted_tab_order(
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ScrollForm {
+pub(in crate::platform) enum ScrollForm {
     Settings(kumochi_shell_core::presence::navigation::Section),
     EraseQuestion,
     Maintenance,
@@ -2940,10 +2940,10 @@ enum ScrollForm {
 }
 
 thread_local! {
-    static SCROLL_FORM: Cell<ScrollForm> = const { Cell::new(ScrollForm::EraseQuestion) };
+    pub(in crate::platform) static SCROLL_FORM: Cell<ScrollForm> = const { Cell::new(ScrollForm::EraseQuestion) };
 }
 
-struct MountedScrollForm;
+pub(in crate::platform) struct MountedScrollForm;
 
 impl Component for MountedScrollForm {
     type Props = ();

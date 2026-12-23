@@ -432,7 +432,7 @@ fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::time::Instant;
@@ -468,7 +468,7 @@ mod tests {
     }
 
     const POINTER: PhysicalPoint = PhysicalPoint([350, 42]);
-    struct MountedPicker<const FOUND: bool, const MARKS: usize = 0>;
+    pub(in crate::platform) struct MountedPicker<const FOUND: bool, const MARKS: usize = 0>;
 
     impl<const FOUND: bool, const MARKS: usize> Component for MountedPicker<FOUND, MARKS> {
         type Props = ();

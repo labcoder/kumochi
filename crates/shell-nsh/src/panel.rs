@@ -1036,3 +1036,6 @@ mod tests;
 #[cfg(test)]
 #[path = "panel/large_text_tests.rs"]
 mod large_text_tests;
+#[cfg(test)]
+#[path = "panel/sweep_tests.rs"]
+mod sweep_tests;

@@ -333,7 +333,7 @@ impl QuitQuestion {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use nsh_core::element::{Component, NoEvent, Root, Scope, view};
     use nsh_core::{Core, Points, Size};
 
@@ -341,6 +341,22 @@ mod tests {
 
     thread_local! {
         static ASKED: Rc<Cell<bool>> = Rc::default();
+    }
+
+    /// The question as it shows, ready for an answer.
+    pub(in crate::platform) struct Asked;
+
+    impl Component for Asked {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (natives, _) = async_channel::unbounded();
+            let question = QuitQuestion::new(Owner::current(), natives);
+            let ticket = Ticket::new(3);
+            question.status.set(Some((ticket, Status::Ready)));
+            question.content(ticket)
+        }
     }
 
     /// A root that asks the question's front twice, as two window changes would.

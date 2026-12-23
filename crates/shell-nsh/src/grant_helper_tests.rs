@@ -77,7 +77,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-struct Panel;
+pub(in crate::platform) struct Panel;
+
+/// Gives the next [`Panel`] the helper for the list, with its tile when `tile`; its window's size.
+pub(in crate::platform) fn give(tile: bool) -> [f32; 2] {
+    let shown = Wanted {
+        guide: if tile { Guide::Tile } else { Guide::List },
+        ..wanted(Some(SETTINGS))
+    };
+    FIRST.set(Some(shown));
+    NATIVES.set(Some(async_channel::unbounded().0));
+    shown.size()
+}
 
 impl Component for Panel {
     type Props = ();

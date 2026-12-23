@@ -30,7 +30,7 @@ mod edits;
 #[path = "shell/escape_tests.rs"]
 pub(in crate::platform::shell) mod escape;
 #[path = "shell/chat/issues_tests.rs"]
-mod issues;
+pub(in crate::platform) mod issues;
 #[path = "shell/chat/stored_drawing_tests.rs"]
 mod stored_drawing;
 #[path = "shell/chat/tasks_tests.rs"]
