@@ -7,14 +7,16 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{
+    AppName, Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId,
+};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
     self, Answer, Audience, Back, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane,
     Permit, Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write,
     WriteId,
 };
-use kumochi_shell_core::link::Session;
+use kumochi_shell_core::link::{Outgoing, Session};
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
@@ -269,6 +271,9 @@ pub(super) struct Boxes {
     pub(super) custody: Custody,
     /// The New draft opening New shows, until a run names it.
     new: Option<SlotKey>,
+    /// The app each new task's draft is linked to. It stays with the draft as its words go and come
+    /// back, and follows it to the task a run names, which may still roll back.
+    apps: Vec<(SlotKey, AppName)>,
     /// New drafts a rollback gave back while `new` held words, oldest first.
     queued: Vec<SlotKey>,
     /// Permits an [`OwedPermit`] dropped unanswered, freed at the next settle.
@@ -356,8 +361,26 @@ impl DrainSend {
 }
 
 impl Boxes {
-    /// Custody rekeyed a draft, and its image goes with it. A New draft that holds only an image
-    /// isn't empty, which custody can't know.
+    fn new_slot(&mut self) -> SlotKey {
+        *(self.new).get_or_insert_with(|| self.custody.new_draft())
+    }
+
+    pub(super) fn app(&self, slot: SlotKey) -> Option<&AppName> {
+        (self.apps.iter().find(|(at, _)| *at == slot)).map(|(_, app)| app)
+    }
+
+    fn unlink(&mut self, slot: SlotKey) {
+        self.apps.retain(|(at, _)| *at != slot);
+    }
+
+    /// The app to send with `permit`'s words, read as they go: only a new task's have one.
+    pub(super) fn app_with(&self, permit: &Permit) -> Option<AppName> {
+        let slot = (permit.target().is_none()).then(|| self.custody.slot_of_permit(permit))??;
+        self.app(slot).cloned()
+    }
+
+    /// Custody rekeyed a draft, and its image and app go with it. A New draft that holds only one
+    /// of those isn't empty, which custody can't know.
     fn moved(&mut self, from: SlotKey, to: SlotKey, attached: &mut Attachments) {
         self.queued.retain(|key| *key != from);
         match (from, to) {
@@ -365,7 +388,10 @@ impl Boxes {
                 self.new = (!self.queued.is_empty()).then(|| self.queued.remove(0));
             }
             (SlotKey::Task(_), SlotKey::New(_)) => {
-                let empty = |new| self.custody.idle(new) && attached.shown(new).is_none();
+                let empty = |new| {
+                    let bare = attached.shown(new).is_none() && self.app(new).is_none();
+                    bare && self.custody.idle(new)
+                };
                 if self.new.is_none_or(empty) {
                     self.new = Some(to);
                 } else {
@@ -375,6 +401,11 @@ impl Boxes {
             _ => {}
         }
         attached.moved(from, to);
+        for (at, _) in &mut self.apps {
+            if *at == from {
+                *at = to;
+            }
+        }
     }
 }
 
@@ -483,10 +514,7 @@ impl Model {
         match target {
             Target::Kumo => Shown::Chat,
             Target::Task(thread) => Shown::Detail(SlotKey::Task(thread)),
-            Target::New => {
-                let boxes = &mut self.compose.boxes;
-                Shown::Detail(*boxes.new.get_or_insert_with(|| boxes.custody.new_draft()))
-            }
+            Target::New => Shown::Detail(self.compose.boxes.new_slot()),
         }
     }
 
@@ -561,7 +589,37 @@ impl Model {
         }
     }
 
+    /// Links the New draft to `app`, in place of any other. A send of it that waits is taken back:
+    /// it was pressed before the box showed the link.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the seat's double tap links it (OSC-184)")
+    )]
+    pub(super) fn link_new(&mut self, app: AppName) {
+        let boxes = &mut self.compose.boxes;
+        let slot = boxes.new_slot();
+        boxes.unlink(slot);
+        boxes.apps.push((slot, app));
+        self.attach_changed(slot);
+    }
+
+    /// The link's remove button on `slot`'s box. A send that waits goes on, without it.
+    pub(super) fn unlink(&mut self, slot: SlotKey) {
+        self.compose.boxes.unlink(slot);
+    }
+
+    /// The app `slot`'s box says its new task is linked to, until its first message goes.
+    pub(super) fn app_shown(&self, slot: SlotKey) -> Option<AppName> {
+        let unsent = matches!(slot, SlotKey::New(_)) && !self.runs.new_task_owed();
+        (self.compose.boxes.app(slot).filter(|_| unsent)).cloned()
+    }
+
     pub(super) fn veto(&mut self, veto: Veto) {
+        match veto {
+            Veto::Erase => self.compose.boxes.apps.clear(),
+            Veto::Delete(thread) => self.compose.boxes.unlink(SlotKey::Task(thread)),
+            Veto::Stop | Veto::StopFor { .. } | Veto::ClearMain => {}
+        }
         let (told, retired) = self.compose.boxes.custody.veto(veto);
         self.retired(retired);
         self.box_told(told);
@@ -897,9 +955,10 @@ impl Model {
         let to = shell.reader(self, route);
         let session =
             session.and_then(|s| Some((s, self.compose.boxes.custody.goes(&permit, &to)?)));
+        let app = self.compose.boxes.app_with(&permit);
         let sent = match (&session, permit.kind()) {
             (Some((session, audience)), Kind::Attached) => {
-                self.write_attached(shell, session, &permit, (&words, audience))
+                self.write_attached(shell, session, &permit, (&words, audience, app))
             }
             (Some((session, audience)), Kind::Plain | Kind::Canned | Kind::Pictured) => {
                 let frame = consent.map_or(Claimed::Plain, Claimed::Replacing);
@@ -909,7 +968,7 @@ impl Model {
                         shell.link.audio_session(),
                         frame,
                         audience,
-                        |message| shell.link.send_data(session, message),
+                        |message| (shell.link).send_data(session, Outgoing::linked(message, app)),
                     )
                     .map_err(refusal)
             }
@@ -947,7 +1006,7 @@ impl Model {
         shell: &Shell,
         session: &Session,
         permit: &Permit,
-        (words, audience): (&str, &Audience),
+        (words, audience, app): (&str, &Audience, Option<AppName>),
     ) -> Result<u32, Option<Text>> {
         let now = shell.attach_now(self);
         let audio = shell.link.audio_session();
@@ -960,7 +1019,7 @@ impl Model {
                     runs.submit_claimed(words, audio, Claimed::Attached(to), audience, |message| {
                         let sending = image.take().expect("one write a send");
                         (shell.link)
-                            .send_attached(session, message, sending)
+                            .send_attached(session, Outgoing::linked(message, app), sending)
                             .map_err(|(denied, back)| {
                                 image = Some(back);
                                 denied

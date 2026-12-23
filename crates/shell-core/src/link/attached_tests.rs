@@ -32,7 +32,7 @@ fn jpeg(len: usize) -> Vec<u8> {
 }
 
 fn item(submit: DataToBrain, image: &[u8]) -> DataOut {
-    let attached = Attached::new(submit, sealed_of(image)).expect("an attached submit");
+    let attached = Attached::new(submit.into(), sealed_of(image)).expect("an attached submit");
     DataOut::Attached(Some(Box::new(attached)))
 }
 

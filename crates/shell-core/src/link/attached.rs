@@ -1,5 +1,5 @@
-//! An attached turn on the data pipe: its image's frames, then the `TextSubmit` naming it. They
-//! are queued as one item, so neither ever goes without the other. The wire's side is in
+//! An attached turn on the data pipe: its image's frames, the app its new task is linked to, if any,
+//! then the `TextSubmit` naming the image. They are queued as one item, so neither ever goes without the other. The wire's side is in
 //! `docs/development/ipc.md`, "Attached images".
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -9,17 +9,23 @@ use kumochi_protocol::frame::HEADER_LEN;
 use kumochi_protocol::message::{DataToBrain, ImageBytes, MAX_IMAGE_CHUNK, ScreenChoice};
 use zeroize::{Zeroize as _, Zeroizing};
 
+use super::Outgoing;
 use crate::attach::Attachment;
 
 pub(super) struct Attached {
     turn: u32,
     image: Attachment,
+    app: Option<DataToBrain>,
     submit: DataToBrain,
 }
 
 impl Attached {
     /// `image` with the submit naming it, or `image` back when `submit` names none.
-    pub(super) fn new(submit: DataToBrain, image: Attachment) -> Result<Self, Attachment> {
+    pub(super) fn new(submit: Outgoing, image: Attachment) -> Result<Self, Attachment> {
+        let Outgoing {
+            message: submit,
+            app,
+        } = submit;
         match submit {
             DataToBrain::TextSubmit {
                 turn,
@@ -28,6 +34,7 @@ impl Attached {
             } => Ok(Self {
                 turn,
                 image,
+                app: app.map(|app| DataToBrain::TaskApp { turn, app }),
                 submit,
             }),
             _ => Err(image),
@@ -65,6 +72,7 @@ impl Attached {
             copy.bytes = bytes.0;
             written?;
         }
+        self.app.iter().try_for_each(&mut write)?;
         write(&self.submit)
     }
 }
