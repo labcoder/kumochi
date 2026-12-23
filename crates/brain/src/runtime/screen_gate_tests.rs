@@ -3,7 +3,7 @@ use kumochi_protocol::message::{
     ScreenHolds, ScreenOff, ThreadId, UserError,
 };
 
-use super::picture_gate;
+use super::{Consent, picture_gate};
 use crate::coordinator::{Availability, Coordinator, Input, PictureRoutes, Ready};
 
 fn offer(
@@ -12,12 +12,22 @@ fn offer(
     pictures: PictureRoutes,
     (capture, enabled): (bool, bool),
 ) -> ScreenHolds {
+    let consent = Consent::new(enabled, false);
+    gate(availability, recipient, pictures, (capture, consent))
+}
+
+fn gate(
+    availability: Availability,
+    recipient: (ConnectionKind, &ModelSlug),
+    pictures: PictureRoutes,
+    (capture, consent): (bool, Consent),
+) -> ScreenHolds {
     let mut coordinator = Coordinator::new(ThreadId(1), ThreadId(1), RunId(0), Vec::new());
     coordinator.set_pictures(pictures);
     coordinator
         .handle(Input::Engines(recipient.0, availability))
         .unwrap();
-    picture_gate(&coordinator, Some(recipient), capture, enabled)
+    picture_gate(&coordinator, Some(recipient), capture, consent)
 }
 
 fn slug(text: &str) -> ModelSlug {
@@ -193,6 +203,38 @@ fn the_claude_gate_checks_capture_then_the_setting_then_the_route_then_the_model
             "case {index}",
         );
     }
+}
+
+/// With the switch off, a model that takes pictures is offered to typed messages only, and a hold
+/// reads that as turned off; with no such model the reason stays the switch. Mutation: offer it to
+/// holds, or give the model's own reason.
+#[test]
+fn a_switched_off_screen_is_offered_to_typed_messages_only() {
+    let model = choice(ConnectionKind::ChatGpt);
+    let typed = |images: &[&str], capture| {
+        gate(
+            ready(images),
+            route(&model),
+            BOTH,
+            (capture, Consent::Typed),
+        )
+    };
+    let offered = typed(&["seen"], true);
+    assert_eq!(
+        offered,
+        ScreenHolds::TypedOnly {
+            model: ModelName::new("Seen").expect("name"),
+            connection: model.connection,
+            slug: slug("seen"),
+            revision: kumochi_protocol::message::NoticeRevision::FIRST,
+        }
+    );
+    assert_eq!(offered.for_hold(), Err(ScreenOff::TurnedOff));
+    assert_eq!(typed(&[], true), ScreenHolds::Off(ScreenOff::TurnedOff));
+    assert_eq!(
+        typed(&["seen"], false),
+        ScreenHolds::Off(ScreenOff::Unsupported)
+    );
 }
 
 #[test]

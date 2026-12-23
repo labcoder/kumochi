@@ -1,4 +1,4 @@
-// Modified for Kumochi: track logical removal (docs/development/shell-nsh.md).
+// Modified for Kumochi: track logical removal and clip retained text (docs/development/shell-nsh.md).
 //! `NshView`: the AppKit view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -791,6 +791,8 @@ define_class!(
                 if desired != asynchronous {
                     layer.setDrawsAsynchronously(desired);
                 }
+            } else if state.text.is_some() && layer.masksToBounds() {
+                layer.setMasksToBounds(false);
             }
         }
 
@@ -3373,11 +3375,27 @@ impl NshView {
 
     /// Puts its content layer at `bounds` ([`NshView::content_frame`]).
     fn set_content_frame(&self, layer: &CALayer, bounds: CGRect) {
+        if self.state().text.is_some() {
+            let old = layer.bounds().size;
+            if bounds.size.height < old.height || bounds.size.width < old.width {
+                layer.setMasksToBounds(true);
+            }
+        }
         if self.is_leaf_layer() {
             layer.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
         } else {
             layer.setFrame(bounds);
         }
+    }
+
+    pub(crate) fn reusable_text_clip(&self) -> Option<Retained<CALayer>> {
+        let content = self.ivars().content.borrow();
+        let (layer, _) = content.as_deref()?;
+        (layer.masksToBounds()
+            && !self.is_stale()
+            && !layer.needsDisplay()
+            && !crate::text::cut(self.state().text.as_ref()?.content, layer.bounds().size))
+        .then(|| layer.clone())
     }
 
     /// The layer its position, transform, opacity and visibility go on:
