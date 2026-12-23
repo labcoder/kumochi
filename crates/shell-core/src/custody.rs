@@ -957,6 +957,17 @@ impl Custody {
         slot.restore(source, field, || mint.write())
     }
 
+    /// The pair closes with a clear of `slot`, or an erase of every slot, unanswered: it may have
+    /// happened, so the words sent from there and any unsent item go, and nothing brings them back.
+    /// It may not have, so editors and drafts stay. Told before [`Self::lost`], which ends the rest.
+    pub fn forget_sent(&mut self, slot: Option<SlotKey>) {
+        let covers = |key| slot.is_none_or(|slot| slot == key);
+        self.claims.retain(|c| !covers(c.slot));
+        for slot in self.slots.iter_mut().filter(|slot| covers(slot.key)) {
+            slot.drop_unsent();
+        }
+    }
+
     /// Ends the pending intent and hold a veto covers, with nothing they held, and its claims: a
     /// stopped one's words still come home if the brain never kept them.
     /// Returns the rollbacks that ending them settles, and the hold's retirement.

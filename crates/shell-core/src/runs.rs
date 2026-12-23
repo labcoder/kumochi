@@ -153,6 +153,13 @@ pub struct Unkept {
     pub reason: Option<ErrorKey>,
 }
 
+/// The words an unanswered clear or erase covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unconfirmed {
+    Everything,
+    MainChat(ThreadId),
+}
+
 /// Why a turn wasn't sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -1611,12 +1618,22 @@ impl Runs {
         self.drawing.connected(generation);
     }
 
-    /// An unanswered privacy request may have committed before its receipt was lost.
-    pub(crate) fn discard_unconfirmed_voice_recovery(&self, voice: &mut voice::State) {
+    /// What an unanswered privacy request may have removed: it may have committed before its receipt
+    /// was lost, so a lost brain gives back no words it covers.
+    pub fn unconfirmed(&self) -> Option<Unconfirmed> {
         if self.erase.pending() {
-            voice.forget_recovery();
-        } else if let Some(thread) = self.unconfirmed_main_chat_clear() {
-            voice.discard_thread_recovery(thread);
+            Some(Unconfirmed::Everything)
+        } else {
+            self.unconfirmed_main_chat_clear()
+                .map(Unconfirmed::MainChat)
+        }
+    }
+
+    pub(crate) fn discard_unconfirmed_voice_recovery(&self, voice: &mut voice::State) {
+        match self.unconfirmed() {
+            Some(Unconfirmed::Everything) => voice.forget_recovery(),
+            Some(Unconfirmed::MainChat(thread)) => voice.discard_thread_recovery(thread),
+            None => {}
         }
     }
 

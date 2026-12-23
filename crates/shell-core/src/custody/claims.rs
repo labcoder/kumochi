@@ -10,6 +10,13 @@ impl Custody {
     /// Settles one event.
     #[must_use]
     pub fn heard(&mut self, event: Heard) -> Vec<Told> {
+        self.heard_under(event, |_| false)
+    }
+
+    /// Settles one event while a clear or erase the user confirmed is unanswered: words sent from a
+    /// slot it `covers` end here instead of coming home.
+    #[must_use]
+    pub fn heard_under(&mut self, event: Heard, covers: impl Fn(SlotKey) -> bool) -> Vec<Told> {
         let mut told = Vec::new();
         // Only the server on this computer fails so, whatever the shell took the model for.
         let mut local = false;
@@ -29,8 +36,11 @@ impl Custody {
                 };
                 if let Some(at) = self.claims.iter().position(matches) {
                     let claim = self.claims.remove(at);
+                    let gone = covers(claim.slot);
                     self.settle(&mut told);
-                    self.home(claim, Why::NotSent, &mut told);
+                    if !gone {
+                        self.home(claim, Why::NotSent, &mut told);
+                    }
                 }
                 return told;
             }
@@ -96,7 +106,8 @@ impl Custody {
         let mut claim = self
             .claim(pair, run)
             .filter(|&at| !waits || self.claims[at].kind == Kind::Canned)
-            .map(|at| self.claims.remove(at));
+            .map(|at| self.claims.remove(at))
+            .filter(|claim| !covers(claim.slot));
         if let Some(claim) = claim.as_mut().filter(|_| local) {
             claim.sent.local = true;
         }

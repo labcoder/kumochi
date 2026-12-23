@@ -793,6 +793,8 @@ impl Presence {
         let speech = || settings.speech_input_status();
         let (mut owner, ctx) = owner!(self);
         let steps = owner.status(ctx, generation, gesture, status, speech, now);
+        // Only NativeShell brings a refused hold's words home.
+        (self.voice.state.recovery).take_if(|slot| slot.unkept.is_some());
         self.apply_voice(steps, cx);
     }
 }

@@ -812,6 +812,59 @@ fn a_stopped_or_replaced_turns_words_wait_for_the_brains_word() {
     }
 }
 
+/// A clear or erase the user confirmed takes the words it covers, a stopped or replaced turn's still
+/// waiting for the brain's word too, whether it was answered, the brain was lost first or the brain
+/// says meanwhile that it never kept them. A task's words outlive a clear of Kumo's chat. Mutations:
+/// cover only claims no one stopped; cover every slot on a clear; bring them home while it is
+/// unanswered.
+#[test]
+fn a_clear_or_erase_takes_the_stopped_and_replaced_words_it_covers_and_no_others() {
+    let stop = |c: &mut Custody, field| {
+        let _ = c.veto(Veto::Stop);
+        field
+    };
+    let replace = |c: &mut Custody, field: Source| send(c, typed(field, 1), 2);
+    let ways: [fn(&mut Custody, Source) -> Source; 2] = [stop, replace];
+    for (way, by) in ways.into_iter().zip(["stopped", "replaced"]) {
+        for (slot, target) in [(SlotKey::Kumo, MAIN), (SlotKey::Task(A), A)] {
+            for erase in [false, true] {
+                for end in ["answered", "lost", "unkept"] {
+                    let case = format!("{by}, {slot:?}, erase {erase}, {end}");
+                    let mut c = Custody::default();
+                    if slot != SlotKey::Kumo {
+                        show(&mut c, Shown::Detail(slot));
+                    }
+                    let field = typed(boxed(&mut c, 1, slot), 1);
+                    let field = send(&mut c, field, 1);
+                    let _ = c.heard(named(1, 5, target));
+                    let _ = way(&mut c, field);
+                    assert_eq!(c.heard(ended(5, target, End::Other)), NOTHING, "{case}");
+                    let covers = |at| erase || at == SlotKey::Kumo;
+                    let unkept = ended(5, target, End::Unkept);
+                    let told = match end {
+                        "answered" => {
+                            let veto = if erase { Veto::Erase } else { Veto::ClearMain };
+                            let _ = c.veto(veto);
+                            c.heard(unkept)
+                        }
+                        "lost" => {
+                            c.forget_sent((!erase).then_some(SlotKey::Kumo));
+                            c.lost(PAIR).0
+                        }
+                        _ => c.heard_under(unkept, covers),
+                    };
+                    assert_eq!(told.is_empty(), covers(slot), "{case}: {told:?}");
+                }
+            }
+        }
+    }
+    let mut c = Custody::default();
+    let field = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let _ = send(&mut c, field, 1);
+    let refused = refused(PAIR, 1, Some(MAIN));
+    assert_eq!(c.heard_under(refused, |_| true), NOTHING, "a refusal too");
+}
+
 /// A New draft whose turn was stopped before it had a name stays New: no task opens for it, and its
 /// words come home there. Mutation: name it all the same.
 #[test]
@@ -822,6 +875,49 @@ fn a_new_turn_stopped_before_its_name_stays_new() {
     assert_eq!(c.heard(named(1, 5, T)), NOTHING);
     assert_eq!(c.heard(ended(5, T, End::Unkept)), [home(new)]);
     assert_eq!(parked(&c, new), "one");
+}
+
+/// An unanswered clear or erase takes the sent words and the unsent item it covers before the pair
+/// is lost, and leaves the box it may not have reached able to send. Mutations: cover every slot on
+/// a clear; keep the claims; keep the item; forget the editors; drop every slot's item on a clear;
+/// empty a parked draft.
+#[test]
+fn what_an_unanswered_clear_or_erase_covers_stays_gone_and_its_box_still_sends() {
+    for (slot, target) in [(SlotKey::Kumo, MAIN), (SlotKey::Task(A), A)] {
+        for covers in [None, Some(SlotKey::Kumo)] {
+            for came_home in [false, true] {
+                let case = format!("{slot:?} {covers:?} {came_home}");
+                let gone = covers.is_none_or(|covers| covers == slot);
+                let mut c = Custody::default();
+                if slot != SlotKey::Kumo {
+                    show(&mut c, Shown::Detail(slot));
+                }
+                let field = typed(boxed(&mut c, 1, slot), 1);
+                let field = typed(send(&mut c, field, 1), 1);
+                if came_home {
+                    let offered = home_write(c.heard(refused(PAIR, 1, Some(target))));
+                    let offered = offered.expect("offered to the field");
+                    let _ = c.answered(offered.id, Answer::Declined(field));
+                    assert_eq!(c.held(slot), Some(Why::NotSent), "{case}");
+                }
+                c.forget_sent(covers);
+                let (told, _) = c.lost(PAIR);
+                assert_eq!(told.is_empty(), gone || came_home, "{case}");
+                assert_eq!(c.held(slot).is_some(), !gone && came_home, "{case}");
+                if gone {
+                    let _ = permit(c.press(typed(field, 2), Kind::Plain, &facts()));
+                }
+            }
+        }
+    }
+    for covers in [None, Some(SlotKey::Kumo)] {
+        let mut c = Custody::default();
+        let field = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+        assert_eq!(c.leave(field, "draft".into()), None);
+        c.forget_sent(covers);
+        let _ = c.lost(PAIR);
+        assert_eq!(parked(&c, SlotKey::Kumo), "draft", "{covers:?}");
+    }
 }
 
 #[test]

@@ -745,6 +745,171 @@ fn clear_and_erase_leave_no_held_words_to_recover_on_loss() {
     );
 }
 
+/// A clear or an erase that lost its answer with the brain may have happened, so the typed words it
+/// covered stay gone, however the pair ended; a task's words outlive a clear, and a refused clear
+/// or erase gives them back. Mutations: skip either pair's end; forget every slot on a clear, or
+/// none; ignore the erase; forget after a refusal.
+#[test]
+fn an_unanswered_clear_or_erase_keeps_typed_words_gone_when_the_brain_is_lost() {
+    use kumochi_protocol::message::{ClearChatOutcome, EraseState};
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    for (task, erase, refused, ended_here) in [
+        (false, false, false, false),
+        (false, true, false, false),
+        (true, true, false, false),
+        (false, false, false, true),
+        (false, true, false, true),
+        (true, false, false, false),
+        (false, false, true, false),
+        (false, true, true, false),
+    ] {
+        let case = format!("task {task}, erase {erase}, refused {refused}, here {ended_here}");
+        let mut chat = chat_open();
+        if task {
+            assert!(chat.shell.chat.runs_mut().select_thread(Some(TASK.thread)));
+        }
+        let (field, _) = chat.mount(1);
+        let _ = chat.sent(field, MARK);
+        if erase {
+            let mut runs = chat.shell.chat.runs_mut();
+            let asked = runs.confirm_erase(Models::Keep, &KeyPaste::default(), |_| true);
+            assert_eq!(asked, Ok(()), "{case}");
+        } else {
+            let mut runs = chat.shell.chat.runs_mut();
+            assert_eq!(runs.confirm_clear_main_chat(|_| true), Ok(()), "{case}");
+        }
+        if refused {
+            let _ = chat.shell.apply(if erase {
+                LinkEvent::ProfileErase {
+                    generation: 1,
+                    request: Some(1),
+                    state: EraseState::Busy,
+                    maintenance: false,
+                }
+            } else {
+                LinkEvent::MainChatCleared {
+                    generation: 1,
+                    request: 1,
+                    thread: ThreadId(1),
+                    outcome: ClearChatOutcome::Busy,
+                }
+            });
+        }
+        let mut told = Vec::new();
+        if ended_here {
+            let _ = chat.shell.end_session();
+            told = chat.box_told();
+        }
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        told.extend(chat.box_told());
+        let back = told
+            .iter()
+            .any(|told| matches!(told, BoxTold::Write(write) if write.words.as_str() == MARK));
+        let slot = if task {
+            SlotKey::Task(TASK.thread)
+        } else {
+            SlotKey::Kumo
+        };
+        let held = chat
+            .shell
+            .chat
+            .custody(|custody| custody.held(slot))
+            .is_some();
+        let kept = refused || (task && !erase);
+        assert_eq!(back || held, kept, "{case}");
+    }
+}
+
+/// A stopped or replaced message still waiting for the brain's word goes with the clear or erase that
+/// covers it, whether that was answered, the brain was lost first, or it says meanwhile that it never
+/// kept the message. A task's message outlives a clear of Kumo's chat. Mutations: leave a stopped or
+/// replaced claim out; bring the words home while the request is unanswered; cover a task on a clear.
+#[test]
+fn a_confirmed_clear_or_erase_takes_stopped_and_replaced_words_it_covers() {
+    use kumochi_protocol::message::{ClearChatOutcome, EraseState};
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    for replaced in [false, true] {
+        for (task, erase) in [(false, false), (false, true), (true, false), (true, true)] {
+            for end in ["answered", "lost", "unkept"] {
+                let case = format!("replaced {replaced}, task {task}, erase {erase}, {end}");
+                let mut chat = chat_open();
+                let thread = if task { TASK.thread } else { ThreadId(1) };
+                if task {
+                    assert!(chat.shell.chat.runs_mut().select_thread(Some(thread)));
+                }
+                let state = |phase| LinkEvent::RunState {
+                    generation: 1,
+                    run: RunId(5),
+                    thread,
+                    phase,
+                    error: None,
+                    origin: Some(RunOrigin::Typed { turn: 1 }),
+                };
+                let (field, _) = chat.mount(1);
+                let field = chat.sent(field, MARK);
+                let _ = chat.shell.apply(state(Phase::Thinking));
+                if replaced {
+                    let _ = chat.sent(field, "second");
+                } else {
+                    chat.ask(chat.shell.stop_for_tests());
+                }
+                let _ = chat.shell.apply(state(Phase::Interrupted));
+                let asked = if erase {
+                    let mut runs = chat.shell.chat.runs_mut();
+                    runs.confirm_erase(Models::Keep, &KeyPaste::default(), |_| true)
+                        .is_ok()
+                } else {
+                    let mut runs = chat.shell.chat.runs_mut();
+                    runs.confirm_clear_main_chat(|_| true).is_ok()
+                };
+                assert!(asked, "{case}");
+                if end == "answered" {
+                    let _ = chat.shell.apply(if erase {
+                        LinkEvent::ProfileErase {
+                            generation: 1,
+                            request: Some(1),
+                            state: EraseState::Restarting,
+                            maintenance: false,
+                        }
+                    } else {
+                        LinkEvent::MainChatCleared {
+                            generation: 1,
+                            request: 1,
+                            thread: ThreadId(1),
+                            outcome: ClearChatOutcome::CleanupPending {
+                                last_run: Some(RunId(5)),
+                            },
+                        }
+                    });
+                }
+                if end == "unkept" {
+                    let _ = chat.shell.apply(LinkEvent::TurnKept {
+                        generation: 1,
+                        run: RunId(5),
+                        kept: false,
+                    });
+                    let _ = chat.shell.apply(state(Phase::Failed));
+                } else {
+                    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+                }
+                let told = chat.box_told();
+                let written = written(&told).iter().any(|words| words.contains(MARK));
+                let slot = if task {
+                    SlotKey::Task(thread)
+                } else {
+                    SlotKey::Kumo
+                };
+                let held = (chat.shell.chat).custody(|custody| custody.held(slot).is_some());
+                assert_eq!(written || held, task && !erase, "{case}: {told:?}");
+            }
+        }
+    }
+}
+
 /// A task works, so a press of `words` at the field's first edit asks; returns that source.
 fn asking(chat: &mut Opened, words: &str) -> Source {
     let (field, _) = chat.mount(1);
