@@ -15,9 +15,11 @@ use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::TaskbarChoice;
 use kumochi_shell_core::strings::Text;
+use nsh_core::desktop::DesktopCommand;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
 use nsh_core::{
-    AccessibilityRole, Bounds, Core, EventKind, MountItem, NodeId, Points, Size, ViewKind,
+    AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, MountItem, NodeId, Points,
+    Size, ViewKind,
 };
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
@@ -25,12 +27,14 @@ use super::*;
 use crate::platform::TextEngine;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
     AboutDisplay, GeneralDisplay, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
     TaskbarDisplay, VoiceDisplay,
 };
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
 use crate::platform::shell::connections::{Inline, Projection};
+use crate::platform::shell::tray::{Ask, Ticket};
 use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
@@ -50,6 +54,8 @@ thread_local! {
     /// The section shown, and whether it takes its other form: the key's own entry, the model
     /// picker open, no voice models.
     static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
+    /// Whether the next Settings mounted has a stored key, whose row offers Disconnect.
+    static KEYED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The panel open on one Settings section with every row that section can show.
@@ -110,7 +116,11 @@ fn settings() -> Settings {
     let settings = Settings::new(crate::platform::shortcut_section);
     settings.appearance.drawable.set(Backdrop::Blurred);
     settings.connections.set(Projection {
-        rows: signed_out(),
+        rows: rows(if KEYED.take() {
+            KeyView::Ready
+        } else {
+            KeyView::Missing
+        }),
         inline: other.then_some(Inline {
             verified: false,
             busy: false,
@@ -203,8 +213,8 @@ fn open_picker() -> PickerShown {
     }
 }
 
-/// Every provider's row before anyone signs in, each with its button.
-fn signed_out() -> [kumochi_shell_core::connections::Row; 4] {
+/// Every provider's row before anyone signs in, each with its button, and the key's in `key`.
+fn rows(key: KeyView) -> [kumochi_shell_core::connections::Row; 4] {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(1));
@@ -220,7 +230,7 @@ fn signed_out() -> [kumochi_shell_core::connections::Row; 4] {
         LinkEvent::Connections {
             generation: 1,
             view: ConnectionsView {
-                anthropic: KeyView::Missing,
+                anthropic: key,
                 anthropic_revision: Some(1),
                 claude_code: ClaudeCodeView::NotFound,
             },
@@ -250,7 +260,10 @@ impl Page {
     )]
     fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
         SHOWN.set(shown);
-        let extent = size(px(width), px(600.0));
+        Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl)
+    }
+
+    fn of<C: Component<Props = ()>>(extent: Size<Points>, scale: f32, rtl: bool) -> Self {
         let mut core = Core::new(TextEngine::default(), extent);
         core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
         core.set_font_scale(scale);
@@ -261,16 +274,22 @@ impl Page {
             os: nsh_core::platform::Os::Windows,
             ..Environment::default()
         });
-        core.mount_root(&Root::new::<FullSettings>(|| ()));
-        let mut items = core.commit().expect("mounted Settings").items;
-        for _ in 0..3 {
-            core.run_component_tasks();
-            items.extend(core.commit().map_or_default(|batch| batch.items));
-        }
-        Self {
+        core.mount_root(&Root::new::<C>(|| ()));
+        let items = core.commit().expect("mounted").items;
+        let mut page = Self {
             core,
             items,
             extent,
+        };
+        page.settle();
+        page
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.core.run_component_tasks();
+            self.items
+                .extend(self.core.commit().map_or_default(|batch| batch.items));
         }
     }
 
@@ -512,11 +531,7 @@ impl Page {
             .find(|(id, _)| path.contains(id))
             .expect("the button");
         activate_tab(&mut self.core, button);
-        for _ in 0..3 {
-            self.core.run_component_tasks();
-            self.items
-                .extend(self.core.commit().map_or_default(|batch| batch.items));
-        }
+        self.settle();
     }
 
     /// The card of the open question titled `title`, and its body, which scrolls.
@@ -687,6 +702,103 @@ fn no_question_settings_asks_is_cut_at_any_text_size() {
         found.len(),
         found.join("\n")
     );
+}
+
+/// The dock's height on a display 1280 by 720 pixels at 200%, whose work area is 640 by 312 points.
+const SHORT_DOCK: f32 = 264.0;
+
+#[test]
+fn the_disconnect_question_keeps_its_title_and_buttons_in_a_short_dock() {
+    let title = "Disconnect this connection?";
+    let mut found = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        for rtl in [false, true] {
+            SHOWN.set((Section::Connections, false));
+            KEYED.set(true);
+            let dock = size(px(520.0), px(SHORT_DOCK));
+            let mut page = Page::of::<FullSettings>(dock, scale, rtl);
+            page.press("Disconnect");
+            for region in page.question(title) {
+                found.extend(
+                    page.faults_in(region)
+                        .into_iter()
+                        .map(|fault| format!("at {scale}×, rtl={rtl}: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// A root that asks before quitting, with every line the question can show.
+struct AsksToQuit;
+
+impl Component for AsksToQuit {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, _) = async_channel::unbounded();
+        let question = QuitQuestion::new(Owner::current(), natives);
+        question.ask(Ask::Question(Ticket::new(3)));
+        question.ask(Ask::SaveFailed(Ticket::new(3)));
+        view()
+    }
+}
+
+#[test]
+fn the_quit_question_grows_with_its_text_and_keeps_its_buttons_on_a_short_display() {
+    let mut found = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        // The work area less a title bar, which grows with the text too.
+        for (room, whole) in [([2560.0, 1392.0], true), ([640.0, 312.0], false)] {
+            for rtl in [false, true] {
+                let room = size(px(room[0]), px(room[1] - 32.0 * scale));
+                let mut page = Page::of::<AsksToQuit>(room, scale, rtl);
+                let (window, asked) = page
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Command {
+                            id,
+                            command: Command::Desktop(command),
+                        } => match &**command {
+                            DesktopCommand::OpenWindow(open) => {
+                                Some((*id, open.options.default_size.expect("a size")))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .expect("the question's window");
+                // The system keeps an opening window inside its display.
+                page.extent = size(asked.width.min(room.width), asked.height.min(room.height));
+                page.core
+                    .set_root_size(window, page.extent, EdgeInsets::default());
+                page.settle();
+                let [card, body] = page.question(&catalog().with_app(Text::QuitQuestion));
+                let mut faults = page.faults_in(card);
+                faults.extend(page.faults_in(body));
+                let viewport = page.bounds(body).expect("the body shows");
+                assert!(
+                    viewport.size.height >= px(20.0 * scale),
+                    "a line of it shows"
+                );
+                if whole {
+                    faults.extend(page.texts().into_iter().filter_map(|(id, at, words)| {
+                        (path_from_root(&page.items, id).contains(&body) && !within(at, viewport))
+                            .then(|| format!("{words:?} needs a scroll"))
+                    }));
+                }
+                found.extend(
+                    faults
+                        .into_iter()
+                        .map(|fault| format!("in {room:?} at {scale}×, rtl={rtl}: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// In the narrowest panel the longest titles still break.
