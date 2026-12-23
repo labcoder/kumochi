@@ -235,6 +235,10 @@ impl crate::platform::Dock for super::Mac {
         super::binding::place_kumo(frame, scale)
     }
 
+    fn place_puffs(frame: [i32; 4], scale: f32) -> bool {
+        super::binding::place_puffs(frame, scale)
+    }
+
     fn offer(id: Option<u64>) -> Option<bool> {
         Some(offer(id))
     }

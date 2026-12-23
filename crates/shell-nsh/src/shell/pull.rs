@@ -55,8 +55,8 @@ struct State {
     moved: Cell<bool>,
     /// The last sample asked for another frame, which will read what changed since.
     framing: Cell<bool>,
-    /// The view has a window of his own open for him.
-    window: Cell<bool>,
+    /// How many windows the view has open for him: his own and his puffs' sheet.
+    windows: Cell<u8>,
     view: RefCell<Weak<dyn Fn()>>,
 }
 
@@ -85,7 +85,7 @@ impl KumoPull {
             live: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
-            window: Cell::new(false),
+            windows: Cell::new(0),
             view: RefCell::new(Weak::<fn()>::new()),
         }))
     }
@@ -97,7 +97,7 @@ impl KumoPull {
     }
 
     /// The stamp of the press that holds him.
-    pub(super) fn held(&self) -> Option<u64> {
+    pub(crate) fn held(&self) -> Option<u64> {
         self.0.live.get()?.held
     }
 
@@ -168,18 +168,18 @@ impl KumoPull {
         }
     }
 
-    /// Whether he is off his perch or still has a window of his own, which no capture leaves out.
+    /// Whether he is off his perch or still has a window open, which no capture leaves out.
     pub(crate) fn away(&self) -> bool {
-        self.0.live.get().is_some() || self.0.window.get()
+        self.0.live.get().is_some() || self.0.windows.get() > 0
     }
 
-    /// The view opened a window of his own.
+    /// The view opened a window for him, which it says it closed once.
     pub(crate) fn window_opened(&self) {
-        self.0.window.set(true);
+        self.0.windows.set(self.0.windows.get() + 1);
     }
 
     pub(crate) fn window_closed(&self) {
-        self.0.window.set(false);
+        self.0.windows.set(self.0.windows.get().saturating_sub(1));
     }
 
     /// Drops the pull and its picture, held or returning.

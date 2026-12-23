@@ -28,6 +28,7 @@ use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
 use super::away::{Picture, off_the_peek};
+use super::puffs;
 use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
@@ -291,7 +292,8 @@ fn mounted(
         words,
         drawn,
     };
-    let away = off_the_peek(lifted, geometry, pulls, picture);
+    let away = off_the_peek(lifted, geometry, pulls.clone(), picture.clone());
+    puffs::behind(lifted, pulls, picture, away);
     let place = computed(move || {
         let place = perch.get()?;
         Some(if away.get() { place.vacated() } else { place })

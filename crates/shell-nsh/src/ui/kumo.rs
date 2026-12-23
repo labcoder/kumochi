@@ -23,6 +23,7 @@ use crate::ui::theme::{Backdrop, Look, Size};
 mod away;
 #[cfg(all(test, windows))]
 mod mounted_tests;
+mod puffs;
 #[cfg(test)]
 mod tests;
 pub(crate) mod view;

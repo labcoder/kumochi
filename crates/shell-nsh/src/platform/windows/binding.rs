@@ -25,17 +25,19 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, RegisterClassExW, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA,
-    SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    GetWindowThreadProcessId, IsIconic, RegisterClassExW, SET_WINDOW_POS_FLAGS,
+    SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetParent,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use super::backdrop;
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
-use crate::platform::{DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, QUIT_MARKER, WINDOW_MARKER};
+use crate::platform::{
+    DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, QUIT_MARKER, WINDOW_MARKER,
+};
 
 /// The marker's window class, registered in this process only.
 const CLASS: PCWSTR = w!("ShellPresenceMarker");
@@ -65,6 +67,7 @@ pub(super) enum Kind {
     Window,
     Quit,
     Kumo,
+    Puffs,
 }
 
 thread_local! {
@@ -74,6 +77,7 @@ thread_local! {
     static WINDOW: Cell<Option<Life>> = const { Cell::new(None) };
     static QUIT: Cell<Option<Life>> = const { Cell::new(None) };
     static KUMO: Cell<Option<Life>> = const { Cell::new(None) };
+    static PUFFS: Cell<Option<Life>> = const { Cell::new(None) };
     static QUIT_NATIVE: Cell<Option<(u64, Option<HWND>)>> = const { Cell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
@@ -83,6 +87,7 @@ thread_local! {
     static WINDOW_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static QUIT_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static KUMO_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
+    static PUFFS_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
 }
 
 /// The destruction witness of the marker of `kind`. `NativeShell` can move a marker off its
@@ -96,6 +101,7 @@ fn witness(kind: Kind) -> &'static LocalKey<RefCell<Rc<Cell<bool>>>> {
         Kind::Window => &WINDOW_GONE,
         Kind::Quit => &QUIT_GONE,
         Kind::Kumo => &KUMO_GONE,
+        Kind::Puffs => &PUFFS_GONE,
     }
 }
 
@@ -109,6 +115,7 @@ pub(super) fn witnessed(kind: Kind) -> Option<(HWND, Rc<Cell<bool>>)> {
         Kind::Quit => panel_like(Kind::Quit)
             .filter(|&window| Some(window) != panel() && Some(window) != panel_like(Kind::Window)),
         Kind::Kumo => panel_like(Kind::Kumo),
+        Kind::Puffs => panel_like(Kind::Puffs),
     }?;
     Some((window, witness(kind).with_borrow(Rc::clone)))
 }
@@ -121,6 +128,7 @@ fn life(kind: Kind) -> &'static LocalKey<Cell<Option<Life>>> {
         Kind::Window => &WINDOW,
         Kind::Quit => &QUIT,
         Kind::Kumo => &KUMO,
+        Kind::Puffs => &PUFFS,
     }
 }
 
@@ -132,6 +140,7 @@ pub(super) fn register(components: &Components) {
         (WINDOW_MARKER, Kind::Window),
         (QUIT_MARKER, Kind::Quit),
         (KUMO_MARKER, Kind::Kumo),
+        (PUFF_MARKER, Kind::Puffs),
     ] {
         components.register(
             name,
@@ -240,17 +249,32 @@ pub(super) fn restore_popout(current: impl Fn() -> bool) -> bool {
 /// Moves Kumo's own window to `frame`, and says whether it is there. Reaching a display of another
 /// scale resizes it inside the first move, so that one is made again.
 pub(super) fn place_kumo(frame: [i32; 4]) -> bool {
-    let Some(window) = panel_like(Kind::Kumo) else {
+    moved(Kind::Kumo, None, frame)
+}
+
+/// Moves the puffs' sheet to `frame` as [`place_kumo`] does, and directly behind Kumo's own window
+/// while that is there.
+pub(super) fn place_puffs(frame: [i32; 4]) -> bool {
+    moved(Kind::Puffs, panel_like(Kind::Kumo), frame)
+}
+
+fn moved(kind: Kind, under: Option<HWND>, frame: [i32; 4]) -> bool {
+    let Some(window) = panel_like(kind) else {
         return false;
     };
     let [x, y, width, height] = frame;
+    let order = if under.is_some() {
+        SET_WINDOW_POS_FLAGS::default()
+    } else {
+        SWP_NOZORDER
+    };
     for _ in 0..2 {
-        if bounds(window) == Some(frame) {
+        if under.is_none() && bounds(window) == Some(frame) {
             return true;
         }
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        // SAFETY: the marker names this thread's own live top-level window.
-        unsafe { SetWindowPos(window, None, x, y, width, height, flags) }.ok();
+        let flags = order | SWP_NOACTIVATE;
+        // SAFETY: both markers name this thread's own live top-level windows.
+        unsafe { SetWindowPos(window, under, x, y, width, height, flags) }.ok();
     }
     bounds(window) == Some(frame)
 }
@@ -824,6 +848,21 @@ pub(super) mod tests {
         assert!(!place_kumo([0, 0, 50, 50]), "nothing to move");
         assert_eq!(bounds(window.0), Some([300, 200, 150, 110]));
         assert_eq!(bounds(panel.0), still);
+    }
+
+    /// Mutation: move the sheet and leave it above his window.
+    #[test]
+    fn the_puffs_sheet_goes_directly_behind_kumo_s_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
+
+        let (kumo, sheet) = (Window::top_level(), Window::top_level());
+        let _kumo = adopted_as(Kind::Kumo, kumo.0);
+        let _sheet = adopted_as(Kind::Puffs, sheet.0);
+        assert!(place_puffs([10, 20, 400, 300]));
+        assert_eq!(bounds(sheet.0), Some([10, 20, 400, 300]));
+        // SAFETY: a read of the z-order below this thread's own live window.
+        let below = unsafe { GetWindow(kumo.0, GW_HWNDNEXT) }.expect("a window below his");
+        assert_eq!(below, sheet.0);
     }
 
     #[test]
