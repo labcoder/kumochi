@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::{Author, Drawing, Held, Job};
 use crate::context::{ConnectionTag, PictureRecipient, Route};
+use crate::coordinator::BuildKey;
 
 /// One private scene's exact state when a protected digest listed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +191,33 @@ impl Drawing {
             off_screen: self.line(thread, public),
             screens,
             local,
+        }
+    }
+
+    /// A call of `build` drew in `scene`: the round's waiting calls take it as it now is. A change
+    /// from anything else never reaches their targets, so it leaves them stale.
+    pub(super) fn retarget(&mut self, build: Option<BuildKey>, scene: SceneId) {
+        let Some(held) = self.live(scene).map(|at| &self.scenes[at]) else {
+            return;
+        };
+        // Shapes are a drawing of their own, which no later call adds to.
+        if !held.state.objects().any(|(_, _, kind)| kind == "node") {
+            return;
+        }
+        let now = PrivateScene::of(held);
+        for job in &mut self.queue {
+            if let Job::Small {
+                build: owner,
+                targets,
+                ..
+            } = job
+                && Some(*owner) == build
+            {
+                match targets.iter_mut().find(|target| target.scene == scene) {
+                    Some(target) => *target = now,
+                    None => targets.push(now),
+                }
+            }
         }
     }
 

@@ -190,10 +190,6 @@ impl CallEnd {
         self.error.is_none()
     }
 
-    pub(crate) fn compact_busy(&self) -> bool {
-        matches!(&self.error, Some(CallError::Small(error)) if **error == small::SmallError::Busy)
-    }
-
     /// The tool result for the model: step ids, a field path, a code and any known constraint,
     /// never rejected field values.
     /// It carries the model's ids, so it's never logged.
@@ -308,6 +304,8 @@ pub(super) struct Call {
     pub(super) run: RunId,
     pub(super) id: CallId,
     pub(super) redraw: Option<RedrawPolicy>,
+    /// The build whose round made this compact call.
+    build: Option<BuildKey>,
     thread: ThreadId,
     guard: CallState,
     scene: Bound,
@@ -472,6 +470,11 @@ impl Drawing {
                 targets,
                 args,
             } => {
+                let after_its_round = self
+                    .calls
+                    .iter()
+                    .any(|call| call.build == Some(build) && !call.done);
+                self.calls[at].build = Some(build);
                 self.calls[at].small = Some(Vec::new());
                 let cut_owed = self.cut_pending()
                     || self.clearing
@@ -479,12 +482,11 @@ impl Drawing {
                         .queue
                         .iter()
                         .any(|job| matches!(job, Job::Cut { .. } | Job::Unseen { .. }));
-                let can_wait = cut_owed
+                let can_wait = (cut_owed || after_its_round)
                     && args.len() <= crate::dispatch::MAX_ARGS
-                    && !self
-                        .queue
-                        .iter()
-                        .any(|job| matches!(job, Job::Small { .. }));
+                    && !self.queue.iter().any(
+                        |job| matches!(job, Job::Small { build: owner, .. } if *owner != build),
+                    );
                 if self.settled() && !self.clearing || can_wait {
                     self.enqueue(
                         Job::Small {
@@ -731,6 +733,7 @@ impl Drawing {
             run,
             id: id.clone(),
             redraw: None,
+            build: None,
             thread,
             guard: CallState::default(),
             scene: Bound::None,
@@ -1243,6 +1246,8 @@ impl Drawing {
             }
             call.scene = Bound::Held(scene);
             call.last = last.or(call.last);
+            let build = call.build;
+            self.retarget(build, scene);
         }
     }
 
