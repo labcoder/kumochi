@@ -719,7 +719,9 @@ impl Accounts {
     /// failures read as offline whatever came back, so only the ones that say more are named.
     pub(super) fn unread(&self) -> Option<FallbackReason> {
         Some(match self.catalog.failure.as_ref()?.key() {
-            ErrorKey::PlanUnavailable => FallbackReason::PlanUnavailable,
+            ErrorKey::PlanUnavailable | ErrorKey::AccountMisconfigured => {
+                FallbackReason::PlanUnavailable
+            }
             ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
             _ => FallbackReason::Unavailable,
         })
