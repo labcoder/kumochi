@@ -258,7 +258,7 @@ mod tests {
 
         let narrowest = widths(Lift::leave(held, bar, start)).fold(f64::MAX, f64::min);
         assert!(
-            narrowest >= 22.4 / SWING && narrowest < 22.4 * 0.9,
+            (22.4 / SWING..22.4 * 0.9).contains(&narrowest),
             "{narrowest}"
         );
         let mut lift = Lift::grab(held, [900, 390], 48.0, start);
