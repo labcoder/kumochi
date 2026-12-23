@@ -23,6 +23,7 @@ use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::platform::microphone::Finalization;
+use kumochi_shell_core::presence::typing::ScreenCheck;
 use kumochi_shell_core::runs::{MODEL_READ_RETRY, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::voice::barge::RECHECK;
 
@@ -3336,6 +3337,7 @@ fn typed_ready(now: Instant) -> Typed {
     shell.stage(stage.opened(host, request));
     shell.exclusion_turn(now);
     assert!(shell.current_offer().is_some(), "the screen is offered");
+    shell.offer_typed_screen_for_tests(true);
     shell.owed.clear();
     while sent.try_recv().is_ok() {}
     Typed {
@@ -3394,8 +3396,14 @@ impl Typed {
         at
     }
 
-    /// `words` typed into the box and Enter pressed.
+    /// `words` typed into the box and Enter pressed, on the picture it would show now.
     fn press(&mut self, words: &str, now: Instant) {
+        let _ = self.field(now);
+        self.press_on(words, self.shell.seen_for_tests(), now);
+    }
+
+    /// The same Enter, on the picture `seen` the box still showed.
+    fn press_on(&mut self, words: &str, seen: Seen, now: Instant) {
         let at = self.field(now);
         let source = kumochi_shell_core::custody::Source {
             edits: at.edits + 1,
@@ -3404,17 +3412,36 @@ impl Typed {
         self.at = Some(source);
         let words = words.into();
         let press = chat::boxed::BoxInput::Press {
-            seen: Seen::default(),
+            seen,
             source,
             words,
         };
         self.ask(chat::compose::Input::Box(press), now);
     }
 
+    /// The screen button pressed under the offer it would be drawn for now, if any.
+    fn tick(&mut self, now: Instant) {
+        if let Some(check) = self.shell.screen_now_for_tests() {
+            let include = chat::screen_send::ScreenInput::Include(check);
+            self.ask(chat::compose::Input::Screen(include), now);
+        }
+    }
+
+    fn untick(&mut self, now: Instant) {
+        let remove = chat::screen_send::ScreenInput::Remove;
+        self.ask(chat::compose::Input::Screen(remove), now);
+    }
+
+    /// What the settled box shows of the screen.
+    fn screen(&mut self, now: Instant) -> Option<chat::screen_send::ScreenShown> {
+        drop(self.told_box(now));
+        self.shell.screen_shown_for_tests()
+    }
+
     /// The check ticked, then `words` sent.
     fn send_pictured(&mut self, words: &str, now: Instant) {
         let _ = self.field(now);
-        self.ask(chat::compose::Input::ScreenCheck(true), now);
+        self.tick(now);
         self.press(words, now);
     }
 
@@ -3624,7 +3651,7 @@ fn esc_while_a_pictured_send_is_covered_writes_nothing_and_keeps_its_words_and_c
         let told = typed.told_box(now);
         assert!(told.is_empty(), "panel: {panel}: {told:?}");
         assert!(typed.checked(), "the check stays");
-        typed.ask(chat::compose::Input::ScreenCheck(false), now);
+        typed.untick(now);
         typed.press(WORDS, now);
         let turns = typed.turns();
         assert!(
@@ -3836,13 +3863,13 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
     let _ = typed.field(now);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
     typed.press(WORDS, now);
     assert!(refused_with(&typed.told_box(now), Text::TypedScreenWorking));
     assert!(given_back(&typed.shell));
     assert_eq!(exclusions(&mut typed.shell), []);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     assert!(typed.checked());
     typed.shell.counter = None;
     typed.press(WORDS, now);
@@ -3855,7 +3882,7 @@ fn a_ticked_send_that_would_stop_a_task_is_refused_without_a_lease() {
 fn ticked_box(now: Instant) -> (Typed, kumochi_shell_core::custody::Source) {
     let mut typed = typed_ready(now);
     let at = typed.field(now);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     assert!(typed.checked());
     let edited = kumochi_shell_core::custody::Source { edits: 1, ..at };
     (typed, edited)
@@ -3932,6 +3959,156 @@ fn an_image_attached_while_a_pictured_send_is_covered_takes_it_back() {
     assert_ne!(typed.shell.attached_for_tests(SlotKey::Kumo), Press::Plain);
 }
 
+/// A press sends only the picture its box showed: one made on a check that was dropped since, or
+/// on a box that showed none before the tick landed, is refused, and the next press goes as the
+/// box then shows. Mutations: compare images only; let a press on a dropped check go plain.
+#[test]
+fn a_press_sends_only_the_screen_its_box_showed() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    let unticked = typed.shell.seen_for_tests();
+    typed.tick(now);
+    typed.press_on(WORDS, unticked, now);
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenOther));
+    assert!(typed.checked(), "the check stays, for the box to show");
+    let ticked = typed.shell.seen_for_tests();
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    drop(typed.told_box(now));
+    assert!(!typed.checked(), "a settle dropped it");
+    typed.press_on(WORDS, ticked, now);
+    assert!(refused_with(&typed.told_box(now), Text::TypedScreenOther));
+    assert_eq!(typed.turns(), []);
+    assert!(given_back(&typed.shell));
+    typed.press(WORDS, now);
+    assert!(matches!(
+        &typed.turns()[..],
+        [DataToBrain::TextSubmit {
+            screen: ScreenChoice::None,
+            ..
+        }]
+    ));
+}
+
+/// The button ticks only the offer it was drawn for, and is off with its reason otherwise; with
+/// typed screen switched off there is no button and a tick does nothing. Mutations: tick whatever
+/// is offered now; offer the screen over an image, or while Chat is a window; ignore the switch.
+#[test]
+fn the_screen_button_ticks_only_the_offer_it_was_drawn_for() {
+    use chat::screen_send::{ScreenInput, ScreenWhy};
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
+    use kumochi_shell_core::custody::SlotKey;
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    let offer = |typed: &mut Typed| typed.screen(now).map(|shown| shown.offer);
+    let check = typed.shell.screen_now_for_tests().expect("an offer");
+    assert_eq!(offer(&mut typed), Some(Ok(check)));
+    let stale = ScreenCheck {
+        notice: check.notice.next(),
+        ..check
+    };
+    let include = |check| chat::compose::Input::Screen(ScreenInput::Include(check));
+    typed.ask(include(stale), now);
+    assert!(!typed.checked(), "another offer's button");
+
+    let counter = typed.shell.counter.take();
+    assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::NotReady)));
+    typed.shell.counter = counter;
+
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("gpt-a").expect("slug"),
+    };
+    typed.shell.attach_for_tests(SlotKey::Kumo, &to, None);
+    assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Image)));
+    typed.ask(include(check), now);
+    assert!(!typed.checked(), "one picture a message");
+    typed.shell.remove_attached_for_tests(SlotKey::Kumo);
+
+    typed
+        .shell
+        .surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert_eq!(typed.shell.screen_offered(), Some(Err(ScreenWhy::Window)));
+
+    let mut off = typed_ready(now);
+    let _ = off.field(now);
+    off.shell.offer_typed_screen_for_tests(false);
+    let check = off.shell.screen_now_for_tests().expect("an offer");
+    off.ask(include(check), now);
+    assert!(!off.checked());
+    assert_eq!(off.screen(now), None);
+}
+
+/// A dropped check says why until the box sends, and that send goes as words alone. Mutations:
+/// drop it silently; keep the line after a send; blame a change for a lost connection.
+#[test]
+fn a_dropped_check_says_why_until_the_next_send() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.tick(now);
+    let check = typed.shell.screen_now_for_tests();
+    let shown = typed.screen(now).expect("a button");
+    assert_eq!((shown.included, shown.gone), (check, None));
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    assert!(typed.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    let shown = typed.screen(now).expect("a button");
+    let changed = Some(Text::TypedScreenRemovedChanged);
+    assert_eq!((shown.included, shown.gone), (None, changed));
+    assert_eq!(typed.screen(now).and_then(|shown| shown.gone), changed);
+    typed.press(WORDS, now);
+    assert_eq!(typed.screen(now).and_then(|shown| shown.gone), None);
+    assert!(matches!(
+        &typed.turns()[..],
+        [DataToBrain::TextSubmit {
+            screen: ScreenChoice::None,
+            ..
+        }]
+    ));
+
+    let mut lost = typed_ready(now);
+    let _ = lost.field(now);
+    lost.tick(now);
+    lost.shell.session = None;
+    let gone = lost.screen(now).and_then(|shown| shown.gone);
+    assert_eq!(gone, Some(Text::TypedScreenRemovedReconnected));
+}
+
+/// Taking the screen off a message that is being covered, or that waits for Kumo's speech, takes
+/// the send back too: nothing is captured or written and the words stay. The chip shows until
+/// then. Mutations: untick only the check; leave a waiting send to go without its picture.
+#[test]
+fn removing_the_screen_takes_back_the_send_it_was_for() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    assert!(typed.shell.covering());
+    let shown = typed.screen(now).expect("a button");
+    assert!(shown.included.is_some(), "it is still going");
+    typed.untick(now);
+    assert!(!typed.shell.covering());
+    assert!(!typed.checked());
+    assert!(typed.told_box(now).is_empty(), "the words stay, quietly");
+
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.tick(now);
+    speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
+    typed.press(WORDS, now);
+    typed.untick(now);
+    speech_keeps_out(&typed.shell, TurnBlock::Open, now);
+    let tick = typed.shell.native(NativeEvent::Tick, now + RECHECK);
+    assert!(tick.is_none());
+    assert!(!matches!(
+        typed.told_box(now).as_slice(),
+        [chat::compose::Told::Box(chat::boxed::BoxTold::Clear { .. })]
+    ));
+    assert_eq!(typed.turns(), []);
+}
+
 /// F3: a ticked press from a box that already left is stale to custody and sends nothing.
 /// Mutation: take the pictured path before custody.
 #[test]
@@ -3947,7 +4124,7 @@ fn a_ticked_press_from_a_box_that_left_sends_nothing() {
     let words = WORDS.into();
     typed.ask(
         chat::compose::Input::Box(BoxInput::Press {
-            seen: Seen::default(),
+            seen: typed.shell.seen_for_tests(),
             source,
             words,
         }),
@@ -3967,7 +4144,7 @@ fn a_ticked_box_press_over_speech_keeps_its_check_while_it_drains() {
     speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
     let words = WORDS.into();
     let press = chat::boxed::BoxInput::Press {
-        seen: Seen::default(),
+        seen: typed.shell.seen_for_tests(),
         source,
         words,
     };
@@ -3998,7 +4175,7 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
     let _ = typed.field(now);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     assert!(typed.checked());
     assert!(typed.shell.chat.runs_mut().select_thread(None));
     typed.press(WORDS, now);
@@ -4010,7 +4187,7 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
         })]
     ));
     assert_eq!(typed.turns(), []);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     assert!(typed.checked());
     assert!(typed.shell.chat.runs_mut().select_thread(None));
     typed.told_box(now);
@@ -4065,7 +4242,7 @@ fn a_resume_that_lost_its_check_is_never_plain() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
     let _ = typed.field(now);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     assert!(typed.checked());
     let registering = |shell: &Shell, pair| {
         (shell.link.output()).speech_for_tests(|speech| speech.registering = pair);
@@ -4130,7 +4307,7 @@ fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
     let _ = typed.field(now);
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
     typed.press(WORDS, now);
     assert!(typed.told_box(now).is_empty(), "the words wait in the box");
@@ -4138,7 +4315,7 @@ fn a_deferred_send_whose_check_was_dropped_comes_back_refused() {
     typed.shell.counter = None;
     assert!(typed.told_box(now).is_empty(), "nothing told yet");
     assert!(!typed.checked(), "the settle dropped it");
-    typed.ask(chat::compose::Input::ScreenCheck(true), now);
+    typed.tick(now);
     assert!(!typed.checked(), "no offer to tick it under");
     speech_keeps_out(&typed.shell, TurnBlock::Open, now);
     assert!(
@@ -4337,7 +4514,7 @@ fn a_pictured_send_whose_visit_or_pair_ends_while_covered_is_refused_once() {
         if let CoverEnds::Visit = ends {
             let enter = NativeEvent::Chat(typed.visit.clone(), chat::Input::Enter);
             assert!(typed.shell.native(enter, now).is_none());
-            typed.ask(chat::compose::Input::ScreenCheck(false), now);
+            typed.untick(now);
             typed.press(WORDS, now);
             assert_eq!(typed.turns().len(), 1, "the slot takes a plain send");
         }

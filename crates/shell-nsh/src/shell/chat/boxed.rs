@@ -573,19 +573,20 @@ impl Model {
         }
     }
 
-    /// `slot`'s image, and what a press on it is now.
+    /// `slot`'s image and the ticked check, and what a press on them is now.
     pub(super) fn seen_now(&self, slot: SlotKey, now: &attach::Context) -> Seen {
         let attached = &self.compose.attached;
         Seen {
             id: attached.shown(slot).map(|(id, _)| id),
             press: attached.press(slot, now),
+            screen: self.compose.screen,
         }
     }
 
-    /// What a press in `editor`, on the image `seen` there, sends. An image or a ticked check makes
+    /// What a press in `editor`, on the picture `seen` there, sends. An image or a ticked check makes
     /// the press its kind, so custody decides it like any press, and a resume or confirm once
-    /// either came or went is `Changed`, never plain. None when the conversation's image can't go:
-    /// the box says why.
+    /// either came or went is `Changed`, never plain. None when the conversation's image can't go,
+    /// or the box showed another picture than there is now: the box says why.
     fn press_kind(
         &mut self,
         route: Route,
@@ -599,6 +600,9 @@ impl Model {
             (Route::Box, Some(seen)) => seen.holds(is),
             _ => is.press,
         };
+        if route == Route::Box && !matches!(press, Press::Kept(_)) {
+            self.compose.screen_gone = None;
+        }
         let text = match (route, press) {
             (Route::Box, Press::Plain) if self.compose.screen.is_some() => {
                 return Some(Kind::Pictured);
@@ -616,8 +620,9 @@ impl Model {
         None
     }
 
-    /// `slot`'s image came, went or changed: a question asked about its words closes, and its
-    /// send is taken back, whether it waits to be decided, for speech to end or for its cover.
+    /// `slot`'s image or the box's check came, went or changed: a question asked about its words
+    /// closes, and its send is taken back, whether it waits to be decided, for speech to end or
+    /// for its cover.
     pub(super) fn attach_changed(&mut self, slot: SlotKey) {
         let on = |m: &Self, editor| m.compose.boxes.custody.slot_of(editor) == Some(slot);
         if matches!(&self.compose.asking, Some((_, Question::Boxed(at, ..))) if on(self, at.editor))

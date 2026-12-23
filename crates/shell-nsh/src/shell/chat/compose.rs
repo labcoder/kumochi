@@ -23,7 +23,7 @@ use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
-use super::screen_send::ScreenSend;
+use super::screen_send::{ScreenInput, ScreenSend, ScreenShown};
 use super::{Chat, Visit};
 
 /// What the box asks of the pump.
@@ -35,15 +35,15 @@ pub(crate) enum Input {
     Stop(StopFor),
     /// The model chip and its picker.
     Pick(PickInput),
-    /// The screen check ticked or unticked.
+    /// The screen button and its chip.
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "the view ticks it once typed screen is offered (OSC-1105 E)"
+            reason = "the view presses it once the box draws the button (OSC-1105)"
         )
     )]
-    ScreenCheck(bool),
+    Screen(ScreenInput),
     /// The picture button and the image's chip.
     #[cfg_attr(
         not(test),
@@ -63,7 +63,7 @@ impl fmt::Debug for Input {
             Self::Edited => f.write_str("Edited"),
             Self::Stop(stop) => f.debug_tuple("Stop").field(stop).finish(),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
-            Self::ScreenCheck(on) => f.debug_tuple("ScreenCheck").field(on).finish(),
+            Self::Screen(input) => f.debug_tuple("Screen").field(input).finish(),
             Self::Attach(input) => f.debug_tuple("Attach").field(input).finish(),
             Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
         }
@@ -145,6 +145,8 @@ pub(crate) struct Composer {
     pub(crate) given_back: Option<Text>,
     /// That slot's image and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
+    /// The screen button and its chip; none where no typed message can include the screen.
+    pub(crate) screen: Option<ScreenShown>,
 }
 
 /// What ends the message box's second row.
@@ -157,9 +159,12 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
-    /// The image this shows, as a press made on it carries it.
+    /// The image and the included screen this shows, as a press made on them carries them.
     pub(crate) fn seen(&self) -> Seen {
-        self.image.as_ref().map_or_default(ImageShown::seen)
+        Seen {
+            screen: (self.screen.as_ref()).and_then(|screen| screen.included),
+            ..self.image.as_ref().map_or_default(ImageShown::seen)
+        }
     }
 
     /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
@@ -206,6 +211,7 @@ impl fmt::Debug for Composer {
             .field("held", &self.held)
             .field("given_back", &self.given_back)
             .field("image", &self.image)
+            .field("screen", &self.screen)
             .finish()
     }
 }
@@ -262,6 +268,11 @@ pub(super) struct Compose {
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
+    /// Why the check was dropped, until the box ticks again, unticks or sends.
+    pub(super) screen_gone: Option<Text>,
+    /// Tests offer typed messages the screen; production reads `TYPED_SCREEN`.
+    #[cfg(test)]
+    pub(super) typed_screen: bool,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
@@ -276,6 +287,16 @@ impl Compose {
     /// No question or cover stands, so a new send may be decided.
     pub(super) fn free(&self) -> bool {
         self.asking.is_none() && self.covering.is_none()
+    }
+
+    /// The check a message includes the screen under: ticked, or its send's own while that covers.
+    pub(super) fn included(&self) -> Option<ScreenCheck> {
+        (self.screen).or_else(|| self.covering.as_ref().map(ScreenSend::check))
+    }
+
+    #[cfg(test)]
+    pub(super) fn shown_screen_for_tests(&self) -> Option<ScreenShown> {
+        self.shown.as_ref().and_then(|shown| shown.screen)
     }
 }
 
@@ -338,7 +359,7 @@ impl Shell {
                 }
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
-            Input::ScreenCheck(on) => self.tick_screen(on),
+            Input::Screen(input) => self.screen_input(input),
             Input::Attach(input) => self.attach_input(input),
             Input::Stop(_) | Input::Box(_) => {}
         }
@@ -614,6 +635,7 @@ impl Shell {
         }
         if m.visit.is_none() {
             m.compose.picker = None;
+            m.compose.screen_gone = None;
         }
         m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();
@@ -628,6 +650,7 @@ impl Shell {
             escape::Escape::Dismiss
         );
         let target = self.chip_settle();
+        let offered = self.screen_offered();
         let mut m = self.chat.0.borrow_mut();
         let boxed = m.follow_box();
         let backing = self.attach_now(&m);
@@ -638,6 +661,7 @@ impl Shell {
             custody::Shown::Overview => None,
         };
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
+        let screen = slot.and_then(|_| m.screen_shown(offered));
         let drafts = &m.compose.boxes;
         let (slot, held, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),
@@ -668,6 +692,7 @@ impl Shell {
             held,
             given_back,
             image,
+            screen,
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.
