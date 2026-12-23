@@ -74,15 +74,20 @@ impl LocalServer {
         let Named { slug, tag } = self.name();
         Ready {
             connection: tag,
-            models: vec![ModelInfo {
-                slug: slug.clone(),
-                display_name: shown(&self.model),
-                supported_efforts: None,
-            }],
+            models: vec![listing(slug.clone(), &self.model)],
             images: Some(self.pictures.then_some(slug).into_iter().collect()),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
+    }
+}
+
+/// How the shell lists `model`, by the name its choices use and never its id.
+fn listing(slug: ModelSlug, model: &LocalModelId) -> ModelInfo {
+    ModelInfo {
+        slug,
+        display_name: shown(model),
+        supported_efforts: None,
     }
 }
 
@@ -369,13 +374,29 @@ impl Brain {
         self.tell_local(link)
     }
 
-    /// Tells the shell which server is saved and where it stands.
+    /// Tells the shell which server is saved, where it stands and the model it names.
     pub(super) fn tell_local(&mut self, mut link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
         self.tell_implied_default(link.as_deref_mut())?;
         let Some(link) = link else {
             return Ok(());
         };
-        link.control(&ControlToShell::LocalServer(self.local_view()))
+        link.control(&ControlToShell::LocalServer(self.local_view()))?;
+        let models = self.local_models();
+        let sent = link.catalogs[ConnectionKind::LocalChat].as_ref();
+        if sent.map_or(models.is_empty(), |(sent, _)| *sent == models) {
+            return Ok(());
+        }
+        self.send_models(link, ConnectionKind::LocalChat, models)
+    }
+
+    /// The saved server's one model, whether or not it answers now, so a choice of it keeps its name
+    /// while it's checked or not running.
+    fn local_models(&self) -> Vec<ModelInfo> {
+        let saved = self.local.slug.clone().zip(self.config.local_server());
+        saved
+            .map(|(slug, saved)| listing(slug, &saved.model))
+            .into_iter()
+            .collect()
     }
 
     fn local_view(&self) -> Option<LocalServerView> {

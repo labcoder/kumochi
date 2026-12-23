@@ -7037,11 +7037,11 @@ index 3287f81..594aea0 100644
      /// activates it.
      #[test]
 diff --git a/src/window.rs b/src/window.rs
-index bcb0a2c..71f6593 100644
+index bcb0a2c..ae67479 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard (docs/development/shell-nsh.md).
++// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard; the state of every window at once (docs/development/shell-nsh.md).
  //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
  //! one the surface's root is in) and the app's windows of its own, each a
  //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -7277,12 +7277,26 @@ index bcb0a2c..71f6593 100644
  /// `close()`: closes window `id` whatever `closeOnPress` says.
  fn close_request(surface: &Rc<Surface>, id: NodeId, window: &NSWindow) {
      if id == ROOT_ID {
-@@ -1942,8 +2023,17 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+@@ -1942,10 +2023,33 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
          send(surface, id, WindowEvent::TitleBar(area));
      }
      if let Some(state) = state {
 -        send(surface, id, WindowEvent::State(Box::new(state)));
 +        report_state(surface, id, state);
+     }
+ }
+ 
++/// [`state_changed`] for each window of the app's own.
++pub(crate) fn states_changed(surface: &Surface) {
++    let Ok(ids) = surface
++        .windows
++        .try_borrow()
++        .map(|windows| windows.keys().copied().collect::<Vec<_>>())
++    else {
++        return;
++    };
++    for id in ids {
++        state_changed(surface, id);
 +    }
 +}
 +
@@ -7291,12 +7305,14 @@ index bcb0a2c..71f6593 100644
 +        && let Some(root) = root_view(surface, id)
 +    {
 +        crate::text_input::retire_hidden(&root);
-     }
++    }
 +    send(surface, id, WindowEvent::State(Box::new(state)));
- }
- 
++}
++
  /// The main window's state was read: its controls go back where the app
-@@ -2980,14 +3070,39 @@ mod tests {
+ /// put them, and losing the focus closes it with `closeOnBlur`.
+ pub(crate) fn main_changed(surface: &Surface, state: Option<&WindowState>) {
+@@ -2980,14 +3084,39 @@ mod tests {
      fn focus_takes_the_keyboard_where_show_asks_for_it() {
          // An inactive app, in front of the user, the window one that
          // activates it: `focus()` takes the keyboard, `show()` asks.
@@ -7342,7 +7358,7 @@ index bcb0a2c..71f6593 100644
          }
      }
  
-@@ -2999,6 +3114,36 @@ mod tests {
+@@ -2999,6 +3128,36 @@ mod tests {
          assert!(!direct_restore(true, true, false));
      }
  
@@ -7379,7 +7395,7 @@ index bcb0a2c..71f6593 100644
      #[test]
      fn panels_are_sheets_of_windows_in_sight_else_shown_alone() {
          let seen = Sight {
-@@ -3011,7 +3156,7 @@ mod tests {
+@@ -3011,7 +3170,7 @@ mod tests {
          // not, as it always did.
          for (active, background) in [(true, false), (false, false), (false, true)] {
              assert_eq!(
@@ -7388,7 +7404,7 @@ index bcb0a2c..71f6593 100644
                  PanelPlacement::Sheet
              );
          }
-@@ -3037,15 +3182,19 @@ mod tests {
+@@ -3037,15 +3196,19 @@ mod tests {
          ];
          for sight in out_of_sight {
              assert_eq!(
@@ -8368,11 +8384,11 @@ index 0000000..11d7e86
 +    if dispatch { Press } else { Refused }
 +}
 diff --git a/src/system.rs b/src/system.rs
-index c570b0b..5c7c6d7 100644
+index c570b0b..fa13f0c 100644
 --- a/src/system.rs
 +++ b/src/system.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: the system's color scheme under the app's appearance (docs/development/shell-nsh.md).
++// Modified for Kumochi: the system's color scheme under the app's appearance; the app's own windows hear it hide and unhide (docs/development/shell-nsh.md).
  //! Surface-wide commands and the environment: dialogs, announcements,
  //! the clipboard, exiting; the system's settings followed into
  //! [`Environment`].
@@ -8477,7 +8493,16 @@ index c570b0b..5c7c6d7 100644
          s.memory_pressure = Some(memory_pressure);
      });
  }
-@@ -548,7 +570,8 @@ pub(crate) fn testing_started(surface: &Surface) {
+@@ -446,6 +468,8 @@ fn lifecycle_changed() {
+     let mut background = !surfaces.is_empty();
+     for surface in &surfaces {
+         background &= update(surface) == Lifecycle::Background;
++        // A window covered already hides with the app and says nothing of it.
++        crate::window::states_changed(surface);
+     }
+     trim_background(background);
+ }
+@@ -548,7 +572,8 @@ pub(crate) fn testing_started(surface: &Surface) {
  fn update(surface: &Surface) -> Lifecycle {
      let workspace = NSWorkspace::sharedWorkspace();
      let mut env: Environment = surface.environment.get();
@@ -8487,7 +8512,7 @@ index c570b0b..5c7c6d7 100644
      env.locale = current_locale();
      env.locale_settings = locale_settings(env.locale);
      env.font_scale = 1.0;
-@@ -667,7 +690,7 @@ fn follow_background(surface: &Surface) {
+@@ -667,7 +692,7 @@ fn follow_background(surface: &Surface) {
          });
      let color = app.unwrap_or(if !surface.standalone.get() {
          nsh_core::Color::rgba(0, 0, 0, 0)
@@ -8496,7 +8521,7 @@ index c570b0b..5c7c6d7 100644
          nsh_core::Color::rgba(10, 10, 10, 255)
      } else {
          nsh_core::Color::rgba(255, 255, 255, 255)
-@@ -978,8 +1001,9 @@ fn end_dialogs(surface: &Surface, only: Option<u32>) {
+@@ -978,8 +1003,9 @@ fn end_dialogs(surface: &Surface, only: Option<u32>) {
      }
  }
  
@@ -8508,7 +8533,7 @@ index c570b0b..5c7c6d7 100644
  pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platform::Appearance) {
      if surface.appearance.replace(appearance) == appearance {
          return;
-@@ -989,7 +1013,7 @@ pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platfo
+@@ -989,7 +1015,7 @@ pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platfo
          .ns()
          .setAppearance(ns_appearance(appearance).as_deref());
      crate::window::set_appearance(surface, ns_appearance(appearance).as_deref());
@@ -8517,7 +8542,7 @@ index c570b0b..5c7c6d7 100644
  }
  
  /// The AppKit appearance of `appearance` (`None`: the system's).
-@@ -1864,6 +1888,50 @@ mod tests {
+@@ -1864,6 +1890,50 @@ mod tests {
          on_memory_pressure, paste_item, pasted_html, sync_background_trim, trim_background_caches,
      };
  
@@ -8726,12 +8751,12 @@ index f697bf7..2909781 100644
      matches!(
 diff --git a/tests/hidden_window_popups.rs b/tests/hidden_window_popups.rs
 new file mode 100644
-index 0000000..bc0ef88
+index 0000000..d8df0d5
 --- /dev/null
 +++ b/tests/hidden_window_popups.rs
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,507 @@
 +// Added for Kumochi: a window off the screen shows no overlay panel, and its panel holding the
-+// focus takes the keyboard when the window does (docs/development/shell-nsh.md).
++// focus takes the keyboard when the window does; a covered window reports the app hiding (docs/development/shell-nsh.md).
 +//! Which windows show their overlays beyond them. An anchored overlay goes
 +//! in a panel of its own, a child window of the window it belongs to
 +//! (`popup.rs`). AppKit takes a window's child windows off the screen and
@@ -8743,8 +8768,8 @@ index 0000000..bc0ef88
 +//! the main thread, so this test runs without libtest's harness, on the
 +//! process's own, and it puts a window on the screen. Its arguments pick
 +//! the cases to run (`hidden`, `minimized`, `hides`, `minimizes`,
-+//! `app_hidden`, `typing_hidden`, `typing_minimized`); none runs all but
-+//! the typing cases.
++//! `app_hidden`, `covered_hidden`, `typing_hidden`, `typing_minimized`);
++//! none runs all but the typing cases.
 +//!
 +//! The typing cases: a field focused in the menu of a window off the screen
 +//! takes typing once the window shows and becomes key, with no click, while
@@ -8771,14 +8796,20 @@ index 0000000..bc0ef88
 +    };
 +
 +    use nsh_base::input;
-+    use nsh_core::{element::Root, prelude::*};
++    use nsh_core::{
++        element::{
++            Root,
++            desktop::{current_window, window as own_window},
++        },
++        prelude::*,
++    };
 +    use nsh_platform_macos::{
 +        AppOptions, AppView,
 +        objc2::{MainThreadMarker, MainThreadOnly, Message, rc::Retained},
 +        objc2_app_kit::{
 +            NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType,
 +            NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView,
-+            NSWindow, NSWindowStyleMask,
++            NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
 +        },
 +        objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSSize, NSString},
 +    };
@@ -8821,6 +8852,29 @@ index 0000000..bc0ef88
 +                    .bg(rgb(0x3366cc)),
 +            ),
 +        )
++    }
++
++    /// Whether the window of the app's own shows, as its state says it.
++    static SHOWS: Mutex<Option<bool>> = Mutex::new(None);
++
++    fn shows() -> Option<bool> {
++        *SHOWS.lock().expect("the window's state")
++    }
++
++    /// A page that opens a window of the app's own.
++    #[component]
++    fn Opener() -> impl IntoElement {
++        own_window()
++            .title("own")
++            .default_size(size(px(200.0), px(120.0)))
++            .content(|| {
++                let window = current_window();
++                effect(move || {
++                    *SHOWS.lock().expect("the window's state") =
++                        window.state().map(|state| state.visible);
++                });
++                view()
++            })
 +    }
 +
 +    /// Runs the main run loop until `done` holds, for at most 5 s.
@@ -9118,6 +9172,52 @@ index 0000000..bc0ef88
 +        println!("hidden_window_popups: app_hidden: ok");
 +    }
 +
++    /// The app hides while a window of its own is covered and not key: no
++    /// notification of the window's says so, and its state still does.
++    fn covered_hidden(mtm: MainThreadMarker) {
++        let app = NSApplication::sharedApplication(mtm);
++        let (host, view) = window(mtm);
++        view.load(Root::of::<Opener>().into());
++        dispatching(&app, "the window to show", || shows() == Some(true));
++        let own = app
++            .windows()
++            .iter()
++            .find(|w| w.title().to_string() == "own")
++            .expect("the window");
++        let covered =
++            || !own.occlusionState().contains(NSWindowOcclusionState::Visible);
++        dispatching(&app, "the window to be seen", || !covered());
++        let (cover, _) = window(mtm);
++        // It stays, as another app's window would, and leaves no corner to see.
++        cover.setCanHide(false);
++        let under = own.frame();
++        cover.setFrame_display(
++            NSRect::new(
++                NSPoint::new(under.origin.x - 40.0, under.origin.y - 40.0),
++                NSSize::new(under.size.width + 80.0, under.size.height + 80.0),
++            ),
++            true,
++        );
++        cover.makeKeyAndOrderFront(None);
++        cover.orderFrontRegardless();
++        dispatching(&app, "the window to be covered and not key", || {
++            !own.isKeyWindow() && covered()
++        });
++        assert_eq!(shows(), Some(true), "a covered window shows");
++        app.hide(None);
++        dispatching(&app, "the window's state to say it hid", || {
++            app.isHidden() && shows() == Some(false)
++        });
++        app.unhide(None);
++        dispatching(&app, "the window's state to say it shows", || {
++            !app.isHidden() && shows() == Some(true)
++        });
++        view.stop();
++        cover.close();
++        host.close();
++        println!("hidden_window_popups: covered_hidden: ok");
++    }
++
 +    pub(super) fn run() {
 +        let mtm = MainThreadMarker::new().expect("the main thread");
 +        let _app = NSApplication::sharedApplication(mtm);
@@ -9156,6 +9256,9 @@ index 0000000..bc0ef88
 +        }
 +        if runs("app_hidden") {
 +            app_hidden(mtm);
++        }
++        if runs("covered_hidden") {
++            covered_hidden(mtm);
 +        }
 +    }
 +}

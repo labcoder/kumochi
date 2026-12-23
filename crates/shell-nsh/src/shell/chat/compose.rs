@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
+    AppName, ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
 };
 use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
@@ -41,6 +41,8 @@ pub(crate) enum Input {
     Screen(ScreenInput),
     /// The picture button and the image's chip.
     Attach(AttachInput),
+    /// The remove button of the app the new task in that draft is linked to.
+    Unlink(SlotKey),
     /// A box mounted as an input custody editor.
     Box(BoxInput),
 }
@@ -53,6 +55,7 @@ impl fmt::Debug for Input {
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
             Self::Screen(input) => f.debug_tuple("Screen").field(input).finish(),
             Self::Attach(input) => f.debug_tuple("Attach").field(input).finish(),
+            Self::Unlink(slot) => f.debug_tuple("Unlink").field(slot).finish(),
             Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
         }
     }
@@ -112,6 +115,10 @@ pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl F
 
 /// What the box shows from the pump's state.
 #[derive(Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own that the box reads alone"
+)]
 pub(crate) struct Composer {
     /// A pair is open, so Send can be pressed.
     pub(crate) online: bool,
@@ -131,11 +138,15 @@ pub(crate) struct Composer {
     pub(crate) held: Option<Why>,
     /// The brain's reason for turning that item down.
     pub(crate) held_for: Option<ErrorKey>,
+    /// A hold's picture was lost with words of that item.
+    pub(crate) held_pictured: bool,
     /// What to say of that slot's draft while it is words that came back, untouched.
     pub(crate) given_back: Option<Said>,
     pub(crate) drawing_notice: Option<Text>,
     /// That slot's image and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
+    /// The app that slot's new task is linked to.
+    pub(crate) app: Option<AppName>,
     /// The screen button and its chip; none where no typed message can include the screen.
     pub(crate) screen: Option<ScreenShown>,
 }
@@ -145,6 +156,8 @@ pub(crate) struct Composer {
 pub(crate) enum Said {
     Text(Text),
     Error(ErrorKey),
+    /// The same of a hold's words, whose picture wasn't kept.
+    ErrorPictured(ErrorKey),
 }
 
 impl From<Text> for Said {
@@ -158,8 +171,14 @@ impl Said {
         match self {
             Self::Text(text) => strings.get(text),
             Self::Error(key) => strings.error(&key.into()),
+            Self::ErrorPictured(key) => and_picture(strings, &strings.error(&key.into())),
         }
     }
+}
+
+/// `said` of a hold's words, then that its picture wasn't kept.
+pub(crate) fn and_picture(strings: &Strings, said: &str) -> String {
+    format!("{said} {}", strings.get(Text::PictureNotKept))
 }
 
 /// `text` about words that are kept, then the brain's reason for turning them down.
@@ -245,9 +264,11 @@ impl fmt::Debug for Composer {
             .field("slot", &self.slot)
             .field("held", &self.held)
             .field("held_for", &self.held_for)
+            .field("held_pictured", &self.held_pictured)
             .field("given_back", &self.given_back)
             .field("drawing_notice", &self.drawing_notice)
             .field("image", &self.image)
+            .field("app", &self.app)
             .field("screen", &self.screen)
             .finish()
     }
@@ -396,6 +417,7 @@ impl Shell {
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
             Input::Screen(input) => self.screen_input(input),
             Input::Attach(input) => self.attach_input(input),
+            Input::Unlink(slot) => self.chat.0.borrow_mut().unlink(slot),
             Input::Stop(_) | Input::Box(_) => {}
         }
     }
@@ -711,12 +733,14 @@ impl Shell {
                 self.drawing_notice(thread)
             });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
+        let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
         let screen = slot.and_then(|_| m.screen_shown(offered));
         let drafts = &m.compose.boxes;
-        let (slot, held, held_for, given_back) = (
+        let (slot, held, held_for, held_pictured, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),
             slot.and_then(|slot| drafts.custody.held(slot)),
             slot.and_then(|slot| drafts.custody.held_for(slot)),
+            slot.is_some_and(|slot| drafts.custody.held_pictured(slot)),
             slot.and_then(|slot| drafts.given_back(slot)),
         );
         // Another task's run asks before it stops, so Send stays for it.
@@ -742,9 +766,11 @@ impl Shell {
             slot,
             held,
             held_for,
+            held_pictured,
             given_back,
             drawing_notice,
             image,
+            app,
             screen,
         };
         let told = std::mem::take(&mut m.compose.told);
@@ -809,6 +835,11 @@ impl Shell {
     pub(crate) fn attached_for_tests(&self, slot: SlotKey) -> attach::Press {
         let m = self.chat.0.borrow();
         m.compose.attached.press(slot, &self.attach_now(&m))
+    }
+
+    /// Whether `slot`'s next words would go linked to an app.
+    pub(crate) fn links_for_tests(&self, slot: SlotKey) -> bool {
+        self.chat.0.borrow().compose.boxes.app(slot).is_some()
     }
 
     /// Takes `slot`'s image off as its chip's button will.

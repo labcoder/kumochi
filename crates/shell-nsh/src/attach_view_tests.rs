@@ -28,6 +28,7 @@ thread_local! {
     static REFUSED: Cell<Option<Text>> = const { Cell::new(None) };
     static ASKED: RefCell<Vec<AttachInput>> = const { RefCell::new(Vec::new()) };
     static SCREENED: RefCell<Vec<ScreenInput>> = const { RefCell::new(Vec::new()) };
+    static UNLINKED: Cell<Option<SlotKey>> = const { Cell::new(None) };
     static STEPS: RefCell<Option<async_channel::Sender<Step>>> = const { RefCell::new(None) };
 }
 
@@ -56,6 +57,7 @@ impl Component for Boxed {
         let compose = |input| match input {
             compose::Input::Attach(asked) => ASKED.with_borrow_mut(|all| all.push(asked)),
             compose::Input::Screen(asked) => SCREENED.with_borrow_mut(|all| all.push(asked)),
+            compose::Input::Unlink(slot) => UNLINKED.set(Some(slot)),
             _ => {}
         };
         let events = BoxEvents {
@@ -615,4 +617,27 @@ fn the_field_takes_the_focus_as_the_file_window_closes() {
     mounted.core.run_frame(nsh_core::time::now());
     mounted.settle();
     assert_eq!(mounted.focuses(), before + 1);
+}
+
+/// A new task's box says the app it will be linked to, and its button asks to remove that link.
+/// Mutations: show the row with no app; ask for no slot.
+#[test]
+fn a_linked_box_names_its_app_and_removes_the_link() {
+    let strings = catalog();
+    let (line, remove) = (strings.linked_app("Notes"), strings.get(Text::TasksUnlink));
+    let mut mounted = Mounted::new(None, "");
+    assert!(!mounted.reads(&line) && mounted.button_reading(&remove).is_none());
+    let mut custody = Custody::default();
+    let slot = custody.new_draft();
+    let pane = custody.pane();
+    mounted.step(move |shown, _| {
+        shown.set(Composer {
+            slot: Some((slot, pane)),
+            app: Some(kumochi_protocol::message::AppName::new("Notes").expect("a name")),
+            ..composer(None)
+        });
+    });
+    assert!(mounted.reads(&line));
+    let _ = mounted.press(&remove);
+    assert_eq!(UNLINKED.take(), Some(slot));
 }
