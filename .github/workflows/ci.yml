@@ -23,6 +23,7 @@ jobs:
         shell: bash
         run: |
           cargo build --locked --release --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-shell-nsh -p kumochi-brain
+          cargo build --locked --profile bundle --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-brain --bin kumochid
           cargo test --locked --profile bundle --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-brain --lib --no-run --message-format=json > build.json
           exe=$(grep -o '"executable":"[^"]*"' build.json | tail -1 | cut -d'"' -f4 | sed 's/\\\\/\\/g')
           echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
@@ -34,6 +35,7 @@ jobs:
           echo "c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183  $name" | sha256sum -c
           mkdir lib && tar xjf "$name" -C lib
           find lib \( -name sherpa-onnx-c-api.dll -o -name onnxruntime.dll \) -exec cp {} target/release/ \;
+          cp target/release/*.dll target/bundle/
           ls -l target/release/*.dll target/release/*.exe
       - name: Check
         shell: pwsh
@@ -44,7 +46,7 @@ jobs:
           Copy-Item target\release\kumochi-nsh.exe "$root\bin\kumochi.exe"
           $env:KUMOCHI_GATE_LOCALAPPDATA = "$root\profile\local"
           $env:KUMOCHI_GATE_APPDATA = "$root\profile\roaming"
-          $env:CHECK_EXE = "$root\bin\kumochid.exe"
+          $env:CHECK_EXE = "$PWD\target\bundle\kumochid.exe"
           $env:CHECK_MODELS = "$root\profile\local\Kumochi Gate\models"
           Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
           & $env:TEST_EXE voice::supertonic::check::real_files --exact --ignored --nocapture --test-threads=1
@@ -71,3 +73,21 @@ jobs:
           Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Select-Object Name, Id
           Get-ChildItem "$root\profile\local" -Recurse -Filter *.log | ForEach-Object { "== $($_.Name)"; Get-Content $_.FullName -Tail 90 }
           if (-not $done) { exit 1 }
+          $bad = 0
+          foreach ($round in 1..5) {
+            Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep 3
+            Remove-Item "$root\profile\local\Kumochi Gate\natives" -Recurse -Force
+            $from = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss')
+            Start-Process "$root\bin\kumochi.exe" -WorkingDirectory "$root\bin"
+            $lines = @()
+            for ($n = 0; $n -lt 40 -and $lines.Count -lt 2; $n++) {
+              Start-Sleep 1
+              $lines = @(Get-ChildItem "$root\profile\local" -Recurse -Filter *.log | Get-Content | Where-Object { $_ -match 'check: voice report' -and $_ -match 'Loaded|Failed|Lost' -and $_ -ge $from })
+            }
+            "restart $round"; $lines
+            if (@($lines -match 'Loaded').Count -ne 2) { $bad++ }
+          }
+          "restarts without both voices: $bad"
+          Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($bad) { exit 1 }
