@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, and sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, sensitive inputs, and owned file dialogs (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -217,6 +217,8 @@ pub(crate) struct Surface {
     pub(crate) file_drop: crate::file_drop::State,
     engine: RefCell<Option<Engine>>,
     control: RefCell<Option<EngineControl>>,
+    /// The engine's own route for owned file dialogs' answers ([`crate::file_requests`]).
+    pub(crate) pick_backend: RefCell<Option<nsh_core::file_dialog::PickBackend>>,
     #[cfg(test)]
     recorded_events: RefCell<Option<Vec<(NodeId, EventKind, EventPayload)>>>,
     /// The URLs the app was launched with, for the next engine to start
@@ -400,6 +402,7 @@ impl Surface {
             file_drop: Default::default(),
             engine: RefCell::new(None),
             control: RefCell::new(None),
+            pick_backend: RefCell::new(None),
             #[cfg(test)]
             recorded_events: RefCell::new(None),
             launch_links: RefCell::new(Vec::new()),
@@ -963,6 +966,9 @@ impl Surface {
         let tokens = self.host_tokens.borrow().clone();
         let launch = self.launch_links.take();
         let setup = |control: &EngineControl| {
+            let backend = crate::file_requests::backend(control.clone());
+            control.set_pick_backend(backend.clone());
+            *self.pick_backend.borrow_mut() = Some(backend);
             if matches!(*self.shader_device.borrow(), ShaderDevice::Open(None)) {
                 control.shaders_unavailable();
             }
@@ -1026,6 +1032,7 @@ impl Surface {
         crate::quit_request::stopped(self);
         // Dropping the engine joins its thread.
         self.control.borrow_mut().take();
+        self.pick_backend.borrow_mut().take();
         self.engine.borrow_mut().take();
         self.rx.borrow_mut().take();
         crate::text_input::sensitive::retire_within(self, &self.root);

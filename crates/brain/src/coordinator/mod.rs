@@ -52,9 +52,10 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort, HeldScreen,
-    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
-    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
+    AppName, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort,
+    HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, RunOrigin, SceneId, SegmentId,
+    SpeechDecision, SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
+    WorkingTask,
 };
 
 use crate::config::DefaultIntent;
@@ -1232,6 +1233,8 @@ pub struct Coordinator {
     model_choices: model_choice::ModelChoices,
     /// The turns taken on this connection.
     turns_read: u32,
+    /// The app named for a typed turn's new task, until the next typed turn or the pair's end.
+    task_app: Option<(u32, AppName)>,
     /// A delete on this connection was refused, so its thread wasn't hidden.
     refused_delete: bool,
     /// Build attempts started, so each has its own serial.
@@ -1365,6 +1368,7 @@ impl Coordinator {
             spoken: false,
             narration: None,
             preview: preview::Preview::default(),
+            task_app: None,
         }
     }
 
@@ -1427,6 +1431,12 @@ impl Coordinator {
     /// How many ended runs still wait on the store.
     pub fn ending_runs(&self) -> usize {
         self.ending.len()
+    }
+
+    /// The app's name that came with the typed turn taken next, and the turn it's for. A turn that
+    /// came with none clears an earlier one's.
+    pub(crate) fn name_app(&mut self, app: Option<(u32, AppName)>) {
+        self.task_app = app;
     }
 
     /// Acts on one input, once a bound Claude Code launch that lost its authority is revoked, so
@@ -2126,6 +2136,27 @@ impl Coordinator {
         )
     }
 
+    /// The thread a turn goes in. A new one comes with its title and the app named for this turn.
+    fn place(
+        &mut self,
+        thread: Option<ThreadId>,
+        words: &Words,
+        origin: RunOrigin,
+    ) -> (ThreadId, Option<Content>, Option<AppName>) {
+        if let Some(thread) = thread {
+            return (thread, None, None);
+        }
+        self.last_thread = ThreadId(self.last_thread.0 + 1);
+        let Words::Typed(text) = words else {
+            return (self.last_thread, None, None);
+        };
+        let app = self
+            .task_app
+            .take_if(|(turn, _)| origin == RunOrigin::Typed { turn: *turn })
+            .map(|(_, app)| app);
+        (self.last_thread, Some(title(text).into()), app)
+    }
+
     fn start_turn(
         &mut self,
         origin: kumochi_protocol::message::RunOrigin,
@@ -2157,16 +2188,7 @@ impl Coordinator {
         });
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
-        let (thread, title) = if let Some(thread) = thread {
-            (thread, None)
-        } else {
-            self.last_thread = ThreadId(self.last_thread.0 + 1);
-            let title = match &words {
-                Words::Typed(text) => Some(title(text).into()),
-                Words::Repeat(..) => None,
-            };
-            (self.last_thread, title)
-        };
+        let (thread, title, app) = self.place(thread, &words, origin);
         if let Some(hold) = &mut hold {
             hold.defaults.origin = admission::origin(thread, self.main_thread);
         }
@@ -2194,6 +2216,7 @@ impl Coordinator {
             Words::Typed(text) => StoreOp::BeginTurn {
                 thread,
                 title,
+                app,
                 run,
                 text,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),

@@ -510,6 +510,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
             StoreOp::BeginTurn {
                 thread: main,
                 title: None,
+                app: None,
                 run,
                 text: "next".into(),
                 screen: None,
@@ -640,6 +641,7 @@ async fn a_turn_for_a_local_server_that_is_not_ready_is_never_stored() {
     let turn = |thread, title: Option<&str>, run, text: &str, local_default| StoreOp::BeginTurn {
         thread,
         title: title.map(Into::into),
+        app: None,
         run,
         text: text.into(),
         screen: None,
@@ -1109,6 +1111,7 @@ async fn an_op_fails_while_the_store_cant_reopen_and_the_next_is_stored_once_it_
     let turn = |run, text: &str| StoreOp::BeginTurn {
         thread: ThreadId(3),
         title: Some("new".into()),
+        app: None,
         run,
         text: text.into(),
         screen: None,
@@ -1640,6 +1643,7 @@ fn every_operation_gets_one_reply_in_order() {
         StoreOp::BeginTurn {
             thread,
             title: Some("t".into()),
+            app: None,
             run,
             text: "hi".into(),
             screen: None,
@@ -1749,6 +1753,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
         StoreOp::BeginTurn {
             thread,
             title: Some("t".into()),
+            app: None,
             run: RunId(1),
             text: "hi".into(),
             screen: None,
@@ -1763,6 +1768,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
         StoreOp::BeginTurn {
             thread,
             title: None,
+            app: None,
             run: RunId(2),
             text: "again".into(),
             screen: None,
@@ -1777,6 +1783,7 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
         StoreOp::BeginTurn {
             thread,
             title: None,
+            app: None,
             run: RunId(3),
             text: "once more".into(),
             screen: None,
@@ -1853,6 +1860,7 @@ fn a_heard_point_is_stored_and_answers_nothing() {
     let turn = |title: Option<&str>, run, text: &str| StoreOp::BeginTurn {
         thread,
         title: title.map(Into::into),
+        app: None,
         run,
         text: text.into(),
         screen: None,
@@ -1939,6 +1947,7 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread,
         title: Some("t".into()),
+        app: None,
         run,
         text: "hi".into(),
         screen: Some(HeldScreen::NotIncluded(ScreenClass::TooLarge)),
@@ -1977,6 +1986,7 @@ fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
     let turn = |run, title: Option<&str>, generation, screen| StoreOp::BeginTurn {
         thread,
         title: title.map(Into::into),
+        app: None,
         run,
         text: "hi".into(),
         screen,
@@ -2354,6 +2364,7 @@ fn measure_delete_during_a_purge() {
             assert!(thread.send(StoreOp::BeginTurn {
                 thread: turn.0,
                 title: Some("t".into()),
+                app: None,
                 run: turn.1,
                 text: "a measured turn".into(),
                 screen: None,
@@ -2421,6 +2432,7 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread,
         title: Some("t".into()),
+        app: None,
         run,
         text: "hi".into(),
         screen: Some(HeldScreen::Attached),
@@ -2460,6 +2472,7 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread,
         title: Some("t".into()),
+        app: None,
         run,
         text: "hi".into(),
         screen: Some(HeldScreen::Screen),
@@ -2473,6 +2486,7 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("u".into()),
+        app: None,
         run: other,
         text: "hey".into(),
         screen: Some(HeldScreen::Attached),
@@ -2605,6 +2619,7 @@ fn a_job_key_picture_authorization_is_refused_without_touching_the_store() {
         assert!(store.send(StoreOp::BeginTurn {
             thread: ThreadId(id),
             title: Some("t".into()),
+            app: None,
             run: RunId(id),
             text: "hi".into(),
             screen: Some(HeldScreen::Screen),
@@ -2801,6 +2816,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
     let turn = |run, text: &str, local: Option<(u64, bool)>, screen| StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: None,
+        app: None,
         run,
         text: text.into(),
         screen,

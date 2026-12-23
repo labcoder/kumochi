@@ -71,7 +71,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kumochi_protocol::constants;
 use kumochi_protocol::message::{
-    Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
+    AppName, Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
@@ -654,6 +654,22 @@ impl Store {
         replaced: Option<WorkingTask>,
         claim: Claim<'_>,
     ) -> Result<LocalBind, StoreError> {
+        self.begin_linked_turn((thread, title, None), run, text, screen, replaced, claim)
+    }
+
+    /// [`Store::begin_routed_turn`], with the app the thread `title` makes is linked to.
+    ///
+    /// # Errors
+    /// As [`Store::begin_turn`].
+    pub(crate) fn begin_linked_turn(
+        &mut self,
+        (thread, title, app): (ThreadId, Option<&str>, Option<&AppName>),
+        run: RunId,
+        text: &str,
+        screen: Option<HeldScreen>,
+        replaced: Option<WorkingTask>,
+        claim: Claim<'_>,
+    ) -> Result<LocalBind, StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
             sql_id(run.0, StoreError::NoRun)?,
@@ -664,10 +680,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(title) = title {
             let inserted = tx.execute(
-                "INSERT INTO threads (id, title, created_ms, updated_ms)
-                 SELECT ?1, ?2, ?3, ?3
+                "INSERT INTO threads (id, title, created_ms, updated_ms, app)
+                 SELECT ?1, ?2, ?3, ?3, ?4
                  WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'threads'), 0)",
-                params![thread, title, now],
+                params![thread, title, now, app.map(AppName::as_str)],
             )?;
             if inserted == 0 {
                 return Err(StoreError::StaleId);
