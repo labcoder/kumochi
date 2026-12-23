@@ -10,7 +10,6 @@ use kumochi_protocol::message::{
     DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
     ShortcutChord, ThreadId,
 };
-use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -30,11 +29,12 @@ use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, IssueRow, List};
-use crate::platform::shortcut::keys_heard;
+use crate::platform::shortcut::heard_chord;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, tooltip};
 use crate::ui::theme::{Size, Tone, length};
+use crate::words::with_catalog;
 use std::rc::Rc;
 
 #[path = "writing.rs"]
@@ -123,7 +123,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
         ))
-        .child(greeting_caption(&strings)),
+        .child(greeting_caption()),
         (RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Event(_), _) => {
             unreachable!("message keys are paired with message rows")
         }
@@ -131,11 +131,10 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
     }
 }
 
-/// The greeting's hint: the talk keys while they're heard, else typing.
-fn greeting_caption(strings: &Strings) -> impl IntoElement + use<> {
-    let [howto, typing] = [Some(shortcut::HEARD), None]
-        .map(|chord| SharedString::from(greeting_hint(strings, chord)));
-    caption(move || if keys_heard() { &howto } else { &typing }.clone())
+/// The greeting's hint: the live talk keys while they're heard, else typing.
+fn greeting_caption() -> impl IntoElement {
+    let chord = computed(heard_chord);
+    caption(move || SharedString::from(with_catalog(|words| greeting_hint(words, chord.get()))))
 }
 
 fn greeting_hint(strings: &Strings, chord: Option<ShortcutChord>) -> String {
@@ -1052,7 +1051,7 @@ fn rule() -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::shortcut::names::TALK;
+    use crate::platform::shortcut::names::{CTRL, TALK};
     use crate::words::catalog;
     use kumochi_shell_core::speaker::SEGMENT_WORDS;
 
@@ -1140,8 +1139,9 @@ mod tests {
         );
     }
 
-    /// A greeting already shown stops naming the talk keys once they're lost, on a host that
-    /// had them. Mutations: read the build's report; read the keys' state once.
+    /// A greeting already shown follows a newly saved shortcut, and stops naming the talk keys once
+    /// they're lost, on a host that had them. Mutations: read the build's report; read the keys'
+    /// state once; name the default whatever is saved.
     #[test]
     fn a_shown_greeting_drops_the_talk_keys_once_the_keys_are_lost() {
         use nsh_core::element::{Component, NoEvent, Root, Scope};
@@ -1156,7 +1156,7 @@ mod tests {
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
                 crate::platform::shortcut::arm_keys();
                 crate::platform::shortcut::lose_keys_later();
-                greeting_caption(&catalog())
+                greeting_caption()
             }
         }
 
@@ -1176,6 +1176,12 @@ mod tests {
         assert_eq!(
             said(&mut core).as_deref(),
             Some(format!("Type below, or hold {TALK} to speak").as_str())
+        );
+        crate::platform::shortcut::save_chord_now(ShortcutChord::new(1, Some(6)).unwrap());
+        core.run_component_tasks();
+        assert_eq!(
+            said(&mut core).as_deref(),
+            Some(format!("Type below, or hold {CTRL} + F6 to speak").as_str())
         );
         crate::platform::shortcut::lose_keys_now();
         core.run_component_tasks();
