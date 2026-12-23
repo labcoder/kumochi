@@ -3227,7 +3227,7 @@ fn at_a_newer_clamp_that_pages_leave_in_view() -> Mounted {
     apply_reader_inputs(&mut m);
     m.change(Change::Publish);
     m.chat
-        .fixture_update(|threads, _| reply_unseen(threads, &newer(200), 201..=210, Some(210)));
+        .fixture_update(|threads, _| reply_unseen(threads, &newer_page(200), 201..=210, Some(210)));
     m.change(Change::Publish);
     apply_reader_inputs(&mut m);
     m.scroll(m.end() - 120.0);
@@ -3238,7 +3238,7 @@ fn at_a_newer_clamp_that_pages_leave_in_view() -> Mounted {
     m
 }
 
-fn newer(after: u64) -> PageOf {
+fn newer_page(after: u64) -> PageOf {
     PageOf::EventsAfter {
         thread: MAIN,
         after: EventId(after),
@@ -3250,7 +3250,12 @@ fn a_newer_page_that_leaves_the_list_clamped_waits_for_the_reader() {
     let mut m = at_a_newer_clamp_that_pages_leave_in_view();
     for last in [210, 220] {
         m.chat.fixture_update(|threads, _| {
-            reply_unseen(threads, &newer(last), last + 1..=last + 10, Some(last + 10));
+            reply_unseen(
+                threads,
+                &newer_page(last),
+                last + 1..=last + 10,
+                Some(last + 10),
+            );
         });
         m.change(Change::Publish);
         let looked = m.sent().expect("the list is looked at where it settled");
@@ -3263,7 +3268,7 @@ fn a_newer_page_that_leaves_the_list_clamped_waits_for_the_reader() {
         only_a_notch_toward_the_clamp_pages(&mut m, 1.0);
     }
     m.chat.fixture_update(|threads, _| {
-        let _ = request(threads, &newer(230));
+        let _ = request(threads, &newer_page(230));
     });
 }
 
@@ -3301,7 +3306,12 @@ fn a_notch_while_a_page_is_pending_loads_one_more_page_at_the_clamp() {
     m.notch(1.0);
     for (last, owed) in [(210, true), (220, false)] {
         m.chat.fixture_update(|threads, _| {
-            reply_unseen(threads, &newer(last), last + 1..=last + 10, Some(last + 10));
+            reply_unseen(
+                threads,
+                &newer_page(last),
+                last + 1..=last + 10,
+                Some(last + 10),
+            );
         });
         m.change(Change::Publish);
         apply_reader_inputs(&mut m);
@@ -3420,8 +3430,10 @@ fn a_page_held_back_by_a_refresh_is_loaded_when_the_refresh_lands() {
     no_page_is_asked_for(&m, "the page the refresh held back was the only one owed");
 }
 
-fn history_wheel(m: &mut Mounted, toward: f32, dispatch_wheel: bool) {
-    if dispatch_wheel {
+/// One notch of a wheel toward an edge. The scroll host moves the list and reports the reader's
+/// sample; `ROUTED` also sends the list its wheel event, as a notch over it would.
+fn history_wheel<const ROUTED: bool>(m: &mut Mounted, toward: f32) {
+    if ROUTED {
         let event = nsh_core::WheelEvent::new(
             point(px(10.0), px(10.0)),
             point(px(10.0), px(10.0)),
@@ -3440,33 +3452,111 @@ fn history_wheel(m: &mut Mounted, toward: f32, dispatch_wheel: bool) {
     apply_reader_inputs(m);
 }
 
-fn sweep_history_by_wheel(dispatch_wheel: bool) {
-    const FIRST: u64 = 505;
-    const LAST: u64 = 1004;
-    let mut m = Mounted::ending_at(1, LAST);
-    let mut seen = [false; (LAST - FIRST + 1) as usize];
+const SWEEP_FIRST: u64 = 505;
+const SWEEP_LAST: u64 = 1004;
+
+#[derive(PartialEq)]
+enum Arrived {
+    Nothing,
+    /// The next page toward the edge the sweep heads for.
+    Page,
+    /// Rows a refresh took from the window, read back.
+    Refreshed,
+}
+
+/// Where a sweep is heading, and whether a refresh has landed since its last page.
+struct Sweep {
+    newer: bool,
+    after_refresh: bool,
+}
+
+/// Answers the one read the list may have asked for: the next contiguous page of the stored
+/// history, or after a refresh the rows it dropped below the window.
+fn answer_sweep_read(m: &Mounted, sweep: &Sweep) -> Arrived {
+    let &Sweep {
+        newer,
+        after_refresh,
+    } = sweep;
+    let (first, last) = m.window();
+    let mut arrived = Arrived::Nothing;
+    m.chat.fixture_update(|threads, _| {
+        for msg in threads.requests() {
+            let DataToBrain::PageRequest { request, page } = msg else {
+                panic!("unexpected history request");
+            };
+            assert!(arrived == Arrived::Nothing, "one request for this approach");
+            if after_refresh
+                && let PageOf::Events {
+                    before: Some(before),
+                    ..
+                } = page
+                && before.0 > first
+            {
+                let rows = (before.0 - 50).max(first)..=before.0 - 1;
+                receive_history(threads, request, rows, None);
+                arrived = Arrived::Refreshed;
+                continue;
+            }
+            let (expected, ids, next) = if newer {
+                let end = (last + 50).min(SWEEP_LAST);
+                (
+                    newer_page(last),
+                    last + 1..=end,
+                    (end != SWEEP_LAST).then_some(end),
+                )
+            } else {
+                let start = (first - 50).max(SWEEP_FIRST);
+                (
+                    older(Some(first)),
+                    start..=first - 1,
+                    (start != SWEEP_FIRST).then_some(start),
+                )
+            };
+            assert_eq!(page, expected, "next contiguous history cursor");
+            receive_history(threads, request, ids, next);
+            arrived = Arrived::Page;
+        }
+    });
+    arrived
+}
+
+/// Wheels through 500 stored events to each end, with a refresh landing on the way. Every page
+/// loads from one approach to its edge, in order, and none loads with the reader elsewhere.
+fn sweep_history_by_wheel<const ROUTED: bool>() {
+    let mut m = Mounted::ending_at(1, SWEEP_LAST);
     for toward in [-1.0, 1.0] {
-        seen.fill(false);
         let newer = toward > 0.0;
-        let mut refreshed = false;
-        let mut after_refresh = false;
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut refreshed, mut reached_end) = (false, false);
+        let mut sweep = Sweep {
+            newer,
+            after_refresh: false,
+        };
         let mut clamped = 0;
-        let mut reached_end = false;
         for _ in 0..1000 {
             let (first, last) = m.window();
-            for id in first..=last {
-                seen[usize::try_from(id - FIRST).expect("stored event")] = true;
-            }
+            seen.extend(first..=last);
             let target = if newer { m.end() } else { 0.0 };
             let y = m.physical_sample().offset.y.0;
             assert!(target >= 0.0, "the window is taller than its viewport");
-            if (y - target).abs() <= 0.5 && (newer && last == LAST || !newer && first == FIRST) {
+            let at_clamp = (y - target).abs() <= 0.5;
+            if at_clamp
+                && (if newer {
+                    last == SWEEP_LAST
+                } else {
+                    first == SWEEP_FIRST
+                })
+            {
                 reached_end = true;
                 break;
             }
 
             let refreshing = !refreshed
-                && (newer && last == FIRST + 349 || !newer && first == LAST - 99)
+                && (if newer {
+                    last == SWEEP_FIRST + 349
+                } else {
+                    first == SWEEP_LAST - 99
+                })
                 && (y - target).abs() <= 110.0;
             let mut refresh = 0;
             if refreshing {
@@ -3476,69 +3566,23 @@ fn sweep_history_by_wheel(dispatch_wheel: bool) {
                 });
                 m.change(Change::Publish);
             }
-            history_wheel(&mut m, toward, dispatch_wheel);
+            history_wheel::<ROUTED>(&mut m, toward);
             if refreshing {
                 m.chat.fixture_update(|threads, _| {
-                    receive_history(threads, refresh, LAST - 49..=LAST, Some(LAST - 49));
+                    let newest = SWEEP_LAST - 49;
+                    receive_history(threads, refresh, newest..=SWEEP_LAST, Some(newest));
                 });
                 m.change(Change::Publish);
                 apply_reader_inputs(&mut m);
-                refreshed = true;
-                after_refresh = true;
+                (refreshed, sweep.after_refresh) = (true, true);
             }
 
-            let mut page_arrived = false;
-            let mut refreshed_rows = false;
-            m.chat.fixture_update(|threads, _| {
-                for msg in threads.requests() {
-                    let DataToBrain::PageRequest { request, page } = msg else {
-                        panic!("unexpected history request");
-                    };
-                    assert!(!page_arrived, "one request for this approach");
-                    if after_refresh
-                        && let PageOf::Events {
-                            before: Some(before),
-                            ..
-                        } = page
-                        && before.0 > first
-                    {
-                        receive_history(
-                            threads,
-                            request,
-                            (before.0 - 50).max(first)..=before.0 - 1,
-                            None,
-                        );
-                        refreshed_rows = true;
-                        continue;
-                    }
-                    let (expected, from, through, next) = if newer {
-                        let end = (last + 50).min(LAST);
-                        (
-                            PageOf::EventsAfter {
-                                thread: MAIN,
-                                after: EventId(last),
-                            },
-                            last + 1,
-                            end,
-                            (end != LAST).then_some(end),
-                        )
-                    } else {
-                        let start = (first - 50).max(FIRST);
-                        (
-                            older(Some(first)),
-                            start,
-                            first - 1,
-                            (start != FIRST).then_some(start),
-                        )
-                    };
-                    assert_eq!(page, expected, "next contiguous history cursor");
-                    receive_history(threads, request, from..=through, next);
-                    page_arrived = true;
-                }
-            });
-            if page_arrived {
+            let arrived = answer_sweep_read(&m, &sweep);
+            if arrived != Arrived::Nothing {
                 m.change(Change::Publish);
                 apply_reader_inputs(&mut m);
+            }
+            if arrived == Arrived::Page {
                 let offset = m.physical_sample().offset.y.0;
                 assert!(
                     if newer {
@@ -3551,29 +3595,26 @@ fn sweep_history_by_wheel(dispatch_wheel: bool) {
                 m.chat.fixture_update(|threads, _| {
                     assert!(threads.requests().is_empty(), "no unattended second read");
                 });
-                after_refresh = false;
-                clamped = 0;
-            } else if refreshed_rows {
-                m.change(Change::Publish);
-                apply_reader_inputs(&mut m);
-                clamped = 0;
-            } else if (y - target).abs() <= 0.5 {
-                clamped += 1;
-                assert!(
-                    clamped <= 8,
-                    "{} wheel stalled {first}..={last} at {y}/{target}; newer={newer}, after_refresh={after_refresh}",
-                    if dispatch_wheel { "routed" } else { "direct" },
-                );
-            } else {
-                clamped = 0;
+                sweep.after_refresh = false;
             }
+            clamped = if arrived == Arrived::Nothing && at_clamp {
+                clamped + 1
+            } else {
+                0
+            };
+            assert!(
+                clamped <= 1,
+                "the wheel stalled at {first}..={last}, {y} of {target}; newer={newer}, \
+                 after_refresh={}",
+                sweep.after_refresh
+            );
         }
         assert!(
             reached_end,
             "reached the physical end of the complete history"
         );
         assert!(
-            seen.into_iter().all(|event| event),
+            (SWEEP_FIRST..=SWEEP_LAST).all(|id| seen.contains(&id)),
             "both ends and every intermediate page"
         );
         assert!(
@@ -3585,12 +3626,12 @@ fn sweep_history_by_wheel(dispatch_wheel: bool) {
 
 #[test]
 fn wheel_sweeps_past_refreshed_edges_in_both_directions() {
-    sweep_history_by_wheel(false);
+    sweep_history_by_wheel::<false>();
 }
 
 #[test]
 fn routed_wheel_sweeps_past_refreshed_edges_in_both_directions() {
-    sweep_history_by_wheel(true);
+    sweep_history_by_wheel::<true>();
 }
 
 #[test]
