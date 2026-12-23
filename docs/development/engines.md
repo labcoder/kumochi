@@ -1096,18 +1096,19 @@ sequenceDiagram
   are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
   Serde reads only `data[].id`, `data[].architecture.input_modalities` and `data[].meta.n_ctx`,
-  from objects (a positional array, or a repeated `data` or `id`, is `Protocol`), and counts every entry against
-  64 as it reads, before any is skipped or repeated. `architecture` and `input_modalities` may be
-  absent or null; when given, the modalities are a list of strings, and the model reads text alone
-  unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
-  or `input_modalities`, a non-object, modalities that aren't a list of strings) can only narrow:
-  its own model reads text alone, and no other model's answer changes, so one odd `architecture`
-  never retires the server. Nothing of them is kept but that answer. An empty id or one over 1,024
-  bytes is skipped. A repeated id lists the model once, as text alone when any of its entries says
-  so. `meta.n_ctx` is the context `llama-server` runs the model with; a `meta` in any other shape
-  gives none, and the smallest counts when several are given. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
-  JSON is `Protocol`. The model counts as listed only by its exact id, so Ollama's
-  `local-model:latest` doesn't list `local-model`.
+  from objects (a positional array, or a repeated `data` or `id`, is `Protocol`), and counts
+  every entry against 64 as it reads, before any is skipped or repeated. `architecture` and
+  `input_modalities` may be absent or null; when given, the modalities are a list of strings,
+  and the model reads text alone unless one is exactly `image`. An `architecture` in any other
+  shape (a repeated `architecture` or `input_modalities`, a non-object, modalities that aren't a
+  list of strings) can only narrow: its own model reads text alone, and no other model's answer
+  changes, so one odd `architecture` never retires the server. Nothing of them is kept but that
+  answer. An empty id or one over 1,024 bytes is skipped. A repeated id lists the model once, as
+  text alone when any of its entries says so. `meta.n_ctx` is the context one slot of
+  `llama-server` gives a request (below); a `meta` in any other shape gives none, and the
+  smallest counts when several are given. A missing `data`, a missing or non-string id, nesting
+  deeper than 128 levels or malformed JSON is `Protocol`. The model counts as listed only by its
+  exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
   no server id reaches an event, a log or an error. `llama-server` lists `["text","image","video"]`
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
@@ -1120,6 +1121,16 @@ sequenceDiagram
   asked again each time a local round completes, and the next turn uses the answer. A server that
   gives no size, or doesn't know `/api/ps`, is taken to have 4,096 tokens, Ollama's default on a
   computer with under 24 GiB of graphics memory. A failed answer never makes a server unready.
+- **One slot's size.** `llama-server`'s `meta.n_ctx` is already a single slot's, not the whole
+  context divided among several, and never over the model's training size, which is `n_ctx_train`
+  beside it. Read in llama.cpp's `tools/server/server-context.cpp` at b12774 and v1.2.0:
+  `get_res_model_info` fills it from `slot_n_ctx`, which is `n_ctx_slot()`. With a unified cache,
+  the default when no slot count is given, the slots share one pool and each reports all of it.
+  Kumochi sends one request at a time, so only another program using the server could crowd it.
+- **Known limit.** Until Ollama loads the model its size is unknown, and it's asked for only after a
+  finished round. So a first message over about 9 KB is refused as `LocalTooLong` each time, whatever
+  the model's real context, and a first answer can leave older turns out, with the line that says so,
+  though later answers read them. To be fixed before `LOCAL_CHAT` turns on.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.
