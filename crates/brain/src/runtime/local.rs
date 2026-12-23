@@ -6,6 +6,8 @@
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
+use std::cmp::Reverse;
+
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::local_tier::{LocalTier, Memory};
 use kumochi_protocol::message::{
@@ -87,13 +89,22 @@ impl LocalServer {
 /// What the picker and Settings show for `model`: its id, or only the file's name when the id is a
 /// path, cut to fit a [`ModelName`].
 fn shown(model: &LocalModelId) -> ModelName {
-    let id = model.as_str();
-    let name = id
-        .rsplit(['/', '\\'])
-        .find(|part| is_path(id) && !part.trim().is_empty())
-        .unwrap_or(id);
-    let cut: String = name.trim().chars().take(MAX_MODEL_NAME_CHARS).collect();
+    let name = own_name(model).trim();
+    let cut: String = name.chars().take(MAX_MODEL_NAME_CHARS).collect();
     ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
+}
+
+/// All of `model`'s id, or of the file's name when the id is a path.
+fn own_name(model: &LocalModelId) -> &str {
+    let id = model.as_str();
+    id.rsplit(['/', '\\'])
+        .find(|part| is_path(id) && !part.trim().is_empty())
+        .unwrap_or(id)
+}
+
+/// The suggested model `model` is, by its whole name: a longer one can be shown as the same.
+fn suggested(model: &LocalModelId) -> Option<LocalTier> {
+    LocalTier::named(own_name(model))
 }
 
 /// Whether `id` names a file by its path, whose folders can hold the user's name: rooted, relative,
@@ -197,7 +208,7 @@ impl Local {
 }
 
 /// What Settings is sent of `rows`: as many as [`MAX_ROWS`] and the control pipe's frame hold. When
-/// some are left out, `saved` and the suggested models come first, so they aren't among them.
+/// some are left out, `saved` comes first, then the suggested models from the strongest down.
 fn cut(
     address: LoopbackAddress,
     mut list: LocalModelList,
@@ -213,7 +224,7 @@ fn cut(
     if !fits(&list) {
         list.more = true;
         list.rows
-            .sort_by_key(|row| row.tier.is_none() && Some(&row.model) != saved);
+            .sort_by_key(|row| (Some(&row.model) != saved, Reverse(row.tier)));
         list.rows.truncate(MAX_ROWS);
         while !fits(&list) && list.rows.pop().is_some() {}
     }
@@ -238,15 +249,12 @@ impl Brain {
             let memory = tokio::task::spawn_blocking(crate::platform::installed_memory);
             let memory = memory.await.unwrap_or(Memory::Unknown);
             let result = offers.map_err(Failure::user_error).map(|offers| {
-                let rows = offers.into_iter().map(|offered| {
-                    let name = shown(&offered.model);
-                    LocalModelRow {
-                        tier: LocalTier::named(name.as_str()),
-                        name,
-                        model: offered.model,
-                        text_only: offered.text_only,
-                        remote: offered.remote,
-                    }
+                let rows = offers.into_iter().map(|offered| LocalModelRow {
+                    tier: suggested(&offered.model),
+                    name: shown(&offered.model),
+                    model: offered.model,
+                    text_only: offered.text_only,
+                    remote: offered.remote,
                 });
                 LocalModelList {
                     rows: rows.collect(),

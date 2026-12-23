@@ -9,8 +9,8 @@ const GIB: u64 = 1 << 30;
 /// The graphics memory the reference machine's desktop used with no model loaded [measured].
 const DESKTOP: u64 = 1_557 * MIB;
 
-/// One suggested chat model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One suggested chat model, ordered from lightest to strongest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LocalTier {
     /// LFM3-VL-2B (`Q4_K_M`), which runs on the processor.
     Light,
