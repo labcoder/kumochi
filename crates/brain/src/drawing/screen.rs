@@ -313,9 +313,11 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
         {
             step.remove("id");
         }
-        for &slot in input.edge_positions() {
-            if let Some(edge) = value["step"]["put"][slot]["edge"].as_object_mut() {
-                edge.remove("id");
+        for &slot in input.omitted_ids() {
+            if let Some(op) = value["step"]["put"][slot].as_object_mut() {
+                for object in op.values_mut().filter_map(|object| object.as_object_mut()) {
+                    object.remove("id");
+                }
             }
         }
         kept.push(value);

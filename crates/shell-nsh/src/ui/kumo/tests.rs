@@ -1530,6 +1530,9 @@ type Act = fn(&KumoPull, Instant);
 thread_local! {
     pub(super) static PULL: RefCell<Option<(KumoPull, async_channel::Receiver<Act>)>> =
         const { RefCell::new(None) };
+    /// The dock as confirmed next, for a test that changes it.
+    pub(super) static DOCK: RefCell<Option<async_channel::Receiver<DockGeometry>>> =
+        const { RefCell::new(None) };
 }
 
 /// The open peek at the top centre with a pull, whose further steps `PULL` hands over.
@@ -1548,6 +1551,13 @@ impl Component for Peek {
             }
         });
         let geometry = signal(Some(open(Position::TopCenter, 1.0)));
+        if let Some(docks) = DOCK.take() {
+            spawn(async move {
+                while let Ok(next) = docks.recv().await {
+                    geometry.set(Some(next));
+                }
+            });
+        }
         let reveal = Reveal::new(geometry, None);
         let quiet = signal(Told::only(Facts {
             voice: Voice::Off,
