@@ -2741,7 +2741,7 @@ sequenceDiagram
 - **The model line.** A committed choice comes back as a stored `ModelChanged` event and is shown
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
-  by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
+  by its id; a mounted line updates as soon as its catalog arrives.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
@@ -5056,6 +5056,11 @@ Only that measurement can confirm an edge and ask for an older or newer page. A 
 mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
 measured older edge; further motion at a native clamp need not produce another sample.
 The ordinary coalesced `on_scroll` is unchanged.
+
+The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
+row IDs to the mapping instead of rebuilding their contents when the mapping changes.
+This keeps focus on an older answer's controls when a later answer finishes, while a
+scroll sample from the previous mapping still carries its old IDs.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three
