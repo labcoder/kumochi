@@ -3620,13 +3620,14 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
         font_scale: environment.font_scale,
         ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.5)
     };
+    let before_resize = items.len();
     resize_recovery_panel(&mut core, &narrow);
     items.extend(settle_recovery_panel(&mut core));
     assert!(matches!(recovery_action(&items).2.as_slice(),
         [(card_id, card_end), (footer_id, footer_end)]
             if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
     ));
-    assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
+    assert_visible_warning_start(&mut core, &items[before_resize..], footer, reminder);
 }
 
 #[derive(Clone, Copy)]
@@ -3752,9 +3753,11 @@ fn assert_visible_warning_start(
                 command: Command::ScrollTo { y, .. },
             } if *id == footer => Some(*y),
             _ => None,
-        })
-        .unwrap_or(px(0.0));
-    core.set_scroll_offset(footer, point(px(0.0), position), u32::MAX);
+        });
+    // Without a command the core's own offset stands, which follows words that wrap again above it.
+    if let Some(position) = position {
+        core.set_scroll_offset(footer, point(px(0.0), position), u32::MAX);
+    }
     let viewport = visible_frame(core, footer);
     let start = visible_frame(core, reminder).top();
     assert!(
