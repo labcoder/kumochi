@@ -235,6 +235,8 @@ pub(crate) enum NativeEvent {
     Pull(u64, pointer::PullInput),
     /// The window that pull would drop him on, for the label to name; none over nothing.
     KumoOffer(u64, Option<perch::Offer>),
+    /// Where he sits now, after his host moved; none once that seat is over.
+    Perched(Option<seat::Perched>),
     PeekClicked,
     Fullscreen(Primary),
     /// The process of the window now in front and when that was seen: once at the start, then as
@@ -369,6 +371,7 @@ impl fmt::Debug for NativeEvent {
             Self::GrabKumo(..) => "GrabKumo",
             Self::Pull(..) => "Pull",
             Self::KumoOffer(..) => "KumoOffer",
+            Self::Perched(_) => "Perched",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
             Self::Front(..) => "Front",
@@ -1600,6 +1603,10 @@ impl Shell {
             NativeEvent::Pull(stamp, input) => self.pulled(stamp, input, now),
             NativeEvent::KumoOffer(stamp, offer) => {
                 self.pulls.offered(stamp, offer);
+                None
+            }
+            NativeEvent::Perched(seat) => {
+                self.pulls.perched(seat, now);
                 None
             }
             NativeEvent::PeekClicked => {
