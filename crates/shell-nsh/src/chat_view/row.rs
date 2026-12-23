@@ -256,12 +256,24 @@ enum Named {
     Body(Memo<(SharedString, bool)>),
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 struct RichPart {
     source: SharedString,
     cut: bool,
     unspoken: Option<Rc<[Range<usize>]>>,
-    full: Rc<OnceCell<String>>,
+    name_cache: Rc<RichName>,
+}
+
+#[derive(Default)]
+struct RichName {
+    full: OnceCell<String>,
+    ranges: RefCell<answer::PlainRanges>,
+}
+
+impl PartialEq for RichPart {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source && self.cut == other.cut && self.unspoken == other.unspoken
+    }
 }
 
 impl RichPart {
@@ -269,11 +281,13 @@ impl RichPart {
         let (source, cut) = shown.part(part);
         if self.source != source {
             self.source = Arc::<str>::from(source).into();
-            self.full = Rc::default();
+            self.name_cache = Rc::default();
         }
         self.cut = cut;
         if !shown.pacing.paced() {
-            self.unspoken = None;
+            if self.unspoken.take().is_some() {
+                self.name_cache.ranges.take();
+            }
         } else if !self
             .unspoken
             .as_deref()
@@ -291,7 +305,8 @@ impl RichPart {
         speaker: &str,
     ) -> String {
         let full = || {
-            self.full
+            self.name_cache
+                .full
                 .get_or_init(|| document.with(Document::plain_text))
         };
         match self.unspoken.as_deref() {
@@ -301,7 +316,12 @@ impl RichPart {
             None => document.with(|d| strings.chat_message(speaker, &answer::spoken(d, pictures))),
             Some([]) => strings.chat_message(speaker, ""),
             Some(ranges) => {
-                let words = answer::plain_ranges(&self.source, ranges.iter().cloned(), full());
+                let full = full();
+                let words = self
+                    .name_cache
+                    .ranges
+                    .borrow_mut()
+                    .text(&self.source, ranges, full);
                 strings.chat_message(speaker, &words)
             }
         }
@@ -1186,7 +1206,10 @@ mod tests {
         next.unspoken = Some(Rc::from([]));
         part.set(next.clone());
         assert_eq!(name.get(), "Kumo: ");
-        assert_eq!(next.full.get().map(String::as_str), Some("First."));
+        assert_eq!(
+            next.name_cache.full.get().map(String::as_str),
+            Some("First.")
+        );
         next.unspoken = Some(std::iter::once(0..10).collect());
         part.set(next.clone());
         assert_eq!(name.get(), "Kumo: First.");
@@ -1194,6 +1217,66 @@ mod tests {
         next.update(&shown, 0);
         part.set(next);
         assert_eq!(name.get(), "Kumo: Other.");
+        root.dispose();
+    }
+
+    #[test]
+    fn a_changed_stored_source_drops_its_name_boundaries() {
+        use std::time::Instant;
+
+        use kumochi_protocol::message::SegmentId;
+        use kumochi_shell_core::runs::pacing::Pacing;
+        use kumochi_shell_core::speaker::Frontier;
+        use nsh_core::element::{Runtime, create_root};
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (root, (part, name)) = create_root(|| {
+            let part = signal(RichPart::default());
+            let body = computed(move || part.with(|p| (p.source.clone(), p.cut)));
+            let document = answer::document(body);
+            let strings = catalog();
+            let pictures = signal(std::collections::BTreeMap::new());
+            let name =
+                computed(move || part.with(|p| p.name(document, pictures, &strings, "Kumo")));
+            (part, name)
+        });
+        let mut shown = Shown::replied(13);
+        let now = Instant::now();
+        let mut unspoken = [0; SEGMENT_WORDS];
+        unspoken[0] = 1;
+        shown.pacing = Pacing::default();
+        shown.pacing.spoken();
+        shown.pacing.text(13, now);
+        shown.pacing.segment(SegmentId(0), 7, now);
+        shown.pacing.segment(SegmentId(1), 13, now);
+        shown.pacing.frontier(
+            Frontier {
+                run: RunId(7),
+                started: Some(SegmentId(1)),
+                finished: Some(SegmentId(0)),
+                silent: false,
+                heard: false,
+                unspoken,
+            },
+            now,
+        );
+        let mut next = RichPart::default();
+        for (text, expected) in [
+            ("**Hi.** Rest.", "Kumo: Hi."),
+            ("Morning Text.", "Kumo: Morning"),
+        ] {
+            shown.text = text.to_owned();
+            next.update(&shown, 0);
+            part.set(next.clone());
+            assert_eq!(name.get(), expected);
+            assert_eq!(next.name_cache.ranges.borrow().parses(), (1, 0));
+        }
+        shown.pacing.ended();
+        next.update(&shown, 0);
+        assert_eq!(next.name_cache.ranges.borrow().parses(), (0, 0));
+        part.set(next);
+        assert_eq!(name.get(), "Kumo: Morning Text.");
         root.dispose();
     }
 
