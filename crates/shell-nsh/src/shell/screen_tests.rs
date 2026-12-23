@@ -3897,7 +3897,7 @@ fn a_ticked_box_press_that_would_stop_a_task_is_refused() {
     (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
     let words = WORDS.into();
     let press = chat::boxed::BoxInput::Press {
-        seen: Seen::default(),
+        seen: typed.shell.seen_for_tests(),
         source,
         words,
     };
@@ -3914,7 +3914,7 @@ fn a_ticked_box_press_custody_sends_goes_pictured() {
     let (mut typed, source) = ticked_box(now);
     let words = WORDS.into();
     let press = chat::boxed::BoxInput::Press {
-        seen: Seen::default(),
+        seen: typed.shell.seen_for_tests(),
         source,
         words,
     };
@@ -4380,7 +4380,7 @@ fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
         speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
         let words = "x".repeat(len);
         let press = chat::boxed::BoxInput::Press {
-            seen: Seen::default(),
+            seen: typed.shell.seen_for_tests(),
             source,
             words,
         };
@@ -4415,7 +4415,7 @@ fn a_covered_pictured_send_holds_its_slot() {
     };
     let words = "more".into();
     let press = chat::compose::Input::Box(chat::boxed::BoxInput::Press {
-        seen: Seen::default(),
+        seen: typed.shell.seen_for_tests(),
         source,
         words,
     });
@@ -4559,7 +4559,7 @@ fn a_ticked_press_after_esc_covers_again_once_restored() {
     let source = typed.at.expect("pressed");
     let words = WORDS.into();
     let again = chat::boxed::BoxInput::Press {
-        seen: Seen::default(),
+        seen: typed.shell.seen_for_tests(),
         source,
         words,
     };
@@ -4588,7 +4588,7 @@ fn a_duplicate_stop_leaves_the_cover_pressed_again() {
     let source = typed.at.expect("pressed");
     let words = WORDS.into();
     let again = chat::boxed::BoxInput::Press {
-        seen: Seen::default(),
+        seen: typed.shell.seen_for_tests(),
         source,
         words,
     };
