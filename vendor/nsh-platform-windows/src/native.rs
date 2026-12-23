@@ -1,3 +1,4 @@
+// Modified for Kumochi: videos have a feature of their own, without sounds (docs/development/shell-nsh.md).
 //! Native controls (videos, web views) and the native components the
 //! embedding app registers (`nsh/native`'s `nativeComponent`).
 //!
@@ -42,11 +43,11 @@
 //!
 //! [`MountItem::Component`]: nsh_core::MountItem::Component
 
-#[cfg(feature = "media")]
+#[cfg(feature = "video")]
 mod video;
 
 pub(crate) fn clear_thread_cache() {
-    #[cfg(feature = "media")]
+    #[cfg(feature = "video")]
     video::clear_thread_cache();
 }
 #[cfg(feature = "webview")]
@@ -508,7 +509,7 @@ impl NativeState {
 
 /// What a native view holds.
 enum Host {
-    #[cfg(feature = "media")]
+    #[cfg(feature = "video")]
     Video(Rc<video::VideoItem>),
     #[cfg(feature = "webview")]
     Web(Rc<web::WebItem>),
@@ -518,7 +519,7 @@ enum Host {
 impl Host {
     fn item(&self) -> Rc<dyn Hosted> {
         match self {
-            #[cfg(feature = "media")]
+            #[cfg(feature = "video")]
             Host::Video(v) => v.clone(),
             #[cfg(feature = "webview")]
             Host::Web(w) => w.clone(),
@@ -529,7 +530,7 @@ impl Host {
     fn component(&self) -> Option<Rc<ComponentItem>> {
         match self {
             Host::Component(c) => Some(c.clone()),
-            #[cfg(any(feature = "webview", feature = "media"))]
+            #[cfg(any(feature = "webview", feature = "video"))]
             _ => None,
         }
     }
@@ -542,7 +543,7 @@ impl Drop for Host {
         // last frame of a video, and a web view's page until the view is
         // not drawn anymore.
         match self {
-            #[cfg(feature = "media")]
+            #[cfg(feature = "video")]
             Host::Video(v) => v.close(),
             #[cfg(feature = "webview")]
             Host::Web(w) => w.retire(),
@@ -554,15 +555,15 @@ impl Drop for Host {
 /// Sets up a web view, video or component container.
 pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
     let id = view.id();
-    #[cfg(not(feature = "media"))]
+    #[cfg(not(feature = "video"))]
     if matches!(view.kind(), nsh_core::ViewKind::Video) {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {
-            log::warn!("a Video shows nothing: this runtime was built without the feature `media`")
+            log::warn!("a Video shows nothing: this runtime was built without the feature `video`")
         });
     }
     let host = match view.kind() {
-        #[cfg(feature = "media")]
+        #[cfg(feature = "video")]
         nsh_core::ViewKind::Video => Host::Video(video::VideoItem::new(surface, id)),
         #[cfg(feature = "webview")]
         nsh_core::ViewKind::WebView => Host::Web(web::WebItem::new(surface, view)),
@@ -633,7 +634,7 @@ pub(crate) fn props(surface: &Rc<Surface>, view: &NshView, props: &NativeProps) 
         .get(&view.id())
         .map(Host::item_ref);
     match (host, props) {
-        #[cfg(feature = "media")]
+        #[cfg(feature = "video")]
         (Some(HostRef::Video(video)), NativeProps::Video(p)) => {
             let base = surface.native.asset_base.borrow().clone();
             video.set(surface, p, base.as_ref());
@@ -705,7 +706,7 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command) 
         .get(&view.id())
         .map(Host::item_ref);
     match (host, command) {
-        #[cfg(feature = "media")]
+        #[cfg(feature = "video")]
         (Some(HostRef::Video(video)), Command::Seek(seconds)) => video.seek(*seconds),
         #[cfg(feature = "webview")]
         (Some(HostRef::Web(web)), _) => web.command(command),
@@ -723,7 +724,7 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command) 
 /// A host's item, cloned out of the map so that no borrow of it is held
 /// while the control runs.
 enum HostRef {
-    #[cfg(feature = "media")]
+    #[cfg(feature = "video")]
     Video(Rc<video::VideoItem>),
     #[cfg(feature = "webview")]
     Web(Rc<web::WebItem>),
@@ -733,7 +734,7 @@ enum HostRef {
 impl Host {
     fn item_ref(&self) -> HostRef {
         match self {
-            #[cfg(feature = "media")]
+            #[cfg(feature = "video")]
             Host::Video(v) => HostRef::Video(v.clone()),
             #[cfg(feature = "webview")]
             Host::Web(w) => HostRef::Web(w.clone()),
@@ -1396,7 +1397,7 @@ fn intersect(a: RECT, b: RECT) -> Option<RECT> {
 
 /// Where a video's source is.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(feature = "media"), allow(dead_code))]
+#[cfg_attr(not(feature = "video"), allow(dead_code))]
 pub(crate) enum Location {
     /// A URL Media Foundation opens (`https://`, `file://`, ...).
     Url(String),
@@ -1406,7 +1407,7 @@ pub(crate) enum Location {
 
 impl Location {
     /// The URL the media engine opens.
-    #[cfg_attr(not(feature = "media"), allow(dead_code))]
+    #[cfg_attr(not(feature = "video"), allow(dead_code))]
     pub(crate) fn url(&self) -> String {
         match self {
             Location::Url(url) => url.clone(),
@@ -1416,7 +1417,7 @@ impl Location {
 }
 
 /// Resolves `source` (`asset:/` URIs against `base`).
-#[cfg_attr(not(feature = "media"), allow(dead_code))]
+#[cfg_attr(not(feature = "video"), allow(dead_code))]
 pub(crate) fn locate(source: &str, base: Option<&AssetBase>) -> Option<Location> {
     if let Some(path) = source.strip_prefix("asset:/") {
         let path = path.trim_start_matches('/');
@@ -1443,7 +1444,7 @@ pub(crate) fn locate(source: &str, base: Option<&AssetBase>) -> Option<Location>
 /// A `file:` URL for a Windows path (`C:\a b\c.mp4` →
 /// `file:///C:/a%20b/c.mp4`; `\\server\share\c.mp4` →
 /// `file://server/share/c.mp4`).
-#[cfg_attr(not(feature = "media"), allow(dead_code))]
+#[cfg_attr(not(feature = "video"), allow(dead_code))]
 fn file_url(path: &str) -> String {
     let unc = path.strip_prefix(r"\\");
     let mut url = String::with_capacity(path.len() + 8);
@@ -1463,13 +1464,13 @@ fn file_url(path: &str) -> String {
 
 /// Sends a control's events to JS, when JS listens to them.
 #[derive(Clone)]
-#[cfg_attr(not(any(feature = "webview", feature = "media")), allow(dead_code))]
+#[cfg_attr(not(any(feature = "webview", feature = "video")), allow(dead_code))]
 struct Emitter {
     surface: Weak<Surface>,
     id: NodeId,
 }
 
-#[cfg_attr(not(any(feature = "webview", feature = "media")), allow(dead_code))]
+#[cfg_attr(not(any(feature = "webview", feature = "video")), allow(dead_code))]
 impl Emitter {
     fn new(surface: &Rc<Surface>, id: NodeId) -> Self {
         Emitter {
@@ -1500,7 +1501,7 @@ impl Emitter {
     }
 }
 
-#[cfg_attr(not(any(feature = "webview", feature = "media")), allow(dead_code))]
+#[cfg_attr(not(any(feature = "webview", feature = "video")), allow(dead_code))]
 fn error(message: String) -> EventPayload {
     EventPayload::Map(vec![("message", PayloadValue::Str(message))])
 }

@@ -79,6 +79,7 @@ impl Coordinator {
                 build: current.build.as_ref().map(super::admission::Build::key),
                 provider: None,
                 clean: false,
+                compact_busy: false,
             });
             call
         } else {
@@ -319,7 +320,11 @@ impl Coordinator {
         match &input {
             Input::Call { thread, run, .. }
             | Input::CheckedCall { thread, run, .. }
-            | Input::SmallCall { thread, run, .. }
+            | Input::SmallCall {
+                thread,
+                build: BuildKey { run, .. },
+                ..
+            }
             | Input::Rejected { thread, run, .. }
             | Input::Record { thread, run, .. }
             | Input::CallFinished { thread, run, .. } => {
@@ -706,10 +711,11 @@ impl super::Run {
         let route = self
             .route
             .filter(|route| route.kind == ConnectionKind::LocalChat)?;
-        let targets = self.build.as_ref()?.drawings.small_targets_on(route.tag);
+        let build = self.build.as_ref()?;
+        let targets = build.drawings.small_targets_on(route.tag);
         Some(Input::SmallCall {
             thread: self.thread,
-            run: self.id,
+            build: build.key(),
             call,
             targets: targets.to_vec(),
             args,

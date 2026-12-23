@@ -50,6 +50,41 @@ const _: () = assert!(
     "a transcript fits a data frame"
 );
 
+/// The language spoken replies use, whichever voice and model speak them. New ones go last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpokenLanguage {
+    /// American English.
+    #[default]
+    English,
+    /// Spanish.
+    Spanish,
+    /// French.
+    French,
+    /// Brazilian Portuguese.
+    BrazilianPortuguese,
+}
+
+impl SpokenLanguage {
+    /// Every language, in wire order.
+    pub const ALL: [Self; 4] = [
+        Self::English,
+        Self::Spanish,
+        Self::French,
+        Self::BrazilianPortuguese,
+    ];
+
+    /// Its BCP 47 tag, as `config.toml` stores it.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Spanish => "es",
+            Self::French => "fr",
+            Self::BrazilianPortuguese => "pt-BR",
+        }
+    }
+}
+
 /// A spoken segment of one run, numbered from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SegmentId(pub u32);
