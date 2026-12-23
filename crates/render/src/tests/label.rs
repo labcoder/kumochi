@@ -177,8 +177,9 @@ fn the_inverse_ring_is_only_for_a_built_in_pair_that_passes_on_both_grounds() {
     );
 }
 
-/// Mutation: the plate or the opacity left out of the rule, where a title, an arrow label or an
-/// emphasised row's cell takes an ink picked for a fill that isn't behind it.
+/// Mutation: any of the item's fills taken as behind its words, where a title, an arrow label, an
+/// emphasised row's cell or a word in an L's cutout or over a notch takes an ink picked for a fill
+/// that isn't. Or concave outlines left out, where a word whole on one loses its ink.
 #[test]
 fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_track() {
     let put = r#"{"step":{"id":"s","put":[
@@ -188,6 +189,13 @@ fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_tra
         {"edge":{"id":"e","in":"g","from":"a","to":"b","label":"arrow"}},
         {"shape":{"id":"f","kind":"rect","box":[0,0,80,40],"fill":"blue","label":"filled"}},
         {"shape":{"id":"o","kind":"rect","box":[0,50,80,40],"label":"outline"}},
+        {"shape":{"id":"k","kind":"circle","box":[90,0,60,60],"fill":"blue","label":"round"}},
+        {"shape":{"id":"l","kind":"polygon","fill":"blue","label":"cutout",
+            "points":[[0,0],[240,0],[240,40],[40,40],[40,240],[0,240]]}},
+        {"shape":{"id":"n","kind":"polygon","fill":"blue","label":"clear",
+            "points":[[0,0],[240,0],[240,240],[140,240],[140,130],[100,130],[100,240],[0,240]]}},
+        {"shape":{"id":"p","kind":"polygon","fill":"blue","label":"partly",
+            "points":[[0,0],[240,0],[240,240],[140,240],[140,122],[100,122],[100,240],[0,240]]}},
         {"text":{"id":"t","at":[200,20],"text":"text"}},
         {"callout":{"id":"c","target":[300,20],"text":"callout"}},
         {"table":{"id":"w","cols":["column"]}},
@@ -230,9 +238,16 @@ fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_tra
         others.sort_unstable();
         assert_eq!(
             filled,
-            ["box", "callout", "column", "diamond", "filled", "sub"]
+            [
+                "box", "callout", "clear", "column", "diamond", "filled", "round", "sub"
+            ]
         );
-        assert_eq!(others, ["arrow", "outline", "row", "text", "title"]);
+        assert_eq!(
+            others,
+            [
+                "arrow", "cutout", "outline", "partly", "row", "text", "title"
+            ]
+        );
     }
 }
 

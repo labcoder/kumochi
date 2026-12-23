@@ -64,19 +64,6 @@ pub fn backs_its_labels(primitives: &[Prim]) -> bool {
         .any(|prim| matches!(prim, Prim::Fill { .. } | Prim::Rect { fill: Some(_), .. }))
 }
 
-/// Whether an item paints the ground its own words read on: a fill of at least half opacity. A
-/// weaker one is a tint, such as an emphasised row's, whose words read on what is under the item.
-#[must_use]
-pub fn grounds_its_labels(primitives: &[Prim]) -> bool {
-    primitives.iter().any(|prim| match prim {
-        Prim::Fill { color, .. }
-        | Prim::Rect {
-            fill: Some(color), ..
-        } => color.opacity >= 0.5,
-        _ => false,
-    })
-}
-
 /// The page's rows: cells pack left to right, and a cell that doesn't fit its row starts the
 /// next one, below that row's tallest cell.
 #[derive(Clone, Copy, PartialEq, Eq)]

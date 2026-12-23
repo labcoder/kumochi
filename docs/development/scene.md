@@ -1150,8 +1150,11 @@ This is a local layout decision, not a check of glyph overhang, transformed or o
 art, the desktop or sampled motion. Opacity tracks still apply to the whole item. A colour track
 recolours the whole item too, except words on its own fill: the NativeShell renderer picks their
 ink from the fill's colour in each frame, by the same pair (see [Words on a recoloured
-fill](render.md)). A tint under half opacity, such as an emphasised row's, is no such fill, and
-unfilled shapes, lines, plain text and plated labels take the track's colour.
+fill](render.md)). Layout decides which those are once, in `Item::grounded`: a diagram node's,
+a callout's and a table's title and column names always, and a filled shape's only when the
+label's whole measured box lies inside the shape's outline. A label over a cutout, or only
+partly on the fill, takes the track's colour, as do the words of unfilled shapes, plain text,
+plated labels, charts, and rows, whose emphasis is only a tint.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
 (OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds

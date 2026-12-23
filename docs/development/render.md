@@ -1662,10 +1662,11 @@ vertices a label:
   clamped to 1, and blending is premultiplied. An override replaces the colour of a label
   without colour glyphs, `override × coverage`, and fades every label by its opacity.
 - **Words on a recoloured fill.** An override also paints its item's own fill, so words on that
-  fill (`LabelHalo::Filled`: an item whose fill is at least half opaque, `grounds_its_labels`,
-  and that has no late label plate) don't take it. The label's vertex stage picks their ink from
-  the override's colour in that frame: the label's own where it reads at 4.5:1, otherwise the
-  palette's foreground or surface (`theme::label_inks`), whichever reads better. On a midtone
+  fill (`LabelHalo::Filled`, which preparation decides as [`Item::grounded`](scene.md)) don't
+  take it. The label's vertex stage picks their ink from the override's colour in that frame: the
+  label's own where it reads at 4.5:1, otherwise the palette's foreground or surface
+  (`theme::label_inks`), whichever reads better. The ink switches in the frame where the fill
+  crosses the threshold, with no blend. On a midtone
   neither may reach 4.5:1; the worst grey leaves 3.9:1 in Dusk and 4.0:1 in Day. The ratio takes
   the fill as opaque. The two inks travel in the label's halo words, which such a label doesn't
   use, so its 40 bytes, the records and the CPU's work per frame stay as they were. A label with

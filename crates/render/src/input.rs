@@ -2,9 +2,7 @@
 //! each rect's corner pieces here, with the scene crate's own count at the scale it charged.
 
 use kumochi_scene::{
-    display::{
-        OUTLINE_POINT_LIMIT, Paint, Prim, backs_its_labels, grounds_its_labels, rect_corners,
-    },
+    display::{OUTLINE_POINT_LIMIT, Paint, Prim, backs_its_labels, rect_corners},
     geom::Rect,
     motion::SourceHalo,
     record::Align as Placed,
@@ -49,7 +47,7 @@ impl BuildInput {
         let first = usize::try_from(from.object).map_err(|_| Failure::Order)?;
         let start = usize::try_from(from.prim).map_err(|_| Failure::Order)?;
         let issued = match sources.get(first) {
-            Some((_, _, prims, _, _)) => start == 0 || start < prims.len(),
+            Some((_, _, prims, ..)) => start == 0 || start < prims.len(),
             None => sources.is_empty() && from == Cursor::START,
         };
         if !issued || self.holds(cache.id()) {
@@ -59,12 +57,12 @@ impl BuildInput {
             return Ok(Some(from));
         }
         self.begin(cache.id(), from, cache.halo().map(color))?;
-        for (object, (_, paint_scale, prims, halo, plate)) in sources.iter().enumerate().skip(first)
+        for (object, (_, paint_scale, prims, halo, plate, grounded)) in
+            sources.iter().enumerate().skip(first)
         {
             let start = if object == first { start } else { 0 };
-            let plated = *plate < prims.len();
             let labels = match halo {
-                _ if !plated && grounds_its_labels(prims) => LabelHalo::Filled,
+                _ if *grounded => LabelHalo::Filled,
                 SourceHalo::Off => LabelHalo::Off,
                 _ if backs_its_labels(prims) => LabelHalo::Off,
                 SourceHalo::Page => LabelHalo::Page,
