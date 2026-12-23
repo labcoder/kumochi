@@ -159,6 +159,9 @@ pub(super) struct Lease {
     picture: Option<PictureGrant>,
     /// The protected context this send carries, which its grant also gates.
     context: Option<ContextGate>,
+    /// The cloud model the user sent the run's words on to, while this send carries them there and
+    /// may not have written them.
+    words: Option<kumochi_protocol::message::ScreenRecipient>,
 }
 
 /// The picture a send would carry, without any of its data or recipient.
@@ -205,6 +208,13 @@ impl Coordinator {
             .find(|held| held.id == lease)?
             .picture
             .clone()
+    }
+
+    /// Whether `lease`'s send carries words the user sent on to its model.
+    pub(crate) fn carries_words(&self, lease: LeaseId) -> bool {
+        self.leases
+            .iter()
+            .any(|held| held.id == lease && held.words.is_some())
     }
 
     pub(crate) fn code_picture_grants(&self, run: RunId) -> impl Iterator<Item = &PictureGrant> {
@@ -715,9 +725,10 @@ impl Coordinator {
         if !inline {
             run.progress.first_grant.get_or_insert(key);
         }
-        // The first request with the words in it: a summary's rewrite carries none of them.
-        let reached = run.sent_on.take_if(|_| !inline).filter(|to| {
-            run.route.is_some_and(|route| route.kind == to.connection)
+        // A summary's rewrite carries none of them.
+        let words = run.sent_on.clone().filter(|to| {
+            !inline
+                && run.route.is_some_and(|route| route.kind == to.connection)
                 && (run.snapshot.as_ref())
                     .and_then(|snapshot| snapshot.choice.as_ref())
                     .is_some_and(|choice| choice.model == to.slug)
@@ -728,13 +739,42 @@ impl Coordinator {
             screen.told = true;
         }
         self.grant(SendKey::Build(key), sources, hold, screen, effects);
-        if let Some(to) = reached {
-            effects.push(Effect::Store(StoreOp::ReachedCloud { run: key.run, to }));
-        }
-        if revocable && let Some(lease) = self.leases.last_mut() {
+        let lease = self.leases.last_mut().expect("just granted");
+        lease.words = words;
+        if revocable {
             lease.picture = Some(PictureGrant::new());
             lease.context = carried;
         }
+    }
+
+    /// `lease`'s send is about to write words the user sent on to its model.
+    pub(super) fn send_wrote(
+        &mut self,
+        lease: LeaseId,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        let at = self
+            .leases
+            .iter()
+            .position(|held| held.id == lease)
+            .ok_or(Stale)?;
+        self.words_reached(at, effects);
+        Ok(())
+    }
+
+    /// The cloud model the user sent a run's words on to may have them, since the send at `at` that
+    /// carries them may have written some. From here they're ordinary cloud history.
+    fn words_reached(&mut self, at: usize, effects: &mut Vec<Effect>) {
+        let SendKey::Build(BuildKey { run, .. }) = self.leases[at].id.key else {
+            return;
+        };
+        let Some(to) = self.leases[at].words.take() else {
+            return;
+        };
+        if let Some(current) = self.current.live_mut().filter(|current| current.id == run) {
+            current.sent_on = None;
+        }
+        effects.push(Effect::Store(StoreOp::ReachedCloud { run, to }));
     }
 
     /// Recheck the live request before turning a committed authorization into a transport lease.
@@ -819,6 +859,7 @@ impl Coordinator {
             screen,
             picture: None,
             context: None,
+            words: None,
         });
         effects.push(Effect::Grant(id));
         self.arm_send(id, hold, effects);
@@ -854,6 +895,9 @@ impl Coordinator {
             .ok_or(Stale)?;
         if let Some(carried) = self.leases[at].screen.take() {
             self.screen_settled(carried, unsent, effects);
+        }
+        if !unsent {
+            self.words_reached(at, effects);
         }
         let revoked = unsent
             && self.leases[at]
