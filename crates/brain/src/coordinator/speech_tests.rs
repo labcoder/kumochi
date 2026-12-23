@@ -128,6 +128,13 @@ pub(super) fn queued() -> Coordinator {
     core
 }
 
+/// A run whose reply so far is `delta`, with the effects that delta had.
+pub(crate) fn speaking(delta: &str) -> (Coordinator, Vec<Effect>) {
+    let mut core = queued();
+    let effects = say(&mut core, delta);
+    (core, effects)
+}
+
 fn reply_frames(effects: Vec<Effect>) -> Vec<DataToShell> {
     effects
         .into_iter()
