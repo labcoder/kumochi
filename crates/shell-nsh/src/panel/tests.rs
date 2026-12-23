@@ -2645,6 +2645,49 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
     }
 }
 
+#[test]
+fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
+    let environment = Environment {
+        font_scale: 2.25,
+        ..shown_at(Os::Windows, size(px(520.0), px(336.0)), 2.5)
+    };
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    let input = labelled(&items, "Message Kumo");
+    let (_, _, chain) = recovery_action(&items);
+    let &[(card, card_end), (footer, footer_end)] = chain.as_slice() else {
+        panic!("recovery and the composer each have a viewport");
+    };
+    assert!(card_end > px(0.0));
+    assert_eq!(footer_end, px(0.0));
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    items.extend(settle_recovery_panel(&mut core));
+
+    let before_warning = items.len();
+    show_local_reminder(&mut core, &mut items, input, &receipt, || {
+        recovery_box_input(&reports)
+    });
+    let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
+    assert!(matches!(recovery_action(&items).2.as_slice(),
+        [(card_id, card_end), (footer_id, footer_end)]
+            if *card_id == card && *footer_id == footer && *card_end > px(0.0) && *footer_end > px(0.0)
+    ));
+    assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
+
+    let narrow = Environment {
+        font_scale: environment.font_scale,
+        ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.5)
+    };
+    let before_resize = items.len();
+    resize_recovery_panel(&mut core, &narrow);
+    items.extend(settle_recovery_panel(&mut core));
+    assert!(matches!(recovery_action(&items).2.as_slice(),
+        [(card_id, card_end), (footer_id, footer_end)]
+            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
+    ));
+    assert_visible_warning_start(&mut core, &items[before_resize..], footer, reminder);
+}
+
 #[derive(Clone, Copy)]
 enum LocalAnswer {
     Enter,
@@ -2652,6 +2695,8 @@ enum LocalAnswer {
 }
 
 const RECOVERY_DRAFT: &str = "a draft for the local model";
+const LOCAL_DRAFT_WARNING: &str =
+    "You wrote this for the model on this computer. Press Send again to send it to Luna.";
 
 fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
     let environment = Environment {
@@ -2678,10 +2723,7 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
         count: 0,
         stamp,
     };
-    let reminder = items_text(
-        &items,
-        "You wrote this for the model on this computer. Press Send again to send it to Luna.",
-    );
+    let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
     let send = labelled(&items, "Send");
     let (action, label, chain) = recovery_action(&items);

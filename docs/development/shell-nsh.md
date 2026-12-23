@@ -2082,11 +2082,12 @@ returns the viewport to the box. The footer also reveals an already focused edit
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
 the same box. The header and virtual history stay outside that viewport, and the editor's top
-focus-ring clearance is inside the shared scroll clip. A new local-draft reminder reveals its start
-even if the composer was scrolled away when Enter asked to send. It is a reading stop in
-that footer, with arrow keys to scroll through wrapped copy. Send and a fresh Enter on the same
-editor still answer it, but held Enter does not. The Latest slot still keeps its height while
-its control comes and goes.
+focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
+automatically revealing the editor: its start comes into view on arrival and when the footers
+switch between shared and separate scrolling. The editor can sit partly out of view while that
+warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
+wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.

@@ -608,13 +608,16 @@ impl FooterScroll {
             move |sample| {
                 let end = (sample.content_size.height - sample.size.height).max(px(0.0));
                 let (_, previous_end) = scroll.position.replace((sample.offset.y, end));
-                if end != previous_end && !scroll.reading.get() {
+                if end != previous_end && scroll.reminder.with(Option::is_none) {
                     scroll.reveal_if_away();
                 }
             },
         );
         effect(move || {
-            if scroll.following.get() && (shared.get() || scroll.position.get().1 > px(0.0)) {
+            if scroll.following.get()
+                && (shared.get() || scroll.position.get().1 > px(0.0))
+                && scroll.reminder.with_untracked(Option::is_none)
+            {
                 scroll.reveal();
             }
         });
@@ -907,7 +910,8 @@ fn notice_rows(
     let reading = move || footer.reading.get();
     let warning = element_ref();
     effect(move || {
-        if reading() {
+        if reminder.with(Option::is_some) {
+            footer.reading.with(|_| ());
             warning.reveal(RevealOptions::default().animated(false));
         }
     });
