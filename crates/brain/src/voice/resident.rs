@@ -1,0 +1,281 @@
+//! A voice that lives in a worker process of its own. One owner task starts the worker in its own
+//! job, loads the voice, shows it to replies while it can speak, and reports it gone only once
+//! that job has ended.
+
+use std::future::Future;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::{mpsc, watch};
+
+use super::{LoadEvent, Reports};
+use crate::platform::Job;
+use crate::supervise::Generation;
+
+/// The worker behind a voice.
+pub(crate) trait Worker: Send + Sync + Sized + 'static {
+    /// What the log calls it.
+    const NAME: &'static str;
+
+    /// Starts the worker in `limit`, nested in `jobs`, with nothing loaded. It blocks.
+    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> io::Result<Self>;
+
+    /// Loads the voice in `dir`: its rate and the generation holding it, or how the load is
+    /// reported to have failed.
+    fn load(
+        &self,
+        dir: PathBuf,
+    ) -> impl Future<Output = Result<(u32, Generation), LoadEvent>> + Send;
+
+    /// The latest generation that ended.
+    fn ended(&self) -> watch::Receiver<Option<Generation>>;
+}
+
+/// The owner's handle. Dropping it ends the voice.
+pub(crate) struct Owner<W> {
+    commands: mpsc::UnboundedSender<Command>,
+    ready: watch::Sender<Option<Arc<Resident<W>>>>,
+}
+
+pub(super) enum Command {
+    Load(PathBuf, u64),
+    Stop(u64, LoadEvent),
+}
+
+/// A loaded voice.
+pub(crate) struct Resident<W> {
+    pub(crate) rate: u32,
+    pub(super) ask: u64,
+    pub(super) voice: W,
+    pub(super) loaded: Generation,
+    pub(super) ended: watch::Receiver<Option<Generation>>,
+    pub(super) admission: Mutex<Admission>,
+    pub(super) commands: mpsc::WeakUnboundedSender<Command>,
+}
+
+/// Whether the voice still takes a Speak, and which number the next one gets. One lock holds both,
+/// so a voice is retired either before a Speak is sent or after it, never while it's being sent.
+#[derive(Default)]
+pub(super) struct Admission {
+    pub(super) next: u64,
+    retired: bool,
+}
+
+impl<W: Worker> Resident<W> {
+    pub(crate) fn usable(&self) -> bool {
+        self.takes_speaks(&self.admission())
+    }
+
+    pub(super) fn takes_speaks(&self, admission: &Admission) -> bool {
+        !admission.retired && self.ended.borrow().is_none_or(|end| end < self.loaded)
+    }
+
+    pub(super) fn admission(&self) -> MutexGuard<'_, Admission> {
+        self.admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lost(&self) {
+        self.end(self.admission(), LoadEvent::Lost);
+    }
+
+    pub(super) fn end(&self, mut admission: MutexGuard<'_, Admission>, event: LoadEvent) {
+        if !std::mem::replace(&mut admission.retired, true)
+            && let Some(commands) = self.commands.upgrade()
+        {
+            tracing::info!(voice = W::NAME, ?event, "a voice is retired");
+            commands.send(Command::Stop(self.ask, event)).ok();
+        }
+    }
+}
+
+pub(super) fn track_loss<W: Worker>(resident: &Arc<Resident<W>>) {
+    let mut ended = resident.ended.clone();
+    let loaded = resident.loaded;
+    let resident = Arc::downgrade(resident);
+    drop(tokio::spawn(async move {
+        if ended
+            .wait_for(|end| end.is_some_and(|end| end >= loaded))
+            .await
+            .is_ok()
+            && let Some(resident) = resident.upgrade()
+        {
+            resident.lost();
+        }
+    }));
+}
+
+impl<W: Worker> Owner<W> {
+    pub(crate) fn start(exe: PathBuf, jobs: Arc<Job>, reports: Reports) -> Self {
+        let (commands, receive) = mpsc::unbounded_channel();
+        let (ready, _) = watch::channel(None);
+        drop(tokio::spawn(run(
+            exe,
+            jobs,
+            reports,
+            receive,
+            commands.downgrade(),
+            ready.clone(),
+        )));
+        Self { commands, ready }
+    }
+
+    /// The voice, whenever it's loaded.
+    pub(crate) fn voice(&self) -> Shown<W> {
+        Shown(self.ready.subscribe())
+    }
+
+    pub(crate) fn load(&self, dir: PathBuf, ask: u64) {
+        self.commands.send(Command::Load(dir, ask)).ok();
+    }
+
+    pub(crate) fn unload(&self, ask: u64) {
+        retire(&self.ready, ask);
+        self.commands
+            .send(Command::Stop(ask, LoadEvent::Unloaded))
+            .ok();
+    }
+}
+
+/// A view of an owner's voice, which doesn't keep the voice loaded.
+pub(crate) struct Shown<W>(watch::Receiver<Option<Arc<Resident<W>>>>);
+
+impl<W: Worker> Shown<W> {
+    pub(crate) fn ready(&self) -> Option<Arc<Resident<W>>> {
+        self.0
+            .borrow()
+            .as_ref()
+            .filter(|voice| voice.usable())
+            .cloned()
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(voice: Option<Arc<Resident<W>>>) -> Self {
+        Self(watch::channel(voice).1)
+    }
+}
+
+pub(super) fn retire<W: Worker>(ready: &watch::Sender<Option<Arc<Resident<W>>>>, ask: u64) {
+    ready.send_if_modified(|current| {
+        if let Some(voice) = current.as_ref().filter(|voice| voice.ask == ask) {
+            voice.admission().retired = true;
+            *current = None;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+async fn stop<W: Worker>(
+    job: Arc<Job>,
+    ask: u64,
+    ready: &watch::Sender<Option<Arc<Resident<W>>>>,
+) -> bool {
+    retire(ready, ask);
+    matches!(
+        tokio::task::spawn_blocking(move || job.shut_down()).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn run<W: Worker>(
+    exe: PathBuf,
+    jobs: Arc<Job>,
+    reports: Reports,
+    mut receive: mpsc::UnboundedReceiver<Command>,
+    commands: mpsc::WeakUnboundedSender<Command>,
+    ready: watch::Sender<Option<Arc<Resident<W>>>>,
+) {
+    let mut current = None;
+    let mut unconfirmed = false;
+    while let Some(command) = receive.recv().await {
+        match command {
+            Command::Load(dir, ask) => {
+                if let Some((old, job)) = current.take() {
+                    unconfirmed = !stop(job, old, &ready).await;
+                    reports.send(
+                        old,
+                        if unconfirmed {
+                            LoadEvent::Unavailable
+                        } else {
+                            LoadEvent::Unloaded
+                        },
+                    );
+                }
+                if unconfirmed {
+                    reports.send(ask, LoadEvent::Unavailable);
+                    continue;
+                }
+                let Ok(limit) = Job::limited(1).map(Arc::new) else {
+                    reports.send(ask, LoadEvent::Failed);
+                    continue;
+                };
+                let (bin, root, worker) = (exe.clone(), Arc::clone(&jobs), Arc::clone(&limit));
+                let opened = tokio::task::spawn_blocking(move || W::start(bin, root, worker))
+                    .await
+                    .unwrap_or_else(|_| Err(io::Error::other("worker start task failed")));
+                let outcome = match opened {
+                    Ok(voice) => voice
+                        .load(dir)
+                        .await
+                        .map(|(rate, loaded)| (voice, rate, loaded)),
+                    Err(error) => {
+                        tracing::warn!(voice = W::NAME, kind = ?error.kind(), "a voice worker did not start");
+                        Err(LoadEvent::Failed)
+                    }
+                };
+                match outcome {
+                    Ok((voice, rate, loaded)) => {
+                        let resident = Arc::new(Resident {
+                            rate,
+                            ask,
+                            ended: voice.ended(),
+                            voice,
+                            loaded,
+                            admission: Mutex::default(),
+                            commands: commands.clone(),
+                        });
+                        track_loss(&resident);
+                        ready.send_replace(Some(resident));
+                        current = Some((ask, limit));
+                        reports.send(ask, LoadEvent::Loaded);
+                    }
+                    Err(refused) => {
+                        unconfirmed = !stop(limit, ask, &ready).await;
+                        reports.send(
+                            ask,
+                            if unconfirmed {
+                                LoadEvent::Unavailable
+                            } else {
+                                refused
+                            },
+                        );
+                    }
+                }
+            }
+            Command::Stop(ask, event) => {
+                if current.as_ref().is_some_and(|(active, _)| *active == ask)
+                    && let Some((_, job)) = current.take()
+                {
+                    unconfirmed = !stop(job, ask, &ready).await;
+                }
+                reports.send(
+                    ask,
+                    if unconfirmed {
+                        LoadEvent::Unavailable
+                    } else {
+                        event
+                    },
+                );
+            }
+        }
+    }
+    if let Some((ask, job)) = current
+        && !stop(job, ask, &ready).await
+    {
+        reports.send(ask, LoadEvent::Unavailable);
+    }
+}

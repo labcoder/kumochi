@@ -517,7 +517,7 @@ fn supervise<K: Kind>(
 
 /// Each request a test plays the worker for: its body and the answer to send.
 #[cfg(test)]
-type Played<K> = mpsc::Receiver<(<K as Kind>::Request, Answer<K>)>;
+pub(crate) type Played<K> = mpsc::Receiver<(<K as Kind>::Request, Answer<K>)>;
 
 /// A handle with no worker: each request's body and answer arrive on the returned queue, so a
 /// kind's own tests can play the worker.

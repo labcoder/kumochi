@@ -1,0 +1,220 @@
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use kumochi_protocol::message::{RunId, SegmentId, SpokenLanguage::*};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use super::*;
+use crate::platform::speech_wire::{SpeechReply, SpeechRequest};
+use crate::speech::Speech;
+use crate::supervise::Played;
+use crate::voice::Reports;
+use crate::voice::pump::Pump;
+use crate::voice::resident::Command;
+use crate::voice::tts::{Engine, TtsError, TtsEvent, TtsHandle};
+
+const WAIT: Duration = Duration::from_secs(5);
+const RUN: RunId = RunId(1);
+
+struct English1;
+
+impl Engine for English1 {
+    type Stream = std::iter::Once<Result<Vec<f32>, TtsError>>;
+
+    fn stream(&self, _: &str) -> Result<Self::Stream, TtsError> {
+        Ok(std::iter::once(Ok(vec![0.0])))
+    }
+}
+
+struct Rig {
+    voice: Arc<Resident>,
+    requests: Played<Speech>,
+    commands: mpsc::UnboundedReceiver<Command>,
+    _owner: mpsc::UnboundedSender<Command>,
+    pump: Pump,
+}
+
+/// A loaded Supertonic beside a Phonon that nothing has loaded.
+fn rig() -> Rig {
+    let (speech, requests) = SpeechHandle::detached();
+    let (owner, commands) = mpsc::unbounded_channel();
+    let voice = Arc::new(Resident {
+        rate: RATE,
+        ask: 11,
+        ended: speech.ended(),
+        voice: SpeechWorker {
+            speech,
+            natives: PathBuf::new(),
+        },
+        loaded: Generation(0),
+        admission: Mutex::default(),
+        commands: owner.downgrade(),
+    });
+    let shown = SupertonicVoice::fixture(Some(Arc::clone(&voice)));
+    let tts = TtsHandle::spawn_voices(
+        Handle::current(),
+        Reports::new().0,
+        Some(shown),
+        |_: &Path| Ok(English1),
+    )
+    .expect("TTS starts");
+    Rig {
+        voice,
+        requests,
+        commands,
+        _owner: owner,
+        pump: Pump::new(tts),
+    }
+}
+
+impl Rig {
+    fn say(&mut self, segment: u32, text: &str, language: SpokenLanguage) {
+        self.pump.speak(
+            RUN,
+            SegmentId(segment),
+            RATE,
+            text.to_owned(),
+            language,
+            None,
+        );
+        self.pump.credit(RUN, 1_000_000);
+    }
+
+    /// The next Speak's text and language, once answered with `reply`.
+    async fn answer(&mut self, reply: SpeechReply) -> (String, SpokenLanguage) {
+        let (request, answer) = timeout(WAIT, self.requests.recv())
+            .await
+            .expect("a Speak in time")
+            .expect("a Speak");
+        let SpeechRequest::Speak { text, language } = request else {
+            panic!("only Speaks are sent");
+        };
+        answer.send(Ok((reply, Generation(0)))).ok();
+        (text, language)
+    }
+
+    async fn event(&mut self) -> TtsEvent {
+        timeout(WAIT, self.pump.next()).await.expect("an event").1
+    }
+}
+
+fn spoken(rate: u32, samples: usize) -> SpeechReply {
+    let pcm = [0, 8].repeat(samples);
+    SpeechReply::Spoken { rate, pcm }
+}
+
+fn failed(segment: u32, error: TtsError) -> TtsEvent {
+    TtsEvent::Failed { segment, error }
+}
+
+/// It speaks with Phonon unloaded, its numbers spelled in its language, a long sentence cut at a
+/// clause, and the sound in frames of at most 100 ms.
+#[tokio::test]
+async fn a_reply_in_another_language_is_spoken_by_supertonic() {
+    let mut rig = rig();
+    let head = format!("{},", "a".repeat(150));
+    rig.say(0, &format!("{head} son 42."), Spanish);
+    assert_eq!(rig.answer(spoken(RATE, 4_411)).await, (head, Spanish));
+    for samples in [4_410, 1] {
+        let samples = vec![2_048; samples];
+        assert_eq!(
+            rig.event().await,
+            TtsEvent::Pcm {
+                segment: 0,
+                samples
+            }
+        );
+    }
+    assert_eq!(
+        rig.answer(spoken(RATE, 1)).await,
+        ("son cuarenta y dos.".to_owned(), Spanish)
+    );
+    let samples = vec![2_048];
+    assert_eq!(
+        rig.event().await,
+        TtsEvent::Pcm {
+            segment: 0,
+            samples
+        }
+    );
+    let total = 4_412;
+    assert_eq!(rig.event().await, TtsEvent::Done { segment: 0, total });
+}
+
+#[tokio::test]
+async fn english_never_goes_to_supertonic_and_a_retired_voice_leaves_the_reply_as_text() {
+    let mut rig = rig();
+    rig.say(0, "Hello.", English);
+    assert_eq!(rig.event().await, failed(0, TtsError::NotLoaded));
+    rig.voice.lost();
+    let mut rig = Rig {
+        pump: rig.pump,
+        ..rig
+    };
+    rig.pump.speak(
+        RunId(2),
+        SegmentId(0),
+        RATE,
+        "Olá.".to_owned(),
+        BrazilianPortuguese,
+        None,
+    );
+    assert_eq!(rig.event().await, failed(0, TtsError::Language));
+    assert!(rig.requests.try_recv().is_err(), "nothing was sent");
+}
+
+/// Words that can't be spoken fail their segment only; an answer that means the worker has no
+/// voice retires it.
+#[tokio::test]
+async fn only_a_broken_worker_retires_the_voice() {
+    for (reply, usable) in [
+        (SpeechReply::Failed(NativeError::Synthesis), true),
+        (spoken(48_000, 1), true),
+        (SpeechReply::NotLoaded, false),
+        (SpeechReply::Unloaded, false),
+    ] {
+        let mut rig = rig();
+        rig.say(0, "Bonjour.", French);
+        assert_eq!(rig.answer(reply).await, ("Bonjour.".to_owned(), French));
+        assert_eq!(rig.event().await, failed(0, TtsError::Synthesis));
+        assert_eq!(rig.voice.usable(), usable);
+        let told = matches!(
+            rig.commands.try_recv(),
+            Ok(Command::Stop(11, LoadEvent::Lost))
+        );
+        assert_eq!(told, !usable);
+    }
+}
+
+/// A Stop doesn't wait for the words being made, and nothing of them is heard later.
+#[tokio::test]
+async fn a_stopped_speak_is_let_go_and_the_next_one_goes_ahead() {
+    let mut rig = rig();
+    rig.say(0, "Uno.", Spanish);
+    let (_, late) = timeout(WAIT, rig.requests.recv())
+        .await
+        .expect("a Speak in time")
+        .expect("a Speak");
+    rig.pump.cancel(RUN);
+    rig.say(1, "Dos.", Spanish);
+    assert_eq!(rig.answer(spoken(RATE, 1)).await.0, "Dos.");
+    late.send(Ok((spoken(RATE, 9), Generation(0)))).ok();
+    let samples = vec![2_048];
+    assert_eq!(
+        rig.event().await,
+        TtsEvent::Pcm {
+            segment: 1,
+            samples
+        }
+    );
+    assert_eq!(
+        rig.event().await,
+        TtsEvent::Done {
+            segment: 1,
+            total: 1
+        }
+    );
+}

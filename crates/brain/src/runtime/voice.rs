@@ -26,6 +26,7 @@ use crate::voice::installer::Durable;
 use crate::voice::installer::{self, Effect, Folder, Installer, RemoveAnswer};
 use crate::voice::pump::Pump;
 use crate::voice::stt::SttHandle;
+use crate::voice::supertonic::Supertonic;
 use crate::voice::tts::TtsHandle;
 
 #[cfg(all(test, windows))]
@@ -36,6 +37,7 @@ pub(crate) struct Voice {
     models: PathBuf,
     stt: Option<SttHandle>,
     gpu: Option<Gpu>,
+    supertonic: Option<Supertonic>,
     /// Each part's reports, in `VoicePart::ALL` order.
     reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
     fetcher: Arc<dyn Fetch>,
@@ -57,6 +59,15 @@ impl std::fmt::Debug for Voice {
             .finish_non_exhaustive()
     }
 }
+
+/// The voices' handles, each `None` if it didn't start: speech input, Phonon with the thread that
+/// speaks for every voice, the GPU voice and Supertonic.
+pub(crate) type Handles = (
+    Option<SttHandle>,
+    Option<TtsHandle>,
+    Option<Gpu>,
+    Option<Supertonic>,
+);
 
 #[derive(Debug)]
 struct Fetching {
@@ -122,6 +133,7 @@ impl Voice {
         self.gpu
             .as_ref()
             .filter(|_| self.installer.ready(VoicePart::SpokenRepliesGpu))?
+            .voice()
             .ready()
     }
 
@@ -330,7 +342,7 @@ impl Brain {
         &mut self,
         models: PathBuf,
         stuck: &[(VoicePart, Folder)],
-        (stt, tts, gpu): (Option<SttHandle>, Option<TtsHandle>, Option<Gpu>),
+        (stt, tts, gpu, supertonic): Handles,
         reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
         fetcher: Arc<dyn Fetch>,
     ) {
@@ -349,7 +361,12 @@ impl Brain {
         let (installer, effects) = Installer::start(
             durable,
             whole,
-            [stt.is_some(), tts.is_some(), gpu.is_some() && tts.is_some()],
+            [
+                stt.is_some(),
+                tts.is_some(),
+                gpu.is_some() && tts.is_some(),
+                supertonic.is_some() && tts.is_some(),
+            ],
             stuck,
             self.config.view().hold_to_talk,
         );
@@ -359,6 +376,7 @@ impl Brain {
             models,
             stt,
             gpu,
+            supertonic,
             reports,
             fetcher,
             fetch: None,
@@ -419,6 +437,11 @@ impl Brain {
                                 gpu.load(dir, ask);
                             }
                         }
+                        VoicePart::SpokenRepliesMultilingual => {
+                            if let Some(supertonic) = &voice.supertonic {
+                                supertonic.load(dir, ask);
+                            }
+                        }
                     }
                 }
                 Effect::Unload { part, ask } => match part {
@@ -435,6 +458,11 @@ impl Brain {
                     VoicePart::SpokenRepliesGpu => {
                         if let Some(gpu) = &voice.gpu {
                             gpu.unload(ask);
+                        }
+                    }
+                    VoicePart::SpokenRepliesMultilingual => {
+                        if let Some(supertonic) = &voice.supertonic {
+                            supertonic.unload(ask);
                         }
                     }
                 },
@@ -622,7 +650,8 @@ impl Brain {
                 SttUnload::Kept
             });
         }
-        let loaded = voice.installer.ready(VoicePart::SpokenReplies)
+        let part = VoicePart::speaking(self.config.spoken_language());
+        let loaded = voice.installer.ready(part)
             && self.config.view().talk_back
             && !voice.deferred_talk_back;
         if loaded != voice.spoken {

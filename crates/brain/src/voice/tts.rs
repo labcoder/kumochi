@@ -8,6 +8,7 @@
 
 mod gpu;
 mod phonon;
+mod supertonic;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 
 use super::gpu::Resident;
+use super::supertonic::SupertonicVoice;
 use super::{LoadEvent, Reports};
 use kumochi_audio::Resampler;
 use kumochi_protocol::message::{MAX_SEGMENT_SECONDS, SpokenLanguage};
@@ -150,14 +152,29 @@ pub(crate) struct TtsHandle {
 }
 
 impl TtsHandle {
-    pub(crate) fn spawn(runtime: Handle, reports: Reports) -> io::Result<Self> {
+    /// `supertonic` speaks what Phonon can't, whenever it's loaded.
+    pub(crate) fn spawn(
+        runtime: Handle,
+        reports: Reports,
+        supertonic: Option<SupertonicVoice>,
+    ) -> io::Result<Self> {
         crate::platform::require_mode(crate::platform::Mode::Detached)?;
-        Self::spawn_with(runtime, reports, phonon::Phonon::load)
+        Self::spawn_voices(runtime, reports, supertonic, phonon::Phonon::load)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn spawn_with<E: Engine>(
         runtime: Handle,
         reports: Reports,
+        load: impl FnMut(&Path) -> Result<E, TtsError> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn_voices(runtime, reports, None, load)
+    }
+
+    pub(crate) fn spawn_voices<E: Engine>(
+        runtime: Handle,
+        reports: Reports,
+        supertonic: Option<SupertonicVoice>,
         load: impl FnMut(&Path) -> Result<E, TtsError> + Send + 'static,
     ) -> io::Result<Self> {
         let control = Arc::new(Control {
@@ -175,6 +192,7 @@ impl TtsHandle {
             generation: watcher,
             runtime,
             reports: reports.clone(),
+            supertonic,
         };
         std::thread::Builder::new()
             .name("voice-tts".into())
@@ -270,6 +288,7 @@ struct Owner {
     generation: watch::Receiver<u32>,
     runtime: Handle,
     reports: Reports,
+    supertonic: Option<SupertonicVoice>,
 }
 
 impl Owner {
@@ -322,10 +341,9 @@ impl Owner {
                         }
                     }
                 }
-                Next::Speak(speak) => match &engine {
-                    Some((_, loaded)) => self.speak(loaded, &speak),
-                    None => speak.fail(TtsError::NotLoaded),
-                },
+                Next::Speak(speak) => {
+                    self.speak(engine.as_ref().map(|(_, loaded)| loaded), &speak);
+                }
             }
         }
     }
@@ -378,7 +396,7 @@ impl Owner {
     }
 
     /// Returning drops the stream, which stops and joins Phonon's workers on this thread.
-    fn speak<E: Engine>(&mut self, engine: &E, speak: &Speak) {
+    fn speak<E: Engine>(&mut self, engine: Option<&E>, speak: &Speak) {
         let mine = speak.generation;
         if self.moved(mine) {
             return;
@@ -405,13 +423,22 @@ impl Owner {
             }
             failure
         } else if speak.language != SpokenLanguage::English {
-            // shortcut: Phonon speaks only English; a CPU voice for the others replaces this.
-            Some(TtsError::Language)
-        } else {
+            match self.supertonic.as_ref().and_then(SupertonicVoice::ready) {
+                Some(voice) => {
+                    let text = crate::voice_gpu::text::spelled(speak.language, &speak.text);
+                    let (runtime, generation) = (self.runtime.clone(), self.generation.clone());
+                    let stream = supertonic::frames(&voice, &text, speak, runtime, generation);
+                    self.synthesize(speak, (voice.rate, 1.0), stream)
+                }
+                None => Some(TtsError::Language),
+            }
+        } else if let Some(engine) = engine {
             match engine.stream(&speak.text) {
                 Ok(stream) => self.synthesize(speak, engine.format(), stream),
                 Err(error) => Some(error),
             }
+        } else {
+            Some(TtsError::NotLoaded)
         };
         if let Some(error) = failure {
             self.deliver(&speak.out, mine, failed(speak.segment, error));

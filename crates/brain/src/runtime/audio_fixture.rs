@@ -631,14 +631,19 @@ async fn attach_hold_input(brain: &mut Brain, dir: &Path, probe: Arc<AudioProbe>
     brain.attach_voice(
         dir.join("models"),
         &[],
-        (Some(stt), None, None),
-        [heard, tts, Reports::new().1],
+        (Some(stt), None, None, None),
+        [heard, tts, Reports::new().1, Reports::new().1],
         Arc::new(Offline),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [
+            Durable::Installed,
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Absent,
+        ],
         [Ok(true); 3],
-        [true, false, false],
+        [true, false, false, false],
         &[],
         true,
     );
