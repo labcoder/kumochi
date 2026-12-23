@@ -1674,7 +1674,7 @@ existing Needs you notice after a completion doesn't speak. That alert carries o
 localized status, never the task title.
 
 A hold's reply that nothing speaks is announced too, whole and once, when it's complete
-(`shell/reply.rs`): the peek's card may show only its beginning. A reply that was stopped, came
+(`shell/reply.rs`): the peek's card shows only its newest lines. A reply that was stopped, came
 back empty, failed in a task or broke off is announced as that line. It names no opening, so it's
 said even after the peek closed, but not once Chat, a task or the window shows, a newer hold
 began or the shell is quitting. `Debug` prints an announcement's length, never its text.
@@ -3987,20 +3987,27 @@ applies each call's steps at once.
   `owner::answered_ending` says: `Spoken`, the 1.5 s linger, once the run is `Done` with its
   frontier `heard`; `Dropped` once the run fails or stops, its speech stops or can't sound, another
   run takes the pair's output, or the pair goes. A reply nothing speaks shows on the card in the
-  state's place, below. A newer hold takes the turn over without ending it. While Listening, Kumo listens and line one says
-  so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
+  state's place, below. A newer hold takes the turn over without ending it. While Listening, Kumo
+  listens and line one says so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
   is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
   refused because hold-to-talk is off, shows nothing more.
-- **An unspoken reply.** The card shows the beginning of the words after the run's last tool
-  work, without their Markdown: two lines, about 80 letters (`voice::reply::Excerpt`), or one
-  line where large text leaves room for no more. What the reply came to is its `Outcome`, which
+- **An unspoken reply.** The card writes out the words after the run's last tool work, without
+  their Markdown, and shows the newest two lines, or one where large text leaves room for no
+  more. Once lines have rolled off, "Click for the rest in Chat" shows under them where it fits.
+  `voice::reply::Writing` keeps the pace and only a place in the reply's text: 35 letters a
+  second, eased faster when the reply is ahead, so the last word comes within about 10 seconds of
+  the reply's end. Words show whole; a run of more than 16 letters without a space shows as it's
+  written. It asks for a wake every 50 ms while letters wait and for none after. It lets go of old
+  text at a paragraph's end. A paragraph too long to read at once (2,048 bytes) is cut at a line
+  break or a space, where the lines can wrap anew once and the marks around the cut can show.
+  `ui/written.rs` is one wrapped text that eases up a line as each fills; with reduced motion
+  nothing eases and a line shows once it's whole. What the reply came to is its `Outcome`, which
   names the line that takes the words' place and the time the card stays:
 
   | Outcome | The card shows | It closes after |
   | --- | --- | --- |
-  | `Full`: past the card, maybe still being written | the beginning and "Click for the rest in Chat" | 12 s from then, without waiting for the end |
-  | `Said` in words | the words | 6 to 12 s, by their length |
+  | `Said` in words | the newest words | 6 to 12 s from the last word written, by the reply's length |
   | `Said` in drawings only | the state | at once |
   | `Empty` | "No answer came back." | 6 s |
   | `Stopped` | "Stopped" | 6 s |
@@ -4008,7 +4015,8 @@ applies each call's steps at once.
   | `BrokeOff`: the pair went before the end | the connection's status over "The answer broke off." | 6 s |
 
   The pointer keeps the card open past its time. Chat, a task or the window showing, or a
-  newer hold, takes the reply off the card for good. The card takes no Esc: plain Esc stays
+  newer hold, takes the reply off the card for good. A reply that stops, fails or breaks off
+  says so at once, without waiting for the writing. The card takes no Esc: plain Esc stays
   with the app in front unless a drawing or speech wants it. The text is never logged.
 - **Lost keys.** `KeysLost` cancels a pending hold, so its Esc goes back and its gate retires.
 

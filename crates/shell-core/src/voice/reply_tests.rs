@@ -98,8 +98,9 @@ fn text_that_comes_late_is_written_from_when_it_comes() {
     assert_eq!((run.writing.letters(), run.at.whole), (22, true));
 }
 
-/// The words handed on start near the newest: the blocks before are let go of, whatever their size, with their letters counted. Mutations: hand on the
-/// whole reply; stop reading at the first window; lose count of the letters let go.
+/// The words handed on start near the newest: the blocks before are let go of, whatever their size,
+/// with their letters counted. Mutations: hand on the whole reply; stop reading at the first
+/// window; lose count of the letters let go.
 #[test]
 fn only_the_newest_words_are_handed_on() {
     let blocks: String = (0..200)

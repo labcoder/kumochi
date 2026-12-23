@@ -92,10 +92,12 @@ If Kumo is already reading an answer aloud, sending a message can interrupt the 
 
 ### When the answer isn't read aloud
 
-In NativeShell, when Kumo doesn't read an answer aloud and Chat is closed, the answer's
-beginning shows in the peek, on up to two lines. It stays for 6 to 12 seconds, by its length, and
-as long as the pointer is on it. If there's more, the peek says "Click for the rest in Chat";
-click it to open Chat. A long answer's peek closes even if Kumo is still writing the rest in Chat.
+In NativeShell, when Kumo doesn't read an answer aloud and Chat is closed, the peek writes the
+answer out. It shows the newest two lines, or one with large text, and rolls up as each line
+fills. If your system reduces motion, whole lines appear without rolling. After the last word, the
+peek stays for 6 to 12 seconds, by the answer's length, and as long as the pointer is on it. Click
+it to open Chat with the whole answer. When there's more than the peek shows and room to say so,
+it says "Click for the rest in Chat".
 
 If there's no answer to show, the peek says so for 6 seconds: "Stopped", "No answer came
 back.", "The answer broke off." if the connection drops, or why the reply failed.
