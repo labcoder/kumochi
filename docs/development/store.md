@@ -364,8 +364,9 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   doesn't carry them, so its grant doesn't count. Words sent on with a screenshot or an attached image
   follow the same rule, and a picture that can't go before that grant leaves them local. A turn
   refused, stopped, replaced or lost before that grant stays local for good, and so does one whose mark
-  couldn't be written. Until then the task is kept from other threads whole, but it isn't tied to a
-  local model (`TIED`): its own cloud requests leave that run out.
+  couldn't be written. Until then other threads aren't told of that turn, or of the whole task when
+  it's the first, but the task isn't tied to a local model (`TIED`): its own cloud requests leave that
+  run out.
 - **Kumo's chat** can hold both kinds, so `Snapshot::conversation` filters its runs, and
   `uncovered` and `span` give a summary the cloud's alone.
 - **A task** is one or the other for good from its first local turn, and none of its own requests go
