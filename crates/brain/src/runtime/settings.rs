@@ -162,7 +162,12 @@ impl Brain {
     /// Show-screen as display admission reads it: off from the moment an Off is taken until it
     /// fails, so neither a slow save nor a queued On lets a fresh hold capture early.
     pub(super) fn show_screen_enabled(&self) -> bool {
-        self.config.view().show_screen && !self.turning_off(&SettingsOp::SetShowScreen(false))
+        self.config.view().show_screen && !self.screen_turning_off()
+    }
+
+    /// Whether an Off of show-screen is taken and its save not settled.
+    pub(super) fn screen_turning_off(&self) -> bool {
+        self.turning_off(&SettingsOp::SetShowScreen(false))
     }
 
     pub(super) fn changing_model(&self) -> bool {

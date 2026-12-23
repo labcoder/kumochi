@@ -433,6 +433,48 @@ async fn a_switched_off_screen_still_goes_with_a_typed_turn_and_never_with_a_hol
     desk.brain.close().await;
 }
 
+/// The switch going off withdraws pictures as it's taken and again as its save commits, so typed
+/// messages are offered the screen only after the commit, and what they then capture stays.
+/// Mutation: offer it while the save is out.
+#[tokio::test]
+async fn a_switch_still_going_off_offers_typed_messages_nothing_until_it_is_saved() {
+    use crate::runtime::settings::{Gate, written};
+    use kumochi_protocol::message::ScreenOff;
+
+    let scratch = Scratch::new("typed-screen-going-off");
+    let mut desk = Desk::new(&scratch);
+    controls(&mut desk.output);
+    let save = desk.brain.hold_config_write();
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    screen_hold::taken(&mut desk.brain, &mut link, SettingsOp::SetShowScreen(false));
+    drop(link);
+    assert_eq!(
+        gates(&mut desk.output),
+        [ScreenHolds::Off(ScreenOff::TurnedOff)]
+    );
+    assert_eq!(
+        desk.turn(desk.typed(1, "words", 1, FRESH)),
+        Some(refused(1))
+    );
+    save.send(Gate::Write).unwrap();
+    let done = written(&mut desk.brain.config_write).await;
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.settings_done(done, Some(&mut link)).unwrap();
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    assert!(matches!(
+        gates(&mut desk.output)[..],
+        [ScreenHolds::TypedOnly { .. }]
+    ));
+    desk.capturing(2);
+    assert_eq!(desk.answer(2, HELD, Outcome::Held), None);
+    assert!(matches!(
+        desk.answer(2, HELD, sealed()),
+        Some(Input::TypedPicture(_))
+    ));
+    desk.brain.close().await;
+}
+
 /// Later turns wait while a typed turn's read and then its capture are out, and go on once its
 /// refusal is decided. Mutation: drop the wait from the turns' admission, or the capture's from
 /// the wait.

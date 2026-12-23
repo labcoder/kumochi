@@ -1698,7 +1698,7 @@ async fn a_release_restamped_with_a_newer_offer_than_its_arm_captures_nothing() 
 }
 
 /// The connected shell's settings change, taken as the brain takes it.
-fn taken(brain: &mut Brain, link: &mut Link<'_, '_>, op: SettingsOp) {
+pub(super) fn taken(brain: &mut Brain, link: &mut Link<'_, '_>, op: SettingsOp) {
     assert_eq!(
         brain.control_frame(
             ControlToBrain::Settings(op),

@@ -220,7 +220,8 @@ capture) or the appended `TurnedOff` (the user's switch, `show_screen`). The app
 `TypedOnly { model, connection, slug, revision }` is that switch off while the model could take a
 picture: a hold reads it as `TurnedOff` (`ScreenHolds::for_hold`), and a typed message that asks for
 the screen reads it as `On` (`for_typed`), for that message only. The brain sends it only once
-typed screen is switched on (`TYPED_SCREEN`, OSC-1105), and `Off(TurnedOff)` until then. It's for the standing
+typed screen is switched on (`TYPED_SCREEN`, OSC-1105) and the switch's save is done, and
+`Off(TurnedOff)` until then: that save withdraws every picture as it commits. It's for the standing
 notice and for which hold message the shell sends: `ScreenHoldRecognized` only while it's `On`,
 otherwise `VoiceHoldRecognized`. It spoke for `screen_holds` and the window under the pointer
 until the shell began sending screen holds. Both changed in one commit, so the notice never spoke
