@@ -38,6 +38,10 @@ pub enum SmallError {
     AmbiguousLink,
     #[error("These box names do not identify one diagram.")]
     AmbiguousTarget(Vec<Text>),
+    #[error(
+        "Drawings from earlier answers cannot be changed. Tell the user and offer a new drawing."
+    )]
+    EarlierDrawing,
     #[error("The diagram changed while this request was running.")]
     StaleTarget,
     #[error("Drawing is not ready.")]
@@ -393,10 +397,15 @@ pub(super) fn expand(
     expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw)
 }
 
+pub(super) struct Diagram<'a> {
+    pub(super) state: &'a SceneState,
+    pub(super) started_here: bool,
+}
+
 pub(super) fn create_or_add(
     raw: &[u8],
     new_name: &WireId,
-    current: Result<Vec<&SceneState>, SmallError>,
+    current: Result<Vec<Diagram<'_>>, SmallError>,
 ) -> Result<Expansion, SmallError> {
     expand_inner(
         raw,
@@ -502,10 +511,13 @@ fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
 }
 
 fn diagram_for<'a>(
-    diagrams: &[&'a SceneState],
+    diagrams: &[Diagram<'a>],
     links: &[Link],
 ) -> Result<Option<&'a SceneState>, SmallError> {
-    let names: Vec<_> = diagrams.iter().map(|diagram| box_names(diagram)).collect();
+    let names: Vec<_> = diagrams
+        .iter()
+        .map(|diagram| box_names(diagram.state))
+        .collect();
     let known: BTreeMap<_, _> = links
         .iter()
         .flat_map(|link| std::iter::once(&link.from).chain(link.to.as_ref()))
@@ -515,19 +527,26 @@ fn diagram_for<'a>(
 
     if known.is_empty() {
         return if let [only] = diagrams
+            && only.started_here
             && matches!(links, [link] if link.to.is_none())
         {
-            Ok(Some(only))
+            Ok(Some(only.state))
         } else {
             Ok(None)
         };
     }
-    let mut matches = diagrams
-        .iter()
-        .zip(&names)
-        .filter(|(_, boxes)| known.keys().all(|name| boxes.contains(name)));
+    let mut matches = diagrams.iter().zip(&names).filter(|(diagram, boxes)| {
+        diagram.started_here && known.keys().all(|name| boxes.contains(name))
+    });
     match (matches.next(), matches.next()) {
-        (Some((&diagram, _)), None) => Ok(Some(diagram)),
+        (Some((diagram, _)), None) => Ok(Some(diagram.state)),
+        (None, _)
+            if diagrams.iter().zip(&names).any(|(diagram, boxes)| {
+                !diagram.started_here && known.keys().any(|name| boxes.contains(name))
+            }) =>
+        {
+            Err(SmallError::EarlierDrawing)
+        }
         _ => Err(SmallError::AmbiguousTarget(
             known.into_values().cloned().collect(),
         )),
