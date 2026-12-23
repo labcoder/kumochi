@@ -11,8 +11,8 @@ use kumochi_protocol::message::{
 
 use super::gates::Gates;
 use super::{
-    Cancel, Discard, FailureReason, FailureStage, Offer, Recognition, Refused, Revoked, RunStep,
-    Stamp, State, StatusStep, Unsent, discard,
+    Cancel, Discard, FailureReason, FailureStage, Offer, Recognition, Recovery, Refused, Revoked,
+    RunStep, Stamp, State, StatusStep, Unsent, discard,
 };
 use crate::custody::Enqueued;
 use crate::link::{InputCancel, LinkHandle, Session};
@@ -21,7 +21,7 @@ use crate::presence::teardown::{
     cancel_tracked_input, enqueue_hold_cancel, enqueue_hold_cancel_of,
 };
 use crate::presence::wanted::Ending;
-use crate::runs::{Applied, Runs, ScreenNotice, ScreenTarget};
+use crate::runs::{Applied, Runs, ScreenNotice, ScreenTarget, Unkept};
 use crate::speaker::Frontier;
 use crate::strings::Text;
 
@@ -449,7 +449,16 @@ impl Owner<'_> {
             StatusStep::Failed(reason, text) => {
                 tracing::warn!(stage = ?FailureStage::Brain, ?reason, "held speech input failed");
                 steps.push(Step::Failed(reason));
+                // Its words may be recognized already, or still on their way on the data pipe.
+                let refused = self.state.recovery.take();
                 self.end(&mut cx, text, None, &mut steps);
+                self.state.recovery = refused.map(|slot| Recovery {
+                    unkept: Some(Unkept {
+                        thread: slot.target.0,
+                        reason: None,
+                    }),
+                    ..slot
+                });
             }
         }
         steps
@@ -567,6 +576,16 @@ impl Owner<'_> {
             steps.push(Step::Refresh);
         }
         steps
+    }
+
+    /// The hold the brain refused or whose turn it never kept, once its words are here too, for them
+    /// to go home. Its Esc and a privacy request that may cover them drop them, as at a loss.
+    pub fn unkept(&mut self, cx: &Ctx<'_>) -> Option<Recovery> {
+        self.state.recovery.as_ref()?.unkept?;
+        cx.runs.discard_unconfirmed_voice_recovery(self.state);
+        (self.state.recovery)
+            .take_if(|slot| slot.words.is_some())
+            .filter(|slot| !cx.link.was_revoked(slot.gesture))
     }
 
     /// A run state followed into the hold: it fails it, shows its answer or takes it over.

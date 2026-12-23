@@ -182,6 +182,11 @@ fn request() -> ModelRequest {
     }
 }
 
+/// The shell hears that the store kept `run`'s turn.
+fn kept(run: RunId) -> Effect {
+    Effect::Control(ControlToShell::TurnKept { run, kept: true })
+}
+
 /// Attempt `attempt` of `run`'s first round in task `thread`, before the run read its snapshot.
 fn build_context(run: RunId, thread: ThreadId, attempt: u64) -> Effect {
     Effect::Store(StoreOp::BuildContext(BuildContext {
@@ -426,7 +431,7 @@ fn a_turn_is_stored_before_the_engine_starts() {
     );
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
-        vec![build_context(R, T, 1)]
+        vec![kept(R), build_context(R, T, 1)]
     );
     assert_eq!(
         core.handle(built(R, 1, &[T])).expect("current"),
@@ -624,15 +629,18 @@ fn a_stop_before_the_turn_is_stored_ends_it_after_the_turn_and_the_engine_never_
     );
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("ending"),
-        vec![Effect::Store(StoreOp::EndRun {
-            screen: None,
-            thread: ThreadId(2),
-            run: R,
-            text: None,
-            revealed: Some(Vec::new()),
-            clear: None,
-            end: RunEnd::Interrupted(Interruption::StoppedUnsent),
-        })]
+        vec![
+            kept(R),
+            Effect::Store(StoreOp::EndRun {
+                screen: None,
+                thread: ThreadId(2),
+                run: R,
+                text: None,
+                revealed: Some(Vec::new()),
+                clear: None,
+                end: RunEnd::Interrupted(Interruption::StoppedUnsent),
+            })
+        ]
     );
 }
 
@@ -895,7 +903,7 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
     assert_eq!(
         core.handle(Input::TurnStored { run: RunId(11) })
             .expect("the replacement is untouched"),
-        vec![build_context(RunId(11), T, 2)]
+        vec![kept(RunId(11)), build_context(RunId(11), T, 2)]
     );
     assert_store_failure_lines(&logs.text());
 }
@@ -1038,7 +1046,14 @@ fn a_stalled_view_or_a_refused_turn_ends_the_run() {
     .expect("turn");
     assert_eq!(
         core.handle(Input::StoreFailed { run: R }).expect("current"),
-        vec![state(R, ThreadId(99), Phase::Failed), run_end(R)],
+        vec![
+            Effect::Control(ControlToShell::TurnKept {
+                run: R,
+                kept: false
+            }),
+            state(R, ThreadId(99), Phase::Failed),
+            run_end(R)
+        ],
         "nothing more is written for a turn the store refused"
     );
     assert_eq!(core.handle(Input::TurnStored { run: R }), Err(Stale));
@@ -1235,6 +1250,86 @@ fn a_refused_turn_fails_with_its_reason() {
     assert_eq!(told, vec![(Phase::Failed, Some(reason))]);
 }
 
+/// The shell hears that a turn was never kept just before the failure, whatever the store said of it,
+/// typed or spoken, stopped meanwhile or not. A turn that was kept and whose run then fails, for the
+/// same reason included, never says so. Mutations: say it only with a reason; say it of a kept turn.
+#[test]
+fn a_turn_the_store_never_kept_is_told_so_before_its_failure() {
+    use kumochi_protocol::message::ErrorKey;
+    let told = |effects: Vec<Effect>| -> Vec<ControlToShell> {
+        (effects.into_iter())
+            .filter_map(|effect| match effect {
+                Effect::Control(
+                    control @ (ControlToShell::TurnKept { .. } | ControlToShell::RunState { .. }),
+                ) => Some(control),
+                _ => None,
+            })
+            .collect()
+    };
+    let failed = |error: Option<ErrorKey>| ControlToShell::RunState {
+        run: R,
+        thread: T,
+        phase: Phase::Failed,
+        error: error.map(Into::into),
+        origin: None,
+    };
+    let unkept = ControlToShell::TurnKept {
+        run: R,
+        kept: false,
+    };
+    for error in [
+        None,
+        Some(ErrorKey::ModelUnavailable),
+        Some(ErrorKey::ScreenUnavailable),
+        Some(ErrorKey::LocalMoved),
+    ] {
+        let answer = || match error {
+            None => Input::StoreFailed { run: R },
+            Some(key) => Input::TurnRefused {
+                run: R,
+                reason: key.into(),
+            },
+        };
+        for stopped in [false, true] {
+            let mut core = fresh();
+            core.handle(Input::Turn {
+                turn: 1,
+                thread: Some(T),
+                text: "hi".into(),
+            })
+            .expect("turn");
+            if stopped {
+                core.handle(Input::Stop {
+                    run: R,
+                    revealed: Vec::new(),
+                })
+                .expect("stopped");
+            }
+            let effects = core.handle(answer()).expect("the turn was pending");
+            assert_eq!(
+                told(effects),
+                [unkept.clone(), failed(error)],
+                "{error:?}, stopped {stopped}"
+            );
+        }
+        let mut core = fresh();
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: Some(T),
+            text: "hi".into(),
+        })
+        .expect("turn");
+        core.handle(Input::ShellLost).expect("never stale");
+        let effects = core.handle(answer()).expect("the turn was pending");
+        assert_eq!(told(effects), [], "{error:?}: nobody to tell");
+    }
+
+    let mut core = started();
+    draw_step(&mut core, R, "a").expect("current");
+    let effects = core.handle(Input::StoreFailed { run: R });
+    assert_eq!(told(effects.expect("a pending step")), [failed(None)]);
+}
+
 /// A run stopped before the store refused its turn still tells the shell why, so a New target
 /// that named the unkept thread can return, a run quieting its spoken reply included.
 #[test]
@@ -1295,9 +1390,13 @@ fn a_stopped_runs_refusal_still_carries_its_reason() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     let (b, c) = (RunId(11), RunId(12));
+    let typed = |text: &str| Input::Turn {
+        turn: 1,
+        thread: Some(T),
+        text: text.into(),
+    };
     let turn = |run: RunId, text: &str, replaced: Option<RunId>| {
         Effect::Store(StoreOp::BeginTurn {
             thread: T,
@@ -1321,12 +1420,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     ))
     .expect("current");
     assert_eq!(
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "b".into(),
-        })
-        .expect("turn"),
+        core.handle(typed("b")).expect("turn"),
         vec![
             Effect::CancelEngine { run: R },
             Effect::Revoke { run: R },
@@ -1354,12 +1448,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     );
     assert_eq!(core.handle(Input::TurnStored { run: b }), Err(Stale));
     assert_eq!(
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "c".into(),
-        })
-        .expect("turn"),
+        core.handle(typed("c")).expect("turn"),
         vec![
             state(c, T, Phase::Thinking),
             Effect::ArmDeadline {
@@ -1382,6 +1471,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     assert_eq!(
         core.handle(Input::TurnStored { run: b }).expect("ending"),
         vec![
+            kept(b),
             Effect::Store(StoreOp::EndRun {
                 screen: None,
                 thread: T,
@@ -1396,7 +1486,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     );
     assert_eq!(
         core.handle(Input::TurnStored { run: c }).expect("current"),
-        vec![build_context(c, T, 2)]
+        vec![kept(c), build_context(c, T, 2)]
     );
 }
 

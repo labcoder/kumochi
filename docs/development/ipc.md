@@ -781,7 +781,7 @@ flowchart LR
 | Page message | Direction | Fields |
 |---|---|---|
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
-| `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
+| `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`, optional `app`), `next` |
 | `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `working`, `as_of_ms`), `Changed` or `Narrow` |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
@@ -892,6 +892,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
   `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
   ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
+  `SettingsOp::ListLocalModels` appends tag 26, and `ControlToShell::LocalModels` (52) answers the last
+  one with what the server at its address lists, or why that wasn't read.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -1075,12 +1077,13 @@ requires the same build on both sides, so no older peer meets either.
 ### The app a task is linked to
 
 `DataToBrain::TaskApp { turn, app }` appends data-to-brain tag 19. It names the app that turn `turn`'s
-new task was started from. `AppName` is 1 to 64 characters on one line, with no control, direction or
-invisible character except the joiners U+200C and U+200D, checked on both sides; its `Debug` prints only a length.
+new task was started from. `AppName` is 1 to 64 characters on one line, one of them a letter or digit
+that draws, with no control, direction or invisible character from its list. The joiners U+200C and
+U+200D are allowed. It's checked on both sides, and its `Debug` prints only a length.
 
 - The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
-  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). Any other turn drops it, and
-  so does a refused one or the pair's end.
+  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). The next typed turn or the
+  pair's end drops it, so a refused turn's name waits in memory until then and links nothing.
 - The shell writes it directly before the turn's submit frame, after any upload, in one step. An
   upload can be cancelled and its turn's number used again, so a name sent before the upload could
   reach a later turn that has no link.
@@ -1444,6 +1447,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
 | `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
+| `TurnKept` | Control, brain to shell | `run`, and whether the store `kept` its turn. Appended as control tag 51. |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
 ```mermaid
@@ -1470,6 +1474,12 @@ sequenceDiagram
   in flight, twice the shell's four slots [guess], because deletes outlive the connection that
   sent them and a restarted shell can't know about them. A ninth is answered `NotHidden` at once
   with no store operation; the accepted ones stay.
+- **Kept turns.** A turn is named before the store has it. `TurnKept { run, kept: true }` says a typed
+  turn is stored; `HoldStored` says it of a spoken one. When the write fails, or the store refuses it,
+  `kept: false` goes just before that run's `Failed`, whatever its error, typed or spoken, stopped or
+  replaced meanwhile or not. A run that had already failed fails again after it. The error can't say
+  it: a kept turn whose answer fails may carry the same one, or none. A run ended with no shell to tell
+  gets neither. The tap records it.
 - **Refused turns.** Until the answer, a turn naming the thread gets `TurnRefused` before it
   gets a run id. After `Hidden` or `Removed`, so does any of the first `after_turns` turns this
   connection reads, since the shell sent them before the delete. A blank turn is refused the

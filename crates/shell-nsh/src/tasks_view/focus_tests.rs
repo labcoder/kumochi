@@ -118,6 +118,7 @@ impl Component for Crossing {
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
                 stopped: None,
+                app: None,
             },
             ..shown()
         });

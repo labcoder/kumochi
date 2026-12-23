@@ -4170,11 +4170,11 @@ index e21f60f..6313e8d 100644
                  // The app's classes changed: the styles go again.
                  let restyle = (attrs.class != old.class).then(|| {
 diff --git a/src/element/builder.rs b/src/element/builder.rs
-index 081dde1..cf588d8 100644
+index 081dde1..1e7cf91 100644
 --- a/src/element/builder.rs
 +++ b/src/element/builder.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: retained text bindings for appends (docs/development/shell-nsh.md).
++// Modified for Kumochi: retained text bindings for appends; reactive native IDs (docs/development/shell-nsh.md).
  //! The elements a view is made of ([`view`], [`text`], [`image`], other
  //! components, slots and children).
  
@@ -4212,7 +4212,20 @@ index 081dde1..cf588d8 100644
              bound_attrs: Vec::new(),
              bound_list: Vec::new(),
          }
-@@ -3291,6 +3298,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
+@@ -2625,8 +2632,10 @@ pub trait Interactive: Element {
+
+     /// `nativeID`: names the view for others: inputs find an input accessory
+     /// by it, and the embedding app a scroll view it watches (`watchScroll`).
+-    fn native_id(mut self, id: &str) -> Self {
+-        super::host::set(self.node(), Prop::NativeId(Some(id.into())));
++    fn native_id(mut self, id: impl IntoReactive<String>) -> Self {
++        super::host::bind_prop(self.node(), id, |id: String| {
++            Prop::NativeId(Some(id.into_boxed_str()))
++        });
+         self
+     }
+
+@@ -3291,6 +3300,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
      Text(node)
  }
  
