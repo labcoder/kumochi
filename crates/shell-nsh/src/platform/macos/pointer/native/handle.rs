@@ -8,6 +8,7 @@ use kumochi_shell_core::presence::kumo::Body;
 use nsh_platform_macos::objc2::{MainThreadMarker, rc::Retained};
 use nsh_platform_macos::objc2_app_kit::{NSNormalWindowLevel, NSPanel, NSScreen, NSView};
 use nsh_platform_macos::objc2_foundation::NSRect;
+use objc2_quartz_core::CATransaction;
 
 use super::super::super::binding;
 use super::super::whole_points;
@@ -100,7 +101,15 @@ pub(in crate::platform::macos) fn ready(body: Body) -> Option<usize> {
 /// Puts our windows `own`, front to back, directly above `host`'s; whether they are there. Two are
 /// read again, since a press may land on the second only while the first shows him over it.
 pub(in crate::platform::macos) fn stack(own: &[usize], host: HostId) -> bool {
-    place_above(own, host).is_ok() && (own.len() == 1 || stands_above(own, host))
+    if place_above(own, host).is_err() {
+        return false;
+    }
+    if own.len() == 1 {
+        return true;
+    }
+    // `AppKit` sends an order on with its next transaction, and the list has none of it before.
+    CATransaction::flush();
+    stands_above(own, host)
 }
 
 /// Gives it the pixels of `body`, which make it take a press there.

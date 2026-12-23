@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::host::{HostId, place_above, stands_above};
+use kumochi_shell_core::platform::host::{HostId, place_above};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -191,8 +191,7 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
     window.setLevel(NSNormalWindowLevel);
     let own = usize::try_from(window.windowNumber()).ok()?;
     if let Some(handle) = handle::shown() {
-        let pair = [own, handle];
-        if place_above(&pair, host).is_ok() && stands_above(&pair, host) {
+        if handle::stack(&[own, handle], host) {
             return Some(());
         }
         if !handle::retire() {

@@ -25,6 +25,11 @@ pub(super) fn shown() -> Option<usize> {
     SEAT.get().and_then(|_| native::number())
 }
 
+/// Puts our windows `own` directly above `host`'s; whether two of them are seen there.
+pub(super) fn stack(own: &[usize], host: HostId) -> bool {
+    native::stack(own, host)
+}
+
 /// Puts it under his window as `grip` has him sit, or takes it away; whether his window is still
 /// directly above the host's, and this one is where it belongs.
 pub(super) fn grip(grip: Option<(HostId, Perched)>) -> bool {
@@ -36,13 +41,13 @@ pub(super) fn grip(grip: Option<(HostId, Perched)>) -> bool {
         SEAT.set(Some(seat));
         return true;
     }
-    retire() && own.is_some_and(|own| native::stack(&[own], host))
+    retire() && own.is_some_and(|own| stack(&[own], host))
 }
 
 /// Moves it to him, clear until the two are confirmed in order above the host's window.
 fn put(own: usize, host: HostId, seat: Perched) -> bool {
     native::ready(seat.body)
-        .is_some_and(|number| native::stack(&[own, number], host) && native::paint(seat.body))
+        .is_some_and(|number| stack(&[own, number], host) && native::paint(seat.body))
 }
 
 /// Ends a press on it that no grant has answered and takes it off the screen; whether it's gone.
