@@ -312,9 +312,13 @@ impl LayoutState {
             .map(|placed| &*placed.source)
     }
 
-    /// Whether `track` paints the object `id` names. A color track paints nothing on a pie's series.
-    pub(crate) fn takes(&self, id: &WireId, track: Track) -> bool {
-        track != Track::Color || !self.objects.get(id).is_some_and(Placed::is_pie)
+    /// The object or solid `track` animates on `id`; a color track animates nothing on a pie's series.
+    pub(crate) fn animated(&self, id: &WireId, track: Track) -> Option<Handle> {
+        self.objects
+            .get(id)
+            .filter(|object| track != Track::Color || !object.is_pie())
+            .map(|object| object.item.handle)
+            .or_else(|| self.is_three(id))
     }
 
     /// Root nodes and edges: the members of a container-less diagram.
