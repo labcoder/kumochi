@@ -158,8 +158,8 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 ## The pull
 
 NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` is
-`false`, so Kumo takes no press on the peek and the pump admits none, and no input surface asks
-for one yet.
+`false`, so Kumo takes no press on the peek and the pump admits none. Only the Windows dock can ask
+for one so far.
 
 - **One owner.** `KumoPull` holds the press's stamp, the perch it took Kumo from (`Origin`) and
   his pose. The pump decides it and the peek's view draws it, so a view that goes ends nothing
@@ -171,6 +171,13 @@ for one yet.
   for anything else. A step with another stamp does nothing.
 - **Shutdown.** `Dock::cancel_pull` gives back the pointer and Esc before the quit waits on
   anything, and the pump drops the picture at the next step it hears.
+- **On Windows** the dock's proxy takes the bar drag's capture, watch on the button and plain Esc
+  lease ([the bar's drag](shell-nsh.md#the-dock)). Only a mouse pulls: a touch or pen tap reaches
+  what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
+  ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
+  pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
+  is stuck. An Esc still queued behind the release wins over it. `Up` can drop him, so it is told
+  only once capture and Esc are both given back, and a give-back that fails is `Lost`.
 - **Esc.** `Hold::pull_escape` runs before the ending is told: it ends a hold under way, or revokes
   a released one's audio tail, and wants a fresh chord either way.
 - **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
@@ -250,7 +257,7 @@ decides when to read the candidate, when to change a watch or label, and whether
 timer, localized label and queue drains. It maps watched host changes and queued Esc or Quit to
 the carry without changing the usual handlers for other presence events.
 
-- **The candidate** is read on a pull frame only when the watched host changed, or when the pointer has moved and `READ_INTERVAL` (50 ms) has passed since the last read. A move the interval holds back sets a deadline at the interval's end, and if no frame reads by then, one trailing read runs at it, so the label settles on the window under a resting pointer within one interval. Each read is `host_at` under the pointer, then `perch::caption::drop_target`, which accepts the point only inside the host's half-open caption, so left of every caption button. A frame or client-area hit is no candidate. The release reads at once, whatever the interval, and its checks read through the same function. `perch::target::Targeting` says when that's a new candidate, and Presence then drops the old watch before arming `watch_host` on the new one, so at most one is live. A watch that can't be armed ends that generation. `HostChanged` from the channel goes to `Targeting`, and a stale generation changes nothing. Presence keeps a watch only for the generation `Targeting` still watches. A `HostChanged` for that generation makes the next frame read again under a still pointer, so a host that moves away or closes clears or replaces the candidate; a stale generation's event, or a late one for a candidate the pointer has left, reads nothing.
+- **The candidate** is read on a pull frame only when the watched host changed, or when the pointer has moved and `READ_INTERVAL` (50 ms) has passed since the last read. A move the interval holds back sets a deadline at the interval's end, and if no frame reads by then, one trailing read runs at it, so the label settles on the window under a resting pointer within one interval. Each read is `host_at` under the pointer (shell-core's `platform::host`; presence.md, "Perch hosts"), then `perch::caption::drop_target`, which accepts the point only inside the host's half-open caption, so left of every caption button. A frame or client-area hit is no candidate. The release reads at once, whatever the interval, and its checks read through the same function. `perch::target::Targeting` says when that's a new candidate, and Presence then drops the old watch before arming `watch_host` on the new one, so at most one is live. A watch that can't be armed ends that generation. `HostChanged` from the channel goes to `Targeting`, and a stale generation changes nothing. Presence keeps a watch only for the generation `Targeting` still watches. A `HostChanged` for that generation makes the next frame read again under a still pointer, so a host that moves away or closes clears or replaces the candidate; a stale generation's event, or a late one for a candidate the pointer has left, reads nothing.
 - **The drop label** sits under the carried body while a candidate is watched: "Drop on" and the app's window title, from `locales/en/`. It's rebuilt only when the watched window's title changes, on the same watch and generation, and an empty or unreadable title shows the fixed "Drop on this app". The title is screen text: it's drawn, never logged and never sent to the brain, and `Carry` has no `Debug`. It clears at every ending.
 - **The drop.** On `Released` after the snap, `decide` runs §10.4's sequence once: the first check against a fresh read under the release point, a drain of the presence channel, the second check, which places the perch, a second drain, and `publish`. Each drain handles every queued event through its usual handler, and an Esc or a Quit in it ends the drop. shortcut: a published placement still returns Kumo to the line until C2b-3's perch takes it, so every ending creates nothing.
 - **Endings.** Every end of the drag, and Quit, ends the carry: `Targeting` forgets the drag, the watch unhooks and the label clears.
