@@ -79,15 +79,15 @@ pub enum NativeError {
     /// The transcript is too long or isn't UTF-8.
     #[error("the transcript is too long or isn't UTF-8")]
     Text,
-    /// Synthesis gave no audio, or audio that's too long or not finite.
-    #[error("synthesis gave no usable audio")]
-    Synthesis,
     /// The model folder or a model file isn't an ordinary trusted local path.
     #[error("the speech model path is unsafe")]
     ModelPath,
     /// ONNX Runtime's telemetry couldn't be turned off, so nothing may create its environment.
     #[error("ONNX Runtime's telemetry couldn't be turned off")]
     Telemetry,
+    /// Synthesis gave no audio, or audio that's too long or not finite.
+    #[error("synthesis gave no usable audio")]
+    Synthesis,
 }
 
 /// Why speech input didn't answer. No native text and no paths cross this boundary.
@@ -144,6 +144,19 @@ pub(crate) fn check_text(text: &str) -> Result<(), NativeError> {
     Ok(())
 }
 
+/// Checks one Speak's audio: some of it, no longer than a segment may be at its rate. The worker
+/// checks before sending and the brain checks again.
+pub(crate) fn check_speech(rate: u32, samples: usize) -> Result<(), NativeError> {
+    let longest = u64::from(rate) * u64::from(MAX_SEGMENT_SECONDS);
+    if rate <= MAX_VOICE_RATE
+        && u64::try_from(samples).is_ok_and(|samples| (1..=longest).contains(&samples))
+    {
+        Ok(())
+    } else {
+        Err(NativeError::Synthesis)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) enum SpeechRequest {
     /// Stage the natives from `natives`, load them, create Parakeet's recognizer from `models`
@@ -151,6 +164,10 @@ pub(crate) enum SpeechRequest {
     Load { natives: PathBuf, models: PathBuf },
     /// Transcribe mono 16-bit little-endian PCM at `rate`.
     Decode { rate: u32, pcm: Vec<u8> },
+    /// Drop the model and the natives.
+    Unload,
+    #[cfg(debug_assertions)]
+    Fault(SpeechFault),
     /// As `Load`, but Supertonic's voice instead: a worker holds one model.
     LoadVoice { natives: PathBuf, models: PathBuf },
     /// Speak `text` whole.
@@ -158,10 +175,6 @@ pub(crate) enum SpeechRequest {
         text: String,
         language: VoiceLanguage,
     },
-    /// Drop the model and the natives.
-    Unload,
-    #[cfg(debug_assertions)]
-    Fault(SpeechFault),
 }
 
 impl std::fmt::Debug for SpeechRequest {
@@ -174,14 +187,14 @@ impl std::fmt::Debug for SpeechRequest {
 pub(crate) enum SpeechReply {
     Loaded,
     Text(String),
+    Unloaded,
+    NotLoaded,
+    Failed(NativeError),
     /// Mono 16-bit little-endian PCM at `rate`.
     Spoken {
         rate: u32,
         pcm: Vec<u8>,
     },
-    Unloaded,
-    NotLoaded,
-    Failed(NativeError),
 }
 
 impl std::fmt::Debug for SpeechReply {
@@ -220,6 +233,8 @@ pub enum SpeechFault {
 
 #[cfg(test)]
 mod tests {
+    use kumochi_protocol::frame::encode_payload;
+
     use super::{
         MAX_PCM_BYTES, MAX_SAY_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
         VoiceLanguage, check_audio, check_text,
@@ -252,6 +267,55 @@ mod tests {
         for text in ["", " \n", "a\0b", &"a".repeat(MAX_SAY_BYTES + 1)] {
             assert_eq!(check_text(text), Err(NativeError::Input));
         }
+    }
+
+    /// New variants go last, so no earlier one's tag moves.
+    #[test]
+    fn wire_tags_stay_put() {
+        fn tag(message: &impl serde::Serialize) -> u8 {
+            encode_payload(message).expect("encoded")[0]
+        }
+        let path = std::path::PathBuf::new;
+        let requests = [
+            SpeechRequest::Load {
+                natives: path(),
+                models: path(),
+            },
+            SpeechRequest::Decode {
+                rate: 0,
+                pcm: Vec::new(),
+            },
+            SpeechRequest::Unload,
+            SpeechRequest::Fault(super::SpeechFault::Hang),
+            SpeechRequest::LoadVoice {
+                natives: path(),
+                models: path(),
+            },
+            SpeechRequest::Speak {
+                text: String::new(),
+                language: VoiceLanguage::Spanish,
+            },
+        ];
+        assert_eq!(requests.each_ref().map(tag), [0, 1, 2, 3, 4, 5]);
+        let replies = [
+            SpeechReply::Loaded,
+            SpeechReply::Text(String::new()),
+            SpeechReply::Unloaded,
+            SpeechReply::NotLoaded,
+            SpeechReply::Failed(NativeError::Missing),
+            SpeechReply::Spoken {
+                rate: 0,
+                pcm: Vec::new(),
+            },
+        ];
+        assert_eq!(replies.each_ref().map(tag), [0, 1, 2, 3, 4, 5]);
+        let errors = [
+            NativeError::Text,
+            NativeError::ModelPath,
+            NativeError::Telemetry,
+            NativeError::Synthesis,
+        ];
+        assert_eq!(errors.each_ref().map(tag), [13, 14, 15, 16]);
     }
 
     #[test]

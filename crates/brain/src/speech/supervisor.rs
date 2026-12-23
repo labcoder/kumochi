@@ -8,8 +8,8 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::wire::{
-    MAX_PCM_BYTES, MAX_SPOKEN_BYTES, MAX_VOICE_RATE, NativeError, SpeechError, SpeechReply,
-    SpeechRequest, VoiceLanguage, check_audio, check_text,
+    MAX_PCM_BYTES, MAX_SPOKEN_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
+    VoiceLanguage, check_audio, check_speech, check_text,
 };
 use crate::platform::Job;
 use crate::supervise::{self, Completion, Dispatch, Exit, Generation, Handle, Kind, Retirement};
@@ -204,7 +204,8 @@ impl SpeechHandle {
         {
             SpeechReply::Spoken { rate, pcm } => {
                 let (samples, odd) = pcm.as_chunks::<2>();
-                if !(1..=MAX_VOICE_RATE).contains(&rate) || samples.is_empty() || !odd.is_empty() {
+                check_speech(rate, samples.len())?;
+                if !odd.is_empty() {
                     return Err(SpeechError::Native(NativeError::Synthesis));
                 }
                 Ok((

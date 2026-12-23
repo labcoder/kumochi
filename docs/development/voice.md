@@ -1221,7 +1221,9 @@ flowchart LR
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
 - **A voice instead (dormant).** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
-  model, through the same staging, pins and frees, and speaks one unheard word as its warm-up.
+  model, through the same staging, native pins and frees, and speaks one unheard word as its
+  warm-up. As with Parakeet, the worker checks the model files' names and paths and holds them; their
+  hashes are the installer's to check, and it has no Supertonic part yet.
   `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in Spanish,
   French or Brazilian Portuguese. A worker holds one model, so a decode is then `NotLoaded`, and a
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,

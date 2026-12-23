@@ -156,6 +156,34 @@ async fn a_speak_answers_its_pcm_and_refuses_bad_text_and_bad_audio() {
         ),
         (
             SpeechReply::Spoken {
+                rate: 8_000,
+                pcm: vec![0; 8_000 * 30 * 2],
+            },
+            Ok((8_000, vec![0; 8_000 * 30])),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 8_000,
+                pcm: vec![0; (8_000 * 30 + 1) * 2],
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 48_001,
+                pcm: vec![0; 2],
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 44_100,
+                pcm: Vec::new(),
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (
+            SpeechReply::Spoken {
                 rate: 44_100,
                 pcm: vec![1, 0, 0xff],
             },

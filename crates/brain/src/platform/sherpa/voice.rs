@@ -5,9 +5,7 @@ use std::mem;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
-use kumochi_protocol::message::MAX_SEGMENT_SECONDS;
-
-use super::super::speech_wire::{MAX_VOICE_RATE, VoiceLanguage, check_text};
+use super::super::speech_wire::{VoiceLanguage, check_speech, check_text};
 use super::super::{ModelFiles, Untrusted};
 use super::abi::{GeneratedAudio, GenerationConfig, RawTts, TtsConfig};
 use super::{NativeError, Sherpa, c_path, untrusted};
@@ -132,12 +130,8 @@ impl AudioGuard<'_> {
         let audio = unsafe { self.raw.as_ref() };
         let rate = u32::try_from(audio.sample_rate).map_err(|_| NativeError::Synthesis)?;
         let count = usize::try_from(audio.n).map_err(|_| NativeError::Synthesis)?;
-        let most = u64::from(rate) * u64::from(MAX_SEGMENT_SECONDS);
-        if audio.samples.is_null()
-            || count == 0
-            || rate > MAX_VOICE_RATE
-            || u64::try_from(count).is_ok_and(|count| count > most)
-        {
+        check_speech(rate, count)?;
+        if audio.samples.is_null() {
             return Err(NativeError::Synthesis);
         }
         // SAFETY: c-api.h: `samples` holds `n` floats, owned by this live audio.
