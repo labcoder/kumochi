@@ -92,6 +92,10 @@ impl Outcome {
     /// The outcome of a reply with `words` so far, or `None` while the card waits on it. `ended` is
     /// its run's terminal phase, `Done` only once its text is all in too.
     #[must_use]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether a drawing shows, which the shell reads from its presenter"
+    )]
     pub fn of(ended: Option<Phase>, words: Option<&Excerpt>, drawn: bool) -> Option<Self> {
         match (ended, words) {
             (Some(Phase::Failed), _) => Some(Self::Failed),

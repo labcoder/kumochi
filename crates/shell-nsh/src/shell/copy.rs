@@ -15,6 +15,10 @@ use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 use crate::words::with_catalog;
 
 #[derive(Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the card reads, one a part"
+)]
 pub(crate) struct PeekCopy {
     pub first: String,
     /// Line one is a hold's reply, on up to two lines with the second line under them.

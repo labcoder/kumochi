@@ -297,16 +297,28 @@ fn the_pointer_keeps_the_reply_open() {
     assert_eq!(asked.peek, [Some(Visibility::Rest)]);
 }
 
-/// Another run's text never shows on the card. Mutation: read the shown run without its id.
+/// A newer run's text never takes the reply's place on the card. Mutation: read the shown run
+/// without its id.
 #[test]
 fn only_the_hold_s_own_reply_shows() {
     let now = Instant::now();
     let (mut shell, _heard) = answering(now);
-    let other = DataToShell::AssistantText {
-        run: RunId(ANSWER.0 + 1),
-        delta: "Other".into(),
-    };
-    tell(&mut shell, other);
+    text(&mut shell, "Yes, ");
+    assert_eq!(at(&mut shell, now).lines(), Some(("Yes,", "", true)));
+    let other = RunId(ANSWER.0 + 1);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: other,
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin: None,
+    });
+    let delta = "Other".into();
+    tell(&mut shell, DataToShell::AssistantText { run: other, delta });
+    let shown = shell.chat.runs().shown().map(|shown| shown.text.clone());
+    assert_eq!(shown.as_deref(), Some("Other"), "Chat has it");
     let asked = at(&mut shell, now);
-    assert_ne!(asked.lines().map(|(.., reply)| reply), Some(true));
+    let copy = asked.copy.expect("the reply left the card");
+    assert!(!copy.reply && copy.first != "Other");
 }

@@ -1984,12 +1984,7 @@ impl Shell {
         )
         .answered_by(local.as_deref())
         .reply(self.hold.answered.as_ref().and_then(reply::Answered::card))
-        .glance_line(
-            self.peek_drawing_notice(),
-            (self.hold.answered.as_ref())
-                .and_then(reply::Answered::broke_off)
-                .or_else(|| self.marks_line()),
-        )
+        .glance_line(self.peek_drawing_notice(), self.answer_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {

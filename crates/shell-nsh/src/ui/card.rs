@@ -563,7 +563,7 @@ pub(crate) mod tests {
     /// glance row under a reply.
     #[test]
     fn a_reply_takes_the_lines_the_card_has_room_for() {
-        let long = "word ".repeat(18) + "…";
+        let long = format!("{}…", "word ".repeat(18));
         for (scale, lines, more) in [(1.0, 2, true), (1.5, 2, false), (2.25, 1, false)] {
             let texts = mounted_reply(&long, scale);
             let names: Vec<_> = texts.iter().map(|(text, ..)| text.as_str()).collect();

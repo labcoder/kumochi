@@ -14,6 +14,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::owner;
 use kumochi_shell_core::voice::reply::{Excerpt, Outcome};
 
+use super::peek::Peek;
 use super::{Announcement, Next, Owed, Scenes, Shell};
 use crate::platform::chat_view::plain;
 use crate::words::catalog;
@@ -39,13 +40,6 @@ pub(super) struct Answered {
 }
 
 impl Answered {
-    /// The second line under the connection's status once the reply broke off.
-    pub(super) fn broke_off(&self) -> Option<Text> {
-        (self.outcome.filter(|_| !self.closed))
-            .filter(|outcome| *outcome == Outcome::BrokeOff)
-            .and_then(Outcome::word)
-    }
-
     /// What the card says in the state's place, and whether the reply goes on in Chat. A failure
     /// has its own line, and so has the connection.
     pub(super) fn card(&self) -> Option<(Cow<'_, str>, bool)> {
@@ -114,7 +108,7 @@ impl Shell {
             }
             return;
         }
-        let (hosted, held) = (self.peek.as_ref()).map_or((false, false), |peek| peek.shows());
+        let (hosted, held) = (self.peek.as_ref()).map_or((false, false), Peek::shows);
         answer.closed |= answer.outcome.is_some() && !held;
         let words = shown.and_then(excerpt);
         let (outcome, left) = if pair.is_none() {
@@ -172,6 +166,15 @@ impl Shell {
             }
         }
         self.hold.answered = Some(answer);
+    }
+
+    /// The second line's word on the last answer: that it broke off, under the connection's status,
+    /// or that its marks were skipped.
+    pub(super) fn answer_line(&self) -> Option<Text> {
+        (self.hold.answered.as_ref())
+            .filter(|answer| !answer.closed && answer.outcome == Some(Outcome::BrokeOff))
+            .and_then(|_| Outcome::BrokeOff.word())
+            .or_else(|| self.marks_line())
     }
 
     fn peek_event(&mut self, event: PeekEvent, now: Instant) {
