@@ -206,10 +206,6 @@ impl DockGeometry {
 
     /// Whether Kumo, pulled off this open peek, is still off it once `new` is confirmed: the same
     /// opening in the same place.
-    #[cfg_attr(
-        not(any(windows, test)),
-        expect(dead_code, reason = "only the Windows dock pulls Kumo so far")
-    )]
     pub(crate) fn keeps_pull(self, new: Self) -> bool {
         let site = |g: Self| (g.peek_opening, g.position, g.area, g.scale.to_bits());
         new.peek_open() && site(self) == site(new)
