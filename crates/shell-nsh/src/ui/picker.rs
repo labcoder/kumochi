@@ -1,22 +1,26 @@
 //! The model chip and the picker it opens (Picker A): a search, the models grouped by connection
-//! in a list that alone scrolls, and the picked model's levels beside it, at one fixed height. The
-//! rules are shell-core's (`picker`); this draws the pump's `PickerShown` and reports presses.
+//! and the picked model's levels beside them, each in its own scroll, at one fixed height that only
+//! a short window lowers, at larger text. The rules are shell-core's (`picker`); this draws the pump's `PickerShown` and reports presses.
 
 use kumochi_protocol::message::Effort;
 use kumochi_shell_core::picker::{Click, Key, connection_title, effort_name};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, Memo, ParentElement,
-    PressEvent, SharedString, Styled, View, each, effect, element_ref, on_key_with, px, scroll,
-    text, view, when,
+    Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, Length, Memo,
+    ParentElement, PressEvent, SharedString, Styled, View, each, effect, element_ref, font_scale,
+    on_key_with, px, scroll, text, view, when, window,
 };
+use nsh_core::geometry::auto;
 use nsh_core::keymap::When;
-use nsh_core::overlay::Placement;
+use nsh_core::overlay::{DEFAULT_SNAP_TO_WINDOW_MARGIN as EDGES, Placement};
 use nsh_core::{AccessibilityState, RevealOptions, ScrollAlignment};
 
-use super::button::{Kind, compact};
+use kumochi_shell_core::button::Size as ButtonSize;
+
+use super::button::{Kind, compact, growing};
 use super::control::{clear, pressable_view};
+use super::setting::{field_height, large_text};
 use super::text::{caption, muted};
 use super::theme::text_input;
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickInput, PickerShown};
@@ -47,6 +51,15 @@ fn chip_label(model: &ModelShown) -> String {
     }
 }
 
+/// The chip's height at larger text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChipHeight {
+    /// Its row's, as in the message box.
+    Row,
+    /// What its label takes.
+    Label,
+}
+
 /// The chip, in the message box's second row or on Settings › Models; pressing it opens the
 /// picker at `placement`. It can't be pressed while read-only. Both hosts draw one projection, so
 /// only an `admitted` host shows its picker.
@@ -54,11 +67,17 @@ pub(crate) fn model_chip(
     chip: Memo<ChipShown>,
     admitted: impl Fn() -> bool + Copy + 'static,
     placement: Placement,
+    height: ChipHeight,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
     let (changed, keys) = (pick.clone(), pick.clone());
     let search_field = element_ref();
     let open = move || admitted() && chip.with(|c| c.picker.is_some());
+    let trigger = compact(
+        move || SharedString::from(chip.with(|c| chip_text(&c.model))),
+        Kind::Quiet,
+        move || !admitted() || chip.with(|c| c.read_only),
+    );
     let picker = popover()
         .open(move || Some(open()))
         .on_open_change(move |event: &PopoverEvent| {
@@ -73,17 +92,19 @@ pub(crate) fn model_chip(
         .on_open(move || search_field.focus())
         .placement(placement)
         .trigger(
-            compact(
-                move || SharedString::from(chip.with(|c| chip_text(&c.model))),
-                Kind::Quiet,
-                move || !admitted() || chip.with(|c| c.read_only),
-            )
+            if height == ChipHeight::Label {
+                growing(trigger, ButtonSize::Compact)
+            } else {
+                trigger
+            }
             .accessibility_label(move || {
                 Some(SharedString::from(chip.with(|c| chip_label(&c.model))))
             }),
         )
         .child(content(chip, search_field, pick));
     view()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .child(picker)
         .child(when(open, move || picker_keys(keys.clone())))
 }
@@ -129,6 +150,11 @@ fn content(
     view()
         .w(px(440.0))
         .h(px(HEIGHT))
+        .style_when(large_text, |style| {
+            style
+                .max_w(|| Length::from(window().width - EDGES * 2.0))
+                .max_h(|| Length::from(window().height - EDGES * 2.0))
+        })
         .flex_col()
         .gap(px(8.0))
         .p(px(8.0))
@@ -144,7 +170,7 @@ fn content(
                 .element_ref(&search_field)
                 .on_change(move |query: &str| search(PickInput::Search(query.to_owned())))
                 .on_submit(move |_: &str| submit(PickInput::Key(Key::Enter)))
-                .h(px(32.0))
+                .h(|| field_height() - px(4.0))
                 .px(px(10.0))
                 .rounded_md()
                 .border_1()
@@ -161,7 +187,7 @@ fn content(
         )
 }
 
-/// The models under their connections' headings: the only part that scrolls.
+/// The models under their connections' headings, scrolling on their own.
 fn model_list(
     chip: Memo<ChipShown>,
     pick: impl Fn(PickInput) + Clone + 'static,
@@ -194,21 +220,27 @@ fn model_list(
     )
 }
 
-/// The picked model's levels, under Thinking; they never follow the pointer or the keys' place.
+/// The picked model's levels, under Thinking, scrolling where larger text needs it; they never
+/// follow the pointer or the models' place.
 fn level_list(
     chip: Memo<ChipShown>,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
-    view()
-        .w(px(132.0))
-        .flex_col()
-        .gap(px(2.0))
-        .child(muted(catalog().get(Text::ModelThinking)))
-        .child(each(
-            move || shown(chip, |p| p.levels.clone()),
-            |effort| Effort::ALL.iter().position(|level| level == effort),
-            move |effort, _| level_row(chip, effort.get_untracked(), pick.clone()),
-        ))
+    scroll()
+        .w(|| px(132.0 * font_scale().clamp(1.0, 1.5)))
+        .flex_shrink_0()
+        .min_h(px(0.0))
+        .child(
+            view()
+                .flex_col()
+                .gap(px(2.0))
+                .child(muted(catalog().get(Text::ModelThinking)))
+                .child(each(
+                    move || shown(chip, |p| p.levels.clone()),
+                    |effort| Effort::ALL.iter().position(|level| level == effort),
+                    move |effort, _| level_row(chip, effort.get_untracked(), pick.clone()),
+                )),
+        )
 }
 
 /// A model: ticked when picked, tinted while the keys are on it. A double-click picks and closes.
@@ -298,7 +330,14 @@ fn level_row(
                 .is_some_and(|p| p.level_highlight == Some(effort))
         })
     };
+    let me = element_ref();
+    effect(move || {
+        if highlighted() {
+            me.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        }
+    });
     choice_row(catalog().get(effort_name(effort)), picked, highlighted)
+        .element_ref(&me)
         .on_press(move || pick(PickInput::Level(effort)))
 }
 
@@ -314,6 +353,7 @@ fn choice_row(
         .flex_row()
         .items_center()
         .h(px(28.0))
+        .style_when(large_text, |style| style.h(auto()).min_h(px(28.0)))
         .px(px(8.0))
         .rounded(px(6.0))
         .text_color(|| theme().popover_foreground)
@@ -323,7 +363,7 @@ fn choice_row(
             ..AccessibilityState::default()
         })
         .label(name.clone())
-        .child(text(name).flex_1())
+        .child(text(name).flex_1().min_w(px(0.0)))
         .child(text(move || {
             SharedString::from(if ticked() { "✓" } else { "" })
         }));
@@ -398,8 +438,20 @@ mod tests {
             });
             view()
                 .flex_col()
-                .child(model_chip(chip, || false, Placement::Top, |_| ()))
-                .child(model_chip(chip, || true, Placement::Top, |_| ()))
+                .child(model_chip(
+                    chip,
+                    || false,
+                    Placement::Top,
+                    ChipHeight::Row,
+                    |_| (),
+                ))
+                .child(model_chip(
+                    chip,
+                    || true,
+                    Placement::Top,
+                    ChipHeight::Row,
+                    |_| (),
+                ))
         }
     }
 

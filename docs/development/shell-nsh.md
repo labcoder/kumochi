@@ -1921,6 +1921,16 @@ Tasks in columns (see Tasks in a wide window). NativeShell remembers the placeme
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area.
 
+Settings holds text up to 225% at every width of the dock and the window. Above 100%, the
+section list's scroll is as wide as its longest name, so a name never breaks inside a word; a
+row's control goes under its label once the label would get less than 160 points
+(`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
+than its place (`ui::button::growing`); the pictured choices take another line; and the model
+picker keeps inside the window, its rows growing and its two lists each scrolling. At 100% none
+of this changes a layout. `panel/large_text_tests.rs` mounts every section, the open picker and
+both of Privacy's questions at each size, and fails on text or a control that is shortened,
+overlaps, or is cut by anything around it.
+
 **After a relaunch.** A window left open comes back where the system brings an app's windows
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open
 (`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
@@ -1999,7 +2009,8 @@ off). The first two open Settings › Connections through the header's navigatio
 box's own picker, as the plan card's does, in Kumo's chat and in a task.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message a
 newer one replaced before it was sent (`Replaced`) and no recorded cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
-have shown; its delivery line still says Not sent. The cause never offers a resend. A message whose screenshot left
+have shown; its delivery line says Not sent. Not sent and Not delivered go, with their cause, once
+a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
@@ -2459,9 +2470,16 @@ sequenceDiagram
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why.
-- **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
-  line above the conversation explains why Send can't be pressed. Both are polite live regions;
-  editing clears a refusal, and Send's accessible name carries the offline reason too.
+- **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
+  that a lost hold's words came back while the draft is those words untouched
+  (`Composer::given_back`), so it goes as they are edited, sent or cleared. With Chat open there is
+  no peek, so it says what the peek would. "Press Send again to send it to …" shows in its place
+  while it stands, since it answers a press and says what to do next. Otherwise, while offline, a line above the conversation
+  explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
+  Send's accessible name carries the offline reason too. The unsent item's line beside Restore is
+  one as well. Their texts stay mounted and only change, as a platform announces a changed text,
+  not a new one. What is said of words that came back or wait is announced as it comes up and not
+  again when the box returns to that conversation (`said_once`).
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -2492,6 +2510,11 @@ sequenceDiagram
   exact pair and run. A local stop keeps its retry budget and cannot end the pair. The pump
   still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
   second speaker stop. A refused send still seals the pair.
+
+  The next pump settle also ends a writing answer whose run is fenced, in Chat or a task.
+  It keeps the partial text, lays it out as finished Markdown, shows Stopped and changes
+  the scrolled-up reader's button to Latest. Waiting for `Interrupted` would leave the
+  caret running: a fenced run's later states no longer publish an answer.
 
   The speaker can move on before the pump applies `RunEnd` or names the next run. Each settle
   keeps coverage for a stoppable run, a retiring adoption and cuts ahead of the control stream.
@@ -4681,6 +4704,17 @@ JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`
 both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
+
+For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
+If the input is offscreen and has no native view yet, its first mount carries the pending
+stage and the edit count from when the write was requested.
+The field either shows that exact stamp or rejects it; a value received during composition
+is rejected after the final edit and composition end. The view can cancel a stage up to the
+native claim, even when a mount or its result is in transit. Only the composer decides whether
+to try again (custody.md, "The write handshake"). A late join includes an `InputSplice` in
+UTF-16 units. Both native editors map the live selection through it as part of the same edit,
+not in a later selection command. A join is one undoable edit; an ordinary replacement still
+resets history so Undo cannot reach another draft. Unstaged fields do not request results.
 
 The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
 held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a
