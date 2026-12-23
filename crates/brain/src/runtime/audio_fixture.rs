@@ -9,6 +9,7 @@ use kumochi_protocol::message::{
     ControlToBrain, ControlToShell, Cursor, DataToShell, GestureId, RunId, SceneId, SegmentStart,
     SpeechDecision, SpeechDispatch, SpeechRetirement, StepRef,
 };
+use kumochi_protocol::voice::VoicePart;
 use tokio::sync::Notify;
 
 use crate::connections::account::Worker;
@@ -70,7 +71,7 @@ struct Offline;
 impl Fetch for Offline {
     fn fetch<'a>(
         &'a self,
-        _: kumochi_protocol::voice::VoicePart,
+        _: VoicePart,
         _: &'a tokio::sync::watch::Sender<Progress>,
         _: &'a tokio::sync::watch::Receiver<bool>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DownloadError>> + Send + 'a>>
@@ -642,7 +643,7 @@ async fn attach_hold_input(brain: &mut Brain, dir: &Path, probe: Arc<AudioProbe>
             Durable::Absent,
             Durable::Absent,
         ],
-        [Ok(true); 3],
+        [Ok(true); VoicePart::COUNT],
         [true, false, false, false],
         &[],
         true,
