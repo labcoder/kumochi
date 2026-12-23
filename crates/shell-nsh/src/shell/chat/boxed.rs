@@ -436,7 +436,14 @@ impl Boxes {
         self.queued.retain(|key| *key != from);
         match (from, to) {
             (SlotKey::New(_), SlotKey::Task(_)) if self.new == Some(from) => {
-                self.new = (!self.queued.is_empty()).then(|| self.queued.remove(0));
+                let late = |link: &&mut Link| link.slot == from && link.at == LinkAt::Draft;
+                self.new = if let Some(link) = self.links.iter_mut().find(late) {
+                    // Set after the words went, so it's for the next new task, ahead of any that waits.
+                    link.slot = self.custody.new_draft();
+                    Some(link.slot)
+                } else {
+                    (!self.queued.is_empty()).then(|| self.queued.remove(0))
+                };
             }
             (SlotKey::Task(_), SlotKey::New(_)) => {
                 let empty = |new| {
