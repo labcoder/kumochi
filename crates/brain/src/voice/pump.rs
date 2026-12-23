@@ -221,8 +221,9 @@ impl Pump {
     /// The next TTS event for the run served. Audio waits for credit; `Done`, a failure, or a
     /// stream that closes without `Done` (a synthesis failure) don't, though they never pass
     /// audio still waiting. A GPU failure before any of the run's audio was forwarded isn't one of
-    /// them: the CPU speaks that segment again, and the rest of the run. Pending while there's
-    /// nothing to forward; it's cancel-safe.
+    /// them: the CPU speaks that segment again, and the rest of the run. Any later one is
+    /// [`TtsError::GpuVoice`], which ends the run's speech. Pending while there's nothing to
+    /// forward; it's cancel-safe.
     pub(crate) async fn next(&mut self) -> (RunId, TtsEvent) {
         loop {
             let (Some(run), Some(active)) = (self.run, self.active.as_mut()) else {
@@ -240,8 +241,8 @@ impl Pump {
             if self.credit == 0 && matches!(self.held, Some(TtsEvent::Pcm { .. })) {
                 return future::pending().await;
             }
-            let event = self.held.take().expect("an event was just held");
-            match &event {
+            let mut event = self.held.take().expect("an event was just held");
+            match &mut event {
                 TtsEvent::Pcm { samples, .. } => {
                     self.heard = true;
                     active.retry = None;
@@ -249,7 +250,7 @@ impl Pump {
                     self.credit = self.credit.saturating_sub(read);
                 }
                 TtsEvent::Done { .. } => self.active = None,
-                TtsEvent::Failed { .. } => {
+                TtsEvent::Failed { error, .. } => {
                     let (segment, retry) = (active.segment, active.retry.take());
                     self.active = None;
                     if let Some((rate, text)) = retry {
@@ -257,6 +258,9 @@ impl Pump {
                         self.gpu = None;
                         self.dispatch(segment, rate, text);
                         continue;
+                    }
+                    if self.gpu.is_some() {
+                        *error = TtsError::GpuVoice;
                     }
                 }
             }

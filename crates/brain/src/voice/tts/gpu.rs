@@ -24,18 +24,17 @@ pub(super) fn frames<'a>(
     let until = Instant::now() + DEADLINES.speak;
     let mut due = until;
     let mut active: Option<Speech> = None;
+    // Whether the Speak running has words that made no sound yet.
+    let mut silent = false;
     std::iter::from_fn(move || {
         loop {
             if active.is_none() {
                 let next = chunks.next()?;
-                if !voice.usable() {
-                    return Some(Err(TtsError::Synthesis));
-                }
                 let Ok(speech) = voice.speak(speak.language, next.to_owned()) else {
-                    voice.lost();
                     return Some(Err(TtsError::Synthesis));
                 };
                 active = Some(speech);
+                silent = next.contains(char::is_alphanumeric);
                 due = until.min(Instant::now() + FIRST_PCM_LIMIT);
             }
             let speech = active.as_mut().expect("the next chunk has a Speak");
@@ -50,6 +49,7 @@ pub(super) fn frames<'a>(
             match next? {
                 Ok(Spoken::Pcm(pcm)) => {
                     due = until;
+                    silent = false;
                     return Some(Ok(pcm
                         .into_iter()
                         .map(|sample| f32::from(sample) / -f32::from(i16::MIN))
@@ -60,15 +60,14 @@ pub(super) fn frames<'a>(
                         voice.give_way_when_idle();
                     }
                     match end {
-                        End::Spoken => active = None,
+                        End::Spoken if !silent => active = None,
                         End::Capped => return Some(Err(TtsError::TooLong)),
-                        End::Cancelled | End::Superseded => return Some(Err(TtsError::Synthesis)),
+                        End::Spoken | End::Cancelled | End::Superseded => {
+                            return Some(Err(TtsError::Synthesis));
+                        }
                     }
                 }
-                Err(_) => {
-                    voice.lost();
-                    return Some(Err(TtsError::Synthesis));
-                }
+                Err(_) => return Some(Err(TtsError::Synthesis)),
             }
         }
     })

@@ -3204,15 +3204,16 @@ async fn next_tts(pump: &mut Option<Pump>) -> (RunId, TtsEvent) {
 }
 
 /// A TTS event as the coordinator takes it. A model that isn't loaded, failed to load or doesn't
-/// speak the language can't speak the rest of the run either.
-fn tts_input(run: RunId, event: TtsEvent) -> Input {
+/// speak the language, or a GPU voice that failed partway through a run, can't speak the rest of
+/// the run either.
+pub(crate) fn tts_input(run: RunId, event: TtsEvent) -> Input {
     let (segment, made) = match event {
         TtsEvent::Pcm { segment, samples } => (segment, Synthesized::Audio(samples)),
         TtsEvent::Done { segment, .. } => (segment, Synthesized::Done),
         TtsEvent::Failed { segment, error } => {
             let run = matches!(
                 error,
-                TtsError::NotLoaded | TtsError::Load | TtsError::Language
+                TtsError::NotLoaded | TtsError::Load | TtsError::Language | TtsError::GpuVoice
             );
             (segment, Synthesized::Failed { run })
         }
