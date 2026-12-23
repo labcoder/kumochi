@@ -1,4 +1,4 @@
-// Modified for Kumochi: native reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: native reader scroll samples; a video's open file (docs/development/shell-nsh.md).
 //! Elements and the components written in Rust: `nsh`'s primitives (the host
 //! elements) and the components of apps' own crates (their UI sets), run by
 //! the core on the engine thread.
@@ -182,7 +182,7 @@ pub use self::{
         IntoUniform, NativeView, NavPage, NavStack, Orientation, Overlay, Painter, Scroll,
         ShaderView, Svg, Uniform, Video, WebView, canvas, gpu_view, input, input_accessory_view,
         native, overlay, screen_effect, screen_transition, scroll, shader, shader_effect,
-        shader_transition, svg, video, web_view, web_view_html,
+        shader_transition, svg, video, video_file, web_view, web_view_html,
     },
     js::{JsClass, JsHost, JsIn, JsKind, JsOwned, JsPrimitive, JsRaw},
     json_host::from_json,
