@@ -719,7 +719,7 @@ flowchart LR
   The eyes glance toward the next action after settling. Greeting and the small guide share a
   visibility-scoped timer and native transform drivers for idle floats, blinks and repeat glances.
   Hiding, minimizing or enabling reduced motion cancels the work; restoring restarts only
-  the idle wait. Voice, About, and the other Kumo fallback art do not use this motion or paint.
+  the idle wait. Voice, [About](#abouts-kumo) and the other Kumo fallback art do not use this motion or paint.
   See [Welcome motion](onboarding.md#welcome-motion) for sizes and timing.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
@@ -870,3 +870,18 @@ and the pump passes Kumo's facts through `Runs::kumo_reply_expression` before te
 passes that run as playing and tells Speaking until a read finds the lease gone.
 `Runs::reply_expression_ends` gives the Done window's end, which no event marks; the pump tells
 it as `Told.then`.
+
+## About's Kumo
+
+About's Kumo (`ui::kumo::view::about_face`) is the same presenter and shader, 127 points wide where
+the peek's is 64. He follows no live facts. `happy_moves` gives him a Happy reply's smile, and every
+four seconds one of two moves takes a turn: an Excited reply's two hops, then a finished task's hop
+with its light. Ready's blink fits in the four seconds. Between them he asks for no frame.
+
+`Place` gives the shader a box that reaches past the 160-point square he is laid out in, because a
+hop's light would otherwise end in a straight edge at the square.
+
+He is mounted only while About shows in a window that is neither hidden nor minimized. Otherwise he
+has no shader, frame or timer. Reduced motion shows the smile, still. Where shaders don't draw he
+keeps the smile's still plain views. About draws its page again only when the documents it
+found change, so nothing else on the screen restarts him.

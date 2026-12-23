@@ -6,7 +6,8 @@ use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL}
 use kumochi_shell_core::strings::Text;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, IntoElement, ParentElement, Signal, Styled, open_url, px, signal, spawn, view, when,
+    Accessible, IntoElement, ParentElement, Signal, Styled, computed, open_url, px, signal, spawn,
+    view, when,
 };
 
 use super::super::erase::Screen;
@@ -72,11 +73,17 @@ impl AboutDisplay {
 
 pub(super) fn content(
     screen: Signal<Screen>,
+    kumo: impl IntoElement,
     open: impl Fn(Document) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
     let label = |text| catalog().get(text);
-    let about = screen.with(|screen| screen.about);
+    // Only the documents found draw About again, so nothing else restarts its Kumo.
+    let found = computed(move || {
+        let about = screen.with(|screen| screen.about);
+        Document::ALL.map(|document| about.offers(document))
+    });
+    let failed = computed(move || screen.with(|screen| screen.about.failed));
     let link_failed = signal(false);
     let web = move |label: Text, url: &'static str| {
         action(
@@ -96,7 +103,8 @@ pub(super) fn content(
     };
     let documents = Document::ALL
         .into_iter()
-        .filter(|document| about.offers(*document))
+        .zip(found.get())
+        .filter_map(|(document, found)| found.then_some(document))
         .map(move |document| {
             let open = open.clone();
             action(
@@ -112,9 +120,7 @@ pub(super) fn content(
         .items_center()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .pt(px(24.0))
-        // shortcut: Kumo rests here with the plain face; cycle the idle and happy moves once the
-        // Kumo system draws on the GPU (OSC-925).
-        .child(crate::ui::kumo::view::about_face())
+        .child(kumo)
         .child(heading(
             DISPLAY_NAME,
             Size::TextHeading,
@@ -136,7 +142,7 @@ pub(super) fn content(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(when(
-                    move || about.failed || link_failed.get(),
+                    move || failed.get() || link_failed.get(),
                     move || caption(strings.get(Text::AboutOpenFailed)),
                 )),
         )
