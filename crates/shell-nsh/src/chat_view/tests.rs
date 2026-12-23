@@ -254,6 +254,15 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
 
 fn reply(threads: &mut Threads, expected: &PageOf, ids: RangeInclusive<u64>, next: Option<u64>) {
     let request = request(threads, expected);
+    receive_history(threads, request, ids, next);
+}
+
+fn receive_history(
+    threads: &mut Threads,
+    request: u32,
+    ids: RangeInclusive<u64>,
+    next: Option<u64>,
+) {
     threads.receive(
         DataToShell::Page {
             request,
@@ -2274,18 +2283,21 @@ impl ScrollHost for ThumbHost {
     fn start_ticking(&self) {}
 }
 
-fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
-    m.scroll(m.end() - 120.0);
-    m.reading(HistoryEdge::Inside);
-    let sample = m.physical_sample();
+fn scroll_host(sample: &ReaderScrollEvent) -> ThumbHost {
     let mut state = ScrollState::default();
     state.content = sample.content_size;
     state.y = sample.offset.y;
     state.indicator = true;
-    let thumb = ThumbHost {
+    ThumbHost {
         state: RefCell::new(state),
         viewport: sample.size,
-    };
+    }
+}
+
+fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
+    m.scroll(m.end() - 120.0);
+    m.reading(HistoryEdge::Inside);
+    let thumb = scroll_host(&m.physical_sample());
     scroll::thumb_begin(&thumb);
     scroll::thumb_move(&thumb, point(px(0.0), px(20.0)));
     let end = thumb.state.borrow().y.0;
@@ -2975,6 +2987,114 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
         );
     });
     assert_eq!(m.button("Latest ↓"), None);
+}
+
+fn apply_reader_inputs(m: &mut Mounted) {
+    m.settle();
+    while let Ok(input) = m.inputs.try_recv() {
+        m.chat.fixture_input(&input);
+    }
+}
+
+#[test]
+fn wheel_can_request_older_history_when_the_edge_arrives_before_its_geometry() {
+    let mut m = Mounted::new(1);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.change(Change::Publish);
+    m.chat
+        .fixture_update(|threads, _| receive_history(threads, in_flight, 151..=200, Some(151)));
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+
+    let wheel = scroll_host(&m.physical_sample());
+    scroll::wheel(&wheel, point(px(0.0), px(-20_000.0)));
+    let clamp = wheel.state.borrow().y;
+    assert_eq!(clamp, px(0.0), "the wheel reached the top");
+    let mut sample = m.sample_to(clamp.0);
+    assert!(sample.delta.y.0 < 0.0, "wheel crosses newly loaded history");
+    sample.geometry_available = false;
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+    scroll::wheel(&wheel, point(px(0.0), px(-110.0)));
+    assert_eq!(
+        wheel.state.borrow().y,
+        clamp,
+        "no new native motion at the clamp"
+    );
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(151)));
+    });
+}
+
+#[test]
+fn thumb_can_request_newer_history_at_a_clamp_without_current_geometry() {
+    let mut m = Mounted::new(4);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, Some(50));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (50, 249), "the newest message was evicted");
+    m.scroll(m.end() - 400.0);
+    apply_reader_inputs(&mut m);
+    let thumb = scroll_host(&m.physical_sample());
+    scroll::thumb_begin(&thumb);
+    scroll::thumb_move(&thumb, point(px(0.0), px(240.0)));
+    let clamp = thumb.state.borrow().y;
+    assert!((clamp.0 - m.end()).abs() < 1.0, "the thumb reached the end");
+    let mut sample = m.sample_to(clamp.0);
+    assert!(sample.delta.y.0 > 0.0, "the thumb moved to its bottom stop");
+    sample.geometry_available = false;
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+    scroll::thumb_move(&thumb, point(px(0.0), px(260.0)));
+    assert_eq!(
+        thumb.state.borrow().y,
+        clamp,
+        "the held thumb cannot move past its stop"
+    );
+    scroll::thumb_end(&thumb);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(
+            threads,
+            &PageOf::EventsAfter {
+                thread: MAIN,
+                after: EventId(249),
+            },
+        );
+    });
+}
+
+#[test]
+fn continuing_with_page_up_and_home_requests_the_next_older_page_not_a_duplicate() {
+    let mut m = Mounted::new(1);
+    m.move_to(160.0);
+    m.settle();
+    m.key("PageUp");
+    apply_reader_inputs(&mut m);
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.key("Home");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        assert!(
+            threads.requests().is_empty(),
+            "one outstanding read owns the edge"
+        );
+        receive_history(threads, in_flight, 151..=200, Some(151));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+    m.key("Home");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(151)));
+    });
 }
 
 #[test]
