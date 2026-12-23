@@ -1118,8 +1118,9 @@ pub(super) mod tests {
             let _kumo = adopted_as(Kind::Kumo, kumo.0);
             let _sheet = adopted_as(Kind::Puffs, sheet.0);
             if refused {
+                let behind = dock.0.0.expose_provenance();
                 // SAFETY: a subclass on this thread's own window, which goes with it.
-                let pinned = unsafe { SetWindowSubclass(kumo.0, Some(pinned), 2, RAISE) };
+                let pinned = unsafe { SetWindowSubclass(kumo.0, Some(pinned), 2, behind) };
                 assert!(pinned.as_bool());
             }
             assert!(!presence::shown_topmost(kumo.0), "as he sits on an app");
@@ -1130,17 +1131,15 @@ pub(super) mod tests {
         }
     }
 
-    /// Has [`pinned`] refuse only a raise over every window.
-    const RAISE: usize = 1;
-
-    /// Leaves its window where it is in the z-order, as a system that refuses that move would.
+    /// Leaves its window where it is in the z-order, as a system that refuses that move would, unless
+    /// it goes behind the window `but`.
     extern "system" fn pinned(
         hwnd: HWND,
         message: u32,
         wparam: WPARAM,
         lparam: LPARAM,
         _: usize,
-        only: usize,
+        but: usize,
     ) -> LRESULT {
         use windows::Win32::UI::WindowsAndMessaging::{WINDOWPOS, WM_WINDOWPOSCHANGING};
 
@@ -1149,7 +1148,7 @@ pub(super) mod tests {
             let place = std::ptr::with_exposed_provenance_mut::<WINDOWPOS>(address);
             // SAFETY: Windows passes this message a WINDOWPOS to read.
             let after = unsafe { (*place).hwndInsertAfter };
-            if only != RAISE || after == HWND_TOPMOST {
+            if but == 0 || after.0.expose_provenance() != but {
                 // SAFETY: as above, and the procedure may change it.
                 unsafe { (*place).flags |= SWP_NOZORDER };
             }
