@@ -20,7 +20,7 @@ use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_v
 use super::dock;
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
-use crate::platform::{DOCK_MARKER, PANEL_MARKER, WINDOW_MARKER};
+use crate::platform::{DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, WINDOW_MARKER};
 
 /// One marker's binding: asked once, then holding the window it bound until that surface retires.
 #[derive(Debug)]
@@ -97,15 +97,20 @@ thread_local! {
     static PANEL: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     /// The pop-out's marker view.
     static POPOUT: RefCell<Option<NamedView>> = const { RefCell::new(None) };
+    /// The marker view of Kumo's own window.
+    static KUMO: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
 
-/// Registers the dock's, the typing panel's and the pop-out's markers with the app's native
-/// components.
+/// Registers the dock's marker and the naming ones with the app's native components.
 pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
     components.register(DOCK_MARKER, Rc::new(move |_| Box::new(Marker::new(mtm))));
-    for (name, named) in [(PANEL_MARKER, &PANEL), (WINDOW_MARKER, &POPOUT)] {
+    for (name, named) in [
+        (PANEL_MARKER, &PANEL),
+        (WINDOW_MARKER, &POPOUT),
+        (KUMO_MARKER, &KUMO),
+    ] {
         components.register(
             name,
             Rc::new(move |context| {
@@ -125,6 +130,25 @@ pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
     let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
     apart(window, [host.as_ref(), dock.as_ref()])
+}
+
+/// Moves Kumo's own window to `frame`: the one its marker sits in, unless that's the host's or the
+/// dock's. Whether it is there now.
+pub(super) fn place_kumo(frame: [i32; 4], scale: f32) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let window = named_view(&KUMO).and_then(|view| view.window());
+    let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
+    let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
+    let frame = dock::primary(mtm).and_then(|primary| dock::frame(frame, scale, primary));
+    let (Some(window), Some(frame)) = (apart(window, [host.as_ref(), dock.as_ref()]), frame) else {
+        return false;
+    };
+    window.setFrame_display(frame, false);
+    // AppKit rounds a window's corner to a whole point.
+    let at = window.frame().origin;
+    (at.x - frame.origin.x).abs() < 1.0 && (at.y - frame.origin.y).abs() < 1.0
 }
 
 /// The text view of the multi-line input `node` mounts in `window`. Single-line,
@@ -320,7 +344,7 @@ impl Drop for Marker {
     }
 }
 
-/// The typing panel's or the pop-out's marker: an empty view that names the window it sits in.
+/// The typing panel's, the pop-out's or Kumo's marker: an empty view that names the window it sits in.
 /// Only the first marker of its kind while one's owner lives counts.
 struct NamingMarker {
     view: Retained<NSView>,

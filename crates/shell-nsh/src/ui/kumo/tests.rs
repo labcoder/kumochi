@@ -3,9 +3,10 @@
     reason = "these words are copied constants and exact products, so they compare exactly"
 )]
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{KumoRate, ReplyMood};
+use kumochi_protocol::message::{AppearanceSettings, KumoRate, ReplyMood};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::Position;
@@ -15,13 +16,20 @@ use kumochi_shell_core::presence::kumo::{
 };
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::voice::level::VoiceLevel;
+use nsh_core::element::{
+    Component, IntoElement, NoEvent, ParentElement, Scope, SignalEquals, signal, signal_with,
+    spawn, view,
+};
+use nsh_core::time::now;
 
+use super::view::{displayed_facts, on_peek};
 use super::{
     Body, DockPlacement, Input, KumoTravel, Place, Preset, SPREAD, Stage, Words, pull_body, words,
 };
 use crate::platform::shell::pointer::PullInput;
 use crate::platform::shell::pull::{KumoPull, Origin};
-use crate::platform::shell::{DockGeometry, Told};
+use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Look, Size};
 use crate::words::catalog;
 
@@ -71,7 +79,7 @@ fn near(got: [f32; 4], want: [f32; 4]) -> bool {
         .all(|(got, want)| (got - want).abs() < 1e-6)
 }
 
-fn open(position: Position, scale: f32) -> DockGeometry {
+pub(super) fn open(position: Position, scale: f32) -> DockGeometry {
     DockGeometry::new(position, AREA, scale, Some(Visibility::Open)).expect("the desktop fits it")
 }
 
@@ -1516,68 +1524,63 @@ fn a_lifted_body_takes_its_box_along_and_leaves_its_puffs_and_shadow_behind() {
     }
 }
 
+/// What the pump does to the pull next.
+type Act = fn(&KumoPull, Instant);
+
+thread_local! {
+    pub(super) static PULL: RefCell<Option<(KumoPull, async_channel::Receiver<Act>)>> =
+        const { RefCell::new(None) };
+}
+
+/// The open peek at the top centre with a pull, whose further steps `PULL` hands over.
+pub(super) struct Peek;
+
+impl Component for Peek {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (pulls, inputs) = PULL.take().expect("the pull");
+        let pump = pulls.clone();
+        spawn(async move {
+            while let Ok(act) = inputs.recv().await {
+                act(&pump, now());
+            }
+        });
+        let geometry = signal(Some(open(Position::TopCenter, 1.0)));
+        let reveal = Reveal::new(geometry, None);
+        let quiet = signal(Told::only(Facts {
+            voice: Voice::Off,
+            ..Facts::READY
+        }));
+        view().children(on_peek(
+            displayed_facts(quiet, reveal, None),
+            geometry,
+            None,
+            reveal,
+            signal(PeekCopy::default()),
+            signal(AppearanceSettings::default()),
+            |_| {},
+            (
+                signal_with(VoiceLevel::default(), SignalEquals::Never),
+                VoiceLevel::default(),
+            ),
+            signal(0),
+            pulls,
+        ))
+    }
+}
+
 /// The view draws a pull that began with no view, follows it, and sleeps once it is held still and
 /// once it is home. Mutations: keep the pull in the mount; ask for a frame while a grip is still;
 /// never wake the view for a move.
 #[test]
 fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
-    use std::cell::RefCell;
     use std::time::SystemTime;
 
-    use kumochi_protocol::message::AppearanceSettings;
-    use nsh_core::element::{
-        Component, IntoElement, NoEvent, ParentElement, Root, Scope, SignalEquals, signal,
-        signal_with, spawn, view,
-    };
-    use nsh_core::time::{Clock, now};
+    use nsh_core::element::Root;
+    use nsh_core::time::Clock;
     use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
-
-    use super::view::{displayed_facts, on_peek};
-    use crate::platform::shell::PeekCopy;
-    use crate::ui::motion::Reveal;
-
-    thread_local! {
-        static PULL: RefCell<Option<(KumoPull, async_channel::Receiver<PullInput>)>> =
-            const { RefCell::new(None) };
-    }
-
-    struct Peek;
-
-    impl Component for Peek {
-        type Props = ();
-        type Event = NoEvent;
-
-        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let (pulls, inputs) = PULL.take().expect("the pull");
-            let pump = pulls.clone();
-            spawn(async move {
-                while let Ok(input) = inputs.recv().await {
-                    pump.step(input, now());
-                }
-            });
-            let geometry = signal(Some(open(Position::TopCenter, 1.0)));
-            let reveal = Reveal::new(geometry, None);
-            let quiet = signal(Told::only(Facts {
-                voice: Voice::Off,
-                ..Facts::READY
-            }));
-            view().children(on_peek(
-                displayed_facts(quiet, reveal, None),
-                geometry,
-                None,
-                reveal,
-                signal(PeekCopy::default()),
-                signal(AppearanceSettings::default()),
-                |_| {},
-                (
-                    signal_with(VoiceLevel::default(), SignalEquals::Never),
-                    VoiceLevel::default(),
-                ),
-                signal(0),
-                pulls,
-            ))
-        }
-    }
 
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
@@ -1620,10 +1623,12 @@ fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
     let (_, held) = run(90);
     assert!((held - 48.0).abs() < 0.3, "drawn as held: {held}");
     assert_eq!(run(30).0, 0, "a grip held still asks for nothing");
-    tell.try_send(PullInput::Move([840, 170])).expect("pumped");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Move([840, 170]), at))
+        .expect("pumped");
     let asked = run(30).0;
     assert!((1..=2).contains(&asked), "one move, then sleep: {asked}");
-    tell.try_send(PullInput::Lost).expect("pumped");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
     let (_, home) = run(90);
     assert!((home - 64.0).abs() < 1e-3, "home on the peek: {home}");
     assert_eq!(run(30).0, 0, "and asleep");
