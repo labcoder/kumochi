@@ -59,8 +59,12 @@ struct Desk<H: Hosts> {
     perch: Perch<H>,
     /// How the view sized his window.
     sheet: Option<(Sheet, f32)>,
+    /// Where his window last went.
+    at: Option<Body>,
     /// His window is among the other apps' windows, or hidden with one, not above them all.
     down: bool,
+    /// Something may still take a press where he sat.
+    gripped: bool,
     dock: [bool; 2],
 }
 
@@ -70,19 +74,38 @@ impl<H: Hosts> Desk<H> {
             perch: Perch::new(hosts.clone(), notices),
             hosts,
             sheet: None,
+            at: None,
             down: false,
+            gripped: false,
             dock: [false; 2],
         }
     }
 
     /// Does what `ask` says; what to tell the pump, in order.
     fn answer(&mut self, ask: Ask, now: Instant) -> [Option<NativeEvent>; 2] {
+        // Before too: a granted pull has him off his seat by its first step.
+        self.let_go();
+        let told = self.serve(ask, now);
+        self.let_go();
+        told
+    }
+
+    /// Nothing takes a press for a Kumo who isn't seated where he can be seen. This is the one rule for
+    /// it, whatever took him from there, and what fails is tried again at the next ask.
+    fn let_go(&mut self) {
+        let seated = self.perch.host().and(self.perch.body()).is_some();
+        if !seated && self.gripped {
+            self.gripped = !self.hosts.grip(None);
+        }
+    }
+
+    fn serve(&mut self, ask: Ask, now: Instant) -> [Option<NativeEvent>; 2] {
         match ask {
             Ask::Step(stamp, input) => return self.step(stamp, input, now),
             Ask::Still => return [self.sample(now), None],
             Ask::Shown(watch) => self.perch.shown(watch),
             Ask::Pose(pose) => return [self.pose(&pose), None],
-            // Hidden meanwhile, his window wasn't shown again.
+            // Hidden meanwhile, his window wasn't shown again, and no press could take him.
             Ask::Uncovered if self.perch.host().is_none() => {
                 self.hosts.stand(None);
             }
@@ -102,9 +125,9 @@ impl<H: Hosts> Desk<H> {
             // every place on the desktop, so nothing worked out with it can follow his host.
             Ask::Scale(scale) => {
                 let was = self.sheet.map(|(_, was)| was.to_bits());
-                if was.is_some_and(|was| was != scale.to_bits()) && self.perch.host().is_some() {
-                    let look = self.perch.call_home();
-                    return [self.follow(look), None];
+                if was.is_some_and(|was| was != scale.to_bits()) && self.perch.seated() {
+                    self.perch.call_home();
+                    return [Some(NativeEvent::Perched(None)), None];
                 }
             }
             Ask::Quit => self.perch.quit(),
@@ -115,28 +138,58 @@ impl<H: Hosts> Desk<H> {
     fn step(&mut self, stamp: u64, input: PullInput, now: Instant) -> [Option<NativeEvent>; 2] {
         match input {
             PullInput::Move(at) => {
+                if self.perch.has_lifted(stamp) {
+                    self.raise();
+                }
                 let changed = self.perch.moved(stamp, at, now);
                 let offer = changed.then(|| NativeEvent::KumoOffer(stamp, self.perch.offer()));
                 [Some(NativeEvent::Pull(stamp, input)), offer]
             }
             PullInput::Up(at) => {
+                let lifted = self.perch.has_lifted(stamp);
                 let landed = self.perch.released(stamp, at).filter(|_| self.stand());
                 if landed.is_none() {
                     self.perch.call_home();
                 }
+                // Told first, so the pump sends him home and not back to it.
+                let left = (lifted && landed.is_none()).then_some(NativeEvent::Perched(None));
                 let input = landed.map_or(input, |body| {
                     PullInput::Landed(Perched {
                         revision: self.perch.revision(),
                         body,
                     })
                 });
-                [Some(NativeEvent::Pull(stamp, input)), None]
+                [left, Some(NativeEvent::Pull(stamp, input))]
             }
-            _ => {
-                self.perch.ended(stamp);
-                [Some(NativeEvent::Pull(stamp, input)), None]
-            }
+            _ => [self.put_back(stamp), Some(NativeEvent::Pull(stamp, input))],
         }
+    }
+
+    /// The pull `stamp` chose nothing. If it took him off his seat he gets that back, told before the
+    /// pull's end for him to settle there, unless its window went or the dock is open by now.
+    fn put_back(&mut self, stamp: u64) -> Option<NativeEvent> {
+        let lifted = self.perch.has_lifted(stamp);
+        let mut look = self.perch.cancelled(stamp);
+        if !lifted {
+            return None;
+        }
+        if self.dock.contains(&true) {
+            look = self.perch.call_home();
+        }
+        let told = match look {
+            Look::Covered => {
+                self.down = true;
+                self.follow(look)
+            }
+            Look::Home => self.follow(look),
+            // Above his host from here on, while the pump's poses take him there.
+            Look::Move(_) | Look::Stay(_) => self.follow(Look::Stay(true)),
+        };
+        told.or_else(|| {
+            let revision = self.perch.revision();
+            let body = self.perch.body()?;
+            Some(NativeEvent::Perched(Some(Perched { revision, body })))
+        })
     }
 
     fn sample(&mut self, now: Instant) -> Option<NativeEvent> {
@@ -149,7 +202,9 @@ impl<H: Hosts> Desk<H> {
     fn look(&mut self, now: Instant) -> [Option<NativeEvent>; 2] {
         let offer = self.sample(now);
         let look = self.perch.look();
-        [offer, self.follow(look)]
+        let told = self.follow(look);
+        self.let_go();
+        [offer, told]
     }
 
     /// Does to his window what a `look` at the seat asks: a move that isn't made is refused as much
@@ -170,7 +225,7 @@ impl<H: Hosts> Desk<H> {
                 }
                 Look::Home => return Some(NativeEvent::Perched(None)),
             }
-            if moved.is_none_or(|body| self.place(body)) && self.stand() {
+            if moved.is_none_or(|body| self.place(body)) && self.stand() && self.grip() {
                 break;
             }
             look = if std::mem::replace(&mut refused, true) {
@@ -187,15 +242,38 @@ impl<H: Hosts> Desk<H> {
     }
 
     /// Puts his window around `body`; whether it went there.
-    fn place(&self, body: Body) -> bool {
-        self.sheet
+    fn place(&mut self, body: Body) -> bool {
+        self.at = self
+            .sheet
             .is_some_and(|(sheet, scale)| self.hosts.place(sheet.frame(body), scale))
+            .then_some(body);
+        self.at.is_some()
+    }
+
+    /// Lets a press take him once he sits still, and not before; whether his window is still
+    /// directly above his host's.
+    fn grip(&mut self) -> bool {
+        let revision = self.perch.revision();
+        let still = self.perch.body().filter(|_| self.perch.body() == self.at);
+        let grip = self
+            .perch
+            .host()
+            .zip(still.map(|body| Perched { revision, body }));
+        let there = self.hosts.grip(grip);
+        self.gripped = grip.is_some() || !there;
+        there
     }
 
     /// Puts his window directly above his host's; whether it went there.
     fn stand(&mut self) -> bool {
         self.down = true;
         self.hosts.stand(self.perch.host())
+    }
+
+    /// Puts his window above every other from among the apps', and tries again at the next pose or step
+    /// if the system won't.
+    fn raise(&mut self) {
+        self.down = self.down && !self.hosts.stand(None);
     }
 
     /// Follows the view's `pose`, unless he has sat, moved with his host or left it since. One on
@@ -206,12 +284,13 @@ impl<H: Hosts> Desk<H> {
         if pose.seat != seat {
             return None;
         }
-        if seat.is_none() && std::mem::take(&mut self.down) {
-            self.hosts.stand(None);
+        if seat.is_none() {
+            self.raise();
         }
         let there = self.place(pose.body);
         pose.told.try_send(there).ok();
-        let body = self.perch.body().filter(|_| !there)?;
+        seat?;
+        let body = self.perch.body().filter(|_| !there || !self.grip())?;
         self.follow(Look::Move(body))
     }
 }
@@ -254,6 +333,10 @@ impl Hosts for System {
     fn hide(&self) {
         Os::hide_kumo();
     }
+
+    fn grip(&self, grip: Option<(HostId, Perched)>) -> bool {
+        Os::grip_kumo(grip)
+    }
 }
 
 thread_local! {
@@ -283,6 +366,15 @@ pub(crate) fn shown(watch: WatchGen) {
 
 pub(crate) fn pose(pose: Pose) {
     ask(Ask::Pose(pose));
+}
+
+/// Takes him off his seat for the granted press `stamp`, made as he sat at `revision`; whether he
+/// was still there. Not while a call further up this thread's stack is at the seat.
+pub(crate) fn lift(stamp: u64, revision: u64) -> bool {
+    DESK.with(|desk| {
+        desk.try_borrow_mut()
+            .is_ok_and(|mut desk| desk.perch.lift(stamp, revision))
+    })
 }
 
 /// The screen capture that covered his window is over: it stands where it belongs by now.
