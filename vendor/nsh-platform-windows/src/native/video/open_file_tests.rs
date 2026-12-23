@@ -20,9 +20,9 @@ use windows::{
     Win32::{
         Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0},
         Media::MediaFoundation::{
-            IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_E_DRM_UNSUPPORTED,
-            MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
-            MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
+            IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_E_CANNOT_CREATE_SINK,
+            MF_E_DRM_UNSUPPORTED, MF_MEDIA_ENGINE_EVENT_ERROR,
+            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
         },
         Storage::FileSystem::FILE_FLAG_OVERLAPPED,
         System::{
@@ -491,7 +491,9 @@ fn only_the_mp4_reader_gets_a_file() {
     let bytes = bytes(started(), &file, Arc::new(AtomicBool::new(true))).unwrap();
     let left_alone = play(None, |engine| give(engine, &bytes).unwrap());
     println!("control, a sound and the engine left alone: {left_alone:?}");
-    assert_eq!(left_alone, Outcome::PlaysASound);
+    // Another reader took it either way: a machine without a sound device fails only after that.
+    let no_output = Outcome::Failed(4, MF_E_CANNOT_CREATE_SINK);
+    assert!([Outcome::PlaysASound, no_output].contains(&left_alone));
 
     // The engine still tries its other readers, and the stream refuses them.
     let refused = (Outcome::Failed(4, STG_E_ACCESSDENIED), false);
