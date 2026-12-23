@@ -145,10 +145,12 @@ fn a_stretch_without_letters_is_read_past() {
         };
         let (mut writing, mut now) = (Writing::default(), Instant::now());
         let mut last = writing.write(reply, now, bare);
-        while let Some(next) = writing.next() {
+        for _ in 0..400 {
+            let Some(next) = writing.next() else { break };
             now = next;
             last = writing.write(reply, now, bare);
         }
+        assert_eq!(writing.next(), None);
         assert!(last.0.ends_with("Late.") && last.1.whole, "{last:?}");
         assert_eq!(writing.letters(), 11);
     }
