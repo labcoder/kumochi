@@ -27,6 +27,7 @@ use super::super::Conversation;
 use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
+use crate::ui::control::focus_ring;
 use crate::ui::theme::{Size, length};
 
 /// The plate's room around the picture, and its border.
@@ -265,8 +266,8 @@ fn ask_on_screen(
 }
 
 /// The picture on the plate its [`Ink`] is read on. A `large` one is at its own size, and scrolls
-/// sideways when that is wider than the card. Any other is within the card and [`TALLEST`],
-/// whatever box its pixels were drawn for.
+/// sideways when that is wider than the card, where Tab stops at it so the arrow keys can move it.
+/// Any other is within the card and [`TALLEST`], whatever box its pixels were drawn for.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -282,7 +283,7 @@ fn plate(shown: Shown, name: String, large: Option<Place>) -> impl IntoElement +
     let picture = image(shown.image)
         .accessible(true)
         .role(AccessibilityRole::Image)
-        .label(name)
+        .label(name.clone())
         .w(move || px((width / pixel_ratio()).min(widest)))
         .aspect_ratio(width / height);
     let plate = view()
@@ -291,14 +292,32 @@ fn plate(shown: Shown, name: String, large: Option<Place>) -> impl IntoElement +
         .border(px(BORDER))
         .border_color(|| theme().border)
         .rounded(|| px(length(Size::RadiusCard, 10.0)))
-        .overflow_hidden()
         .bg(rgb(shown.ink.plate()));
-    if large.is_some() {
-        let room = view().p(px(PLATE)).child(picture.flex_shrink(0.0));
-        plate.child(scroll().horizontal().child(room))
-    } else {
-        plate.p(px(PLATE)).child(picture.max_w(relative(1.0)))
+    if large.is_none() {
+        let picture = picture.max_w(relative(1.0));
+        return plate.overflow_hidden().p(px(PLATE)).child(picture);
     }
+    let (area, wider) = (element_ref(), signal(false));
+    watch_scroll(
+        move || area.node(),
+        move |now| {
+            wider.set(now.size.width > Points(0.0) && now.content_size.width > now.size.width);
+        },
+    );
+    let room = view().p(px(PLATE)).child(picture.flex_shrink(0.0));
+    // It clips itself, so the plate doesn't cut its ring off.
+    plate.child(
+        scroll()
+            .horizontal()
+            .element_ref(&area)
+            .overflow_hidden()
+            .rounded(|| px(length(Size::RadiusCard, 10.0) - BORDER))
+            .role(AccessibilityRole::Group)
+            .label(name)
+            .focusable(move || wider.get())
+            .focus_visible(focus_ring)
+            .child(room),
+    )
 }
 
 /// The block as an answer without pictures shows it. The styles come down from the answer's view.

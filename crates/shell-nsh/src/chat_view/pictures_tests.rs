@@ -348,6 +348,12 @@ impl Mounted {
         self.settle();
     }
 
+    /// Whether Tab stops at the one picture made larger, for the arrow keys to move.
+    fn moves_by_keys(&self) -> bool {
+        let area = self.named(AccessibilityRole::Group, "Diagram");
+        self.props[&area.expect("a larger picture")].focus_stop(false)
+    }
+
     /// Where the text holding `words` starts.
     fn left(&self, words: &str) -> Points {
         let (&id, _) = self
@@ -961,6 +967,10 @@ fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
     let around = std::iter::successors(Some(image), |id| m.parents.get(id).copied());
     let within = around.skip(1).map(wide).find(|width| width.0 < 880.0);
     assert!(within.is_some_and(|width| width.0 <= 480.0), "{within:?}");
+    assert!(
+        m.moves_by_keys(),
+        "Tab stops at a picture wider than its card"
+    );
 
     m.press("Smaller");
     assert!(m.images.values().all(|size| *size == [440, 100]));
@@ -994,6 +1004,7 @@ fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
         heights
     };
     assert_eq!(heights(&m), [560.0, 1_050.0]);
+    assert!(!m.moves_by_keys(), "Tab passes one that fits its card");
 
     m.core.set_viewport(Size::new(Points(470.0), Points(300.0)));
     m.settle();
