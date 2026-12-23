@@ -246,6 +246,7 @@ async fn session_eof_cancels_a_page_still_waiting_at_the_store_barrier() {
     assert!(brain.store.as_ref().unwrap().send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("task".into()),
+        app: None,
         run: RunId(1),
         text: "text".into(),
         screen: None,
@@ -351,6 +352,10 @@ async fn queue_turn(turns: &mpsc::Sender<crate::runtime::Turn>, turn: u32, text:
         turn,
         thread: None,
         text: text.into(),
+    };
+    let turn = crate::runtime::Turn {
+        app: None,
+        input: turn,
     };
     turns.send(turn).await.expect("turn");
 }
@@ -1243,6 +1248,7 @@ async fn a_page_read_after_the_sent_marker_waits_for_the_mark_and_shows_the_acti
     assert!(brain.store.as_ref().unwrap().send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("task".into()),
+        app: None,
         run: RunId(1),
         text: "text".into(),
         screen: Some(HeldScreen::Attached),

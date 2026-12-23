@@ -7,9 +7,9 @@ use std::thread::{Scope, ScopedJoinHandle};
 use kumochi_protocol::frame::FrameError;
 
 use super::supervisor::Speech;
-use super::wire::{SpeechReply, SpeechRequest, check_audio};
+use super::wire::{SpeechReply, SpeechRequest, VoiceLanguage, check_audio};
 use super::{reply, reply_unloaded};
-use crate::platform::sherpa::{NativeError, Recognizer, Sherpa, c_path, staging_root};
+use crate::platform::sherpa::{NativeError, Recognizer, Sherpa, Voice, c_path, staging_root};
 #[cfg(test)]
 use crate::supervise::write_message;
 use crate::supervise::{Kind as _, read_request};
@@ -17,6 +17,8 @@ use crate::supervise::{Kind as _, read_request};
 /// The warm-up decode at load: one second of silence at 16 kHz [S5].
 const PREWARM_RATE: u32 = 16_000;
 static PREWARM: [i16; 16_000] = [0; 16_000];
+/// What a voice speaks at load, unheard, so its first real words don't wait for that.
+const VOICE_WARM_UP: &str = "Hola.";
 
 type Next = Option<(u64, SpeechRequest)>;
 
@@ -52,7 +54,12 @@ fn serve_requests() -> Result<(), FrameError> {
             SpeechRequest::Load { natives, models } => {
                 loaded(&mut input, &output, id, &natives, &models, staging_root)?
             }
-            SpeechRequest::Decode { .. } => {
+            SpeechRequest::LoadVoice { natives, models } => {
+                voiced(&mut input, &output, id, &models, || {
+                    natives_for(&natives, &models, staging_root)
+                })?
+            }
+            SpeechRequest::Decode { .. } | SpeechRequest::Speak { .. } => {
                 send(&output, id, &SpeechReply::NotLoaded)?;
                 read(&mut input)?
             }
@@ -82,10 +89,81 @@ fn loaded<W: io::Write + Send>(
     root: impl FnOnce() -> Result<PathBuf, NativeError>,
 ) -> Result<Next, FrameError> {
     loaded_with(input, output, id, models, || {
-        c_path(models)
-            .and_then(|_| root())
-            .and_then(|root| Sherpa::load(natives, &root))
+        natives_for(natives, models, root)
     })
+}
+
+/// Refuses a models path the C API can't take before staging or loading anything.
+fn natives_for(
+    natives: &Path,
+    models: &Path,
+    root: impl FnOnce() -> Result<PathBuf, NativeError>,
+) -> Result<Sherpa, NativeError> {
+    c_path(models)?;
+    Sherpa::load(natives, &root()?)
+}
+
+/// [`loaded`] for a voice. It speaks one request at a time, on this thread.
+fn voiced<W: io::Write>(
+    input: &mut impl io::Read,
+    output: &Mutex<W>,
+    id: u64,
+    models: &Path,
+    load: impl FnOnce() -> Result<Sherpa, NativeError>,
+) -> Result<Next, FrameError> {
+    let sherpa = match load() {
+        Ok(sherpa) => sherpa,
+        Err(error) => {
+            send(output, id, &SpeechReply::Failed(error))?;
+            return read(input);
+        }
+    };
+    let warm = sherpa.voice(models).and_then(|voice| {
+        voice
+            .speak(VOICE_WARM_UP, VoiceLanguage::Spanish)
+            .map(|_| voice)
+    });
+    if warm.is_err() {
+        let error = warm.map(drop).expect_err("the voice failed");
+        drop(sherpa);
+        send(output, id, &SpeechReply::Failed(error))?;
+        return read(input);
+    }
+    let voice = warm.expect("the voice is warm");
+    send(output, id, &SpeechReply::Loaded)?;
+    let next = loop {
+        match read(input)? {
+            Some((id, SpeechRequest::Speak { text, language })) => {
+                send(output, id, &spoken(&voice, &text, language))?;
+            }
+            Some((id, SpeechRequest::Decode { .. })) => {
+                send(output, id, &SpeechReply::NotLoaded)?;
+            }
+            #[cfg(debug_assertions)]
+            Some((id, SpeechRequest::Fault(fault))) => {
+                inject(fault, &mut *output.lock().expect("worker output"), id)?;
+            }
+            next => break next,
+        }
+    };
+    drop(voice);
+    drop(sherpa);
+    freed(input, output, next)
+}
+
+/// Answers the unload that ended a model, now that it's freed; any other request is next.
+fn freed(
+    input: &mut impl io::Read,
+    output: &Mutex<impl io::Write>,
+    next: Next,
+) -> Result<Next, FrameError> {
+    match next {
+        Some((id, SpeechRequest::Unload)) => {
+            send(output, id, &SpeechReply::Unloaded)?;
+            read(input)
+        }
+        next => Ok(next),
+    }
 }
 
 fn loaded_with<W: io::Write + Send>(
@@ -130,6 +208,9 @@ fn loaded_with<W: io::Write + Send>(
                         send(output, id, &SpeechReply::Failed(NativeError::Decode))?;
                     }
                 }
+                Ok(Some((id, SpeechRequest::Speak { .. }))) => {
+                    send(output, id, &SpeechReply::NotLoaded)?;
+                }
                 #[cfg(debug_assertions)]
                 Ok(Some((id, SpeechRequest::Fault(fault)))) => {
                     if slots
@@ -150,13 +231,7 @@ fn loaded_with<W: io::Write + Send>(
     });
     drop(recognizer);
     drop(sherpa);
-    match next? {
-        Some((id, SpeechRequest::Unload)) => {
-            send(output, id, &SpeechReply::Unloaded)?;
-            read(input)
-        }
-        next => Ok(next),
-    }
+    freed(input, output, next?)
 }
 
 struct Slots<'scope, 'env> {
@@ -241,6 +316,19 @@ fn decode(recognizer: &Recognizer<'_>, rate: u32, pcm: &[u8]) -> SpeechReply {
     let samples: Vec<i16> = pairs.iter().map(|pair| i16::from_le_bytes(*pair)).collect();
     match recognizer.decode(rate, &samples) {
         Ok(text) => SpeechReply::Text(text),
+        Err(error) => SpeechReply::Failed(error),
+    }
+}
+
+fn spoken(voice: &Voice<'_>, text: &str, language: VoiceLanguage) -> SpeechReply {
+    match voice.speak(text, language) {
+        Ok((rate, samples)) => SpeechReply::Spoken {
+            rate,
+            pcm: samples
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect(),
+        },
         Err(error) => SpeechReply::Failed(error),
     }
 }

@@ -378,6 +378,15 @@ impl Mounted {
         self.props[&self.larger()].focus_stop(false)
     }
 
+    /// Where the text holding `words` starts, down the window.
+    fn top(&self, words: &str) -> f32 {
+        let mut text = self.text.iter();
+        let (&id, _) = text
+            .find(|(_, text)| text.contains(words))
+            .expect("the text shows");
+        self.core.measure(id).expect("it is laid out").page.y.0
+    }
+
     /// Where the text holding `words` starts.
     fn left(&self, words: &str) -> Points {
         let (&id, _) = self
@@ -390,19 +399,24 @@ impl Mounted {
 
     /// The highest button reading `label`, which must be a stop for Tab.
     fn button(&self, label: &str) -> Option<NodeId> {
+        let id = self.buttons(label).first().copied()?;
+        assert!(self.props[&id].focus_stop(true), "Tab stops at {label}");
+        Some(id)
+    }
+
+    /// The buttons reading `label`, highest first.
+    fn buttons(&self, label: &str) -> Vec<NodeId> {
         let reading = self.text.iter().filter(|(_, text)| *text == label);
         let top = |id: &NodeId| self.core.measure(*id).map_or(f32::MAX, |at| at.page.y.0);
-        let words = reading
-            .map(|(&id, _)| id)
-            .min_by(|a, b| top(a).total_cmp(&top(b)))?;
-        let around = std::iter::successors(Some(words), |id| self.parents.get(id).copied());
+        let mut words: Vec<_> = reading.map(|(&id, _)| id).collect();
+        words.sort_by(|a, b| top(a).total_cmp(&top(b)));
         let button = |id: &NodeId| {
             let props = self.props.get(id);
             props.is_some_and(|p| p.accessibility.role == AccessibilityRole::Button)
         };
-        let id = around.into_iter().find(button).expect("a button reads it");
-        assert!(self.props[&id].focus_stop(true), "Tab stops at {label}");
-        Some(id)
+        let around = |id| std::iter::successors(Some(id), |id| self.parents.get(id).copied());
+        let buttons = words.into_iter().map(|id| around(id).find(button));
+        buttons.map(|id| id.expect("a button reads it")).collect()
     }
 }
 
@@ -443,7 +457,7 @@ fn of(natural: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn
     let [width, height] = size;
     let rgba = vec![255; bytes_of(size).try_into().unwrap()];
     Drawn::Picture(Shown {
-        image: ImageSrc::rgba(width, height, rgba),
+        image: Some(ImageSrc::rgba(width, height, rgba)),
         size,
         title: title.map(str::to_owned),
         ink,
@@ -1008,6 +1022,253 @@ fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
     m.asks_nothing();
 }
 
+/// Draws whatever is asked for at each of `stops`, and returns the sources in order.
+fn drawn_along(m: &mut Mounted, stops: impl Iterator<Item = u16>) -> Vec<String> {
+    let mut sources = Vec::new();
+    for y in stops {
+        m.scroll_to(f32::from(y));
+        m.look();
+        while let Ok(asked) = m.asked.recv_timeout(Duration::from_millis(50)) {
+            sources.push(asked.source.clone());
+            m.answer(asked, limited([440, 30]));
+            m.look();
+        }
+    }
+    sources
+}
+
+/// Twelve answers of one diagram each, more than are kept, with `words` either side of each, and
+/// the diagrams' sources.
+fn twelve(words: &str) -> (Mounted, Vec<String>) {
+    let sources: Vec<_> = (50..62)
+        .map(|n| SVG.replace("40", &n.to_string()))
+        .collect();
+    let answers = sources.iter().map(|source| {
+        let diagram = fenced(source);
+        format!("{words}\n\n{diagram}\n\n{words}")
+    });
+    let answers: Vec<_> = answers.collect();
+    let answers: Vec<_> = answers.iter().map(String::as_str).collect();
+    (Mounted::new(&answers), sources)
+}
+
+#[test]
+fn a_diagram_on_screen_is_drawn_however_many_the_list_keeps_mounted() {
+    let (mut m, sources) = twelve("");
+    assert_eq!(drawn_along(&mut m, (0..2_000).step_by(50)), sources);
+}
+
+#[test]
+fn larger_draws_however_many_pictures_the_list_keeps_mounted() {
+    let words = "Some words in a paragraph that goes on for a while. ".repeat(8);
+    let (mut m, _) = twelve(&words);
+    let down = (0..7_000).step_by(100);
+    drawn_along(&mut m, down.clone().rev());
+    drawn_along(&mut m, down.clone());
+    drawn_along(&mut m, down.rev());
+    m.press("Larger");
+    let asked = m.next();
+    assert!(asked.form.fit.admits([800, 1]), "twice the box");
+    m.answer(asked, limited([880, 60]));
+    assert!(m.images.values().any(|size| *size == [880, 60]));
+}
+
+/// `lines` of text, a paragraph each, from "Line `from`" on.
+fn lines(from: usize, lines: usize) -> String {
+    let lines = (from..from + lines).map(|n| format!("Line {n} of it."));
+    lines.collect::<Vec<_>>().join("\n\n")
+}
+
+/// A picture so large in bytes that another only fits once it is gone.
+const WIDE: [u32; 2] = [65_000, 100];
+
+/// Scrolls on from `at` until the text holding `words` is `down` points under the list's top, and
+/// returns where that is.
+fn bring(m: &mut Mounted, at: f32, words: &str, down: f32) -> f32 {
+    let list = m.core.measure(m.list()).unwrap().page.y.0;
+    let at = at + m.top(words) - list - down;
+    m.scroll_to(at);
+    at
+}
+
+#[test]
+fn a_picture_that_gives_up_its_room_moves_nothing_being_read() {
+    let second = SVG.replace("40", "50");
+    let answer = format!("{}\n\n{}\n\n{}", fenced(SVG), lines(0, 30), fenced(&second));
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    let button = m.button("Show code").expect("the picture has its button");
+    m.core.set_states(button, FOCUSED);
+
+    let at = bring(&mut m, 0.0, "Line 5 ", 0.0);
+    m.asks_nothing();
+    bring(&mut m, at, "Line 28 ", 150.0);
+    let before = m.top("Line 28 ");
+    let asked = m.next();
+    assert!(asked.source.contains("50"), "the second is on screen");
+    let empty = [1, 1];
+    assert!(m.images.values().eq(&[empty]), "the first's plate is empty");
+    assert_eq!(m.top("Line 28 "), before);
+    assert!(m.props.contains_key(&button), "the focus has its button");
+    m.answer(asked, limited([440, 30]));
+    assert_eq!(m.top("Line 28 "), before);
+
+    m.scroll_to(0.0);
+    let asked = m.next();
+    assert!(!asked.source.contains("50"), "it is drawn again once seen");
+    m.answer(asked, limited(WIDE));
+    assert!(m.images.values().any(|size| *size == WIDE));
+}
+
+/// Two cards of one diagram share its picture, but not what becomes of their plates.
+#[test]
+fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
+    let twice = [fenced(SVG), lines(0, 30), fenced(SVG), lines(30, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&twice, &fenced(&SVG.replace("40", "50"))]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    let at = bring(&mut m, 0.0, "Line 59 ", 150.0);
+    let asked = m.next();
+    assert!(asked.source.contains("50"));
+    assert!(
+        m.images.values().eq(&[[1, 1], [1, 1]]),
+        "both gave up theirs"
+    );
+    m.answer(asked, limited([440, 30]));
+
+    bring(&mut m, at, "Line 30 ", 150.0);
+    let asked = m.next();
+    let button = m.buttons("Show code")[1];
+    m.core.set_states(button, FOCUSED);
+    let before = m.top("Line 29 ");
+    m.answer(asked, Drawn::Refused);
+    m.asks_nothing();
+    assert!(m.props.contains_key(&button), "the focus has its button");
+    assert!(
+        m.says("Show picture") && m.says("0 0 40 20"),
+        "this one is code"
+    );
+    assert_eq!(m.top("Line 29 "), before);
+    let empty = m.images.values().filter(|size| **size == [1, 1]);
+    assert_eq!(empty.count(), 1, "the other keeps its plate");
+}
+
+/// The picture that takes the room is then too near to give it back.
+#[test]
+fn an_empty_plate_with_no_room_is_code() {
+    let second = SVG.replace("40", "50");
+    let answer = [fenced(SVG), lines(0, 10), fenced(&second), lines(10, 14)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    let at = bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    assert!(asked.source.contains("50"));
+    assert!(
+        m.images.values().eq(&[[1, 1]]),
+        "the first gave up its room"
+    );
+    m.answer(asked, limited(WIDE));
+
+    bring(&mut m, at, "Line 0 ", 60.0);
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[WIDE]), "the second keeps its room");
+    assert!(
+        m.says("Show picture") && m.says("0 0 40 20"),
+        "the first is code"
+    );
+}
+
+/// The picture with the room and the diagram without it are both on screen.
+#[test]
+fn a_diagram_with_no_room_stays_code_and_nothing_looks_again_at_rest() {
+    let mut m = Mounted::new(&[&[fenced(SVG), fenced(&SVG.replace("40", "50"))].join("\n\n")]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[WIDE]), "only one has the room");
+    let changes = |m: &mut Mounted| m.ask(|c| c.pictures.changed().get_untracked());
+    let before = changes(&mut m);
+    m.asks_nothing();
+    m.asks_nothing();
+    assert_eq!(changes(&mut m), before, "nothing changed at rest");
+}
+
+/// The far picture goes, and the wide one on screen still leaves no room.
+#[test]
+fn a_picture_given_up_in_vain_leaves_its_card_too() {
+    let [second, third] = ["50", "60"].map(|width| fenced(&SVG.replace("40", width)));
+    let answers = [
+        [fenced(SVG), lines(0, 10)].join("\n\n"),
+        [second, third, lines(10, 14)].join("\n\n"),
+    ];
+    let mut m = Mounted::new(&[&answers[0], &answers[1]]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited([60, 30]));
+    let at = bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    bring(&mut m, at, "Line 10 ", 100.0);
+    m.asks_nothing();
+    let mut shown: Vec<_> = m.images.values().copied().collect();
+    shown.sort_unstable();
+    assert_eq!(shown, [[1, 1], WIDE]);
+}
+
+#[test]
+fn only_a_card_a_viewport_away_gives_up_its_picture() {
+    let full = |ids: std::ops::Range<usize>| -> (Vec<Kept>, Vec<Card>) {
+        let cards = (0..).zip(ids.clone());
+        let cards = cards.map(|(id, n)| Card {
+            id,
+            ..on_card(n, boxed(1))
+        });
+        (
+            ids.map(|n| kept(n, boxed(1), [1, 1])).collect(),
+            cards.collect(),
+        )
+    };
+    let empty = |store: &[Kept]| -> Vec<String> {
+        let empty = store.iter().filter(|kept| kept.shown.image.is_none());
+        empty.map(|kept| kept.source.text.to_string()).collect()
+    };
+    let (mut store, mut cards) = full(0..MOST);
+    let mut away: HashMap<_, _> = (0..).zip([-1.0; MOST]).collect();
+    away.insert(3, 0.99);
+    assert!(!room(&mut store, &cards, &away), "none is far enough");
+    away.extend([(4, 1.0), (5, 2.0)]);
+    assert!(room(&mut store, &cards, &away));
+    assert_eq!(empty(&store), ["5"], "the farthest");
+    assert_eq!(store.len(), MOST, "its plate stays");
+
+    let (mut store, _) = full(0..MOST);
+    cards.push(Card {
+        id: 90,
+        ..on_card(5, boxed(1))
+    });
+    away.insert(90, 0.5);
+    assert!(room(&mut store, &cards, &away));
+    assert_eq!(empty(&store), ["4"], "a copy of 5 is near");
+}
+
+#[test]
+fn a_picture_scrolled_away_with_the_focus_in_its_card_is_kept() {
+    let (mut m, _) = twelve("");
+    let asked = m.next();
+    m.answer(asked, limited([440, 30]));
+    let button = m.button("Show code").unwrap();
+    m.core.set_states(button, FOCUSED);
+    m.settle();
+    drawn_along(&mut m, (0..2_000).step_by(50));
+    assert!(m.props.contains_key(&button), "the focus has its button");
+}
+
 #[test]
 fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
     let tall = |size| of([300, 1_050], size, None, Ink::Own);
@@ -1197,13 +1458,16 @@ fn room_drops_the_picture_unseen_longest_and_never_one_a_card_shows() {
     let mut store: Vec<_> = (0..MOST).map(|n| kept(n, boxed(1), [1, 1])).collect();
     // Card 0 was resized: it shows the old size until the new one is drawn.
     let mut cards = vec![on_card(0, boxed(2))];
-    assert!(room(&mut store, &cards));
+    assert!(room(&mut store, &cards, &HashMap::new()));
     assert_eq!(left(&store), ["0", "2", "3", "4", "5", "6", "7"]);
-    assert!(room(&mut store, &cards), "seven leave room for one");
+    assert!(
+        room(&mut store, &cards, &HashMap::new()),
+        "seven leave room for one"
+    );
     assert_eq!(store.len(), MOST - 1);
 
     store.push(kept(0, boxed(2), [1, 1]));
-    assert!(room(&mut store, &cards));
+    assert!(room(&mut store, &cards, &HashMap::new()));
     assert!(
         store
             .iter()
@@ -1213,7 +1477,10 @@ fn room_drops_the_picture_unseen_longest_and_never_one_a_card_shows() {
 
     store.push(kept(9, boxed(1), [1, 1]));
     cards.extend((2..10).map(|n| on_card(n, boxed(1))));
-    assert!(!room(&mut store, &cards), "every picture is on a card");
+    assert!(
+        !room(&mut store, &cards, &HashMap::new()),
+        "every picture is on a card"
+    );
     assert_eq!(store.len(), MOST);
 }
 
@@ -1223,9 +1490,9 @@ fn room_counts_bytes_with_the_largest_picture_still_to_come() {
     let spare = (MOST_BYTES - LARGEST) / 4;
     let cards = [on_card(0, boxed(1)), on_card(1, boxed(1))];
     let mut store = vec![kept(0, boxed(1), [spare, 1])];
-    assert!(room(&mut store, &cards), "exactly full");
+    assert!(room(&mut store, &cards, &HashMap::new()), "exactly full");
     store.push(kept(1, boxed(1), [1, 1]));
-    assert!(!room(&mut store, &cards), "one pixel over");
+    assert!(!room(&mut store, &cards, &HashMap::new()), "one pixel over");
 }
 
 #[test]

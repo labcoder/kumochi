@@ -144,7 +144,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
-    windows.max = Some(6);
+    windows.max = Some(7);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -470,6 +470,7 @@ impl Component for EmptyApp {
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);
+                    drop(run_on_main_thread(move || shell::seat::dock(placed)));
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),

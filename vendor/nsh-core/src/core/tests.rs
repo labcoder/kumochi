@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; owned file selection; focus rings in scroll views (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; owned file selection; focus rings in scroll views; a video's open file (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -16961,6 +16961,69 @@ fn media_sources_load_the_url_the_check_granted() {
     );
 }
 
+/// A video has one source: an open file replaces a URL, and a URL the file, refused or not.
+#[test]
+fn a_video_has_one_source() {
+    let path = std::env::temp_dir().join(format!("nsh-one-source-{}", std::process::id()));
+    std::fs::write(&path, b"\0\0\0\x08ftyp").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    let file = crate::VideoFile::mp4(file).unwrap().unwrap();
+    let mut c = core();
+    c.set_access(Arc::new(crate::access::Access {
+        declared: crate::access::Capabilities::from_json(
+            &serde_json::json!({ "network": { "hosts": ["docs.example.com"] } }),
+        )
+        .unwrap(),
+        granted: None,
+    }));
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 2,
+                tag: Tag::Video,
+            },
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 2,
+                before: None,
+            },
+        ],
+    );
+    let mut shown = |prop: NativeProp| {
+        apply(
+            &mut c,
+            vec![Op::SetProp {
+                id: 2,
+                prop: Prop::Native(prop),
+            }],
+        );
+        let batch = c.commit().unwrap();
+        batch
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::NativeProps {
+                    id: 2,
+                    props: crate::NativeProps::Video(p),
+                } => Some((p.source.as_deref().map(str::to_owned), p.file.clone())),
+                _ => None,
+            })
+            .expect("the video's props")
+    };
+    let url = "https://docs.example.com/v.mp4";
+    let of_url = (Some(url.to_owned()), None);
+    let of_file = (None, Some(file.clone()));
+    let uri = |uri: &str| NativeProp::Source(crate::WebSource::Uri(uri.into()));
+    assert_eq!(shown(uri(url)), of_url);
+    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
+    assert_eq!(shown(NativeProp::Src(Some(url.into()))), of_url);
+    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
+    assert_eq!(shown(uri("file:///clips/other.mp4")), (None, None));
+}
+
 /// In a native app (no base), a relative image or video source loads
 /// nothing for an app with capabilities: the platforms read it against the
 /// working directory.
@@ -26353,6 +26416,19 @@ mod components {
             deliver(&mut c, &rx, id);
             assert!(ticket.control().retired());
             assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
+        }
+
+        /// What a platform reads just before it shows a dialog it has already started.
+        #[test]
+        fn a_window_that_closes_after_the_start_revokes_its_choice() {
+            let (mut c, window) = mounted();
+            let (backend, _rx) = enable(&mut c);
+            let (_pick, _, ticket) = ask(&mut c, &window);
+            let _running = ticket.start(&backend, || {}).unwrap();
+            assert!(!ticket.control().revoked());
+            c.detach_id(ticket.owner());
+            c.commit();
+            assert!(ticket.control().revoked());
         }
 
         #[test]

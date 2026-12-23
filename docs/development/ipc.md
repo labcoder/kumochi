@@ -928,7 +928,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalTooLong`, tag 72 after `LocalUnsent`'s 71; an
+  the end of `ErrorKey` (the newest is `LocalRemote`, tag 73 after `LocalTooLong`'s 72; an
   older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
@@ -1062,6 +1062,24 @@ appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that i
 recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
 another model would, is refused with `LocalUnsent` and changes nothing. Hello
 requires the same build on both sides, so no older peer meets either.
+
+### The app a task is linked to
+
+`DataToBrain::TaskApp { turn, app }` appends data-to-brain tag 19. It names the app that turn `turn`'s
+new task was started from. `AppName` is 1 to 64 characters on one line, with no control, direction or
+invisible character except the joiners U+200C and U+200D, checked on both sides; its `Debug` prints only a length.
+
+- The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
+  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). Any other turn drops it, and
+  so does a refused one or the pair's end.
+- The shell writes it directly before the turn's submit frame, after any upload, in one step. An
+  upload can be cancelled and its turn's number used again, so a name sent before the upload could
+  reach a later turn that has no link.
+- A second name before that turn replaces the first. It's never answered, and takes no place in the
+  turn queue.
+- It permits nothing: no capture, control or microphone.
+
+No shell sends it yet.
 
 ### Repeating a message
 

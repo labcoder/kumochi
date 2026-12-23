@@ -126,6 +126,7 @@ fn an_ask_starts_a_run_in_the_scenes_thread_with_the_parts_text_and_the_shell_fo
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: ASKED,
                 text: text.into(),
                 screen: None,

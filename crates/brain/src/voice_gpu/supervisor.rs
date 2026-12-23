@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::constants::VOICE_CONTAINER;
+use kumochi_protocol::message::SpokenLanguage;
 use kumochi_protocol::voice::VoicePart;
 use tokio::time::Instant;
 
 use super::text;
 use crate::platform::voice_wire::{
-    End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
-    check_text,
+    End, GpuVoiceError, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest, check_text,
 };
 use crate::platform::{Container, Job, ModelFiles};
 use crate::supervise::{self, Generation, Handle, Kind, ReplyStream, Zeroed};
@@ -47,7 +47,7 @@ impl Kind for GpuVoice {
 /// Each request's absolute budget, from the call through queueing, a respawn and the native work.
 #[derive(Clone, Copy, Debug)]
 pub struct Deadlines {
-    /// Loading the natives once, hashing the weights and loading them.
+    /// Loading the natives once, hashing the weights, loading them and a silent first Speak.
     pub load: Duration,
     /// Freeing the voice.
     pub unload: Duration,
@@ -58,9 +58,10 @@ pub struct Deadlines {
 }
 
 /// Load 60 s: on an RTX 3090 (24 GiB) a worker's first load, natives included, took 7.5 s and its
-/// second 6.6 s [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
-/// Speak 120 s: the first Speak this GPU ever ran, 4.2 s of speech, took 7.5 s with its first PCM
-/// after 6.7 s; later a fresh worker's first, 3.5 s, took 0.73 s [measured], so 30 s of speech
+/// second 6.6 s [measured], before the silent first Speak each load now ends with, up to 9.5 s in a
+/// fresh container profile [measured]; the rest is room for a slower disk or GPU [guess]. Unload
+/// 10 s [guess]. Speak 120 s: the first Speak this GPU ever ran, 4.2 s of speech, took 7.5 s with its
+/// first PCM after 6.7 s; later a fresh worker's first, 3.5 s, took 0.73 s [measured], so 30 s of speech
 /// takes about 6 s. In a fresh container profile the first PCM came after 6.4 s to 9.5 s in four
 /// runs [measured]; the rest is room for a slower GPU [guess]. Cancel 60 s: the worker reads
 /// requests between windows, so a Cancel can wait out a Speak's start, which on that first Speak
@@ -247,12 +248,14 @@ impl GpuVoiceHandle {
     /// # Errors
     /// Returns `Speak(Text)` if the raw or spelled text can't fit a Speak, `WorkerLost` when the
     /// queue is full, or `ExitUnconfirmed`.
-    pub fn speak(&self, seq: u64, lang: Lang, text: String) -> Result<Speech, GpuVoiceError> {
+    pub fn speak(
+        &self,
+        seq: u64,
+        lang: SpokenLanguage,
+        text: String,
+    ) -> Result<Speech, GpuVoiceError> {
         check_text(&text)?;
-        let spelled = match lang {
-            Lang::English => text::english(&text),
-        };
-        let text = match spelled {
+        let text = match text::spelled(lang, &text) {
             Cow::Borrowed(_) => text,
             Cow::Owned(spelled) => spelled,
         };
@@ -263,7 +266,7 @@ impl GpuVoiceHandle {
     pub(crate) fn speak_prepared(
         &self,
         seq: u64,
-        lang: Lang,
+        lang: SpokenLanguage,
         text: String,
     ) -> Result<Speech, GpuVoiceError> {
         check_text(&text)?;
@@ -275,6 +278,7 @@ impl GpuVoiceHandle {
             voice: self.clone(),
             seq,
             done: false,
+            low_memory: false,
         })
     }
 
@@ -340,9 +344,15 @@ pub struct Speech {
     stream: ReplyStream<GpuVoice>,
     seq: u64,
     done: bool,
+    low_memory: bool,
 }
 
 impl Speech {
+    /// Whether the Speak ended with the GPU at its memory budget; false until its end.
+    pub(crate) fn low_memory(&self) -> bool {
+        self.low_memory
+    }
+
     /// The next PCM or the end, then `None`. A reply for another Speak, or PCM that's empty,
     /// odd or over [`MAX_PCM_BYTES`], loses the worker. A reader can't fall behind: every reply a
     /// Speak sends waits for it, however late it reads. Only the Speak's deadline ends a stream
@@ -366,7 +376,17 @@ impl Speech {
                         .collect(),
                 )));
             }
-            Ok((VoiceReply::Done { seq, end }, _)) if seq == self.seq => Ok(Spoken::Done(end)),
+            Ok((
+                VoiceReply::Done {
+                    seq,
+                    end,
+                    low_memory,
+                },
+                _,
+            )) if seq == self.seq => {
+                self.low_memory = low_memory;
+                Ok(Spoken::Done(end))
+            }
             Ok((VoiceReply::Refused(failure), _)) => Err(failure.into()),
             Ok((_, from)) => Err(self.voice.lose(from)),
             Err(lost) => Err(lost.into()),
@@ -400,12 +420,13 @@ mod tests {
 
     use super::{DEADLINES, GpuVoice, GpuVoiceHandle, Spoken};
     use crate::platform::voice_wire::{
-        End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure,
+        End, GpuVoiceError, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure,
         VoiceReply, VoiceRequest,
     };
     use crate::platform::{self, ModelFiles};
     use crate::supervise::{self, Generation, Kind as _, fixture};
     use crate::test_support::Scratch;
+    use kumochi_protocol::message::SpokenLanguage;
     use kumochi_protocol::voice::VoicePart;
 
     /// The kind's limit is the one place the worker's one-process job is asked for.
@@ -423,7 +444,7 @@ mod tests {
             container: None,
         };
         let mut speech = voice
-            .speak(1, Lang::English, "About 42.".to_owned())
+            .speak(1, SpokenLanguage::English, "About 42.".to_owned())
             .expect("sent");
         let (id, request) = rig.next().await;
         assert!(matches!(
@@ -435,6 +456,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 1,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -453,11 +475,13 @@ mod tests {
         let filler = "x".repeat(MAX_TEXT_BYTES - "< forty-two".len() - 1);
         let overflow = format!("<{filler} 42!");
         assert!(matches!(
-            voice.speak(1, Lang::English, overflow),
+            voice.speak(1, SpokenLanguage::English, overflow),
             Err(GpuVoiceError::Speak(SpeakFailure::Text))
         ));
         let at_limit = format!("<{filler} 42");
-        let mut speech = voice.speak(2, Lang::English, at_limit).expect("sent");
+        let mut speech = voice
+            .speak(2, SpokenLanguage::English, at_limit)
+            .expect("sent");
         let (id, request) = rig.next().await;
         assert!(matches!(
             request,
@@ -468,6 +492,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 2,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -549,7 +574,7 @@ mod tests {
             container: None,
         };
         let mut speech = voice
-            .speak(7, Lang::English, "hi".to_owned())
+            .speak(7, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, request) = rig.next().await;
         assert!(matches!(request, VoiceRequest::Speak { seq: 7, .. }));
@@ -560,6 +585,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 7,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -571,7 +597,7 @@ mod tests {
         assert_eq!(speech.next().await, None);
 
         let mut speech = voice
-            .speak(8, Lang::English, "hi".to_owned())
+            .speak(8, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         let pcm = vec![0; MAX_PCM_BYTES + 2];
@@ -630,7 +656,7 @@ mod tests {
     async fn a_reader_that_starts_after_the_whole_speak_gets_every_reply() {
         let mut rig = fixture::start::<GpuVoice>();
         let mut speech = voice_on(&rig)
-            .speak(1, Lang::English, "hi".to_owned())
+            .speak(1, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         for sample in 0..398_i16 {
@@ -642,6 +668,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 1,
                 end: End::Capped,
+                low_memory: false,
             },
         )
         .await;
@@ -660,7 +687,7 @@ mod tests {
         let mut rig = fixture::start::<GpuVoice>();
         let voice = voice_on(&rig);
         let speech = voice
-            .speak(3, Lang::English, "hi".to_owned())
+            .speak(3, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         rig.reply(
@@ -679,6 +706,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 3,
                 end: End::Cancelled,
+                low_memory: false,
             },
         )
         .await;
@@ -686,7 +714,7 @@ mod tests {
             .await;
 
         let mut speech = voice
-            .speak(4, Lang::English, "hi".to_owned())
+            .speak(4, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         rig.reply(
@@ -694,6 +722,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 4,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -710,6 +739,7 @@ mod tests {
         let other = |seq| VoiceReply::Done {
             seq,
             end: End::Spoken,
+            low_memory: false,
         };
         let cases = [
             (
@@ -742,7 +772,7 @@ mod tests {
         for (reply, expected) in cases {
             let mut rig = fixture::start::<GpuVoice>();
             let mut speech = voice_on(&rig)
-                .speak(5, Lang::English, "hi".to_owned())
+                .speak(5, SpokenLanguage::English, "hi".to_owned())
                 .expect("sent");
             let (id, _) = rig.next().await;
             rig.reply(

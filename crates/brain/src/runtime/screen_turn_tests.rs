@@ -92,7 +92,9 @@ async fn read_into(
 ) -> (Ended, Vec<Input>) {
     let (turns, mut taken) = mpsc::channel(MAX_PENDING_TURNS);
     for _ in 0..held {
-        turns.try_send(plain(0)).expect("room for the held turns");
+        let (app, input) = (None, plain(0));
+        let held = super::Turn { app, input };
+        turns.try_send(held).expect("room for the held turns");
     }
     let (pages, _pages) = mpsc::channel(1);
     let queue = RefCell::new(DataQueue::new(64));
@@ -121,8 +123,8 @@ async fn read_into(
             .await
             .expect("reading ends");
     let mut inputs = Vec::new();
-    while let Ok(input) = taken.try_recv() {
-        inputs.push(input);
+    while let Ok(turn) = taken.try_recv() {
+        inputs.push(turn.input);
     }
     (ended, inputs.split_off(held))
 }

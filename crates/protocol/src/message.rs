@@ -77,10 +77,11 @@ pub use settings::{
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
-    ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError, LISTED_MODELS_CALL_TOOLS,
-    LocalModelError, LocalModelId, MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS,
-    MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
-    SlugError, ThreadKind, ThreadOp, ThreadTitle, effective_effort,
+    AppName, AppNameError, ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError,
+    LISTED_MODELS_CALL_TOOLS, LocalModelError, LocalModelId, MAX_APP_NAME_CHARS,
+    MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp,
+    ThreadTitle, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{
@@ -88,8 +89,8 @@ pub use voice::{
     MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN, MAX_SPEECH_SAMPLES,
     MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration, OutputGeneration,
     PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
-    SpeechPcm, SpeechPromise, SpeechRetirement, StepRef, Transcript, VoiceBound, VoiceView,
-    check_rate,
+    SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef, Transcript, VoiceBound,
+    VoiceView, check_rate,
 };
 pub use work::{CallOutcome, Tool, Work};
 
@@ -1395,6 +1396,16 @@ pub enum DataToBrain {
         working: Option<WorkingTask>,
         /// The cloud model they sent it on to.
         sent_on: ScreenRecipient,
+    },
+    /// The app that turn `turn`'s new task is linked to, sent directly before that turn's submit
+    /// frame, after any upload, in one step. It's only a name and permits nothing. The brain drops
+    /// it unless the next typed turn is `turn` and starts a task; a second one replaces the first.
+    /// Never answered. Appended.
+    TaskApp {
+        /// The turn that starts the task.
+        turn: u32,
+        /// The app's own name.
+        app: AppName,
     },
 }
 

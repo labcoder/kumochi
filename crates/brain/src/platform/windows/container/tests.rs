@@ -587,18 +587,27 @@ fn open_probe() {
     let opened = Container::open_noting(&args[at + 1], &mut |step, code| {
         println!("RETRIED {step} {code:#010x}");
     });
+    // A program every container may run already, so nothing is granted. Windows refuses the start
+    // with "file not found" when the profile is only partly made.
+    let started = opened.and_then(|container| {
+        let root = std::env::var_os("SystemRoot").expect("the Windows folder");
+        let program = PathBuf::from(root).join(r"System32\cmd.exe");
+        let job = Job::new()?;
+        Job::spawn_contained(&program, "/c exit", &[&job], &container)
+    });
     println!(
-        "OPENED {:?}",
-        opened.map(drop).map_err(|error| error.raw_os_error())
+        "STARTED {:?}",
+        started.map(drop).map_err(|error| error.raw_os_error())
     );
 }
 
 /// Six processes, each ready and then started together by one signal, open one fresh profile at
-/// once, in each of four rounds. Each must open it; the half-made answers they tried again after
-/// go straight to stderr, past the harness's capture, so a passing run shows which ones the OS
-/// gives.
+/// once, in each of four rounds. Each must open it and start a worker in it. The half-made answers
+/// they tried again after go straight to stderr, past the harness's capture, so a passing run
+/// shows which ones the OS gives; a wait for another process's turn isn't one.
+/// Mutation: an open doesn't take the lock.
 #[test]
-fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
+fn a_profile_opened_by_several_processes_at_once_starts_a_worker_in_each() {
     for _ in 0..4 {
         let name = format!(
             "KumochiTest.{}.{}",
@@ -640,18 +649,18 @@ fn a_profile_opened_by_several_processes_at_once_opens_in_each() {
         let deleted = Container::delete(&name);
         let mut stderr = io::stderr();
         for retried in reports.iter().flat_map(|text| text.lines()) {
-            if retried.starts_with("RETRIED ") {
+            if retried.starts_with("RETRIED ") && !retried.starts_with("RETRIED use ") {
                 writeln!(stderr, "{retried}").expect("stderr");
             }
         }
-        let opened: Vec<&str> = reports
+        let started: Vec<&str> = reports
             .iter()
             .map(|text| {
-                let line = text.lines().find(|line| line.starts_with("OPENED "));
+                let line = text.lines().find(|line| line.starts_with("STARTED "));
                 line.unwrap_or("no report")
             })
             .collect();
-        assert_eq!(opened, vec!["OPENED Ok(())"; 6]);
+        assert_eq!(started, vec!["STARTED Ok(())"; 6]);
         deleted.expect("deleted");
     }
 }

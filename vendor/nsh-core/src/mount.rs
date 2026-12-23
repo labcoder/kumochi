@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; a video's open file (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use nsh_macros::PropEnum;
@@ -156,6 +156,8 @@ pub enum AudioSession {
 pub struct VideoProps {
     /// The video's URL (or `asset:/` URI).
     pub source: Option<Arc<str>>,
+    /// The open file it plays; `source` is `None` beside it.
+    pub file: Option<crate::VideoFile>,
     /// An image (URL or `asset:/` URI) shown while the video loads, until
     /// its first frame is ready.
     pub poster: Option<Arc<str>>,
@@ -183,6 +185,7 @@ impl Default for VideoProps {
     fn default() -> Self {
         Self {
             source: None,
+            file: None,
             poster: None,
             audio_session: AudioSession::default(),
             paused: false,
@@ -213,6 +216,8 @@ pub struct ScrollBehavior {
     pub paging: bool,
     /// The opaque identity of the active reader session; `None` opts out.
     pub reader_scope: Option<u64>,
+    /// Reveal of a focused descendant counts as reader movement.
+    pub reader_focus: bool,
     /// Stops at multiples of this length (0: off).
     pub snap_interval: Points,
     /// Stops at these offsets.
@@ -274,6 +279,7 @@ impl Default for ScrollBehavior {
         Self {
             paging: false,
             reader_scope: None,
+            reader_focus: false,
             snap_interval: Points::ZERO,
             snap_offsets: Vec::new(),
             snap_alignment: SnapAlignment::Start,

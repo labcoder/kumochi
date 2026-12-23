@@ -779,16 +779,27 @@ LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared
 switch enabled on Windows x64, the installer can load the separately installed GPU part while
 replies continue on the CPU. The speech pump chooses at a reply's first Speak: GPU only if its
 install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
-even if the GPU becomes ready between sentences. If a chosen GPU worker is lost, the reply's
-speech fails rather than changing voices. A later reply can take the CPU route, or use a new
-GPU worker after the installer's bounded reload. A memory refusal leaves the GPU unavailable
-until a later load; ordinary replies never retry the load. Only `voice::gpu` keeps the voice
-alive: the pump holds it weakly between Speaks, so a stopped or finished reply never keeps a
-retired voice, or its container, from being deleted. Removing or repairing the part waits
-for the owning job to confirm the worker has exited. Elsewhere the worker entry refuses before
-dispatching, and on Windows for
-another processor a load gets `Unsupported`. The worker and the brain share the request, reply
-and content-free error types in `platform::voice_wire`.
+even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
+any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
+there for the reply. A voice that sends no PCM within 3 seconds of a request (a guess) counts as
+failed, so a card busy with something else costs a short wait, not the answer. So does a Speak with
+words that ends without a sound. Once any audio was forwarded, a failure, including speech cut at
+its length limit, ends the reply's speech rather than changing voices. Either failure retires the
+worker; a Stop doesn't. A later reply can take the CPU route, or use a new GPU worker after the
+installer's bounded reload. A memory refusal leaves the GPU unavailable until a later load; ordinary
+replies never retry the load. Each Speak's end says whether the GPU is at its memory budget. If it
+is and no other Speak starts within 10 seconds (a guess), the voice unloads the same way, as a load
+failure with no reload. One lock admits a Speak or retires the voice, so an unload never lands on a
+Speak that has started. The wait lets a reply finish; a longer pause inside one ends its speech. A
+reply also keeps the spoken language it started with (`[voice] spoken_language`; see
+[settings.md](settings.md)), which is separate from the voice that speaks it. Phonon speaks only
+English, so for any other language the CPU route fails the reply's speech and it stays text. Only
+`voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
+finished reply never keeps a retired voice, or its container, from being deleted. Removing or
+repairing the part waits for the owning job to confirm the worker has exited. Elsewhere the worker
+entry refuses before dispatching, and on Windows for another processor a load gets `Unsupported`.
+The worker and the brain share the request, reply and content-free error types in
+`platform::voice_wire`.
 
 ```mermaid
 flowchart LR
@@ -842,7 +853,7 @@ flowchart LR
   folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
   profile is deleted. On the RTX 3090, in a fresh profile, the first Speak's first PCM came after
   8.4 s and 9.5 s in two runs; a second worker in the same profile took 146 ms and 122 ms. So the
-  first Speak after the part is installed is slow once.
+  first Speak after the part is installed is slow once, and the load's warm-up takes it.
 - **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
   worker can't open the folders above it from its container, so the brain checks the path first:
   `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight
@@ -880,7 +891,10 @@ flowchart LR
      - If the load left less than `BUDGET_FLOOR` (64 MiB, a guess) free, this process is at its
        budget, where Windows starts moving its memory to shared memory: `Failed(OverBudget)`.
 
-     Either way the voice is freed first.
+     Between the two, the worker speaks one word that nobody hears, so the slow first Speak in a
+     new container profile happens during the load; if that fails natively, the load is
+     `Failed(WarmUp)` and the worker is used up. The budget check therefore also covers the memory
+     speaking takes. On either check's failure the voice is freed first.
 
   Both values come from an RTX 3090 (24 GiB) with the pinned Vulkan natives: two loads in one
   worker lowered free memory by about 1,852 and 1,849 MiB, and the second load after an unload
@@ -898,9 +912,11 @@ flowchart LR
 - **`Speak { seq, lang, text }`** streams the voice reading `text` (UTF-8, 1 to 960 bytes counting
   a byte for each `<`, which the prompt escapes) as
   `Pcm { seq, pcm }` replies, mono 16-bit little-endian at `Ready`'s rate, up to 96,000 bytes
-  each, then one `Done { seq, end }`. The worker renders the backbone's `tts` chat template in
-  Rust, fixed to English and the female voice; a test holds it to the pinned template's own
-  rendering. Every `<` in the text gets a space after it, so the text can't name any of the
+  each, then one `Done { seq, end, low_memory }`, where `low_memory` says free memory is under
+  `BUDGET_FLOOR` at the end. The worker renders the backbone's `tts` chat template in
+  Rust, with the female voice and the template's name for `lang`: American English, Spanish, French
+  or Portuguese, its only one. A test holds the English prompt to the pinned template's own
+  rendering and the others to it. Every `<` in the text gets a space after it, so the text can't name any of the
   backbone's 140 special tokens, which all start with `<`. The prompt decodes from position 0 and
   each audio frame takes one more, and a full context is a native failure, so the bound is
   provable: a token is at least a byte, and the template's 163 bytes, 960 of text and 413
@@ -925,7 +941,7 @@ flowchart LR
   percentages and 24-hour clock notation. It preserves a trailing ellipsis (`…`) as punctuation
   when spelling a number. It leaves alphanumeric identifiers, ISO dates, and dotted tokens
   that don't fit the selected locale's number notation unchanged.
-  The worker still only accepts English. The reply route spells once, then splits its spoken copy
+  The reply route spells once, in the reply's language, then splits its spoken copy
   at clause or word boundaries when possible, or on a character boundary for a long token.
   Each request fits the escaped byte limit. The original segment still has one sample count
   and one 30-second output cap; the resampler spans all of its chunks.
@@ -1225,6 +1241,18 @@ flowchart LR
   recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
+- **A voice instead (dormant).** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
+  model, through the same staging, native pins and frees, and speaks one unheard word as its
+  warm-up. Unlike Parakeet's, its seven model files are also checked at each load, by size and
+  SHA-256 against `SUPERTONIC_FILES` in `kumochi-protocol`, through the handles that then keep them
+  from changing: nothing installs them yet, so no installer has checked them.
+  `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in Spanish,
+  French or Brazilian Portuguese. A worker holds one model, so a decode is then `NotLoaded`, and a
+  Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
+  at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
+  interrupted: a caller that gives up leaves the worker to finish the text it began. Nothing in
+  the product calls this yet: no route, download or setting uses it, and it will need its own
+  worker beside speech input's. Only Windows has a load policy, so only Windows can load it.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The
@@ -1274,8 +1302,8 @@ flowchart LR
   5,760,000 bytes (60 s at 48 kHz). Both are checked, with the rate, before any duration is
   computed, in the brain before sending and again in the worker. A transcript is at most 16 KiB of
   UTF-8, and the brain checks that again.
-- **Deadlines** [guess]. Load 30 s; decode 2 s plus a quarter of the audio's length; unload 5 s.
-  Each is absolute from the call and covers queueing, a respawn, every chunk and the native work.
+- **Deadlines** [guess]. Load 30 s; decode 2 s plus a quarter of the audio's length; speak 15 s;
+  unload 5 s. Each is absolute from the call and covers queueing, a respawn, every chunk and the native work.
   Missing one loses the worker. Reply ids keep counting across respawns, so a dead worker's late
   output can't answer its successor's request.
 - **The fail-stop boundary.** Both the worker owner and every decode child have their own boundary, and

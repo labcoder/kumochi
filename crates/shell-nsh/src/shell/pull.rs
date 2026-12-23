@@ -12,7 +12,8 @@ use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH, Lift, Motion, PEEK_WI
 use super::DockGeometry;
 use super::perch::Offer;
 use super::pointer::PullInput;
-use crate::ui::kumo::pull_body;
+use super::seat::Perched;
+use crate::ui::kumo::{bar_body, pull_body};
 
 /// Whether Kumo can be pulled. Off, he takes no press on any perch and the pump admits none.
 pub(crate) const PULL_ENABLED: bool = false;
@@ -23,10 +24,6 @@ pub(crate) enum Origin {
     /// The dock's open peek, held open for the pull.
     Dock,
     /// Another app's window, where he rested as this body.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no perch on another app exists yet")
-    )]
     App(Body),
 }
 
@@ -41,10 +38,12 @@ impl Origin {
     }
 }
 
-/// Kumo off his perch, as the view draws him.
+/// Kumo off the peek, as the view draws him.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Off {
     pub(crate) body: Body,
+    /// The seat he is on, or settling onto.
+    pub(crate) seat: Option<Perched>,
     /// The window he would be dropped on.
     pub(crate) offer: Option<Offer>,
 }
@@ -68,6 +67,7 @@ struct State {
     enabled: bool,
     dock: Cell<Option<DockGeometry>>,
     live: Cell<Option<Live>>,
+    seat: Cell<Option<Perched>>,
     offer: Cell<Option<Offer>>,
     /// The pointer moved him since the last sample.
     moved: Cell<bool>,
@@ -75,7 +75,13 @@ struct State {
     framing: Cell<bool>,
     /// The view has a window of his own open for him.
     window: Cell<bool>,
+    /// The view has his puffs' sheet open.
+    sheet: Cell<bool>,
+    /// The dock's scale as he was grabbed, which his own window keeps.
+    scale: Cell<f32>,
     view: RefCell<Weak<dyn Fn()>>,
+    /// Told whether he is away, for a mount to outlive the peek while he is.
+    away: RefCell<Weak<dyn Fn(bool)>>,
 }
 
 /// The one pull, shared by the pump, which decides it, and the view, which draws it.
@@ -101,11 +107,15 @@ impl KumoPull {
             enabled,
             dock: Cell::new(None),
             live: Cell::new(None),
+            seat: Cell::new(None),
             offer: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
             window: Cell::new(false),
+            sheet: Cell::new(false),
+            scale: Cell::new(1.0),
             view: RefCell::new(Weak::<fn()>::new()),
+            away: RefCell::new(Weak::<fn(bool)>::new()),
         }))
     }
 
@@ -116,7 +126,7 @@ impl KumoPull {
     }
 
     /// The stamp of the press that holds him.
-    pub(super) fn held(&self) -> Option<u64> {
+    pub(crate) fn held(&self) -> Option<u64> {
         self.0.live.get()?.held
     }
 
@@ -134,10 +144,13 @@ impl KumoPull {
         if !self.0.enabled || self.held().is_some() {
             return false;
         }
-        let Some(home) = self.home(origin) else {
+        let Some(home) = self.rest(origin) else {
             return false;
         };
         let shown = self.0.live.get().map_or(home, |live| live.lift.body(now));
+        if let Some(dock) = self.0.dock.get() {
+            self.0.scale.set(dock.scale);
+        }
         self.0.offer.set(None);
         self.show(Some(Live {
             held: Some(stamp),
@@ -147,8 +160,9 @@ impl KumoPull {
         true
     }
 
-    /// Applies the held press's `input`. Anything but a move ends it, and he goes back to his
-    /// perch, or is just there again when the press never took the pointer.
+    /// Applies the held press's `input`. Anything but a move ends it, and he settles on the window
+    /// he landed on, goes back to his perch, or is just there again when the press never took the
+    /// pointer.
     pub(crate) fn step(&self, input: PullInput, now: Instant) {
         let Some(mut live) = self.0.live.get().filter(|live| live.held.is_some()) else {
             return;
@@ -163,6 +177,13 @@ impl KumoPull {
         }
         live.held = None;
         self.0.offer.set(None);
+        if let PullInput::Landed(seat) = input {
+            self.0.seat.set(Some(seat));
+            live.origin = Origin::App(seat.body);
+            live.lift.return_to(seat.body, now);
+            self.show(Some(live));
+            return;
+        }
         let home = self
             .home(live.origin)
             .filter(|_| input != PullInput::Aborted);
@@ -180,8 +201,29 @@ impl KumoPull {
         }
     }
 
-    /// Follows the dock as confirmed: a body on its way to a peek that moved goes there instead,
-    /// and one whose peek closed is gone. The input surface ends a pull still held.
+    /// His host moved and he is there already, or the seat is over and he flies home from it.
+    // shortcut: a host moved while he still settles on it takes him to his seat at once; carry
+    // the settle along if a desk shows the jump.
+    pub(crate) fn perched(&self, seat: Option<Perched>, now: Instant) {
+        let was = self.0.seat.replace(seat);
+        if self.held().is_some() || (seat, was) == (None, None) {
+            return;
+        }
+        let leaving = was.filter(|_| seat.is_none()).and_then(|was| {
+            let live = self.0.live.get();
+            let shown = live.map_or(was.body, |live| live.lift.body(now));
+            Some(Live {
+                held: None,
+                origin: Origin::Dock,
+                lift: Lift::leave(shown, self.home(Origin::Dock)?, now),
+            })
+        });
+        self.show(leaving);
+    }
+
+    /// Follows the dock as confirmed: a body on its way to a peek that moved or closed goes to
+    /// where that is now, and one with no dock to go to is gone. The input surface ends a pull
+    /// still held.
     pub(crate) fn placed(&self, dock: Option<DockGeometry>, now: Instant) {
         self.0.dock.set(dock);
         let returning = |live: &Live| live.held.is_none() && live.origin == Origin::Dock;
@@ -197,37 +239,94 @@ impl KumoPull {
         }
     }
 
-    /// Whether he is off his perch or still has a window of his own, which no capture leaves out.
+    /// Whether a capture must wait for him. One leaves his own window out, but only while he sits
+    /// still in it, and never his puffs' sheet: only a pull opens either, and a capture admitted
+    /// first refuses the pull.
+    pub(crate) fn blocks_capture(&self) -> bool {
+        self.0.live.get().is_some()
+            || self.0.sheet.get()
+            || self.0.seat.get().is_some() != self.0.window.get()
+    }
+
+    /// Whether he is off the peek or still has his own window or his puffs' sheet open.
     pub(crate) fn away(&self) -> bool {
-        self.0.live.get().is_some() || self.0.window.get()
+        self.0.live.get().is_some()
+            || self.0.seat.get().is_some()
+            || self.0.window.get()
+            || self.0.sheet.get()
     }
 
     /// The view opened a window of his own.
     pub(crate) fn window_opened(&self) {
         self.0.window.set(true);
+        self.tell_away();
     }
 
     pub(crate) fn window_closed(&self) {
         self.0.window.set(false);
+        self.tell_away();
     }
 
-    /// Drops the pull and its picture, held or returning.
+    /// The view opened his puffs' sheet.
+    pub(crate) fn sheet_opened(&self) {
+        self.0.sheet.set(true);
+        self.tell_away();
+    }
+
+    pub(crate) fn sheet_closed(&self) {
+        self.0.sheet.set(false);
+        self.tell_away();
+    }
+
+    /// Whether the dock's scale changed since he was grabbed, which his windows keep.
+    pub(crate) fn rescaled(&self) -> bool {
+        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
+        scale.is_some_and(|scale| scale != self.0.scale.get().to_bits())
+    }
+
+    /// Tells `told` whether he is away as that changes.
+    pub(crate) fn watch_away(&self, told: &Rc<dyn Fn(bool)>) {
+        self.0.away.replace(Rc::downgrade(told));
+        self.tell_away();
+    }
+
+    fn tell_away(&self) {
+        let told = self.0.away.borrow().upgrade();
+        if let Some(told) = told {
+            told(self.away());
+        }
+    }
+
+    /// Drops the pull, the seat and his picture.
     pub(super) fn cancel(&self) {
-        if self.0.live.get().is_some() {
+        if self.0.seat.take().is_some() || self.0.live.get().is_some() {
             self.show(None);
         }
     }
 
-    fn home(&self, origin: Origin) -> Option<Body> {
+    /// Him on the perch at `origin`, where a press can take him; the peek is empty while he sits
+    /// elsewhere.
+    fn rest(&self, origin: Origin) -> Option<Body> {
         match origin {
+            Origin::Dock if self.0.seat.get().is_some() => None,
             Origin::Dock => pull_body(self.0.dock.get()?),
             Origin::App(body) => Some(body),
         }
     }
 
+    /// Where he goes from `origin`: the peek, or the bar it closed into. None once the dock's scale
+    /// changed: his window can't take him there, so he is just there again.
+    fn home(&self, origin: Origin) -> Option<Body> {
+        if self.rescaled() {
+            return None;
+        }
+        self.rest(origin).or_else(|| bar_body(self.0.dock.get()?))
+    }
+
     /// Keeps `live`, and wakes the view unless a frame it asked for is still to come.
     fn show(&self, live: Option<Live>) {
         self.0.live.set(live);
+        self.tell_away();
         if self.0.framing.get() {
             return;
         }
@@ -243,8 +342,8 @@ impl KumoPull {
         self.0.view.replace(Rc::downgrade(wake));
     }
 
-    /// Where he is off his perch at `now`, and whether to ask for another frame. The first
-    /// sample after he comes to rest at home ends the pull.
+    /// Where he is off the peek at `now`, and whether to ask for another frame. The first sample
+    /// after he comes to rest ends the pull.
     pub(crate) fn sample(&self, now: Instant, motion: Motion) -> (Option<Off>, bool) {
         let moved = self.0.moved.take();
         let mut live = self.0.live.get();
@@ -260,8 +359,12 @@ impl KumoPull {
         }
         self.0.live.set(live);
         self.0.framing.set(frames);
-        let off = live.map(|live| Off {
-            body: live.lift.body(now),
+        self.tell_away();
+        let seat = self.0.seat.get();
+        let body = live.map(|live| live.lift.body(now));
+        let off = body.or(seat.map(|seat| seat.body)).map(|body| Off {
+            body,
+            seat,
             offer: self.0.offer.get(),
         });
         (off, frames)
@@ -276,7 +379,8 @@ pub(crate) fn offer() -> Offer {
     use kumochi_shell_core::presence::drag::Generation;
     use kumochi_shell_core::presence::perch::target_fixtures::{HOST, host};
 
-    let target = |_| Some(host(HOST, 0));
+    let host = host(HOST, 0);
+    let target = |_| Some(host);
     let mut candidates = Candidates::default();
     let sample = candidates.sample(Generation::new(1), [300, 210], Instant::now(), target);
     let Sample::Arm(_, watch, _) = sample else {
@@ -285,6 +389,7 @@ pub(crate) fn offer() -> Offer {
     Offer {
         watch,
         label: sentinel(),
+        area: host.work_area,
     }
 }
 
@@ -415,6 +520,127 @@ mod tests {
         pulls.mount(&wake);
         step(804);
         assert_eq!(wakes.get(), 3);
+    }
+
+    fn seat(revision: u64, x: f64) -> Perched {
+        let body = Body {
+            floor: [x, 300.0],
+            width: 32.0,
+        };
+        Perched { revision, body }
+    }
+
+    /// Mutations: settle back on the peek; end the seat once he rests; follow his host late; let
+    /// the empty peek be pulled.
+    #[test]
+    fn he_settles_where_he_landed_and_stays_with_his_host() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let pulls = pulled(now);
+        pulls.step(PullInput::Move([500, 280]), now);
+        pulls.sample(later, FULL);
+        let held = pulls.sample(later, FULL).0.expect("held").body;
+        pulls.step(PullInput::Landed(seat(4, 500.0)), later);
+        assert!(!pulls.holds_dock(), "the peek may close");
+        let off = pulls.sample(later, FULL).0.expect("off");
+        assert_eq!(
+            (off.body, off.seat),
+            (held, Some(seat(4, 500.0))),
+            "no jump"
+        );
+
+        let rest = later + Duration::from_secs(1);
+        for _ in 0..2 {
+            let (off, frames) = pulls.sample(rest, FULL);
+            assert_eq!(off.expect("seated").body, seat(4, 500.0).body);
+            assert!(!frames, "and asleep");
+        }
+        assert!(pulls.away());
+        assert!(
+            !pulls.grab(8, Origin::Dock, [720, 60], rest),
+            "he isn't there"
+        );
+        pulls.perched(Some(seat(5, 560.0)), rest);
+        let off = pulls.sample(rest, FULL).0.expect("seated");
+        assert_eq!(off.body, seat(5, 560.0).body, "at once");
+        assert_eq!(off.seat, Some(seat(5, 560.0)));
+    }
+
+    /// Mutations: vanish with the seat; fly to the peek that closed; come back from an end told
+    /// twice.
+    #[test]
+    fn a_seat_that_ends_sends_him_home_to_the_bar_of_a_closed_dock() {
+        let now = Instant::now();
+        let pulls = pulled(now);
+        pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+        let shut = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1440, 900],
+            1.0,
+            Some(Visibility::Rest),
+        )
+        .expect("fits");
+        pulls.placed(Some(shut), now);
+        let rest = now + Duration::from_secs(1);
+        assert_eq!(
+            pulls.sample(rest, FULL).0.map(|off| off.body),
+            Some(seat(4, 500.0).body)
+        );
+
+        pulls.perched(None, rest);
+        let (off, frames) = pulls.sample(rest, FULL);
+        let off = off.expect("on his way");
+        assert_eq!(
+            (off.body, off.seat),
+            (seat(4, 500.0).body, None),
+            "from there"
+        );
+        assert!(frames);
+        let nearly = rest + Duration::from_millis(600);
+        let near = pulls.sample(nearly, FULL).0.expect("still settling").body;
+        let bar = bar_body(shut).expect("closed");
+        assert!((near.floor[0] - bar.floor[0]).hypot(near.floor[1] - bar.floor[1]) < 5.0);
+        let home = rest + Duration::from_secs(2);
+        assert_eq!(pulls.sample(home, FULL), (None, false));
+        assert!(!pulls.away());
+        pulls.perched(None, home);
+        assert_eq!(pulls.sample(home, FULL), (None, false));
+    }
+
+    /// Mutation: fly him home in the units of a scale the dock no longer has.
+    #[test]
+    fn a_dock_of_another_scale_has_him_at_once_however_he_was_away() {
+        let now = Instant::now();
+        let twice = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 2880, 1800],
+            2.0,
+            Some(Visibility::Open),
+        );
+        let gone = |pulls: &KumoPull| {
+            assert_eq!(pulls.sample(now, FULL), (None, false));
+            assert!(!pulls.away());
+            assert!(pulls.grab(8, Origin::Dock, [1440, 120], now), "there again");
+            pulls.step(PullInput::Up([1800, 800]), now);
+            assert!(pulls.sample(now, FULL).0.is_some(), "and he can fly");
+        };
+
+        let returning = pulled(now);
+        returning.step(PullInput::Up([900, 400]), now);
+        returning.placed(twice, now);
+        gone(&returning);
+
+        let held = pulled(now);
+        held.placed(twice, now);
+        assert_eq!(held.held(), Some(7), "until its surface ends it");
+        held.step(PullInput::Lost, now);
+        gone(&held);
+
+        let seated = pulled(now);
+        seated.step(PullInput::Landed(seat(4, 500.0)), now);
+        seated.placed(twice, now);
+        seated.perched(None, now);
+        gone(&seated);
     }
 
     /// Mutations: show another pull's offer; keep the last one once he is let go.

@@ -158,6 +158,17 @@ fn a_repeat_sent_on_by_name_appends_a_data_tag() {
 }
 
 #[test]
+fn a_tasks_app_appends_a_data_tag() {
+    let linked = DataToBrain::TaskApp {
+        turn: 4,
+        app: super::AppName::new("Notes").unwrap(),
+    };
+    let bytes = [19, 4, 5, b'N', b'o', b't', b'e', b's'];
+    assert_eq!(postcard::to_allocvec(&linked).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), linked);
+}
+
+#[test]
 fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     use super::{
         DeliveryProof, ErrorKey, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
@@ -209,10 +220,11 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::AnthropicRetention, 70),
         (ErrorKey::LocalUnsent, 71),
         (ErrorKey::LocalTooLong, 72),
+        (ErrorKey::LocalRemote, 73),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalTooLong));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalRemote));
 }
 
 #[test]

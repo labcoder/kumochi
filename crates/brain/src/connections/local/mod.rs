@@ -130,6 +130,12 @@ pub enum Failure {
     /// read on its connection.
     #[error("the local server was replaced")]
     Retired,
+    /// The server would pass the model's requests on to Ollama's servers; nothing was sent.
+    #[error("the model doesn't run on this computer")]
+    Remote,
+    /// The server doesn't list the model now; nothing was sent.
+    #[error("the local server doesn't list the model")]
+    Unlisted,
 }
 
 impl Failure {
@@ -140,6 +146,8 @@ impl Failure {
         match self {
             Self::Dormant => ErrorKey::LocalOff,
             Self::Retired => ErrorKey::LocalMoved,
+            Self::Remote => ErrorKey::LocalRemote,
+            Self::Unlisted => ErrorKey::LocalModelGone,
             Self::Request => ErrorKey::RequestRefused,
             Self::Spent => ErrorKey::LiveBudgetSpent,
             Self::AuthRequired | Self::Refused { .. } | Self::Provider => ErrorKey::LocalRefused,
