@@ -27,6 +27,7 @@ const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
 const KUMO_LOCAL_ROLE: &str = include_str!("../../prompts/kumo-local.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
 const NO_DRAWING: &str = include_str!("../../prompts/no-drawing.md");
+const LINKED_APP: &str = include_str!("../../prompts/linked-app.md");
 const HELP: &str = include_str!("../../prompts/help.md");
 
 /// The round being built.
@@ -109,6 +110,7 @@ fn assemble(
     )?;
     let drawings = &supplied.drawings;
     append_drawings(&mut current, drawings, turn.picture, drawings.off_screen());
+    append_app(&mut current, snapshot, turn.thread, reader(run, turn.run))?;
     let unsummarized =
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
     let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
@@ -180,13 +182,7 @@ pub(super) fn append_drawings(
     picture: Option<&PictureRecipient>,
     unseen: &str,
 ) {
-    if let Some(text) = input.iter_mut().find_map(|item| match item {
-        InputItem::Message {
-            role: Role::User,
-            text,
-        } => Some(text),
-        _ => None,
-    }) {
+    if let Some(text) = asked(input) {
         text.push_str("\nDrawings on screen: ");
         text.push_str(
             picture
@@ -194,6 +190,35 @@ pub(super) fn append_drawings(
                 .unwrap_or(unseen),
         );
     }
+}
+
+/// Says in the turn which app `thread` was started from, when `reader` may know: its name as one
+/// quoted JSON string, since the app chose it.
+pub(super) fn append_app(
+    input: &mut [InputItem],
+    snapshot: &Snapshot<'_>,
+    thread: ThreadId,
+    reader: Reader<'_>,
+) -> Result<(), StoreError> {
+    if let Some(app) = snapshot.linked_app(thread, reader)?
+        && let Some(text) = asked(input)
+    {
+        text.push('\n');
+        let quoted = Value::from(app.as_str()).to_string();
+        text.push_str(fill(LINKED_APP, &[("{app}", &quoted)]).trim_end());
+    }
+    Ok(())
+}
+
+/// The user's words in a run's input.
+fn asked(input: &mut [InputItem]) -> Option<&mut String> {
+    input.iter_mut().find_map(|item| match item {
+        InputItem::Message {
+            role: Role::User,
+            text,
+        } => Some(text),
+        _ => None,
+    })
 }
 
 /// How many items grouping handles between checks of its read's control.

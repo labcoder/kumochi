@@ -65,19 +65,27 @@ pub(crate) fn ours_above(list: &[Listed], number: u32, own: i32) -> Option<u32> 
         .map(|window| window.number)
 }
 
-/// Whether our window number `own` must be ordered above `host`, with `above` the nearest
-/// window of ours in front of it: not while it's that window already. A host that isn't on
-/// screen is refused: ordering works on the screen's list, and a reader that last saw it on
-/// screen may ask just as its Space slides away.
+/// Whether the window numbers `own` of process `process`, front to back, must be ordered above
+/// `host`: not while each is already the nearest window of ours in front of the next, and the
+/// last of the host. A host that isn't on screen is refused: ordering works on the screen's list,
+/// and a reader that last saw it on screen may ask just as its Space slides away.
 pub(crate) fn must_order(
+    list: &[Listed],
     host: &Listed,
-    above: Option<u32>,
-    own: usize,
+    process: i32,
+    own: &[usize],
 ) -> Result<bool, AboveError> {
     if !host.on_screen {
         return Err(AboveError);
     }
-    Ok(above.and_then(|number| usize::try_from(number).ok()) != Some(own))
+    let mut under = host.number;
+    for number in own.iter().rev() {
+        match ours_above(list, under, process) {
+            Some(above) if usize::try_from(above) == Ok(*number) => under = above,
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 /// The desktop point a `point` in the Mac dock's units names: desktop points times the
@@ -719,15 +727,35 @@ mod tests {
     #[test]
     fn ours_is_ordered_only_above_a_shown_host_it_is_not_already_in_front_of() {
         let host = window(4, 9, 0, AT);
-        assert_eq!(must_order(&host, None, 2), Ok(true), "under it");
-        assert_eq!(must_order(&host, Some(2), 2), Ok(false), "in front");
-        assert_eq!(must_order(&host, Some(3), 2), Ok(true), "another of ours");
+        let [two, three] = [2, 3].map(|number| window(number, 7, 0, AT));
+        let order = |list: &[Listed]| must_order(list, &host, 7, &[2]);
+        assert_eq!(order(&[host, two]), Ok(true), "under it");
+        assert_eq!(order(&[two, host]), Ok(false), "in front");
+        assert_eq!(order(&[two, three, host]), Ok(true), "another of ours");
         let away = Listed {
             on_screen: false,
             ..host
         };
-        assert_eq!(must_order(&away, None, 2), Err(AboveError));
-        assert_eq!(must_order(&away, Some(2), 2), Err(AboveError));
+        assert_eq!(must_order(&[], &away, 7, &[2]), Err(AboveError));
+        assert_eq!(must_order(&[two, away], &away, 7, &[2]), Err(AboveError));
+    }
+
+    /// Two of ours, front to back, over the host. Mutations: look only at the one nearest the
+    /// host; look at each against the host; take them in either order; stop at another app's
+    /// window between them.
+    #[test]
+    fn a_pair_of_ours_is_ordered_unless_both_are_there_in_their_own_order() {
+        let host = window(4, 9, 0, AT);
+        let [front, back, other] = [2, 3, 5].map(|number| window(number, 7, 0, AT));
+        let kept = window(6, 9, 0, AT);
+        let order = |list: &[Listed]| must_order(list, &host, 7, &[2, 3]);
+        assert_eq!(order(&[front, back, host]), Ok(false), "there");
+        assert_eq!(order(&[front, kept, back, kept, host]), Ok(false), "there");
+        assert_eq!(order(&[back, front, host]), Ok(true), "the wrong way round");
+        assert_eq!(order(&[back, host, front]), Ok(true), "the front one under");
+        assert_eq!(order(&[front, host, back]), Ok(true), "the back one under");
+        assert_eq!(order(&[front, other, back, host]), Ok(true), "one between");
+        assert_eq!(order(&[front, back, other, host]), Ok(true), "one under");
     }
 
     /// A recorded host has a small window of its own app directly above it, which comes

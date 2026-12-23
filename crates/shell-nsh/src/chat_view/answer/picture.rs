@@ -41,21 +41,28 @@ const LARGER: f32 = 2.0;
 /// at each step.
 const LOOK: Duration = Duration::from_millis(150);
 
+/// Where the conversation shows, for a card in it to tell whether it is on screen.
+#[derive(Clone, Copy)]
+pub(in super::super) struct Screen {
+    pub(in super::super) list: ElementRef,
+    pub(in super::super) active: Memo<bool>,
+}
+
 /// Where one card is.
 #[derive(Clone, Copy)]
 pub(in super::super) struct Spot {
     frame: ElementRef,
-    list: List,
+    screen: Screen,
 }
 
 impl Spot {
     /// How far the card is off screen, in the list's heights, or below zero when it is on it. It is
     /// measured with the next commit, and the list can have moved by the time the answer is read.
     pub(in super::super) fn away(self) -> impl Future<Output = f32> {
-        let (block, list) = (self.frame.measure(), self.list.element.measure());
+        let (block, list) = (self.frame.measure(), self.screen.list.measure());
         async move {
             let (block, list) = (block.await, list.await);
-            let active = untracked(|| self.list.active.try_get()) == Some(true);
+            let active = untracked(|| self.screen.active.try_get()) == Some(true);
             let (Some(block), Some(list), true) = (block, list, active) else {
                 return f32::INFINITY;
             };
@@ -255,10 +262,10 @@ fn ask_on_screen(
     form: Memo<Option<Form>>,
     at: Memo<Option<Place>>,
 ) {
-    let Some(list) = use_context::<List>() else {
+    let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    let spot = Spot { frame, list };
+    let spot = Spot { frame, screen };
     let of = source.clone();
     effect(move || {
         let card = pictures.hold(&of, form.get(), spot);
@@ -267,7 +274,7 @@ fn ask_on_screen(
     let (owner, looking) = (Owner::current(), stored(false));
     let of = source.clone();
     let look = Rc::new(move || {
-        let ready = list.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
+        let ready = screen.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
         if !ready || looking.replace(true) {
             return;
         }
@@ -286,7 +293,7 @@ fn ask_on_screen(
     });
     let moved = Rc::clone(&look);
     effect(move || look());
-    watch_scroll(move || list.element.node(), move |_| moved());
+    watch_scroll(move || screen.list.node(), move |_| moved());
 }
 
 /// The picture on the plate its [`Ink`] is read on, which stands empty at the same size once the
