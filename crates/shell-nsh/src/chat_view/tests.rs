@@ -3378,6 +3378,59 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
 }
 
 #[test]
+fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
+    let mut m = stored(&[(PageEventKind::AssistantText, "```\nlet x = 1;\n```")]);
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    m.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    m.core.set_access(Arc::new(nsh_core::access::Access {
+        declared: crate::platform::app::app_capabilities(),
+        granted: None,
+    }));
+    stream(&mut m, "Later answer");
+    m.change(Change::Publish);
+    let copy = m.control("Copy code").expect("code block");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    let header = m.parents[&copy];
+    assert_eq!(m.styles[&header].0, 1.0);
+
+    m.chat.fixture_update(|threads, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(2),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: "Later answer".into(),
+            cut: false,
+        }];
+        events.extend(threads.events.iter().cloned());
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (1, 2));
+    assert_eq!(m.control("Copy code"), Some(copy), "the same Tab stop");
+    assert!(m.focus_stops().contains(&copy));
+    assert_eq!(m.styles[&header].0, 1.0, "still showing keyboard focus");
+    m.press_node(copy);
+    assert_eq!(clipboard.text().as_deref(), Some("let x = 1;"));
+}
+
+#[test]
 fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() {
     use kumochi_protocol::message::{CallOutcome, SceneId, Tool, Work};
     use kumochi_shell_core::threads::chat::{Row, RowKey};

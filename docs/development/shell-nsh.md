@@ -5036,6 +5036,11 @@ mapping or viewport size cannot supply edge intent. Page Up and Home likewise ch
 measured older edge; further motion at a native clamp need not produce another sample.
 The ordinary coalesced `on_scroll` is unchanged.
 
+The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
+row IDs to the mapping instead of rebuilding their contents when the mapping changes.
+This keeps focus on an older answer's controls when a later answer finishes, while a
+scroll sample from the previous mapping still carries its old IDs.
+
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three
 attributed snapshots per opted-in text and extends only an unshared snapshot, keeping
