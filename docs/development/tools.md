@@ -211,9 +211,14 @@ after that drawing was confirmed.
 A refusal can reveal that something is taking up room, not whose drawing it is or what it contains.
 A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
 captured targets. Closing the waiting run or withdrawing its build drops the unexpanded call.
-The offer and active parser do not accept `redraw`. Omission never removes anything, and the model
-is instructed to say it cannot remove existing objects. The dormant replacement planner is
-exercised in tests only. Native history pairs the original compact call with its own result.
+Only an explicit `redraw: true` treats a one-stage list of links and boxes as the whole diagram.
+It uses the same exact-name rule, or the sole eligible original if none of the supplied names
+match. Ordinary additions, an unchanged redraw and a redraw that only adds to the original do not
+replace it. A real replacement needs room for both drawings and refuses separately if it would
+lose detail. It writes a new overlay without clearing anything. Only its matching first
+`StepShown` retires the one original, and only if its author, revision and cut are unchanged.
+Readiness, a tool result or the next write cannot retire it. Stop or a pre-paint refusal keeps the
+original; disconnect may leave both. Native history pairs the compact call with its own result.
 Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
 `brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original
 canvas when a continuation restates `size`; the screen still requires its stamped size.

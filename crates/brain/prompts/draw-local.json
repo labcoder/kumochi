@@ -2,6 +2,7 @@
   "type": "object",
   "properties": {
     "alt": { "type": "string" },
+    "redraw": { "type": "boolean" },
     "links": {
       "type": "array",
       "items": {

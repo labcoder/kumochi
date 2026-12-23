@@ -1485,7 +1485,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             2,
             1,
             4_096,
-            &["alt", "links", "shapes"][..],
+            &["alt", "links", "redraw", "shapes"][..],
             &[
                 "user",
                 "fell_back Outage",
@@ -1515,7 +1515,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             1,
             2,
             4_096,
-            &["alt", "links", "shapes"],
+            &["alt", "links", "redraw", "shapes"],
             &[
                 "user",
                 "fell_back KeyRefused",

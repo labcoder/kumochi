@@ -114,8 +114,9 @@ mod tests {
             .expect("properties");
         assert_eq!(
             arguments.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["alt", "links", "shapes"]
+            ["alt", "links", "redraw", "shapes"]
         );
+        assert_eq!(arguments["redraw"]["type"], "boolean");
         let small_bound = tool_bytes(&small) * 2;
         let full_bound = tool_bytes(&full) * 2;
         assert_eq!(drawing(Origin::Kumo, small_bound - 1), None);

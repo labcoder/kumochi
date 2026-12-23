@@ -510,7 +510,7 @@ struct StepWait {
     clear_requested: bool,
     /// Its run already reported a loss or the user ended it.
     loss_suppressed: bool,
-    redraw: Vec<redraw::Original>,
+    redraw: Option<redraw::Originals>,
     interrupted: Option<CallError>,
     /// The step's wide layout and its resident bytes, which the scene keeps once the write
     /// commits; `None` writes it uncounted.

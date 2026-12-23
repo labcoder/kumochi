@@ -333,7 +333,9 @@ async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
         [
             (
                 Some(1_024),
-                ["alt", "links", "shapes"].map(str::to_owned).to_vec(),
+                ["alt", "links", "redraw", "shapes"]
+                    .map(str::to_owned)
+                    .to_vec(),
                 false
             ),
             (Some(4_096), vec!["records".to_owned()], false)

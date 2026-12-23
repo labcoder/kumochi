@@ -255,12 +255,15 @@ impl Drawing {
                     replaced,
                     paint,
                 });
-                if !redraw.is_empty() {
+                if let Some(originals) = redraw.filter(|originals| match originals {
+                    super::redraw::Originals::Cloud(_) => true,
+                    super::redraw::Originals::Local(original) => self.original_is_current(original),
+                }) {
                     self.redraw = Some(Redraw {
                         run,
                         successor: id,
                         notice_on_release: !loss_suppressed,
-                        originals: redraw,
+                        originals,
                     });
                 }
                 (id, committed.index)
@@ -428,7 +431,7 @@ impl Drawing {
         }
         self.answered(scene, index, out);
         if kept {
-            self.redraw_shown(scene, out);
+            self.redraw_shown(scene, index, out);
         }
     }
 
@@ -441,21 +444,30 @@ impl Drawing {
         others: kumochi_scene::Others,
         author: &Author,
     ) -> Vec<SceneId> {
-        let replaces =
-            |held: &&Held| others == kumochi_scene::Others::Clear && held.thread == thread;
+        let original = self.local_redraw_original();
+        let replaces = |held: &&Held| {
+            others == kumochi_scene::Others::Clear
+                && held.thread == thread
+                && Some(held.scene) != original
+        };
         let survivors: Vec<_> = self
             .scenes
             .iter()
             .filter(|held| !held.gone)
             .filter(|held| !replaces(held))
             .collect();
-        let evict = (survivors.len() >= MAX_VISIBLE_SCENES).then(|| {
-            survivors
-                .iter()
+        let evict = if survivors.len() >= MAX_VISIBLE_SCENES {
+            let mut eligible = survivors
+                .into_iter()
+                .filter(|held| Some(held.scene) != original);
+            eligible
+                .clone()
                 .find(|held| held.author.hides_from(author))
-                .unwrap_or(&survivors[0])
-                .scene
-        });
+                .or_else(|| eligible.next())
+                .map(|held| held.scene)
+        } else {
+            None
+        };
         self.scenes
             .iter()
             .filter(|held| !held.gone)
