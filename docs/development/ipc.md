@@ -196,7 +196,8 @@ brain sends a picture's only on the hold's own connection, after queuing the wri
 that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
 tied task's once the turn is stored. The shell gives it to both the panel and the chat; each rereads
 its newest page only if that thread is open, replacing
-its cached rows so older ones reload through pagination, and the frame's credit comes back once.
+its cached rows so older ones reload through pagination, or, where a window holds rows already read,
+updating them page by page and dropping any the store took away, and the frame's credit comes back once.
 
 The appended data frames `HoldWords { gesture, words }` (tag 22) and
 `HoldStored { gesture }` (tag 23) carry a held recognition's words, at most
@@ -1012,7 +1013,8 @@ as a centred caption.
 `FellBack { why, from, model }` (tag 18) is the line between a turn its cloud model couldn't take and
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
 `FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
-A failed turn that fell back reads as `FailedLocal`. The shells read the line and don't draw it yet.
+A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line under its turn
+([shell-nsh.md](shell-nsh.md#chat)); the GPUI shell reads it and shows nothing.
 
 ### Reply speech hints
 

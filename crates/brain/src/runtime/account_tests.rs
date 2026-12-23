@@ -2316,18 +2316,21 @@ async fn the_catalog_is_read_retried_and_cleared_when_the_account_stops_being_us
 }
 
 /// Why no models are listed is known only once the last read failed: not before it ends, nor while
-/// another is out, nor with a list. Mutation: say it whenever a read failed before.
+/// another is out, nor with a list. A list refused for good isn't a passing outage. Mutations: say it
+/// whenever a read failed before; call every failed read unavailable.
 #[tokio::test]
 async fn a_failed_catalog_read_says_why_until_another_starts() {
     let scratch = Scratch::new("account-catalog-unread");
     let store = FakeStore::default();
-    let http = Catalog::answering([(503, String::new()), listing()]);
+    let http = Catalog::answering([(503, String::new()), (400, String::new()), listing()]);
     let mut accounts = seeded(&scratch, &store, http, LATER);
     assert_eq!(accounts.unread(), None);
-    read_ended(&mut accounts).await;
-    assert_eq!(accounts.unread(), Some(FallbackReason::Unavailable));
-    accounts.handle(Input::Op(AccountOp::Retry));
-    assert_eq!(accounts.unread(), None);
+    for why in [FallbackReason::Unavailable, FallbackReason::PlanUnavailable] {
+        read_ended(&mut accounts).await;
+        assert_eq!(accounts.unread(), Some(why));
+        accounts.handle(Input::Op(AccountOp::Retry));
+        assert_eq!(accounts.unread(), None);
+    }
     read_ended(&mut accounts).await;
     assert!(accounts.models().is_some());
     assert_eq!(accounts.unread(), None);
