@@ -1,54 +1,209 @@
 //! The UI thread's one [`Perch`] over the real windows. Every step of a pull passes it on the way
-//! to the pump, which then hears what the label should name. How it works:
-//! docs/development/kumo.md, "The label".
+//! to the pump, and what a look at his seat asks is done to his own window here, with no trip to
+//! the pump between another app's window moving and his. How it works: docs/development/kumo.md,
+//! "The seat".
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use kumochi_shell_core::platform::host::{self, HostFacts, HostId, HostWatch, WatchGen};
+use kumochi_shell_core::platform::host::{self, HostFacts, HostId, HostWatch, Reading, WatchGen};
+use kumochi_shell_core::presence::kumo::Body;
 use nsh_core::time::now;
 
-use super::NativeEvent;
-use super::perch::{Hosts, Notices, Perch};
+use super::perch::{Hosts, Look, Notices, Perch};
 use super::pointer::PullInput;
+use super::{DockGeometry, NativeEvent};
 use crate::platform::{Dock as _, Os};
+use crate::ui::kumo::Sheet;
 
-#[derive(Clone, Copy)]
+/// Where he sits on another app's window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Perched {
+    /// Grows with every change of the seat: a place worked out from an older one is refused.
+    pub(crate) revision: u64,
+    pub(crate) body: Body,
+}
+
+/// A pose the view shows, for his window to follow.
+#[derive(Clone, Debug)]
+pub(crate) struct Pose {
+    pub(crate) sheet: Sheet,
+    pub(crate) scale: f32,
+    pub(crate) body: Body,
+    /// The seat's revision it was worked out from; none in the hand or on the way home.
+    pub(crate) seat: Option<u64>,
+    /// Hears whether the window got there.
+    pub(crate) told: async_channel::Sender<bool>,
+}
+
+#[derive(Clone)]
 enum Ask {
     Step(u64, PullInput),
     /// The held button's own check, with the pointer still.
     Still,
+    /// The label for a watch is on screen.
+    Shown(WatchGen),
+    Pose(Pose),
+    /// Whether the dock shows its peek and its panel.
+    Dock([bool; 2]),
+    /// The dock's scale.
+    Scale(f32),
     Quit,
 }
 
-/// Does what `ask` says; what to tell the pump, in order.
-fn answer<H: Hosts>(perch: &mut Perch<H>, ask: Ask, now: Instant) -> [Option<NativeEvent>; 2] {
-    match ask {
-        Ask::Step(stamp, input) => {
-            let offer = if let PullInput::Move(at) = input {
-                let changed = perch.moved(stamp, at, now);
-                changed.then(|| NativeEvent::KumoOffer(stamp, perch.offer()))
-            } else {
-                perch.ended(stamp);
-                None
-            };
-            [Some(NativeEvent::Pull(stamp, input)), offer]
-        }
-        Ask::Still => [sample(perch, now), None],
-        Ask::Quit => {
-            perch.quit();
-            [None, None]
-        }
-    }
+struct Desk<H: Hosts> {
+    hosts: H,
+    perch: Perch<H>,
+    /// How the view sized his window.
+    sheet: Option<(Sheet, f32)>,
+    /// His window is among the other apps' windows, or hidden with one, not above them all.
+    down: bool,
+    dock: [bool; 2],
 }
 
-fn sample<H: Hosts>(perch: &mut Perch<H>, now: Instant) -> Option<NativeEvent> {
-    let stamp = perch.carried();
-    let changed = perch.sample(now);
-    stamp
-        .filter(|_| changed)
-        .map(|stamp| NativeEvent::KumoOffer(stamp, perch.offer()))
+impl<H: Hosts> Desk<H> {
+    fn new(hosts: H, notices: Notices) -> Self {
+        Self {
+            perch: Perch::new(hosts.clone(), notices),
+            hosts,
+            sheet: None,
+            down: false,
+            dock: [false; 2],
+        }
+    }
+
+    /// Does what `ask` says; what to tell the pump, in order.
+    fn answer(&mut self, ask: Ask, now: Instant) -> [Option<NativeEvent>; 2] {
+        match ask {
+            Ask::Step(stamp, input) => return self.step(stamp, input, now),
+            Ask::Still => return [self.sample(now), None],
+            Ask::Shown(watch) => self.perch.shown(watch),
+            Ask::Pose(pose) => return [self.pose(&pose), None],
+            Ask::Dock(open) => {
+                let was = std::mem::replace(&mut self.dock, open);
+                let opened = (0..2).any(|part| open[part] && !was[part]);
+                if opened && self.perch.host().is_some() {
+                    let look = self.perch.call_home();
+                    return [self.follow(look), None];
+                }
+            }
+            // His window was sized at the old scale, and on the Mac that scale is also the unit of
+            // every place on the desktop, so nothing worked out with it can follow his host.
+            Ask::Scale(scale) => {
+                let was = self.sheet.map(|(_, was)| was.to_bits());
+                if was.is_some_and(|was| was != scale.to_bits()) && self.perch.host().is_some() {
+                    let look = self.perch.call_home();
+                    return [self.follow(look), None];
+                }
+            }
+            Ask::Quit => self.perch.quit(),
+        }
+        [None, None]
+    }
+
+    fn step(&mut self, stamp: u64, input: PullInput, now: Instant) -> [Option<NativeEvent>; 2] {
+        match input {
+            PullInput::Move(at) => {
+                let changed = self.perch.moved(stamp, at, now);
+                let offer = changed.then(|| NativeEvent::KumoOffer(stamp, self.perch.offer()));
+                [Some(NativeEvent::Pull(stamp, input)), offer]
+            }
+            PullInput::Up(at) => {
+                let landed = self.perch.released(stamp, at).filter(|_| self.stand());
+                if landed.is_none() {
+                    self.perch.call_home();
+                }
+                let input = landed.map_or(input, |body| {
+                    PullInput::Landed(Perched {
+                        revision: self.perch.revision(),
+                        body,
+                    })
+                });
+                [Some(NativeEvent::Pull(stamp, input)), None]
+            }
+            _ => {
+                self.perch.ended(stamp);
+                [Some(NativeEvent::Pull(stamp, input)), None]
+            }
+        }
+    }
+
+    fn sample(&mut self, now: Instant) -> Option<NativeEvent> {
+        let stamp = self.perch.carried()?;
+        let changed = self.perch.sample(now);
+        changed.then(|| NativeEvent::KumoOffer(stamp, self.perch.offer()))
+    }
+
+    /// Answers what the watches told.
+    fn look(&mut self, now: Instant) -> [Option<NativeEvent>; 2] {
+        let offer = self.sample(now);
+        let look = self.perch.look();
+        [offer, self.follow(look)]
+    }
+
+    /// Does to his window what a `look` at the seat asks: a move that isn't made is refused as much
+    /// as a place above his host. A host that slides off screen refuses to have him above it, so a
+    /// refusal is looked at once more; a second one ends the seat, and he never floats over
+    /// another app or where his host was.
+    fn follow(&mut self, mut look: Look) -> Option<NativeEvent> {
+        let mut moved = None;
+        let mut refused = false;
+        loop {
+            match look {
+                Look::Stay(false) => break,
+                Look::Stay(true) => {}
+                Look::Move(body) => moved = Some(body),
+                Look::Covered => {
+                    self.hosts.hide();
+                    return None;
+                }
+                Look::Home => return Some(NativeEvent::Perched(None)),
+            }
+            if moved.is_none_or(|body| self.place(body)) && self.stand() {
+                break;
+            }
+            look = if std::mem::replace(&mut refused, true) {
+                self.perch.call_home()
+            } else {
+                self.perch.look_again()
+            };
+        }
+        let seat = moved.map(|body| Perched {
+            revision: self.perch.revision(),
+            body,
+        })?;
+        Some(NativeEvent::Perched(Some(seat)))
+    }
+
+    /// Puts his window around `body`; whether it went there.
+    fn place(&self, body: Body) -> bool {
+        self.sheet
+            .is_some_and(|(sheet, scale)| self.hosts.place(sheet.frame(body), scale))
+    }
+
+    /// Puts his window directly above his host's; whether it went there.
+    fn stand(&mut self) -> bool {
+        self.down = true;
+        self.hosts.stand(self.perch.host())
+    }
+
+    /// Follows the view's `pose`, unless he has sat, moved with his host or left it since. One on
+    /// the way to his seat that the system refuses takes him straight there, or home.
+    fn pose(&mut self, pose: &Pose) -> Option<NativeEvent> {
+        self.sheet = Some((pose.sheet, pose.scale));
+        let seat = self.perch.host().map(|_| self.perch.revision());
+        if pose.seat != seat {
+            return None;
+        }
+        if seat.is_none() && std::mem::take(&mut self.down) {
+            self.hosts.stand(None);
+        }
+        let there = self.place(pose.body);
+        pose.told.try_send(there).ok();
+        let body = self.perch.body().filter(|_| !there)?;
+        self.follow(Look::Move(body))
+    }
 }
 
 #[derive(Clone)]
@@ -65,6 +220,10 @@ impl Hosts for System {
         host::host_at(point)
     }
 
+    fn read(&self, id: HostId) -> Option<Reading> {
+        host::read(id)
+    }
+
     fn watch(&self, id: HostId, w: WatchGen, heard: &Notices) -> Option<HostWatch> {
         let heard = heard.clone();
         let heard = move |watch, change| {
@@ -73,16 +232,28 @@ impl Hosts for System {
         };
         host::watch_host(id, w, heard).ok()
     }
+
+    fn place(&self, frame: [i32; 4], scale: f32) -> bool {
+        Os::place_kumo(frame, scale)
+    }
+
+    fn stand(&self, host: Option<HostId>) -> bool {
+        Os::stand_kumo(host)
+    }
+
+    fn hide(&self) {
+        Os::hide_kumo();
+    }
 }
 
 thread_local! {
-    static PERCH: RefCell<Perch<System>> = RefCell::new(Perch::new(System, Notices::default()));
+    static DESK: RefCell<Desk<System>> = RefCell::new(Desk::new(System, Notices::default()));
     /// What was asked and nobody has served yet: a native call can hear more from inside itself.
     static ASKED: RefCell<VecDeque<Ask>> = const { RefCell::new(VecDeque::new()) };
 }
 
-/// Tells the pump `event`; a pull's step goes by the perch first. With the pointer rules let go:
-/// this reads other windows.
+/// Tells the pump `event`; a pull's step goes by the seat first, which may answer it with a
+/// landing. With the pointer rules let go: this reads and moves windows.
 pub(crate) fn tell(event: NativeEvent) {
     if let NativeEvent::Pull(stamp, input) = event {
         ask(Ask::Step(stamp, input));
@@ -94,6 +265,23 @@ pub(crate) fn tell(event: NativeEvent) {
 /// The held button's own check, which reads what a still pointer is over.
 pub(crate) fn still() {
     ask(Ask::Still);
+}
+
+pub(crate) fn shown(watch: WatchGen) {
+    ask(Ask::Shown(watch));
+}
+
+pub(crate) fn pose(pose: Pose) {
+    ask(Ask::Pose(pose));
+}
+
+/// The dock is confirmed as `geometry`: one that opened, or changed scale, calls him home.
+pub(crate) fn dock(geometry: Option<DockGeometry>) {
+    let parts = geometry.map_or([false; 2], |g| [g.peek_open(), g.panel.is_some()]);
+    ask(Ask::Dock(parts));
+    if let Some(g) = geometry {
+        ask(Ask::Scale(g.scale));
+    }
 }
 
 /// Kumochi is going: nothing is watched any more.
@@ -109,18 +297,18 @@ fn ask(ask: Ask) {
 /// Serves all that was asked and told, unless a call further up this thread's stack is at it and
 /// will get to it.
 fn settle() {
-    PERCH.with(|perch| {
+    DESK.with(|desk| {
         loop {
-            let Ok(mut perch) = perch.try_borrow_mut() else {
+            let Ok(mut desk) = desk.try_borrow_mut() else {
                 return;
             };
             let next = ASKED.with_borrow_mut(VecDeque::pop_front);
             let told = match next {
-                Some(ask) => answer(&mut perch, ask, now()),
-                None if perch.waiting() => [sample(&mut perch, now()), None],
+                Some(ask) => desk.answer(ask, now()),
+                None if desk.perch.waiting() => desk.look(now()),
                 None => return,
             };
-            drop(perch);
+            drop(desk);
             for event in told.into_iter().flatten() {
                 Os::tell(event);
             }

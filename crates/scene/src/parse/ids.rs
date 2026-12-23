@@ -7,7 +7,10 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
-use crate::{ErrorCode, Record, StepError, WireId};
+use crate::{
+    ErrorCode, Op, Record, StepError, WireId,
+    record::{Edge, Row, Series, Shape},
+};
 
 /// One draw-tool record before it takes on the durable call's identity.
 #[derive(PartialEq, Clone)]
@@ -16,7 +19,7 @@ pub struct DrawRecord {
     pub record: Record,
     /// Ordinal shown to the model for a step that didn't have a written id.
     pub step_position: Option<u32>,
-    edges: Vec<usize>,
+    ids: Vec<usize>,
 }
 
 impl fmt::Debug for DrawRecord {
@@ -24,7 +27,7 @@ impl fmt::Debug for DrawRecord {
         formatter
             .debug_struct("DrawRecord")
             .field("step_position", &self.step_position)
-            .field("omitted_edges", &self.edges.len())
+            .field("omitted_ids", &self.ids.len())
             .finish_non_exhaustive()
     }
 }
@@ -51,25 +54,31 @@ impl DrawRecord {
             if self.step_position.is_some() {
                 step.id = scope("s", &step.id);
             }
-            for index in self.edges {
-                if let Some(crate::Op::Edge(edge)) = step.put.get_mut(index) {
-                    edge.id = scope("e", &edge.id);
+            for index in self.ids {
+                if let Some(
+                    Op::Edge(Edge { id, .. })
+                    | Op::Row(Row { id, .. })
+                    | Op::Series(Series { id, .. })
+                    | Op::Shape(Shape { id, .. }),
+                ) = step.put.get_mut(index)
+                {
+                    *id = scope("e", id);
                 }
             }
         }
         self.record
     }
 
-    /// The omitted edge ids' put positions, in order.
-    pub fn edge_positions(&self) -> &[usize] {
-        &self.edges
+    /// The put positions of the objects whose id was omitted, in order.
+    pub fn omitted_ids(&self) -> &[usize] {
+        &self.ids
     }
 }
 
 #[derive(Default)]
 pub(super) struct Omitted {
     step: bool,
-    edges: Vec<usize>,
+    ids: Vec<usize>,
 }
 
 impl Omitted {
@@ -81,7 +90,7 @@ impl Omitted {
         DrawRecord {
             record,
             step_position: self.step_position(index),
-            edges: self.edges,
+            ids: self.ids,
         }
     }
 }
@@ -134,20 +143,24 @@ pub(super) fn defaults(
         && let Ok(mut ops) = serde_json::from_str::<Vec<Box<RawValue>>>(put.get())
     {
         for (slot, op) in ops.iter_mut().enumerate() {
-            let Ok(mut edge) = serde_json::from_str::<DrawEdge>(op.get()) else {
+            let Ok(mut object) = serde_json::from_str::<Unnamed>(op.get()) else {
                 continue;
             };
-            if let Entry::Vacant(id) = edge.edge.0.entry("id".to_owned()) {
+            let (Unnamed::Edge(fields)
+            | Unnamed::Row(fields)
+            | Unnamed::Series(fields)
+            | Unnamed::Shape(fields)) = &mut object;
+            if let Entry::Vacant(id) = fields.0.entry("id".to_owned()) {
                 id.insert(to_raw_value(&format!("auto-e-{seed}-{slot:x}")).map_err(malformed)?);
-                *op = to_raw_value(&edge).map_err(malformed)?;
-                omitted.edges.push(slot);
+                *op = to_raw_value(&object).map_err(malformed)?;
+                omitted.ids.push(slot);
             }
         }
-        if !omitted.edges.is_empty() {
+        if !omitted.ids.is_empty() {
             *put = to_raw_value(&ops).map_err(malformed)?;
         }
     }
-    (omitted.step || !omitted.edges.is_empty())
+    (omitted.step || !omitted.ids.is_empty())
         .then(|| serde_json::to_vec(&envelope).map_err(malformed))
         .transpose()
 }
@@ -160,8 +173,18 @@ pub(super) struct DrawStep {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct DrawEdge {
-    edge: Fields,
+pub(super) struct DrawBegin {
+    pub(super) begin: Fields,
+}
+
+/// The kinds a call may leave without an id.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Unnamed {
+    Edge(Fields),
+    Row(Fields),
+    Series(Fields),
+    Shape(Fields),
 }
 
 #[derive(Serialize)]

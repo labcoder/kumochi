@@ -15,6 +15,8 @@ use nsh_core::element::desktop::{MenuItem, popup_tray_menu, set_tray, tray};
 use nsh_core::element::{Owner, spawn};
 use nsh_core::image::ImageData;
 
+use kumochi_shell_core::platform::host::HostId;
+
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Reply, Ticket};
 use crate::platform::tray_menu::{Labels, picked};
@@ -233,6 +235,14 @@ impl crate::platform::Dock for super::Mac {
 
     fn place_kumo(frame: [i32; 4], scale: f32) -> bool {
         super::binding::place_kumo(frame, scale)
+    }
+
+    fn stand_kumo(host: Option<HostId>) -> bool {
+        super::binding::stand_kumo(host).is_some()
+    }
+
+    fn hide_kumo() {
+        super::binding::hide_kumo();
     }
 
     fn tell(event: NativeEvent) {
