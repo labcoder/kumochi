@@ -475,9 +475,10 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
 - One 2 s deadline covers the start, the request, the reply and the exit. Chat draws once more after
   a `TimedOut`, with a new deadline, since a first start can be slow. A picture counts only
   when the worker then exited by itself, with success. A worker that has replied whole and
-  lingers gives `TimedOut`, never its picture. The deadline bounds what counts, not when the call
-  returns: a start the OS holds up can run past it, and ending the worker can take up to 5 s more.
-  Never call it on a thread that can't wait that long.
+  lingers gives `TimedOut`, never its picture, but its refusal stands, and so does a start's own
+  failure however late. The deadline bounds what counts, not when the call returns: a start the OS
+  holds up can run past it, and ending the worker can take up to 5 s more. Never call it on a
+  thread that can't wait that long.
 - If ending the job fails, or it isn't empty after those 5 s, the shell closes the job's only
   handle instead, so Windows ends the worker and its pipes let go. A worker that survived even that
   would keep the calling thread waiting and the slot taken.

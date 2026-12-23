@@ -1516,8 +1516,16 @@ fn a_source_the_check_refuses_starts_no_worker() {
 
 /// What [`attempts`] makes of `answers`, given in turn, the last for good, and how many it took.
 fn attempted(answers: &[Result<u8, DrawError>]) -> (Result<u8, DrawError>, usize) {
+    attempted_in(TIME, answers)
+}
+
+/// The same, waiting `wait` for the slot.
+fn attempted_in(
+    wait: Duration,
+    answers: &[Result<u8, DrawError>],
+) -> (Result<u8, DrawError>, usize) {
     let mut asked = 0;
-    let drawn = attempts(|| {
+    let drawn = attempts(wait, || {
         asked += 1;
         answers[asked.min(answers.len()) - 1]
     });
@@ -1546,7 +1554,8 @@ fn only_a_drawing_that_ran_out_of_time_is_tried_again_and_once() {
 /// diagram has had its time, and isn't asked for again as one that only found the slot taken is.
 #[test]
 fn a_second_try_that_finds_no_slot_is_out_of_time() {
-    let (drawn, _) = attempted(&[Err(DrawError::TimedOut), Err(DrawError::Busy)]);
-    assert_eq!(drawn, Err(DrawError::TimedOut));
-    assert_eq!(attempted(&[Err(DrawError::Busy)]).0, Err(DrawError::Busy));
+    let (late, busy) = (Err(DrawError::TimedOut), Err(DrawError::Busy));
+    let now = Duration::ZERO;
+    assert_eq!(attempted_in(now, &[late, busy]), (late, 2));
+    assert_eq!(attempted_in(now, &[busy]), (busy, 1));
 }
