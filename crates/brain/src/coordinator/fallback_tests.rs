@@ -628,9 +628,13 @@ fn said(role: Role, text: &str) -> InputItem {
 
 const CANT_SEE: &str = "The screen was not included: this model can't be sent images.";
 
-/// The moved run's request to the local server, granted there.
+/// The moved run's request to the local server, granted there. The shell hears nothing of a
+/// screenshot by it.
 fn local_request(core: &mut Coordinator) -> Vec<InputItem> {
     let effects = core.handle(spoken_build(core)).expect("current");
+    let told =
+        |effect: &Effect| matches!(effect, Effect::Control(ControlToShell::HoldScreen { .. }));
+    assert!(!effects.iter().any(told), "{effects:?}");
     let input = effects
         .iter()
         .find_map(|effect| match effect {
@@ -765,20 +769,29 @@ fn a_spoken_message_the_person_ended_never_reaches_the_local_model() {
 enum Picture {
     /// The key was refused before the screenshot was let go.
     Kept,
-    /// It was let go, but no connection opened.
-    NotWritten,
+    /// It was let go, but no connection opened, and the send says it wrote nothing before the
+    /// failure arrives.
+    UnsentFirst,
+    /// The same, with the failure first.
+    FailedFirst,
     /// The provider read it, and refused the message.
     Refused,
 }
 
 /// A screenshot stays behind when its spoken message moves, and history says only what's known of
-/// it: one never let go is recorded as not included, one let go for a send that wrote nothing as
-/// unsent once that send says so, and one a refused request carried keeps its record. The local model
-/// gets the words alone and is told so each time. Mutations: keep the picture; record a sent one as
-/// not included; keep the cloud's recipient.
+/// it: one never let go, or let go for a send that wrote nothing, is recorded as unsent once, in
+/// whichever order that send and its failure arrive, and one a refused request carried is recorded
+/// as sent. Nothing says the model can't take pictures except to the local model, which gets the
+/// words alone. Mutations: keep the picture; record a sent one as unsent; tell the shell of it;
+/// keep the cloud's recipient.
 #[test]
 fn a_spoken_message_leaves_its_screenshot_behind() {
-    for sent in [Picture::Kept, Picture::NotWritten, Picture::Refused] {
+    for sent in [
+        Picture::Kept,
+        Picture::UnsentFirst,
+        Picture::FailedFirst,
+        Picture::Refused,
+    ] {
         let mut core = core();
         core.set_pictures(crate::coordinator::PictureRoutes::new(true, false));
         core.handle(Input::Engines(
@@ -793,17 +806,19 @@ fn a_spoken_message_leaves_its_screenshot_behind() {
         .expect("never stale");
         spoken(&mut core, Some(picture()));
         core.handle(spoken_build(&core)).expect("current");
-        let mut let_go = None;
-        let effects = if sent == Picture::Kept {
-            core.handle(out(KEY, ErrorKey::AnthropicKeyRejected))
-                .expect("never stale")
+        let mut effects = Vec::new();
+        if sent == Picture::Kept {
+            effects.extend(
+                core.handle(out(KEY, ErrorKey::AnthropicKeyRejected))
+                    .expect("never stale"),
+            );
         } else {
             let key = SendKey::Build(engine_key(&core, R));
-            let effects = core
+            let asked = core
                 .handle(Input::SendReady { key, hold: None })
                 .expect("current");
-            let [Effect::Store(StoreOp::GrantScreen { lease }), ..] = effects[..] else {
-                panic!("the picture's own authorization: {effects:?}");
+            let [Effect::Store(StoreOp::GrantScreen { lease }), ..] = asked[..] else {
+                panic!("the picture's own authorization: {asked:?}");
             };
             let granted = core
                 .handle(Input::ScreenGrantStored {
@@ -811,50 +826,103 @@ fn a_spoken_message_leaves_its_screenshot_behind() {
                     result: Ok(()),
                 })
                 .expect("current");
-            let_go = granted.iter().find_map(|effect| match effect {
-                Effect::Grant(lease) => Some(*lease),
-                _ => None,
-            });
-            assert!(let_go.is_some(), "{granted:?}");
+            let lease = granted
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::Grant(lease) => Some(*lease),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no grant: {granted:?}"));
             assert!(core.current.live().expect("live").exposed());
-            finish(
-                &mut core,
-                if sent == Picture::Refused {
-                    refusal(402, RejectionOrigin::Whole)
-                } else {
-                    unreachable()
-                },
-            )
-        };
-        assert_eq!(end_of(&effects), None, "{sent:?}: {effects:?}");
-        let recorded = effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Store(StoreOp::CantSeeScreen { run: R })));
-        assert_eq!(recorded, sent == Picture::Kept, "{sent:?}: {effects:?}");
-        assert!(!core.current.live().expect("live").exposed());
-        if let Some(lease) = let_go {
-            let settled = if sent == Picture::NotWritten {
-                Input::SendUnsent { lease }
+            if sent == Picture::UnsentFirst {
+                let unsent = Input::SendUnsent { lease };
+                effects.extend(core.handle(unsent).expect("its lease is out"));
+            }
+            let failure = if sent == Picture::Refused {
+                refusal(402, RejectionOrigin::Whole)
             } else {
-                Input::SendSettled { lease }
+                unreachable()
             };
-            let effects = core.handle(settled).expect("its lease is out");
-            let unsent = effects.iter().any(|effect| {
-                matches!(
-                    effect,
-                    Effect::Store(StoreOp::RepairScreen {
-                        run: R,
-                        correction: UnsentScreen::Unsent
-                    })
-                )
-            });
-            assert_eq!(unsent, sent == Picture::NotWritten, "{sent:?}: {effects:?}");
+            effects.extend(finish(&mut core, failure));
+            assert!(!core.current.live().expect("live").exposed());
+            let settled = match sent {
+                Picture::FailedFirst => Some(Input::SendUnsent { lease }),
+                Picture::Refused => Some(Input::SendSettled { lease }),
+                Picture::Kept | Picture::UnsentFirst => None,
+            };
+            if let Some(settled) = settled {
+                effects.extend(core.handle(settled).expect("its lease is out"));
+            }
         }
-        stored(&mut core);
+        assert_eq!(end_of(&effects), None, "{sent:?}: {effects:?}");
+        effects.extend(stored(&mut core));
         assert_eq!(
             local_request(&mut core),
             [said(Role::User, "hi"), said(Role::Developer, CANT_SEE)],
             "{sent:?}"
+        );
+        effects.extend(core.cancel_hold(HOLD));
+        let count = |found: fn(&Effect) -> bool| effects.iter().filter(|e| found(e)).count();
+        let unsent = count(|effect| {
+            matches!(
+                effect,
+                Effect::Store(StoreOp::RepairScreen {
+                    run: R,
+                    correction: UnsentScreen::Unsent
+                })
+            )
+        });
+        assert_eq!(
+            unsent,
+            usize::from(sent != Picture::Refused),
+            "{sent:?}: {effects:?}"
+        );
+        let went = count(|effect| matches!(effect, Effect::Store(StoreOp::SentScreen { run: R })));
+        assert_eq!(
+            went,
+            usize::from(sent == Picture::Refused),
+            "{sent:?}: {effects:?}"
+        );
+        let cant_see = count(|effect| {
+            matches!(
+                effect,
+                Effect::Store(
+                    StoreOp::CantSeeScreen { .. }
+                        | StoreOp::EndRun {
+                            screen: Some(_),
+                            ..
+                        }
+                ) | Effect::Control(ControlToShell::HoldScreen { .. })
+            )
+        });
+        assert_eq!(cant_see, 0, "{sent:?}: {effects:?}");
+    }
+}
+
+/// The peek names the model a message moved to, even when the local server went out or serves
+/// another one before the store answers. Mutation: name what's ready then.
+#[test]
+fn the_shell_hears_the_model_a_message_moved_to_whatever_is_ready_by_then() {
+    for replaced in [false, true] {
+        let mut core = core();
+        sending(&mut core, Some(MAIN));
+        finish(&mut core, unreachable());
+        core.handle(Input::Engines(LOCAL, Availability::Finding))
+            .expect("never stale");
+        if replaced {
+            let other = arrival("other");
+            let name = named(other.endpoint, &other.model);
+            core.set_local_arrival(Some(other));
+            core.handle(ready(LOCAL, name.tag.0, info(name.slug.as_str(), "Gemma")))
+                .expect("never stale");
+        }
+        let effects = stored(&mut core);
+        assert!(
+            effects.contains(&Effect::Control(ControlToShell::MovedToLocal {
+                run: R,
+                model: ModelName::new("Qwen").expect("name"),
+            })),
+            "{replaced}: {effects:?}"
         );
     }
 }

@@ -693,14 +693,15 @@ sequenceDiagram
 - **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
   message can do without it, whether or not the cloud model had it. The run drops its copy, the local
   model is told no picture came, and the line says "without your screenshot". History keeps the
-  record of one that may have been sent. A hold that was cancelled, by Esc or by another model
+  record of one that may have been sent, and records any other as unsent, in whichever order the
+  send's receipt and its failure arrive. A hold that was cancelled, by Esc or by another model
   picked for the chat, never moves. A picture the person typed with or attached is part of what
   they asked, and one they took back ends its message, so neither moves.
 - **A hold can begin with its model out.** When the hold's cloud model is known to be out for one of
   the reasons above and the local server is ready (`hold_moves`), the hold is admitted without a
   screenshot, and its message moves at its first build as a typed one does.
-- **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the local model for
-  the live run, and the peek says so until the run ends.
+- **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the model the run
+  moved to, whatever the local server serves by then, and the peek says so until the run ends.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.

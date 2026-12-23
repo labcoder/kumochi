@@ -18,13 +18,13 @@ use crate::connections::anthropic::error::Failure as Anthropic;
 use crate::connections::model::error::Failure as Responses;
 use crate::context::{ConnectionTag, Route, Screen};
 use crate::engines::EngineFailure;
-use crate::store::{Failure, FellBack};
+use crate::store::{Failure, FellBack, UnsentScreen};
 
 /// Where a run's one move to the model on this computer stands.
 #[derive(Debug)]
 pub(super) enum Move {
-    /// The store is recording it. The run ends as it would have if that fails.
-    Storing(Failure),
+    /// The store is recording it, to `model`. The run ends as `failure` if that fails.
+    Storing { failure: Failure, model: ModelName },
     /// It's recorded, or couldn't be: the run never moves again.
     Settled,
 }
@@ -91,13 +91,15 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
 }
 
 impl Run {
-    /// Ends the wait for the store: what the run would have failed as.
-    fn settle_move(&mut self) -> Result<Failure, Stale> {
-        let Some(&Move::Storing(failure)) = self.fallback.as_ref() else {
-            return Err(Stale);
-        };
-        self.fallback = Some(Move::Settled);
-        Ok(failure)
+    /// Ends the wait for the store: what the run would have failed as, and the model it moved to.
+    fn settle_move(&mut self) -> Result<(Failure, ModelName), Stale> {
+        match self.fallback.replace(Move::Settled) {
+            Some(Move::Storing { failure, model }) => Ok((failure, model)),
+            other => {
+                self.fallback = other;
+                Err(Stale)
+            }
+        }
     }
 
     /// Whether its picture, if it has one, lets it move: a hold's screenshot was attached by itself,
@@ -110,8 +112,9 @@ impl Run {
     }
 
     /// Answers on `local` from here on, on its words alone. A screenshot no send could have written
-    /// is recorded as not included. One that may have gone keeps its record, and only the run's
-    /// copy goes.
+    /// is recorded as unsent, whether the send that wrote nothing said so before now or none was
+    /// ever granted. One that may have gone keeps its record until its send settles, and only the
+    /// run's copy goes.
     fn move_to(&mut self, local: &LocalArrival, effects: &mut Vec<Effect>) {
         let (choice, connection) = (local.choice(), ConnectionTag(local.tag));
         let snapshot = self.snapshot.as_mut().expect("a run moves after a build");
@@ -120,10 +123,16 @@ impl Run {
         if let Some(hold) = &mut self.hold {
             hold.defaults = snapshot.clone();
         }
-        self.picture_lost(effects);
+        if self.carried().is_some() {
+            effects.push(Effect::Store(StoreOp::RepairScreen {
+                run: self.id,
+                correction: UnsentScreen::Unsent,
+            }));
+        }
         if let Some(screen) = &mut self.screen {
             if screen.screen.is_picture() {
                 screen.screen = Screen::PictureNotIncluded(ScreenClass::ModelCantSee);
+                screen.told = true;
             }
             screen.route = Route {
                 kind: ConnectionKind::LocalChat,
@@ -245,7 +254,10 @@ impl Coordinator {
         };
         let run = self.current.live_mut().expect("the run was just read");
         let (id, thread) = (run.id, run.thread);
-        run.fallback = Some(Move::Storing(failure));
+        run.fallback = Some(Move::Storing {
+            failure,
+            model: moved.model.clone(),
+        });
         if proof != Some(Proof::Refused) {
             run.progress.first_grant = None;
             run.progress.answered = false;
@@ -270,7 +282,7 @@ impl Coordinator {
     /// The store couldn't record a move: the local server gets nothing, and the run ends as it
     /// would have.
     pub(super) fn not_moved(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
-        let failure = self.current(run)?.settle_move()?;
+        let (failure, _) = self.current(run)?.settle_move()?;
         self.fail(run, failure, effects)
     }
 
@@ -281,14 +293,11 @@ impl Coordinator {
         effects.push(Effect::Data(DataToShell::EventsChanged {
             thread: self.main_thread,
         }));
-        let name = self.local_name();
         let Ok(current) = self.current(run) else {
             return Ok(());
         };
-        current.settle_move()?;
-        if let Some(model) = name {
-            effects.push(Effect::Control(ControlToShell::MovedToLocal { run, model }));
-        }
+        let (_, model) = current.settle_move()?;
+        effects.push(Effect::Control(ControlToShell::MovedToLocal { run, model }));
         current.effective_effort = None;
         current.error = None;
         current.finish = None;
