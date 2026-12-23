@@ -10,6 +10,7 @@ use kumochi_scene::{
     parse_draw_record, parse_screen_draw_record,
     record::{ScreenDisplay, Surface},
     screen::{self, LABEL_GAP, MARK_RGB, PLACEHOLDER_BOX, SPOTLIGHT_RGB},
+    text::Bounded,
     theme::Theme,
 };
 use serde_json::{Value, json};
@@ -2608,5 +2609,29 @@ fn a_matching_pair_takes_one_short_identifier_on_both_sides() {
     assert_ne!(
         item(&result, "left-label").bounds,
         item(&result, "right-label").bounds
+    );
+}
+
+#[test]
+fn a_screen_step_keeps_its_animation_so_it_is_refused() {
+    let step = record(&json!({"step":{"id":"s","put":[
+        {"highlight":{"id":"a","target":{"box":[10,10,90,40]}}},
+        {"anim":{"target":"ghost","track":"x","keys":[[0,0],[9,9]]}}
+    ]}}));
+    let Ok(Record::Step(step)) = step else {
+        panic!("a screen step")
+    };
+    let mut alone = step.clone();
+    alone.put = Bounded::new(step.put.iter().take(1).cloned().collect()).expect("one mark");
+    let scene = SceneState::begin(header()).expect("scene");
+    let global = GlobalBudget::default();
+    scene.admit(&alone, &global).expect("the mark alone draws");
+    assert_eq!(scene.without_lone_anims(&step), None);
+    assert_eq!(
+        scene
+            .admit(&step, &global)
+            .expect_err("no tracks here")
+            .code,
+        ErrorCode::Unsupported
     );
 }

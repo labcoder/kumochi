@@ -455,12 +455,7 @@ fn delivery_line(
     status: String,
     body: Option<Memo<(SharedString, bool)>>,
 ) -> View {
-    let line = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(|| px(length(Size::GapCard, 6.0)))
-        .child(caption(status));
+    let line = sentence_row().child(sentence(status));
     let reason = match mine.asking {
         Asking::Refused(why) => Some(strings.get(match why {
             RepeatRefusal::Offline => Text::TurnOffline,
@@ -473,6 +468,7 @@ fn delivery_line(
     };
     let reason = reason.map(|reason| {
         view()
+            .flex_shrink(1.0)
             .accessibility_live_region(|| LiveRegion::Polite)
             .child(caption(reason))
     });
@@ -514,6 +510,7 @@ fn delivery_line(
         move || !sending && asked.with(Option::is_some),
         move || {
             view()
+                .flex_shrink(1.0)
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(caption(move || {
                     SharedString::from(asked.get().map_or_else(String::new, |(line, _)| line))
@@ -574,23 +571,18 @@ fn stopped(list: List, event: EventId) -> View {
     .child(when(
         move || shown.with(|row| row.waiting),
         move || {
-            view()
-                .flex_row()
-                .items_center()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(caption(waiting.clone()))
-                .child(
-                    compact(carry_on.clone(), Kind::Link, move || !list.active.get())
-                        .accessibility_label(move || {
-                            Some(SharedString::from(shown.with(|row| row.label.clone())))
-                        })
-                        .on_press(move || {
-                            if list.accepts(visit) {
-                                list.send(Input::CarryOn(event));
-                                list.field.focus();
-                            }
-                        }),
-                )
+            sentence_row().child(sentence(waiting.clone())).child(
+                compact(carry_on.clone(), Kind::Link, move || !list.active.get())
+                    .accessibility_label(move || {
+                        Some(SharedString::from(shown.with(|row| row.label.clone())))
+                    })
+                    .on_press(move || {
+                        if list.accepts(visit) {
+                            list.send(Input::CarryOn(event));
+                            list.field.focus();
+                        }
+                    }),
+            )
         },
     ))
     .child(when(
@@ -686,13 +678,10 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
                 )),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(note(|row| {
+            sentence_row()
+                .child(view().flex_shrink(1.0).child(note(|row| {
                     row.guidance.as_ref().map(|(text, _)| text.as_str())
-                }))
+                })))
                 .child(when(
                     move || shown.with(|row| row.guidance.as_ref().is_some_and(|(_, mend)| *mend)),
                     move || {
@@ -708,13 +697,10 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
         )
 }
 
-fn cause_line(list: List, strings: &Strings, (sentence, fix): (Text, Option<Text>)) -> View {
+fn cause_line(list: List, strings: &Strings, (says, fix): (Text, Option<Text>)) -> View {
     let visit = list.visit.get();
-    view()
-        .flex_row()
-        .items_center()
-        .gap(|| px(length(Size::GapCard, 6.0)))
-        .child(caption(strings.get(sentence)))
+    sentence_row()
+        .child(sentence(strings.get(says)))
         .children(fix.map(|fix| {
             if fix == Text::ChatPickAnotherModel {
                 return list.pick_model(visit);
@@ -1036,11 +1022,26 @@ mod append_tests {
     }
 }
 
-pub(super) fn caption(line: impl IntoReactive<SharedString>) -> impl IntoElement {
+pub(super) fn caption(line: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
     text(line)
         .text_size(|| px(length(Size::TextCaption, 12.0)))
         .line_height(|| px(length(Size::LeadingCaption, 16.0)))
         .text_color(|| theme().muted_foreground)
+}
+
+/// A [`sentence`] and its buttons, which go under it where they don't fit beside it.
+fn sentence_row() -> View {
+    view()
+        .max_w(relative(1.0))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(|| px(length(Size::GapCard, 6.0)))
+}
+
+/// A caption in a [`sentence_row`], which wraps rather than run past the row's side.
+fn sentence(words: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
+    caption(words).flex_shrink(1.0)
 }
 
 fn centered(child: impl IntoElement) -> View {

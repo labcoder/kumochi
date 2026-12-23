@@ -26,6 +26,14 @@ enum ScrollIntent {
 }
 
 impl ScrollIntent {
+    fn for_motion(delta: Points) -> Self {
+        if delta.0 < 0.0 {
+            Self::Read(HistoryEdge::Older)
+        } else {
+            Self::FollowAtEnd
+        }
+    }
+
     fn edge(self) -> HistoryEdge {
         match self {
             Self::Read(edge) => edge,
@@ -179,20 +187,19 @@ impl List {
         }
         let same_layout =
             current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
-        if same_layout
-            && !event.geometry_available
-            && (event.size == Size::default()
-                || event.size == Size::new(self.width.get_untracked(), self.height.get_untracked()))
-        {
-            self.advance_within_row(basis, event.delta.y);
-        }
-        if !event.geometry_available
-            || !same_layout
-            || event.size.width != self.width.get_untracked()
-            || event.size.height != self.height.get_untracked()
-        {
+        let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
+        if !event.geometry_available || !same_layout || event.size != size {
+            let intent = if same_layout
+                && !event.geometry_available
+                && (event.size == Size::default() || event.size == size)
+            {
+                self.advance_within_row(basis, event.delta.y);
+                ScrollIntent::for_motion(event.delta.y)
+            } else {
+                ScrollIntent::Read(HistoryEdge::Inside)
+            };
             self.pause(current);
-            self.remeasure();
+            self.read_after(intent);
             return;
         }
         let end = event.delta.y.0 > 0.0
@@ -572,7 +579,7 @@ impl List {
             "PageUp" => return self.page_by(ScrollIntent::Read(HistoryEdge::Older)),
             "End" => return self.latest(),
             "Home" => {
-                return self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Inside), |list| {
+                return self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Older), |list| {
                     list.scroll_to_offset(px(0.0), false);
                 });
             }
