@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use kumochi_shell_core::platform::host::Label;
+use kumochi_shell_core::platform::host::{Label, PhysicalRect};
 use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -25,7 +25,8 @@ use super::{BODY, BOX, Place, Words, pull_body};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::DockGeometry;
 use crate::platform::shell::pull::{KumoPull, Off};
-use crate::platform::{ADOPTED, Dock as _, KUMO_MARKER, Os};
+use crate::platform::shell::seat::{self, Pose};
+use crate::platform::{ADOPTED, KUMO_MARKER};
 use crate::ui::theme::{Size, length};
 use crate::words::with_catalog;
 
@@ -33,10 +34,16 @@ use crate::words::with_catalog;
 /// dock's display; a longer name is cut short.
 const LABEL: [f64; 3] = [320.0, 32.0, 10.0];
 
+/// How far his head is above his floor, in widths.
+const HEAD: f64 = 0.68;
+
+/// The surface under him where there is none: too far below to take his shadow, in body units.
+const NOWHERE: f32 = -1e3;
+
 /// The window in physical pixels: its size, where in it the centre of his floor stands, and the
 /// box his picture draws in: its left and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sheet {
+pub(crate) struct Sheet {
     size: [i32; 2],
     foot: [f64; 2],
     cloud: [i32; 3],
@@ -51,7 +58,7 @@ impl Sheet {
         clippy::as_conversions,
         reason = "a few hundred pixels"
     )]
-    fn new(home: Body, scale: f32) -> Self {
+    pub(crate) fn new(home: Body, scale: f32) -> Self {
         let [across, rise, drop] = BOX.map(f64::from);
         let unit = home.width.max(HELD_WIDTH * f64::from(scale)) / f64::from(BODY);
         let step = f64::from(scale).ceil();
@@ -78,28 +85,28 @@ impl Sheet {
         clippy::as_conversions,
         reason = "a place on the desktop fits an i32"
     )]
-    fn frame(self, body: Body) -> [i32; 4] {
+    pub(crate) fn frame(self, body: Body) -> [i32; 4] {
         let [x, y] = [0, 1].map(|i| (body.floor[i] - self.foot[i]).round() as i32);
         let [width, height] = self.size;
         [x, y, width, height]
     }
 
-    /// `body` in this window, `scale` of whose pixels make a point, lit and shaded by the `perch`
-    /// as the peek has it.
+    /// `body` in this window, `scale` of whose pixels make a point, over a `surface` that many body
+    /// units above his floor.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "a few hundred points"
     )]
-    fn place(self, body: Body, perch: Place, scale: f64) -> Place {
+    fn place(self, body: Body, surface: f32, scale: f64) -> Place {
         let [left, width, height] = self.cloud.map(|side| (f64::from(side) / scale) as f32);
         let [x, y] = self.foot.map(|side| (side / scale) as f32);
         let unit = (body.width / scale) as f32 / BODY;
         Place {
             frame: [left, 0.0, width, height],
-            k: [x - left, y, unit, perch.k[3]],
+            k: [x - left, y, unit, surface],
             reach: y / unit,
-            peek_share: perch.peek_share,
+            peek_share: 1.0,
             ..Place::default()
         }
     }
@@ -162,6 +169,7 @@ pub(super) fn off_the_peek(
         let Some(g) = geometry.get_untracked() else {
             return;
         };
+        // Only a pull off the open peek opens it.
         let Some(home) = pull_body(g) else {
             return;
         };
@@ -226,33 +234,10 @@ fn content(
         })
     };
     let ready = signal(false);
-    // It opens where he was, so nothing shows until a move has taken it to where he is.
-    let placed = signal(false);
-    effect(move || live.set(on_screen.get() && ready.get() && placed.get()));
-    // This opening's own answers: one for a window since closed is told to nobody.
-    let (tell, answers) = async_channel::unbounded();
-    spawn(async move {
-        while let Ok(there) = answers.recv().await {
-            if there {
-                placed.set(true);
-                return;
-            }
-        }
-    });
-    let sent = Cell::new(None);
-    effect(move || {
-        let frame = sheet.frame(off.get().body);
-        // Moved after this commit's views are mounted, the marker's pin among them.
-        if adopted.get() && sent.replace(Some(frame)) != Some(frame) {
-            let tell = tell.clone();
-            drop(run_on_main_thread(move || {
-                let there = Os::place_kumo(frame, scale);
-                #[cfg(test)]
-                let there = tests::placed(frame) || there;
-                tell.try_send(there).ok();
-            }));
-        }
-    });
+    let placed = follow(sheet, scale, off, adopted);
+    // Seated, he hides with the window he sits on, and the peek doesn't take him for that.
+    let seated = computed(move || off.with(|off| off.seat.is_some()));
+    effect(move || live.set((on_screen.get() || seated.get()) && ready.get() && placed.get()));
     let (perch, drawn) = (picture.perch, picture.drawn);
     let here = computed(move || {
         // shortcut: a window on a display of another scale reports it once the move settles, so
@@ -265,7 +250,16 @@ fn content(
             .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points)
     });
     let place = computed(move || {
-        let place = sheet.place(off.get().body, perch.get()?, here.get());
+        let Off { body, seat, .. } = off.get();
+        let surface = match seat {
+            Some(seat) => -fall(body, seat.body),
+            None => perch.with(|perch| {
+                perch
+                    .filter(|perch| perch.drawn())
+                    .map_or(NOWHERE, |perch| perch.k[3])
+            }),
+        };
+        let place = sheet.place(body, surface, here.get());
         Some(if away.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
@@ -305,30 +299,108 @@ fn content(
         )
         .child(cloud)
         .child(label(off, (away, zoom), move || {
-            place.with(|place| hung(place.unwrap_or_default(), zoom.get()))
+            let Off { body, offer, .. } = off.get();
+            offer.map_or([0.0; 4], |offer| {
+                hung(sheet, body, offer.area, [scale.into(), here.get()])
+            })
         }))
 }
 
-/// Where the label hangs under him at `place`: its left, top and size in points, `zoom` of which
-/// make one of the dock's display.
+/// Takes the window to each pose `off` has him in, once it is `adopted`. It opens where he was, so
+/// nothing shows until one of those moves has worked, which is what this answers.
+fn follow(sheet: Sheet, scale: f32, off: Signal<Off>, adopted: Memo<bool>) -> Signal<bool> {
+    let placed = signal(false);
+    // This opening's own answers: one for a window since closed is told to nobody.
+    let (told, answers) = async_channel::unbounded();
+    spawn(async move {
+        while let Ok(there) = answers.recv().await {
+            if there {
+                placed.set(true);
+                return;
+            }
+        }
+    });
+    let last = Cell::new(None);
+    effect(move || {
+        let Off { body, seat, .. } = off.get();
+        let seat = seat.map(|seat| seat.revision);
+        let next = Some((sheet.frame(body), seat));
+        // Moved after this commit's views are mounted, the marker's pin among them.
+        if adopted.get() && last.replace(next) != next {
+            let pose = Pose {
+                sheet,
+                scale,
+                body,
+                seat,
+                told: told.clone(),
+            };
+            drop(run_on_main_thread(move || {
+                #[cfg(test)]
+                pose.told.try_send(tests::placed(sheet.frame(body))).ok();
+                seat::pose(pose);
+            }));
+        }
+    });
+    placed
+}
+
+/// How far `body` is from `seat`, in his own body units.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    reason = "a distance on the desktop fits an f32"
+)]
+fn fall(body: Body, seat: Body) -> f32 {
+    let [across, down] = [0, 1].map(|i| body.floor[i] - seat.floor[i]);
+    (across.hypot(down) / body.width) as f32 * BODY
+}
+
+/// Where the label is in his window around `body`: its left, top and size in points of the display
+/// he is over. `scale` pixels make a point of the dock's display and `here` one of that. It hangs
+/// under him, or over his head where `area` ends too soon below, and is cut to `area` at the
+/// sides, so it can always be read there.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::as_conversions,
     reason = "small whole sizes"
 )]
-fn hung(place: Place, zoom: f32) -> [f32; 4] {
-    let [width, height, gap] = LABEL.map(|part| part as f32 * zoom);
-    let foot = place.frame[0] + place.k[0];
-    [foot - width / 2.0, place.k[1] + gap, width, height]
+fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -> [f32; 4] {
+    let [width, height, gap] = LABEL.map(|part| part * scale);
+    let [x, y, ..] = sheet.frame(body);
+    let [left, right, bottom] = [area.left - x, area.right - x, area.bottom - y].map(f64::from);
+    let [foot, floor] = sheet.foot;
+    let under = floor + gap;
+    let top = if under + height <= bottom {
+        under
+    } else {
+        (floor - HEAD * body.width - gap - height).max(0.0)
+    };
+    let left = left.max(foot - width / 2.0);
+    let width = (right.min(foot + width / 2.0) - left).max(0.0);
+    [left, top, width, height].map(|side| (side / here) as f32)
 }
 
-/// The label for the window he would be dropped on, at `frame` in his own.
+/// The label for the window he would be dropped on, at `frame` in his own. Once it has shown,
+/// that window can take him.
 fn label(
     off: Signal<Off>,
     (away, zoom): (Memo<bool>, Memo<f32>),
     frame: impl Fn() -> [f32; 4] + Copy + 'static,
 ) -> impl IntoElement {
     let offer = computed(move || off.with(|off| off.offer).filter(|_| away.get()));
+    effect(move || {
+        let Some(offer) = offer.get() else {
+            return;
+        };
+        // Another offer before then runs this again, which drops the task.
+        spawn(async move {
+            next_frame().await;
+            next_frame().await;
+            #[cfg(test)]
+            tests::LABELLED.with_borrow_mut(|shown| shown.push(offer.watch));
+            drop(run_on_main_thread(move || seat::shown(offer.watch)));
+        });
+    });
     when(
         move || offer.with(Option::is_some),
         move || {

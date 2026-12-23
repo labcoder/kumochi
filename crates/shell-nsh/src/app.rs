@@ -471,6 +471,7 @@ impl Component for EmptyApp {
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);
+                    drop(run_on_main_thread(move || shell::seat::dock(placed)));
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
