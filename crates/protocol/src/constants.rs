@@ -30,9 +30,15 @@ pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumoc
 
 /// Kumochi's own documents: where the repository keeps each, and the name the package gives
 /// it. About opens them by that name.
-pub const DOCUMENTS: [(&str, &str); 2] = [
+pub const DOCUMENTS: [(&str, &str); 5] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
+    ("assets/licenses/CC-BY-4.0.txt", "parakeet-license.txt"),
+    ("assets/licenses/Apache-2.0.txt", "phonon-license.txt"),
+    (
+        "assets/licenses/BigScience-Open-RAIL-M.txt",
+        "supertonic-license.txt",
+    ),
 ];
 
 /// The assistant's name until the user picks their own.

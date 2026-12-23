@@ -10,12 +10,15 @@ use nsh_core::element::{Component, Environment, IntoElement, NoEvent, Root, Scop
 use nsh_core::geometry::{point, px, size};
 use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::time::{Clock, ClockGuard};
-use nsh_core::{ApproxTextEngine, Bounds, Core, EventKind, MountItem, Points, Size};
+use nsh_core::{
+    ApproxTextEngine, Bounds, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points,
+    PressEvent, Size,
+};
 
 use crate::platform::erase::Screen;
 use crate::ui::theme;
 
-use super::{Settings, content, section_refs};
+use super::{Document, Settings, content, section_refs};
 
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
@@ -33,12 +36,18 @@ thread_local! {
 
 struct About;
 
+/// The label of the line that opens the licenses.
+const LICENSES: &str = "Licenses and notices";
+
 impl Component for About {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let settings = Settings::new(crate::platform::shortcut_section);
+        settings.screen.update(|s: &mut Screen| {
+            s.about.shipped = [true; Document::ALL.len()];
+        });
         let shown = signal(true);
         let changes = CHANGES.take().expect("the test's changes");
         spawn(async move {
@@ -137,6 +146,12 @@ impl Page {
 
     fn tell(&mut self, change: Change) -> Vec<MountItem> {
         self.changes.try_send(change).expect("the page listens");
+        self.settle()
+    }
+
+    fn press(&mut self, id: NodeId) -> Vec<MountItem> {
+        let press = EventPayload::Press(PressEvent::default());
+        assert!(self.core.component_event(id, EventKind::Press, &press));
         self.settle()
     }
 
@@ -305,5 +320,57 @@ fn about_s_kumo_takes_no_frames_out_of_sight() {
         assert_eq!(drawn(&set(&mut page, true)), 1, "{name} shows him again");
         let frames = page.watch(Duration::from_secs(10));
         assert!(frames.iter().any(|(asked, _)| *asked), "{name} moves again");
+    }
+}
+
+/// The line that opens the licenses, as last drawn in `items`, and whether it says they're open.
+fn licenses(items: &[MountItem]) -> Option<(NodeId, bool)> {
+    items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some(LICENSES) =>
+        {
+            Some((*id, props.accessibility.state.expanded == Some(true)))
+        }
+        _ => None,
+    })
+}
+
+/// Licenses left open are closed on the next visit to Settings, and opening them leaves Kumo as he
+/// was.
+#[test]
+fn the_licenses_are_closed_on_each_visit() {
+    let (mut page, items) = Page::open(&LIVE());
+    let (line, open) = licenses(&items).expect("the line shows");
+    assert!(!open);
+    let items = page.press(line);
+    assert_eq!(licenses(&items), Some((line, true)));
+    assert_eq!(drawn(&items), 0);
+
+    page.tell(Change::Shown(false));
+    let (_, open) = licenses(&page.tell(Change::Shown(true))).expect("the line is back");
+    assert!(!open);
+}
+
+/// Opened licenses that would be below what shows of the page scroll into view. Where they fit,
+/// and as they close, the page stays where it is.
+#[test]
+fn opening_the_licenses_scrolls_only_where_they_do_not_fit() {
+    for (scale, scrolls) in [(1.0, false), (2.25, true)] {
+        let (mut page, mut items) = Page::open(&LIVE());
+        page.core.set_font_scale(scale);
+        items.extend(page.settle());
+        let (line, _) = licenses(&items).expect("the line shows");
+        for moves in [scrolls, false] {
+            let moved = page.press(line).iter().any(|item| {
+                matches!(
+                    item,
+                    MountItem::Command {
+                        command: Command::ScrollTo { .. },
+                        ..
+                    }
+                )
+            });
+            assert_eq!(moved, moves, "{scale}×");
+        }
     }
 }

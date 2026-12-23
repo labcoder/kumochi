@@ -613,7 +613,7 @@ fn about_section(
 ) -> AnyElement {
     let screen = settings.screen;
     let kumo = about_face(visible, settings.appearance.saved, settings.heard);
-    about::content(screen, kumo, move |document| {
+    about::content(screen, visible, kumo, move |document| {
         if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
             preference(generation, PreferencePress::Open(document));
         }

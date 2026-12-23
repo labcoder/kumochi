@@ -5,7 +5,7 @@ use kumochi_shell_core::runs::turn::{Entry, WorkGroup};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::Preview;
 use kumochi_shell_core::threads::chat::{RowDrawing, RowKey, WorkRow, stored_work};
-use nsh_base::{button, collapsible, theme};
+use nsh_base::{collapsible, theme};
 use nsh_core::element::{
     AccessibilityRole, Accessible, IntoElement, ParentElement, Styled, View, dynamic, px, relative,
     signal, text, view,
@@ -13,7 +13,7 @@ use nsh_core::element::{
 
 use super::{Conversation, Input, List};
 use crate::ui::button::{Kind, compact};
-use crate::ui::control::{Pressable, clear};
+use crate::ui::disclosure::trigger;
 use crate::ui::theme::{Size, length};
 
 pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
@@ -42,29 +42,13 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
             .child(drawings(list, work));
     }
     let visit = list.visit.get();
-    let trigger = button()
-        .accessibility_label(Some(line.clone().into()))
-        .expanded(move || Some(open.get()))
-        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .px(px(6.0))
-        .py(px(2.0))
-        .pressable(clear, || theme().foreground)
-        .on_press(move || {
-            if list.accepts(visit) {
-                let now = !open.get_untracked();
-                open.set(now);
-                c.opened.with(|opened| opened.insert(key, now));
-            }
-        })
-        .child(
-            view()
-                .accessibility_elements_hidden(true)
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(caption(move || if open.get() { "▾" } else { "▸" }))
-                .child(caption(line)),
-        );
+    let trigger = trigger(line, open, move || {
+        if list.accepts(visit) {
+            let now = !open.get_untracked();
+            open.set(now);
+            c.opened.with(|opened| opened.insert(key, now));
+        }
+    });
     view()
         .self_start()
         .max_w(relative(0.85))

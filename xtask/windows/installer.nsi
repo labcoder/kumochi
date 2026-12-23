@@ -22,6 +22,9 @@ DirText "$(InstallDirectoryExists)"
   !insertmacro ${operation} "${BRAIN_EXE}"
   !insertmacro ${operation} "LICENSE.txt"
   !insertmacro ${operation} "third-party.txt"
+  !insertmacro ${operation} "parakeet-license.txt"
+  !insertmacro ${operation} "phonon-license.txt"
+  !insertmacro ${operation} "supertonic-license.txt"
 !macroend
 
 !macro InstallFile name
