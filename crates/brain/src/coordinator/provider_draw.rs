@@ -18,7 +18,6 @@ pub(super) struct DrawCall {
     pub(super) provider: Option<ProviderCall>,
     /// It ended with no error once the shell prepared its last step.
     pub(super) clean: bool,
-    pub(super) compact_busy: bool,
 }
 
 pub(super) struct ProviderCall {
@@ -88,7 +87,6 @@ impl fmt::Debug for ProviderDraw {
 impl DrawCall {
     pub(super) fn ended(&mut self, end: CallEnd) -> Option<(LedgerKey, DrawEnd)> {
         self.clean = end.error.is_none() && end.confirmed && !end.after_records;
-        self.compact_busy = end.compact_busy();
         if let Some(provider) = &mut self.provider {
             provider.stopped = true;
             provider.result = Some(end);

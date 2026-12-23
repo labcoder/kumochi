@@ -698,9 +698,10 @@ fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
                     x + left + across < high[0] + 0.51 && y + top + down < high[1] + 0.51,
                     "{at}"
                 );
+                let head = floor[1] - 0.68 * width;
                 assert!(
-                    y + top > floor[1] || y + top + down < floor[1] - 0.68 * width,
-                    "never over him: {at}"
+                    y + top > floor[1] || (head - y - top - down - 10.0 * wide).abs() < 0.51,
+                    "clear of him: {at}"
                 );
                 let [w, h] = sheet.size.map(f64::from);
                 assert!(

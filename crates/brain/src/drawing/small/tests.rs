@@ -141,6 +141,75 @@ fn shapes_that_links_replace_are_never_read() {
 }
 
 #[test]
+fn shapes_beside_links_are_refused_only_for_words_no_link_names() {
+    let beside = |shapes: &str| {
+        new(&format!(
+            r#"{{"alt":"Flow","links":[{{"from":"Idea","to":"Draft"}},{{"from":"Aside"}}],"shapes":{shapes}}}"#
+        ))
+    };
+    for shapes in [
+        r#"[{"kind":"rectangle","text":"Idea"},{"kind":"rectangle","position":"bottom","text":"Notes"}]"#,
+        r#"[{"kind":"text","text":"idea"}]"#,
+    ] {
+        assert_eq!(
+            beside(shapes).unwrap_err(),
+            SmallError::LooseBox,
+            "{shapes}"
+        );
+    }
+    for shapes in [
+        r#"[{"kind":"rectangle","text":"Idea"},{"kind":"circle","text":" Draft "},{"kind":"text","text":"Aside"}]"#,
+        r#"[{"kind":"circle"},{"kind":"square","text":"  "}]"#,
+        r#"[{"kind":"hexagon"},{"kind":"rectangle","text":"Notes"}]"#,
+    ] {
+        let expansion = beside(shapes).expect("links win");
+        assert_eq!(expansion.notes, ["Used links and skipped the shapes."]);
+        assert_eq!(
+            records(expansion).1,
+            records(beside("[]").expect("links")).1
+        );
+    }
+}
+
+#[test]
+fn stages_that_step_back_are_grouped_by_number_and_not_repaired_otherwise() {
+    let staged = |links: &[(&str, &str, Option<usize>)]| {
+        let links: Vec<_> = links
+            .iter()
+            .map(|(from, to, stage)| match stage {
+                Some(stage) => json!({"from":from,"to":to,"stage":stage}),
+                None => json!({"from":from,"to":to}),
+            })
+            .collect();
+        new(&json!({"alt":"Family","links":links}).to_string())
+    };
+    let (rosa, ines, leo) = (("Rosa", "Leo"), ("Rosa", "Ines"), ("Ines", "Max"));
+    let back = [
+        (rosa.0, rosa.1, Some(1)),
+        (ines.0, ines.1, Some(2)),
+        (leo.0, leo.1, Some(1)),
+    ];
+    let steps = records(staged(&back).expect("stages 1, 2, 1")).1;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(
+        steps,
+        records(staged(&[back[0], back[2], back[1]]).expect("stages 1, 1, 2")).1
+    );
+    for stages in [
+        [Some(1), Some(3), Some(1)],
+        [Some(2), Some(3), Some(2)],
+        [Some(1), Some(2), None],
+    ] {
+        let links: Vec<_> = back
+            .iter()
+            .zip(stages)
+            .map(|((from, to, _), stage)| (*from, *to, stage))
+            .collect();
+        assert_eq!(staged(&links).unwrap_err(), SmallError::Stage, "{stages:?}");
+    }
+}
+
+#[test]
 fn a_shape_in_the_default_color_is_drawn_as_one_with_none() {
     let steps = |color: &str| {
         let raw = format!(
