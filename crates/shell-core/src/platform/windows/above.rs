@@ -162,12 +162,14 @@ fn handle(window: usize) -> HWND {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{self, TryRecvError};
     use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, WINDOW_EX_STYLE,
-        WS_DISABLED, WS_POPUP,
+        CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, MSG, PM_REMOVE,
+        PeekMessageW, WINDOW_EX_STYLE, WS_DISABLED, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -319,7 +321,8 @@ mod tests {
 
     /// A host that is gone, a handle that is another thread's window by now, or a window that
     /// isn't ours: each fails before anything is ordered, so ours stays where it was.
-    /// Mutations: order before checking the host; take any live host handle as the host.
+    /// Mutations: order before checking the host; take any live host handle as the host; order another
+    /// thread's window.
     #[test]
     fn nothing_is_ordered_for_a_host_that_is_gone_or_a_window_that_is_not_ours() {
         let _alone = alone();
@@ -358,6 +361,32 @@ mod tests {
             "one of the two isn't ours"
         );
         assert_eq!(above(own), Some(other), "neither moved");
+
+        let (made, theirs) = mpsc::channel();
+        std::thread::scope(|threads| {
+            let (stay, over) = mpsc::channel::<()>();
+            threads.spawn(move || {
+                let window = window();
+                made.send(window.0.expose_provenance())
+                    .expect("the test waits for it");
+                // It answers what it is sent meanwhile, as an app's window does.
+                while over.try_recv() == Err(TryRecvError::Empty) {
+                    let mut message = MSG::default();
+                    // SAFETY: `message` is writable for the call, which reads this thread's queue.
+                    let _posted = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) };
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                // SAFETY: destroys this thread's own test window.
+                unsafe { DestroyWindow(window) }.expect("a test window is destroyed");
+            });
+            let theirs = theirs.recv().expect("another thread's window");
+            assert_eq!(
+                place_above(&[theirs], id_of(other)),
+                Err(AboveError),
+                "another thread's window"
+            );
+            drop(stay);
+        });
         for window in [other, own] {
             // SAFETY: destroys this thread's own test window.
             unsafe { DestroyWindow(window) }.expect("a test window is destroyed");

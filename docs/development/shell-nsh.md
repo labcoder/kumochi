@@ -1960,9 +1960,11 @@ section list's scroll is as wide as its longest name, so a name never breaks ins
 row's control goes under its label once the label would get less than 160 points
 (`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
-picker keeps inside the window, its rows growing and its two lists each scrolling. At 100% none
-of this changes a layout. `panel/large_text_tests.rs` mounts every section, the open picker and
-both of Privacy's questions at each size, and fails on text or a control that is shortened,
+picker's rows grow, its two lists each scrolling. At 100% none of this changes a layout: there a
+pictured choice is never narrower than its label, so the choices take another line only in the
+narrowest panel, and the picker keeps inside the window at every size.
+`panel/large_text_tests.rs` mounts every section, the open picker and
+both of Privacy's questions at each size, 100% included, and fails on text or a control that is shortened,
 overlaps, or is cut by anything around it.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
@@ -2614,8 +2616,9 @@ screen, which is always so while `TYPED_SCREEN` is off.
 - **Custody.** Each press carries the source it was made at, never the words a native submit
   reported, so custody refuses a stale press, and a write applies only while the field is still
   at its `if_at`. A sent press's clear follows what the field's edits since made of the sent
-  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole and takes
-  them off one that only added after them. Words that
+  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole, takes
+  them off one that only added after them, and keeps every word after an edit that didn't say
+  what it replaced, as no input method's commit does: sent words can stay in the box then. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
