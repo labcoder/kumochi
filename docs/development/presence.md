@@ -115,8 +115,9 @@ pixel to both.
   other.
 - One left out because its origin doesn't fit decides nothing for the others: it neither sets
   the largest scale nor wins an overlap. A display that does map at a scale so large that
-  another's origin no longer fits beside it still leaves that other out; no real desktop is
-  near those numbers.
+  another's origin no longer fits beside it still leaves that other out. And a display taken
+  out at one largest scale stays out if deciding the rest again lowers that scale to one it
+  would fit. No real desktop is near those numbers.
 - Only a primary that doesn't map refuses the desktop (`UnsupportedLayout`). The primary is the
   first display Quartz lists at its origin. The dock then has nowhere to go until the next
   screen-parameters notification, as for `Lagging`; no other display is ever taken for the
@@ -137,8 +138,9 @@ NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) on i
 pixels and the primary
 display with its scale (`primary_display`), each read from Quartz on any thread with no
 permission. The pointer has none on a display that doesn't map, and neither has one while the
-primary doesn't. Distances across two displays at different scales mean nothing, so a hold
-line's last segment can turn as the pointer leaves the primary; it is clipped at the edge.
+primary doesn't. Distances across two displays at different scales mean nothing. A hold's line
+never crosses: it keeps only the points on its own display. Only the dead zone of a hold that
+starts on another display is measured across two.
 `TransparencyWatch` follows Reduce
 Transparency on the main thread for the dock's backdrop.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
@@ -1333,14 +1335,23 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   `host_at` takes the frontmost window on layer 0 that isn't Kumochi's; the menu bar, the Dock
   and overlays sit on higher layers and are passed over. The list says nothing of a window's
   own title bar, so the facts describe a standard one: a 28-point bar across the top with the
-  three buttons in its left 80 points, all on the display's physical pixels, with the work area
-  and scale of the display under the title bar. A window that fills its display is full screen
+  three buttons in its left 80 points, with the work area of the display under the title bar.
+  A window that fills its display is full screen
   and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
   so it has no facts and gets no drop; the bar and buttons told are always inside the frame.
   A watched host resized that small reads as gone, not `Covered`: it's the window's own size,
-  not something in its way. A desktop that doesn't map onto physical pixels with one scale
-  (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
-  read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
+  not something in its way. The Mac's facts are in the Mac dock's units, not display pixels:
+  desktop points times the primary's scale on every display, with both DPIs at 96 times that
+  scale. `host_at` takes its point in the same units, as the Mac dock gives its pointer, and
+  the Mac seat, their only user, ends in `AppKit` points, so one division by the primary's
+  scale places him and he is the same size in points on every display. On a display of
+  another scale these aren't its pixels: they are never compared with `Desktop::physical`,
+  the pointer read from it, or the screen worker's pixels. An edge between two units, as on a
+  2x display beside a 1x primary, goes inward for the window and the work area alike, so a
+  window zoomed to its work area is exactly that area. Only a desktop whose primary doesn't
+  map (`presence::desktop`) has no hosts at all. shortcut: an app that
+  draws its own title bar is read as a standard one, so on such an app Kumo may sit a little
+  high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
   banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
 - The Mac's list has no notices, so its `watch_host` looks at its one window on a run-loop
@@ -1391,13 +1402,18 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   (`platform/windows/above.rs`). Our window ends in the host's band: when the window just
   above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
   ordinary windows rather than behind that one, where it would become always-on-top and show
-  over everything. For the same reason ours counts as placed only when it's just above the host
+  over everything. Most often the window just above a host is a hidden input window its own
+  thread keeps over it, ordinary like the host, and ours goes right behind that (seen on
+  Windows 11 with a real app in front). For the same reason ours counts as placed only when
+  it's just above the host
   and in its band: the last always-on-top window sits just above the first ordinary one.
   Nothing is ordered unless the host is still that process's and thread's window and ours is
   the calling thread's own, and the order is read again after the call: when it can't be
   confirmed `place_above` fails, and ours may have moved. The watch's foreground hook tells the
   host coming forward. shortcut: a host raised without becoming the foreground window isn't
-  heard.
+  heard. shortcut: for a host with nothing ordinary above it ours is sent to the top of the
+  ordinary windows, and Windows doesn't always put a window there for a thread that isn't in
+  front (seen with hidden test windows only); `place_above` then fails and ours isn't placed.
 - On the Mac `place_above` is `orderWindow(.above, relativeTo:)` with the host's window number
   (`platform/macos/above.rs`), which works across apps with no permission and changes neither
   the front app nor the key window (measured on macOS 26.5). The watch's look reads the

@@ -44,6 +44,63 @@ fn painted_chip(item: &FrameItem) -> Rect {
         .expect("chip")
 }
 
+#[test]
+fn an_entering_arrow_paints_behind_the_group_title_without_moving_its_ports() {
+    let mut scene = new_scene("title_plate");
+    let empty = LayoutState::new(&scene);
+    let chart = prepared(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &empty,
+        json!({"id":"chart","put":[
+            {"diagram":{"id":"outer","dir":"down","box":[0,0,360,480]}},
+            {"diagram":{"id":"group","in":"outer","title":"While Kumo answers"}},
+            {"node":{"id":"before","in":"outer","label":"Write"}},
+            {"node":{"id":"after","in":"group","label":"Draw"}},
+            {"edge":{"id":"enters","in":"outer","from":"before","to":"after"}}
+        ]}),
+    );
+    let picture = frame(&chart.after);
+    let group = item(&chart.after, &picture, "group");
+    let edge = item(&chart.after, &picture, "enters");
+    let title = ink(group, "While Kumo answers");
+    let before = chart
+        .after
+        .bounds(&id("before"))
+        .expect("bounds")
+        .expect("node");
+    let after = chart
+        .after
+        .bounds(&id("after"))
+        .expect("bounds")
+        .expect("node");
+    let (points, _) = arrow(edge);
+    let start = edge.transform.point(points[0]);
+    let end = edge.transform.point(*points.last().expect("port"));
+    assert_eq!(start, Vec2::new(before.center().x, before.max().y));
+    assert_eq!(end, Vec2::new(after.center().x, after.origin.y));
+    assert_eq!(start.x, title.center().x);
+    assert_eq!(end.x, title.center().x);
+    assert!(start.y < title.origin.y && end.y > title.max().y);
+
+    let parts: Vec<_> = picture.paint_items().collect();
+    let line = parts
+        .iter()
+        .position(|(part, _, _)| part.handle == edge.handle)
+        .expect("edge paint");
+    let outline = parts
+        .iter()
+        .position(|(part, _, _)| part.handle == group.handle)
+        .expect("group frame");
+    let label = parts.iter().position(|(part, _, primitives)| {
+        part.handle == group.handle && matches!(primitives, [Prim::Rect { fill: Some(fill), border: None, .. }, Prim::Text { .. }] if *fill == kumochi_scene::theme::Theme::default().surface.into())
+    }).expect("group title and its surface plate share a late paint part");
+    assert!(outline < line && line < label);
+    let chip = painted_chip(group);
+    assert_eq!(chip.origin, title.origin - Vec2::new(4.0, 2.0));
+    assert_eq!(chip.size, title.size + Vec2::new(8.0, 4.0));
+}
+
 fn ink(item: &FrameItem, label: &str) -> Rect {
     let (origin, size) = item
         .primitives

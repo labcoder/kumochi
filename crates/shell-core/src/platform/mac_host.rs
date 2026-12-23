@@ -80,14 +80,25 @@ pub(crate) fn must_order(
     Ok(above.and_then(|number| usize::try_from(number).ok()) != Some(own))
 }
 
-/// The perch's facts for a window with these `bounds` (desktop points), on physical pixels.
+/// The desktop point a `point` in the Mac dock's units names: desktop points times the
+/// primary display's scale on every display, as the Mac dock gives its pointer. [`facts`]
+/// answers in the same units, so the two change together.
+pub(crate) fn points(desktop: &Desktop, point: [i32; 2]) -> [f64; 2] {
+    let scale = f64::from(desktop.primary().scale);
+    point.map(|side| f64::from(side) / scale)
+}
+
+/// The perch's facts for a window with these `bounds` (desktop points), in the Mac dock's
+/// units: desktop points times the primary display's scale, on every display, with both DPIs
+/// at that scale. They are the units [`points`] undoes and the Mac seat places in, and on a
+/// display of another scale they are not its pixels: never compare them with
+/// `Desktop::physical`, the pointer read from it, or the screen worker's pixels.
 /// `visible` holds every screen's `visibleFrame` (`[x, y, width, height]` in bottom-left
-/// points); the work area and scale are those of the display under the title bar. A window that
-/// fills its display is full screen and has no caption. None when the title bar is on no
-/// display, the window is too small to hold a standard bar's buttons, or an edge doesn't fit a
-/// pixel.
+/// points); the work area is that of the display under the title bar. A window that fills its
+/// display is full screen and has no caption. None when the title bar is on no display, the
+/// window is too small to hold a standard bar's buttons, or an edge doesn't fit a unit.
 pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -> Option<Facts> {
-    let [x, y, width, height] = bounds;
+    let [x, y, width, _] = bounds;
     if !holds_a_bar(bounds) {
         return None;
     }
@@ -95,32 +106,35 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
     let (display, _) = [x + width / 2.0, x, x + width - 1.0]
         .into_iter()
         .find_map(|x| desktop.physical([x, y]))?;
-    let scale = f64::from(display.scale);
-    let factor = i32::try_from(display.scale).ok()?;
+    let units = desktop.primary().scale;
+    let scale = f64::from(units);
+    let factor = i32::try_from(units).ok()?;
+    // A display's edges are whole points, so they are whole units at any scale.
+    let edge = |points: i64| i32::try_from(points.checked_mul(i64::from(units))?).ok();
+    let [left, top] = display.origin.map(i64::from);
+    let [wide, tall] = display.points.map(i64::from);
     let screen = PhysicalRect {
-        left: display.bounds.origin[0],
-        top: display.bounds.origin[1],
-        right: display.bounds.origin[0].checked_add(i32::try_from(display.bounds.size[0]).ok()?)?,
-        bottom: display.bounds.origin[1]
-            .checked_add(i32::try_from(display.bounds.size[1]).ok()?)?,
+        left: edge(left)?,
+        top: edge(top)?,
+        right: edge(left + wide)?,
+        bottom: edge(top + tall)?,
+    };
+    // An edge between two units, as on a display of a larger scale than the primary's, goes
+    // inward, for the window as for the work area: a window inside its work area stays inside.
+    let inward = |[x, y, width, height]: [f64; 4]| {
+        Some(PhysicalRect {
+            left: pixel((x * scale).ceil())?,
+            top: pixel((y * scale).ceil())?,
+            right: pixel(((x + width) * scale).floor())?,
+            bottom: pixel(((y + height) * scale).floor())?,
+        })
     };
     let primary = f64::from(desktop.primary().points[1]);
     let work_area = visible.iter().find_map(|&[x, bottom, width, height]| {
-        let top = primary - (bottom + height);
-        let area = PhysicalRect {
-            left: pixel((x * scale).ceil())?,
-            top: pixel((top * scale).ceil())?,
-            right: pixel(((x + width) * scale).floor())?,
-            bottom: pixel(((top + height) * scale).floor())?,
-        };
+        let area = inward([x, primary - (bottom + height), width, height])?;
         (area.usable() && screen.contains(area)).then_some(area)
     })?;
-    let frame = PhysicalRect {
-        left: pixel((x * scale).round())?,
-        top: pixel((y * scale).round())?,
-        right: pixel(((x + width) * scale).round())?,
-        bottom: pixel(((y + height) * scale).round())?,
-    };
+    let frame = inward(bounds)?;
     if !frame.usable() {
         return None;
     }
@@ -132,7 +146,7 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
         right,
         bottom: bar,
     };
-    let dpi = POINT_DPI.checked_mul(display.scale)?;
+    let dpi = POINT_DPI.checked_mul(units)?;
     Some(Facts {
         per_monitor_v2: true,
         captioned,
@@ -443,7 +457,7 @@ mod tests {
 
     use super::{
         Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, must_order,
-        ours_above, shown, under,
+        ours_above, points, shown, under,
     };
     use crate::platform::host::{AboveError, Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
@@ -575,6 +589,73 @@ mod tests {
         let zoomed = facts([0.0, 25.0, 1440.0, 875.0], &desktop, &visible).expect("reads");
         assert_eq!(zoomed.frame, zoomed.work_area);
         assert!(zoomed.captioned, "under the menu bar it's only zoomed");
+    }
+
+    /// The facts and the pointer are in one space on every display: desktop points times the
+    /// primary's scale, as the Mac dock gives its pointer. So a point on a window's bar is
+    /// inside the bar's facts, and names that window, on a display of another scale too.
+    /// Mutations: scale by the window's own display; move by its display's offset; don't undo
+    /// the primary's scale in the pointer; give the DPI of the window's own display.
+    #[test]
+    fn a_point_on_the_bar_is_inside_the_bars_facts_on_a_display_of_another_scale() {
+        // AppKit's y grows up from the primary's bottom; each screen keeps a 25 point menu bar.
+        let visible = [[0.0, 0.0, 1000.0, 775.0], [1000.0, 200.0, 800.0, 575.0]];
+        let beside = window(4, 9, 0, [1100.0, 100.0, 400.0, 300.0]);
+        // The primary's scale, the other display's, and the dock's pointer on the bar.
+        for (primary, other, pointer) in [(2, 1, [2600, 220]), (1, 2, [1300, 110])] {
+            let desktop = Desktop::map(&[
+                screen(1, [0.0, 0.0], [1000.0, 800.0], primary),
+                screen(2, [1000.0, 0.0], [800.0, 600.0], other),
+            ])
+            .expect("maps");
+            let units = i32::try_from(primary).expect("fits");
+            assert_eq!(
+                under(&[beside], 1, points(&desktop, pointer)),
+                Some(beside),
+                "{primary}x"
+            );
+            let read = facts(beside.bounds, &desktop, &visible).expect("reads");
+            assert_eq!(
+                read.frame,
+                rect(1100 * units, 100 * units, 1500 * units, 400 * units)
+            );
+            assert_eq!(
+                read.work_area,
+                rect(1000 * units, 25 * units, 1800 * units, 600 * units)
+            );
+            let bar = read.title_bar.expect("a bar");
+            assert_eq!(
+                bar,
+                rect(1100 * units, 100 * units, 1500 * units, 128 * units)
+            );
+            assert!(
+                (bar.left..bar.right).contains(&pointer[0])
+                    && (bar.top..bar.bottom).contains(&pointer[1]),
+                "{primary}x: {pointer:?} in {bar:?}"
+            );
+            let dpi = 96 * u32::try_from(primary).expect("fits");
+            assert_eq!((read.layout_dpi, read.monitor_dpi), (dpi, dpi));
+            let filling = facts([1000.0, 0.0, 800.0, 600.0], &desktop, &visible).expect("reads");
+            assert!(!filling.captioned, "{primary}x: it fills the other display");
+        }
+    }
+
+    /// A 2x display beside a 1x primary has edges at half points, between two of the dock's
+    /// units. A window zoomed to its work area there is exactly that work area, not a unit
+    /// past it. Mutation: round the window's edges to the nearest unit.
+    #[test]
+    fn a_window_filling_its_work_area_between_units_stays_inside_it() {
+        let desktop = Desktop::map(&[
+            screen(1, [0.0, 0.0], [1000.0, 800.0], 1),
+            screen(2, [1000.0, 0.0], [800.0, 600.0], 2),
+        ])
+        .expect("maps");
+        // A 24.5 point menu bar and 60.5 points taken on the right of the second screen.
+        let visible = [[0.0, 0.0, 1000.0, 775.0], [1000.0, 200.0, 739.5, 575.5]];
+        let zoomed = facts([1000.0, 24.5, 739.5, 575.5], &desktop, &visible).expect("reads");
+        assert_eq!(zoomed.work_area, rect(1000, 25, 1739, 600));
+        assert_eq!(zoomed.frame, zoomed.work_area);
+        assert!(zoomed.captioned);
     }
 
     /// One display above the other, the window across both with most of it on the lower one:

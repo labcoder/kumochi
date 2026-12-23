@@ -32,7 +32,7 @@ use objc2_foundation::{NSDate, NSTimer};
 use super::desktop::{DisplayWatch, Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
 use crate::platform::mac_host::{
-    Follow, Listed, Mouse, REST, Shown, facts, ours_above, shown, under,
+    Follow, Listed, Mouse, REST, Shown, facts, ours_above, points, shown, under,
 };
 use crate::presence::desktop::Desktop;
 
@@ -41,19 +41,22 @@ const FRAMES: isize = 60;
 
 type Entry = CFDictionary<CFString, CFType>;
 
-/// The frontmost ordinary window of another app under `point`, on the desktop's physical
-/// pixels. None off the main thread, on a desktop that doesn't map onto them, or over nothing.
-pub(crate) fn host_at([x, y]: [i32; 2]) -> Option<HostFacts> {
+/// The frontmost ordinary window of another app under `point`, in the Mac dock's units
+/// (`mac_host::points`), as its facts are. None off the main thread, on a desktop whose primary
+/// doesn't map, or over nothing.
+pub(crate) fn host_at(point: [i32; 2]) -> Option<HostFacts> {
     let mtm = MainThreadMarker::new()?;
     let desktop = Desktop::map(&screens().ok()?).ok()?;
-    let scale = f64::from(desktop.primary().scale);
     let list = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         0,
     )?;
     let own = i32::try_from(std::process::id()).ok()?;
-    let point = [f64::from(x) / scale, f64::from(y) / scale];
-    seen(&under(&listed(list), own, point)?, &desktop, mtm)
+    seen(
+        &under(&listed(list), own, points(&desktop, point))?,
+        &desktop,
+        mtm,
+    )
 }
 
 /// Window `id` read again, while it's listed and still its process's. It's `Covered` while

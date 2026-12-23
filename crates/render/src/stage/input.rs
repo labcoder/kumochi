@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use super::{Color, Cursor, Failure, GeometryId, index, push};
+use super::{Color, Cursor, Failure, GeometryId, Layer, index, push};
 use crate::limits::{BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, PICTURES};
 
 /// A run of points or text bytes in the input.
@@ -59,8 +59,8 @@ pub enum Shape {
         radius: f32,
         /// Pieces per corner, counted at the scale the scene crate charged it at.
         segments: u32,
-        /// Fill colour.
-        fill: Option<Color>,
+        /// Fill colour and whether it is regular ink or the backing for a late label.
+        fill: Option<(Color, Layer)>,
         /// Border colour and width, and whether its part's halo bands it.
         border: Option<(Color, f32, bool)>,
     },
