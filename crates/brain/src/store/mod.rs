@@ -294,6 +294,16 @@ impl ToolCallEvent {
     }
 }
 
+/// What a `fell_back` event's body holds: the line that says a model on this computer took a turn a
+/// cloud model couldn't.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FellBack {
+    pub(crate) why: kumochi_protocol::message::FallbackReason,
+    pub(crate) from: kumochi_protocol::message::ConnectionKind,
+    pub(crate) model: kumochi_protocol::message::ModelName,
+}
+
 /// An event to append. Its `Debug` shows only the kind, so a log line can't carry content.
 #[derive(Clone, Copy)]
 pub struct NewEvent<'a> {

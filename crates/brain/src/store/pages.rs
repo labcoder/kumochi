@@ -48,6 +48,7 @@ const PAGE_KINDS: &[(&str, ReadKind)] = &[
     ("model_changed", model_changed_kind),
     ("task_stopped", task_stopped_kind),
     ("turns_left_out", |_| Ok(PageEventKind::TurnsLeftOut)),
+    ("fell_back", fell_back_kind),
     ("draft", issue_kind),
     ("action", issue_kind),
 ];
@@ -692,11 +693,12 @@ impl Pages<'_> {
                    WHEN e.kind = 'tool_call' AND octet_length(e.body) <= 96 THEN CAST(e.body AS BLOB)
                    WHEN e.kind = 'model_changed' THEN CASE WHEN e.body IS NULL THEN NULL
                        WHEN octet_length(e.body) <= 160 THEN CAST(e.body AS BLOB) ELSE X'' END
+                   WHEN e.kind = 'fell_back' AND octet_length(e.body) <= 512 THEN CAST(e.body AS BLOB)
                  END,
                  r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
                  CASE WHEN octet_length(r.reason) <= ?7 THEN {reason} END,
                  (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id),
-                 r.sent_on IS NOT NULL
+                 r.sent_on IS NOT NULL OR {fell_back}
                  FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
@@ -704,6 +706,7 @@ impl Pages<'_> {
              AND e.kind IN ({shown})
              ORDER BY e.id {order} LIMIT ?3",
                 reason = super::history_failure::shown_reason!(),
+                fell_back = super::repeat::fell_back!(),
             ))
             .map_err(|_| StoreError::Read)?;
         let rows = query
@@ -796,6 +799,12 @@ fn stopped_task(body: Option<&[u8]>) -> rusqlite::Result<PageEventKind> {
         thread: ThreadId(thread),
         run: RunId(run),
     })
+}
+
+fn fell_back_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    let super::FellBack { why, from, model } = serde_json::from_slice(row.get_ref(5)?.as_blob()?)
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(PageEventKind::FellBack { why, from, model })
 }
 
 fn issue_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {

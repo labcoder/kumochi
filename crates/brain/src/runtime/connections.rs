@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, KeyCheckFailure,
-    KeyCheckOutcome, KeyRecoveryRead, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan,
-    KeyView, RunId,
+    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, ErrorKey,
+    KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRejection, KeyRemovalFailure,
+    KeyStageFailure, KeyStageId, KeyStagePlan, KeyView, RunId,
 };
 use tokio::task::JoinHandle;
 
@@ -59,7 +59,7 @@ pub(crate) enum ConnectionEvent {
     /// A Messages post on the authority tagged `tag` got a 401; its fence is already closed.
     Refused {
         tag: ConnectionTag,
-        attempt: Option<SendKey>,
+        attempt: Option<(SendKey, RejectionOrigin)>,
     },
 }
 
@@ -181,6 +181,8 @@ pub(super) struct Connections {
     unsent: bool,
     /// The tag of the authority a refusal just retired, for the coordinator to hear first.
     refused: Option<RefusedKey>,
+    /// The revision of the saved key a post found refused, whose view only says `Unconfirmed`.
+    turned_down: Option<u64>,
     read: Option<JoinHandle<()>>,
     loading: bool,
     /// A Remove is admitted but hasn't committed (design §5): every key op retries it.
@@ -216,6 +218,7 @@ impl Default for Connections {
             fresh: false,
             unsent: false,
             refused: None,
+            turned_down: None,
             read: None,
             loading: false,
             removing: None,
@@ -289,8 +292,32 @@ impl Connections {
         Some(Input::Engines(ConnectionKind::AnthropicKey, availability))
     }
 
+    /// Why a saved key's models aren't listed, once Anthropic turned the key down or couldn't be
+    /// reached; `None` while it's listed or being checked, and with no key.
+    fn unread(&self) -> Option<ErrorKey> {
+        if self.verified.is_some() {
+            return None;
+        }
+        match self.view.anthropic {
+            KeyView::Unconfirmed
+                if self.turned_down.is_some()
+                    && self.turned_down == self.view.anthropic_revision =>
+            {
+                Some(ErrorKey::AnthropicKeyRejected)
+            }
+            KeyView::Unconfirmed => Some(ErrorKey::AnthropicUnreachable),
+            KeyView::Rejected(KeyRejection::Credit) => Some(ErrorKey::AnthropicCredit),
+            KeyView::Rejected(KeyRejection::RateLimited) => Some(ErrorKey::AnthropicRateLimited),
+            KeyView::Rejected(_) => Some(ErrorKey::AnthropicKeyRejected),
+            KeyView::Missing
+            | KeyView::Checking
+            | KeyView::Ready
+            | KeyView::UnsupportedPlatform => None,
+        }
+    }
+
     /// A refusal retires the key, and the account hears which connection it was.
-    fn refuse(&mut self, attempt: Option<SendKey>) {
+    fn refuse(&mut self, attempt: Option<(SendKey, RejectionOrigin)>) {
         self.refused = self
             .verified
             .as_ref()
@@ -874,6 +901,7 @@ impl Accounts {
                 };
                 // A Check waiting on its load had cleared the revision; the saved key is unchanged.
                 self.connections.view.anthropic_revision = Some(revision);
+                self.connections.turned_down = Some(revision);
                 let abandoned = self.connections.check_request.take().map(|(_, request)| {
                     ControlToShell::AnthropicKeyReconciled {
                         request,
@@ -929,7 +957,7 @@ impl Brain {
             account
                 .send(Event::Connection(ConnectionEvent::Refused {
                     tag,
-                    attempt: (origin != RejectionOrigin::Unproven).then_some(key),
+                    attempt: (origin != RejectionOrigin::Unproven).then_some((key, origin)),
                 }))
                 .ok();
         }));
@@ -975,6 +1003,9 @@ impl Brain {
             return Ok(());
         };
         self.hold_fence(&input);
+        let unread = self.account.connections.unread();
+        self.coordinator
+            .set_unread(ConnectionKind::AnthropicKey, unread);
         let effects = self
             .coordinator
             .handle(input)

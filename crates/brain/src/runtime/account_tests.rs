@@ -2315,6 +2315,78 @@ async fn the_catalog_is_read_retried_and_cleared_when_the_account_stops_being_us
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
+/// Why no models are listed is known only once the last read failed: not before it ends, nor while
+/// another is out, nor with a list. Mutation: say it whenever a read failed before.
+#[tokio::test]
+async fn a_failed_catalog_read_says_why_until_another_starts() {
+    let scratch = Scratch::new("account-catalog-unread");
+    let store = FakeStore::default();
+    let http = Catalog::answering([(503, String::new()), listing()]);
+    let mut accounts = seeded(&scratch, &store, http, LATER);
+    assert_eq!(accounts.unread(), None);
+    read_ended(&mut accounts).await;
+    assert_eq!(accounts.unread(), Some(ErrorKey::AccountOffline));
+    accounts.handle(Input::Op(AccountOp::Retry));
+    assert_eq!(accounts.unread(), None);
+    read_ended(&mut accounts).await;
+    assert!(accounts.models().is_some());
+    assert_eq!(accounts.unread(), None);
+    accounts.close(Instant::now(), Instant::now()).await;
+}
+
+/// A message to `ChatGPT` whose models were never listed, because the read failed, is answered by
+/// the model on this computer. Mutation: keep the reason from the coordinator.
+#[tokio::test]
+async fn a_message_with_no_chatgpt_models_listed_is_answered_here() {
+    use super::anthropic::local_words::{now, reached, said_from, serving_here, submit};
+    use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::message::{RunId, ThreadId};
+
+    let scratch = Scratch::new("chatgpt-unlisted");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    std::fs::write(
+        scratch.dir().join(CONFIG_FILE),
+        "default_model = { connection = 'ChatGpt', model = 'gpt-6-sol', effort = 'Low' }",
+    )
+    .expect("config");
+    let store = FakeStore::default();
+    // One read when the brain starts, and one when the shell connects.
+    let http = Catalog::answering([(503, String::new()), (503, String::new())]);
+    let accounts = seeded(&scratch, &store, http, LATER);
+    let starts = Arc::new(AtomicU64::new(0));
+    let selected = crate::runtime::Selected::Account {
+        engine: Box::new(CountStarts(Arc::clone(&starts))),
+        asks: mpsc::unbounded_channel().1,
+    };
+    let mut brain = test_support::brain_on(&scratch, selected, accounts);
+    finish_catalog(&mut brain).await;
+    let serving = serving_here(&mut brain, 1).await;
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        while !matches!(shell.next_control().await.expect("control"),
+            Some(ControlToShell::Error(error)) if error.key() == ErrorKey::AccountOffline)
+        {}
+        submit(&mut shell, now(1, ThreadId(1))).await;
+        assert_eq!(reached(&mut shell, RunId(1), Phase::Done).await, None);
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("answered");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let read = timeout(PATIENCE, serving).await.expect("served");
+    assert_eq!(read.expect("server").len(), 1);
+    assert_eq!(starts.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        said_from(&scratch, RunId(1)),
+        ["user", "fell_back Unreachable", "assistant_text"]
+    );
+}
+
 #[tokio::test]
 async fn an_all_unknown_catalog_is_retryable_and_recovers_on_a_usable_list() {
     let scratch = Scratch::new("all-unknown-efforts");

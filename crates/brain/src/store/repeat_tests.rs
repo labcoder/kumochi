@@ -716,3 +716,78 @@ fn words_that_never_reached_a_cloud_model_are_repeated_only_for_one_named_again(
         assert_eq!(lines, i64::from(begun == Begun::Unasked), "{name}");
     }
 }
+
+/// A turn that fell back and then failed here too goes to a cloud model again only when the person
+/// sends it on to one by name, though it was typed for one; a model on this computer may have it
+/// back. Mutations: read its words as any local turn's; repeat them as the cloud's.
+#[test]
+fn a_turn_that_fell_back_is_repeated_to_a_cloud_model_only_by_name() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, FallbackReason, LocalModelId, ModelChoice, ModelName, ModelSlug,
+        ScreenRecipient,
+    };
+
+    let terra = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("terra").expect("slug"),
+    };
+    let model = LocalModelId::new("m").expect("id");
+    let slug = ModelSlug::new("local-m").expect("slug");
+    let default = ModelChoice {
+        model: slug.clone(),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let (tag, endpoint) = (crate::context::ConnectionTag(7), "127.0.0.1:1");
+    let here = Claim::Local(LocalClaim {
+        tag,
+        endpoint,
+        model: &model,
+        slug: &slug,
+        default: Some(&default),
+    });
+    for (name, claim, begun, mark) in [
+        ("cloud", Claim::Cloud, Begun::Unasked, None),
+        (
+            "named",
+            Claim::SentOn(&terra),
+            Begun::Stored,
+            Some((false, Some("chatgpt/terra".to_owned()))),
+        ),
+        ("local", here, Begun::Stored, Some((false, None))),
+    ] {
+        let scratch = Scratch::new(&format!("repeat-fell-back-{name}"));
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recover");
+        let main = store.main_thread().expect("main");
+        store.begin_turn(main, None, RunId(1), WORDS).expect("turn");
+        let moved = crate::store::FellBack {
+            why: FallbackReason::Outage,
+            from: ConnectionKind::ChatGpt,
+            model: ModelName::new("Local model").expect("name"),
+        };
+        let event = newest(&store, main);
+        assert!(
+            store
+                .fall_back(main, RunId(1), (tag, endpoint, &model), &moved)
+                .expect("stored")
+        );
+        store
+            .end_run(main, RunId(1), &[], RunEnd::Failed(Failure::Engine))
+            .expect("ended");
+        let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
+        let row = rows.iter().find(|row| row.id == event).expect("the turn");
+        assert_eq!(row.kind, PageEventKind::FailedLocal { failure: None });
+        let how = RepeatHow::AskAgain;
+        let repeated = store.begin_repeat(main, RunId(2), event, how, claim, None);
+        assert_eq!(repeated.expect("answered"), begun, "{name}");
+        let stored = store
+            .conn
+            .query_row("SELECT cloud, sent_on FROM runs WHERE id = 2", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()
+            .expect("read");
+        assert_eq!(stored, mark, "{name}");
+    }
+}

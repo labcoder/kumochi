@@ -654,7 +654,10 @@ fn after_an_error_interruption_drops_held_text_but_failures_keep_it_without_spee
             "key" => core
                 .handle(Input::KeyRefused(crate::coordinator::RefusedKey(
                     ConnectionTag(41),
-                    Some(lease_key),
+                    Some((
+                        lease_key,
+                        crate::connections::model::error::RejectionOrigin::AfterUpload,
+                    )),
                 )))
                 .expect("key rejected"),
             _ => unreachable!(),

@@ -999,6 +999,11 @@ than that filter fails the page, as with `model_changed` above. NativeShell draw
 which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
 The tag is appended like the two above, and NativeShell draws it as a centred caption.
 
+`FellBack { why, from, model }` (tag 17) is the line between a turn its cloud model couldn't take and
+the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
+`FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
+A failed turn that fell back reads as `FailedLocal`. The shells read the line and don't draw it yet.
+
 ### Reply speech hints
 
 On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken
@@ -1041,7 +1046,7 @@ with `LocalUnsent` if another would answer.
 
 `DataToBrain::RepeatSentOn { turn, thread, event, how, working, sent_on }` appends tag 18: a `Repeat` of
 such words, sent on to the model `sent_on` names. The page marks the message that needs it with the
-appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, with its
+appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, one that fell back included, with its
 recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
 another model would, is refused with `LocalUnsent` and changes nothing. Hello
 requires the same build on both sides, so no older peer meets either.

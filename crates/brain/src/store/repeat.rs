@@ -10,6 +10,15 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use super::threads::Claim;
 use super::{Store, StoreError, insert_turn, now_ms, sql_id};
 
+/// SQL for whether run `r` moved from a cloud model to a local server. Its words were typed for a
+/// cloud model, so unlike others that server has, they may be sent on to one by name.
+macro_rules! fell_back {
+    () => {
+        "EXISTS(SELECT 1 FROM events f WHERE f.run = r.id AND f.kind = 'fell_back')"
+    };
+}
+pub(super) use fell_back;
+
 /// What [`Store::begin_repeat`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Begun {
@@ -68,7 +77,8 @@ impl Store {
     /// transaction, for whom `claim` names. `event` must be the live thread's newest user turn and
     /// its run failed, or was replaced unsent, in a way that [`offered`] `how`, and one its new
     /// route may read: words said to a model on this computer go nowhere else, and ones sent on to
-    /// a cloud model that never got them go to a cloud model only when sent on to it by name again.
+    /// a cloud model that never got them, or that fell back to a local one, go to a cloud model only
+    /// when sent on to it by name again.
     /// A repeat's own turn is newer, so an event is repeated once.
     ///
     /// # Errors
@@ -137,7 +147,9 @@ fn repeatable(
                 "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed', ",
                 super::history_failure::shown_reason!(),
                 ", r.cloud = 1 OR (?3 IS NOT NULL AND (r.local_tag IS ?3 OR r.sent_on IS NOT NULL)),
-                r.sent_on IS NOT NULL
+                r.sent_on IS NOT NULL OR (?3 IS NULL AND ",
+                fell_back!(),
+                ")
              FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              JOIN runs r ON r.id = e.run AND r.thread = e.thread

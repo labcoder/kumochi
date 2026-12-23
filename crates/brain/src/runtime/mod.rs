@@ -624,6 +624,7 @@ impl Brain {
             Input::Engines(chatgpt, self.account.availability())
         };
         self.hold_fence(&input);
+        self.coordinator.set_unread(chatgpt, self.account.unread());
         let effects = self
             .coordinator
             .handle(input)

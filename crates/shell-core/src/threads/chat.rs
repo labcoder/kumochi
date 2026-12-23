@@ -797,7 +797,8 @@ fn project_event(
         PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::SceneStep
-        | PageEventKind::NoVisual { .. } => return None,
+        | PageEventKind::NoVisual { .. }
+        | PageEventKind::FellBack { .. } => return None,
     };
     let screen = match &event.kind {
         PageEventKind::HeldTurn { screen } | PageEventKind::FailedHeldTurn { screen } => {

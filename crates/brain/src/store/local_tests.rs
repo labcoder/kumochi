@@ -789,3 +789,238 @@ fn the_chat_says_once_where_turns_were_left_out() {
         "it comes before the turn"
     );
 }
+
+fn moved(why: kumochi_protocol::message::FallbackReason) -> super::FellBack {
+    super::FellBack {
+        why,
+        from: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        model: kumochi_protocol::message::ModelName::new("Local model").expect("name"),
+    }
+}
+
+/// Moves `run` to the server `tag` names at `endpoint`.
+fn move_to(store: &mut Store, thread: ThreadId, run: u64, tag: u64, endpoint: &str) -> bool {
+    use kumochi_protocol::message::FallbackReason::PlanUsedUp;
+
+    let server = (ConnectionTag(tag), endpoint, &*MODEL);
+    store
+        .fall_back(thread, RunId(run), server, &moved(PlanUsedUp))
+        .expect("answered")
+}
+
+/// A turn that fell back is that server's alone from then on: no cloud request, title or summary
+/// reads its words or its answer, and no other server does. The chat says so between the two.
+/// Mutation: leave the run marked as the cloud's.
+#[test]
+fn a_turn_that_fell_back_is_read_by_the_server_it_went_to_and_no_other_model() {
+    use super::context::Snapshot;
+    use super::{EventKind, NewEvent, Reader, RunEnd};
+    use crate::context::Body;
+    use kumochi_protocol::message::{ConnectionKind, EventId, FallbackReason, PageEventKind};
+
+    let scratch = Scratch::new("local-fell-back");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    store
+        .begin_turn(main, None, RunId(1), "secret ask")
+        .expect("turn");
+    assert!(move_to(&mut store, main, 1, 7, "127.0.0.1:1"));
+    let answer = NewEvent {
+        kind: EventKind::AssistantText,
+        text: Some("secret answer"),
+        body: None,
+    };
+    store
+        .end_run(main, RunId(1), &[answer], RunEnd::Done)
+        .expect("ended");
+
+    let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
+    let kinds: Vec<_> = rows.iter().rev().map(|row| row.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            PageEventKind::User,
+            PageEventKind::FellBack {
+                why: FallbackReason::PlanUsedUp,
+                from: ConnectionKind::ChatGpt,
+                model: moved(FallbackReason::PlanUsedUp).model,
+            },
+            PageEventKind::AssistantText,
+        ]
+    );
+
+    let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+    let words = |reader| -> Vec<String> {
+        let items = snapshot
+            .conversation(main, reader, None, 1024)
+            .expect("read");
+        let text = |body: &Body| match body {
+            Body::User(text) | Body::Assistant(text) => Some(text.clone()),
+            _ => None,
+        };
+        items.iter().filter_map(|item| text(&item.body)).collect()
+    };
+    assert_eq!(words(Reader::Cloud), Vec::<String>::new());
+    assert_eq!(words(Reader::Local(ConnectionTag(9))), Vec::<String>::new());
+    assert_eq!(
+        words(Reader::Local(ConnectionTag(7))),
+        ["secret ask", "secret answer"]
+    );
+    assert_eq!(snapshot.first_ask(main).expect("read"), None);
+    assert_eq!(snapshot.uncovered(main, None).expect("read"), []);
+    let (said, _) = snapshot.span(main, None, EventId(99), 1024).expect("read");
+    assert_eq!(said, []);
+}
+
+/// The line about the longest name a model can have reads back, one of 512 bytes does too, and one
+/// byte more fails its page.
+#[test]
+fn a_fell_back_line_reads_back_up_to_its_limit() {
+    use kumochi_protocol::message::{
+        ConnectionKind, FallbackReason, MAX_MODEL_NAME_CHARS, ModelName, PageEventKind,
+    };
+
+    let scratch = Scratch::new("local-fell-back-longest");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let model = ModelName::new(&"\u{1F600}".repeat(MAX_MODEL_NAME_CHARS)).expect("name");
+    let longest = super::FellBack {
+        why: FallbackReason::PlanUnavailable,
+        from: ConnectionKind::AnthropicKey,
+        model: model.clone(),
+    };
+    store.begin_turn(main, None, RunId(1), "ask").expect("turn");
+    let server = (ConnectionTag(7), "127.0.0.1:1", &*MODEL);
+    assert!(
+        store
+            .fall_back(main, RunId(1), server, &longest)
+            .expect("answered")
+    );
+    let line = PageEventKind::FellBack {
+        why: FallbackReason::PlanUnavailable,
+        from: ConnectionKind::AnthropicKey,
+        model,
+    };
+    let (rows, _) = store.pages().events_page(main, None, 1).expect("page");
+    assert_eq!(rows[0].kind, line);
+
+    let body = serde_json::to_string(&longest).expect("json");
+    for (bytes, reads) in [(512, true), (513, false)] {
+        store
+            .conn_for_tests()
+            .execute(
+                "INSERT INTO events (thread, kind, body, created_ms) VALUES (?1, 'fell_back', ?2, 1)",
+                rusqlite::params![main.0.cast_signed(), body.clone() + &" ".repeat(bytes - body.len())],
+            )
+            .expect("written");
+        let page = store.pages().events_page(main, None, 1);
+        assert_eq!(page.is_ok(), reads, "{bytes}");
+    }
+}
+
+/// A move that can't be made writes nothing: another thread's run, a task's, one that ended or is
+/// already a local server's, a zero tag, or a tag that names another server. Mutations: drop each
+/// condition in turn.
+#[test]
+fn a_move_that_cant_be_made_writes_nothing() {
+    let scratch = Scratch::new("local-fell-back-refused");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let task = ThreadId(main.0 + 1);
+    store
+        .begin_turn(main, None, RunId(1), "ended")
+        .expect("turn");
+    store
+        .end_run(main, RunId(1), &[], super::RunEnd::Done)
+        .expect("ended");
+    store
+        .begin_turn(task, Some("task"), RunId(2), "in a task")
+        .expect("turn");
+    store
+        .begin_turn(main, None, RunId(3), "said")
+        .expect("turn");
+    let rows = |store: &Store| -> String {
+        store
+            .conn_for_tests()
+            .query_row(
+                "SELECT (SELECT group_concat(id || cloud || ifnull(hex(local_tag), '-')) FROM runs)
+                     || (SELECT group_concat(id || kind) FROM events)
+                     || (SELECT count(*) FROM local_tags)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("rows")
+    };
+    let before = rows(&store);
+    for (name, thread, run, tag) in [
+        ("ended", main, 1, 7),
+        ("a task's", task, 2, 7),
+        ("another thread's", task, 3, 7),
+        ("no such run", main, 4, 7),
+        ("no tag", main, 3, 0),
+    ] {
+        assert!(
+            !move_to(&mut store, thread, run, tag, "127.0.0.1:1"),
+            "{name}"
+        );
+        assert_eq!(rows(&store), before, "{name}");
+    }
+    assert!(move_to(&mut store, main, 3, 7, "127.0.0.1:1"));
+    let after = rows(&store);
+    assert_ne!(after, before);
+    assert!(!move_to(&mut store, main, 3, 7, "127.0.0.1:1"), "twice");
+    assert_eq!(rows(&store), after);
+    store
+        .end_run(main, RunId(3), &[], super::RunEnd::Done)
+        .expect("ended");
+    store
+        .begin_turn(main, None, RunId(5), "next")
+        .expect("turn");
+    let after = rows(&store);
+    assert!(
+        !move_to(&mut store, main, 5, 7, "127.0.0.1:2"),
+        "another server under a known tag"
+    );
+    assert_eq!(rows(&store), after);
+}
+
+/// Turns that fall back one after another each say so and nothing else; the cloud's first turn
+/// after them says once that it isn't sent them. A line about another server's turns stays, since
+/// this server isn't sent those either. Mutations: keep every line; drop every line.
+#[test]
+fn a_turn_that_fell_back_takes_away_only_a_line_that_is_no_longer_true() {
+    let scratch = Scratch::new("local-fell-back-lines");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let count = |store: &Store, kind: &str| {
+        count(
+            store.conn_for_tests(),
+            &format!("SELECT count(*) FROM events WHERE kind = '{kind}'"),
+        )
+    };
+    for (run, tag, fell_back, left_out) in [
+        (1, Some(7), 1, 0),
+        (2, Some(7), 2, 0),
+        (3, None, 2, 1),
+        (4, Some(9), 3, 1),
+        (5, Some(7), 4, 2),
+        (6, Some(7), 5, 2),
+        (7, None, 5, 3),
+    ] {
+        store
+            .begin_turn(main, None, RunId(run), "said")
+            .expect("turn");
+        if let Some(tag) = tag {
+            let endpoint = format!("127.0.0.1:{tag}");
+            assert!(move_to(&mut store, main, run, tag, &endpoint), "{run}");
+        }
+        store
+            .end_run(main, RunId(run), &[], super::RunEnd::Done)
+            .expect("ended");
+        assert_eq!(
+            (count(&store, "fell_back"), count(&store, "turns_left_out")),
+            (fell_back, left_out),
+            "{run}"
+        );
+    }
+}

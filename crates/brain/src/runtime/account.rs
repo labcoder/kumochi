@@ -713,6 +713,11 @@ impl Accounts {
             .map(|listing| listing.models.as_slice())
     }
 
+    /// Why no catalog was read, once the last read failed. Starting another read clears it.
+    pub(super) fn unread(&self) -> Option<ErrorKey> {
+        self.catalog.failure.as_ref().map(UserError::key)
+    }
+
     #[cfg(test)]
     pub(super) fn catalog_read_pending(&self) -> bool {
         self.catalog.read.is_some()

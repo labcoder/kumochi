@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
 use super::choice::{StoredChoice, change_body, connection_text, effort_text};
-use super::{Generation, Store, StoreError, now_ms, row_id, sql_id};
+use super::{FellBack, Generation, Store, StoreError, now_ms, row_id, sql_id};
 use crate::connections::facts;
 use crate::context::ConnectionTag;
 
@@ -351,31 +351,13 @@ pub(super) fn bind_local(
     let Some(wanted) = local_tag(local.tag) else {
         return Ok(LocalBind::Refused);
     };
-    let recorded: Option<(String, String)> = tx
-        .query_row(
-            "SELECT endpoint, model FROM local_tags WHERE tag = ?1",
-            [&wanted],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let same = recorded.as_ref().is_some_and(|(endpoint, model)| {
-        endpoint == local.endpoint && model == local.model.as_str()
-    });
     match row.bound {
         Some(bound) if bound != wanted => return Ok(LocalBind::Moved),
-        Some(_) if same => return Ok(LocalBind::Bound),
-        Some(_) => return Ok(LocalBind::Moved),
         None if row.task && row.unknown => return Ok(LocalBind::Refused),
         None if choice.model != *local.slug => return Ok(LocalBind::Unlisted),
-        None if recorded.is_some() && !same => return Ok(LocalBind::Moved),
-        None if recorded.is_none() && referenced(tx, &wanted)? => return Ok(LocalBind::Moved),
+        _ if !names(tx, &wanted, local.endpoint, local.model)? => return Ok(LocalBind::Moved),
+        Some(_) => return Ok(LocalBind::Bound),
         None => {}
-    }
-    if recorded.is_none() {
-        tx.execute(
-            "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, ?2, ?3)",
-            params![wanted, local.endpoint, local.model.as_str()],
-        )?;
     }
     if row.task {
         tx.execute(
@@ -396,6 +378,34 @@ pub(super) fn bind_local(
         )?;
     }
     Ok(LocalBind::Bound)
+}
+
+/// Whether `tag` names the server at `endpoint` serving `model`, recording that it does when no row
+/// says yet and nothing names the tag.
+fn names(
+    tx: &rusqlite::Connection,
+    tag: &[u8],
+    endpoint: &str,
+    model: &LocalModelId,
+) -> Result<bool, StoreError> {
+    let recorded: Option<(String, String)> = tx
+        .query_row(
+            "SELECT endpoint, model FROM local_tags WHERE tag = ?1",
+            [tag],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((at, serving)) = recorded {
+        return Ok(at == endpoint && serving == model.as_str());
+    }
+    if referenced(tx, tag)? {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, ?2, ?3)",
+        params![tag, endpoint, model.as_str()],
+    )?;
+    Ok(true)
 }
 
 /// Whether any thread, whatever its state, or any run still names `tag`.
@@ -526,6 +536,66 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// Moves `run`, in Kumo's chat and still going, to the local server `tag` names, as if its turn
+    /// had been stored for it: no cloud request reads it from here on. The chat says so after the
+    /// turn, and a `turns_left_out` line before the turn goes when this server reads the turns that
+    /// line is about. False, with nothing written, when the run can't be that server's.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn fall_back(
+        &mut self,
+        thread: ThreadId,
+        run: RunId,
+        (tag, endpoint, model): (ConnectionTag, &str, &LocalModelId),
+        moved: &FellBack,
+    ) -> Result<bool, StoreError> {
+        let (thread, run) = (
+            sql_id(thread.0, StoreError::NoThread)?,
+            sql_id(run.0, StoreError::NoRun)?,
+        );
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(tag) = local_tag(tag) else {
+            return Ok(false);
+        };
+        if !names(&tx, &tag, endpoint, model)? {
+            return Ok(false);
+        }
+        let marked = tx.execute(
+            "UPDATE runs SET cloud = 0, sent_on = NULL, local_tag = ?3
+             WHERE id = ?2 AND thread = ?1 AND state = 'active' AND local_tag IS NULL
+             AND EXISTS(SELECT 1 FROM threads
+                        WHERE id = ?1 AND kind = 'main' AND state = 'live')",
+            params![thread, run, tag],
+        )?;
+        if marked == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM events WHERE kind = 'turns_left_out'
+             AND id = (SELECT max(id) FROM events WHERE thread = ?1
+                       AND id < (SELECT min(id) FROM events WHERE run = ?2))
+             AND EXISTS(SELECT 1 FROM runs
+                        WHERE id = (SELECT max(id) FROM runs WHERE thread = ?1 AND id < ?2)
+                        AND (local_tag IS ?3 OR sent_on IS NOT NULL))",
+            params![thread, run, tag],
+        )?;
+        tx.execute(
+            "INSERT INTO events (thread, run, kind, body, created_ms)
+             VALUES (?1, ?2, 'fell_back', ?3, ?4)",
+            params![
+                thread,
+                run,
+                serde_json::to_string(moved).expect("fixed metadata serializes"),
+                now_ms()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 
