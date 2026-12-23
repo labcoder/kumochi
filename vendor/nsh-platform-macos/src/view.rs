@@ -3388,6 +3388,16 @@ impl NshView {
         }
     }
 
+    pub(crate) fn reusable_text_clip(&self) -> Option<Retained<CALayer>> {
+        let content = self.ivars().content.borrow();
+        let (layer, _) = content.as_deref()?;
+        (layer.masksToBounds()
+            && !self.is_stale()
+            && !layer.needsDisplay()
+            && !crate::text::cut(self.state().text.as_ref()?.content, layer.bounds().size))
+        .then(|| layer.clone())
+    }
+
     /// The layer its position, transform, opacity and visibility go on:
     /// a leaf's content layer, or its view's layer.
     pub(crate) fn shown_layer(&self) -> Option<Retained<CALayer>> {

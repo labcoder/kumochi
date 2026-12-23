@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive input reattachment (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive input reattachment; release kept text clips (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -160,7 +160,7 @@ impl Mounter {
         if drawn.is_empty() {
             return;
         }
-        let decided: Vec<(NshView, Damage, bool)> = match self.sights.try_borrow_mut() {
+        let mut decided: Vec<(NshView, Damage, bool)> = match self.sights.try_borrow_mut() {
             Ok(mut sights) => {
                 // Nothing moves while it decides (drawing comes after).
                 sights.clear();
@@ -186,13 +186,18 @@ impl Mounter {
                 })
                 .collect(),
         };
-        for (view, damage, shown) in decided {
+        for (view, damage, shown) in decided.extract_if(.., |(_, d, _)| *d != Damage::None) {
             // Put off by an earlier change of the same batch.
             if view.is_stale() {
                 crate::text::drop_raster(&view);
                 continue;
             }
             self.draw_or_wait(&view, damage, shown);
+        }
+        for (view, _, _) in decided {
+            if let Some(layer) = view.reusable_text_clip() {
+                layer.setMasksToBounds(false);
+            }
         }
     }
 
@@ -681,7 +686,7 @@ impl Mounter {
                     if let Some(old) = old {
                         crate::transition::text_changed(surface, view, &old, text);
                     }
-                    if damage != Damage::None {
+                    if damage != Damage::None || view.reusable_text_clip().is_some() {
                         self.draw_when_shown(view, damage);
                     }
                     crate::access::text_changed(view);

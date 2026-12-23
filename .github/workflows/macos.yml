@@ -239,14 +239,16 @@ jobs:
             text_input::sensitive::tests::an_ordinary_held_return 2>&1 \
             | tee "$RUNNER_TEMP/held-return.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/held-return.log"
-      - name: NativeShell macOS backend shrinking text above the viewport
+      - name: NativeShell macOS backend shrinking text layers
         run: |
           set -o pipefail
           cargo test --locked --offline -p nsh-platform-macos --lib -- --exact \
             text::raster::tests::shrinking_text_above_the_viewport_does_not_leave_its_last_line_visible \
-            text::raster::tests::a_frame_only_shrink_clips_the_old_picture_until_the_new_raster_arrives 2>&1 \
+            text::raster::tests::a_frame_only_shrink_clips_the_old_picture_until_the_new_raster_arrives \
+            text::raster::tests::narrowing_unchanged_lines_keeps_the_picture_without_a_clip \
+            text::raster::tests::a_column_shrinking_to_the_left_of_the_viewport_cannot_overpaint_its_neighbor 2>&1 \
             | tee "$RUNNER_TEMP/shrinking-text.log"
-          grep -q 'running 2 tests' "$RUNNER_TEMP/shrinking-text.log"
+          grep -q 'running 4 tests' "$RUNNER_TEMP/shrinking-text.log"
       # The carried backend shows no overlay panel beside a window that is off the screen (OSC-1769).
       # A main-thread test target: it puts a small window on the runner's screen. Its typing cases
       # (OSC-1820) need the app in front, which the runner refuses; they run at a desk by name.
