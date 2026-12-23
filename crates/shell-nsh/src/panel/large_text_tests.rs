@@ -263,6 +263,10 @@ impl Page {
         Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl)
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
     fn of<C: Component<Props = ()>>(extent: Size<Points>, scale: f32, rtl: bool) -> Self {
         let mut core = Core::new(TextEngine::default(), extent);
         core.set_tokens(crate::ui::theme::tokens().expect("product theme"));

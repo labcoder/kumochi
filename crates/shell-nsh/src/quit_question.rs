@@ -11,9 +11,8 @@ use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
-    ComponentBuilder, Element, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled,
-    effect, element_ref, font_scale, native, on_key, px, signal, size, spawn, text, timer, view,
-    when,
+    ComponentBuilder, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    element_ref, font_scale, native, on_key, px, signal, size, spawn, text, timer, view, when,
 };
 
 use crate::platform::app::{APP_SHOWN_BY, ask};
@@ -320,7 +319,7 @@ impl QuitQuestion {
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Component, NoEvent, Root, Scope, view};
+    use nsh_core::element::{Component, Element, NoEvent, Root, Scope, view};
     use nsh_core::{Core, Points, Size};
 
     use super::*;
