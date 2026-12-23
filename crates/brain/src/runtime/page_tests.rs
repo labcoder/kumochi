@@ -457,27 +457,33 @@ fn page_forwarding_leaves_the_current_run_and_its_pending_writes_alone() {
     assert_eq!(coordinator.ending_runs(), 0);
     assert_eq!(
         coordinator.handle(Input::TurnStored { run: RunId(1) }),
-        Ok(vec![Effect::Store(StoreOp::BuildContext(BuildContext {
-            control: crate::recall::control::Control::new(
-                std::time::Instant::now() + crate::coordinator::WALL_CLOCK
-            ),
-            key: BuildKey {
+        Ok(vec![
+            Effect::Control(ControlToShell::TurnKept {
                 run: RunId(1),
-                round: 1,
-                attempt: 1,
-            },
-            thread: ThreadId(2),
-            origin: Origin::Task(ThreadId(2)),
-            snapshot: None,
-            first: true,
-            arrived: crate::coordinator::Arrived::of(
-                kumochi_protocol::message::ConnectionKind::ChatGpt,
-                crate::context::ConnectionTag(0),
-            ),
-            drawings: crate::drawing::Digest::default(),
-            picture_models: Vec::new(),
-            key_results: Vec::new(),
-        }))])
+                kept: true
+            }),
+            Effect::Store(StoreOp::BuildContext(BuildContext {
+                control: crate::recall::control::Control::new(
+                    std::time::Instant::now() + crate::coordinator::WALL_CLOCK
+                ),
+                key: BuildKey {
+                    run: RunId(1),
+                    round: 1,
+                    attempt: 1,
+                },
+                thread: ThreadId(2),
+                origin: Origin::Task(ThreadId(2)),
+                snapshot: None,
+                first: true,
+                arrived: crate::coordinator::Arrived::of(
+                    kumochi_protocol::message::ConnectionKind::ChatGpt,
+                    crate::context::ConnectionTag(0),
+                ),
+                drawings: crate::drawing::Digest::default(),
+                picture_models: Vec::new(),
+                key_results: Vec::new(),
+            }))
+        ])
     );
 }
 

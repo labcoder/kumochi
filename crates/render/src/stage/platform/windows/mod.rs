@@ -1,7 +1,8 @@
 //! `DirectComposition`'s visual, the surface wgpu makes on it, the removal check a surface's
-//! release makes, the watch on a device in `watch`, the stage thread's host in `host`, and for
-//! tests the Direct3D reads and the removal wgpu doesn't wrap.
+//! release makes, the watch on a device in `watch`, the stage thread's host in `host`, the heaps'
+//! give-back in `heap`, and for tests the Direct3D reads and the removal wgpu doesn't wrap.
 
+mod heap;
 mod host;
 mod raster;
 #[expect(
@@ -30,6 +31,7 @@ use windows::{
     core::{IUnknown, Interface, PCWSTR, s},
 };
 
+pub(crate) use self::heap::give_back;
 #[cfg(test)]
 pub(crate) use self::host::probe;
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};

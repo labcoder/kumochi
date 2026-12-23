@@ -2053,7 +2053,8 @@ delivery, or no recorded delivery), labelled Ask again without the image when it
 move mends it. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
-it to that model only. If the model has changed since, the line changes and nothing goes.
+it to that model only. If the model has changed since, the line changes and nothing goes. A turn that
+fell back wasn't written for that model, so its line starts "I moved this one to the model on this computer."
 The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -2556,7 +2557,8 @@ sequenceDiagram
 - **Notice.** A refusal stays above the box. With none, the same line says
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
-  with Chat open there is no peek. Of a message the brain turned down (`TurnRefused`, or a run that
+  with Chat open there is no peek; so too of a hold the brain refused or never kept without saying why.
+  Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
   sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
   card's reply say it after "Not sent. Your message is kept.". The chat shows no answer for such a
@@ -2739,10 +2741,15 @@ sequenceDiagram
 - **The model line.** A committed choice comes back as a stored `ModelChanged` event and is shown
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
-  by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
+  by its id; a mounted line updates as soon as its catalog arrives.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
+- **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
+  is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
+  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
+  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3587,7 +3594,8 @@ gesture or a typed send's turn, whose release the watch was told of. The pump te
   that limit, as GPUI's `marks_limit` does. The pump's due timer ticks the presenter at the
   timer's own `now` (`owner::watchdog_fired_at`), so the marks go at the limit and not a tick
   before;
-- `marks_off` when the current pair's `ScreenHolds` says the setting was turned off: marks that
+- `marks_off` when the current pair's `ScreenHolds` first says the setting was turned off
+  (`Runs::holds_turned_off`), so a typed message's marks outlive later states: marks that
   are up go, and none shows for a hold already released;
 - `source_woke` on `ScreenWoke`.
 
@@ -4424,12 +4432,21 @@ sample time through retargets, so repeated starts between samples do not stall a
 
 A window's size reaches the core as `Core::set_root_size`, not `set_viewport`. Upstream, only
 `set_viewport` counted as a resize, so a window resized in one step took no resize anchors. A
-scroll view then kept an offset its grown viewport no longer had, because no backend clamps on a
+scroll view then kept an offset its grown viewport no longer had, because no backend clamped on a
 frame change. Welcome's Ready page showed this on the Mac after its tour scrolled it (OSC-1869).
 The `nsh-core` patch makes a root size change a resize too. One core hosts every window, so the
 layout that follows covers the scrolled plain vertical scroll views of every window, not only the
 resized one. Each one with a visible in-flow view to anchor on keeps that view in place and is
 clamped to its content. A window drag already got this from its second step.
+
+A resize isn't the only way a viewport changes height: a page that hides and shows again gives its
+scroll views no height and then their old one. Upstream, both backends brought a resting offset back
+within its range only when the content's size changed, so a footer scrolled to its end while hidden
+came back with its box scrolled out of view (OSC-1942). With the patches, `scroll::resized` applies
+the same rule when a scroll view's own frame changes size: an offset past the end goes back to it on
+the next frame, after the rest of the batch. An offset within the range doesn't move, so a reader
+stays in place while a page hides and returns. The Mac case opens a small window, so it's a
+main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
@@ -4884,8 +4901,12 @@ to the draft after any composition ends. A one-line draft then fits again when t
 After reflow, the field restores the scroll offset. If the insertion point was in view, the
 field scrolls just enough to reveal its line. This uses the character's position because
 RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The field then limits the offset to where the last line meets the bottom of the box, because
+RichEdit itself accepts any offset up to the text's height. It does both again when the layout
+changes the box's size, which comes after the new text size.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
-switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
+switch, the typing position in a scrolled draft, a box filled to its last line after text or the
+box changes size, and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
@@ -5035,6 +5056,11 @@ Only that measurement can confirm an edge and ask for an older or newer page. A 
 mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
 measured older edge; further motion at a native clamp need not produce another sample.
 The ordinary coalesced `on_scroll` is unchanged.
+
+The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
+row IDs to the mapping instead of rebuilding their contents when the mapping changes.
+This keeps focus on an older answer's controls when a later answer finishes, while a
+scroll sample from the previous mapping still carries its old IDs.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three

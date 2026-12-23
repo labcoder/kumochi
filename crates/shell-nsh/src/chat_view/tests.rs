@@ -3378,6 +3378,91 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
 }
 
 #[test]
+fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
+    let mut m = Mounted::new(4);
+    assert_eq!(m.window(), (51, 250));
+    m.chat.fixture_update(|threads, _| {
+        let last = &mut threads.events[0];
+        last.kind = PageEventKind::AssistantText;
+        last.text = "```\nlet x = 1;\n```".into();
+    });
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    m.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    m.core.set_access(Arc::new(nsh_core::access::Access {
+        declared: crate::platform::app::app_capabilities(),
+        granted: None,
+    }));
+    stream(&mut m, "Later answer");
+    m.change(Change::Publish);
+    let copy = m.control("Copy code").expect("code block");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    let header = m.parents[&copy];
+    assert_eq!(m.styles[&header].0, 1.0);
+
+    m.chat.fixture_update(|threads, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(251),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: "Later answer".into(),
+            cut: false,
+        }];
+        events.extend(threads.events.iter().take(49).cloned());
+        let next = events.last().map(|e| e.id);
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (52, 251), "the older answer moved up one row");
+    assert_eq!(m.control("Copy code"), Some(copy), "the same Tab stop");
+    assert!(m.focus_stops().contains(&copy));
+    assert_eq!(m.styles[&header].0, 1.0, "still showing keyboard focus");
+    m.press_node(copy);
+    assert_eq!(clipboard.text().as_deref(), Some("let x = 1;"));
+}
+
+#[test]
+fn a_mounted_model_change_names_the_model_as_soon_as_its_catalog_arrives() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+
+    let connection = ConnectionKind::ChatGpt;
+    let model = ModelSlug::new("gpt-a").unwrap();
+    let choice = Some(ModelChoice {
+        connection,
+        model: model.clone(),
+        effort: Effort::Low,
+    });
+    let mut m = stored(&[(PageEventKind::ModelChanged { choice }, "")]);
+    assert!(m.words().contains(&"Now on gpt-a · Low"));
+    let info = ModelInfo {
+        slug: model,
+        display_name: ModelName::new("Luna").unwrap(),
+        supported_efforts: None,
+    };
+    m.chat.set_models(std::iter::once((connection, &info)));
+    m.change(Change::Publish);
+    assert!(m.words().contains(&"Now on Luna"));
+}
+
+#[test]
 fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() {
     use kumochi_protocol::message::{CallOutcome, SceneId, Tool, Work};
     use kumochi_shell_core::threads::chat::{Row, RowKey};
@@ -4396,6 +4481,27 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(!m.props[&again].accessibility.state.disabled);
     assert!(m.words().contains(&"This one can't be sent again."));
     assert!(m.words().contains(&MINE), "the message itself is unchanged");
+}
+
+/// The line under a turn that fell back says why, and which model answered. Mutation: show the
+/// event's own text, which is empty.
+#[test]
+fn a_turn_that_fell_back_shows_why_and_who_answered() {
+    use kumochi_protocol::message::{ConnectionKind, FallbackReason, ModelName};
+
+    let line = PageEventKind::FellBack {
+        why: FallbackReason::PlanUsedUp,
+        from: ConnectionKind::ChatGpt,
+        model: ModelName::new("Qwen3 8B").expect("name"),
+    };
+    let m = stored(&[
+        (PageEventKind::User, MINE),
+        (line, ""),
+        (PageEventKind::AssistantText, "Hello"),
+    ]);
+    assert!(m.words().contains(
+        &"Your ChatGPT plan is used up for now. I moved this one to Qwen3 8B on this computer."
+    ));
 }
 
 /// A held-back repeat's row shows its line and stays pressable, and the press says which model that

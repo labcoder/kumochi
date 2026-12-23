@@ -546,10 +546,10 @@ fn a_named_turn_keeps_its_claim_until_answering_or_its_end() {
         pair: PAIR + 1,
         run: RunId(5),
         thread: MAIN,
-        end: End::Unsent,
+        end: End::Unkept,
     });
     assert_eq!(
-        home_write(c.heard(ended(5, MAIN, End::Unsent))).map(|write| write.words.into_string()),
+        home_write(c.heard(ended(5, MAIN, End::Unkept))).map(|write| write.words.into_string()),
         Some("x".to_owned())
     );
 
@@ -563,26 +563,7 @@ fn a_named_turn_keeps_its_claim_until_answering_or_its_end() {
         thread: MAIN,
     };
     assert_eq!(c.heard(answering), NOTHING);
-    assert_eq!(c.heard(ended(5, MAIN, End::Unsent)), NOTHING);
-}
-
-/// A model server on this computer that may have had the turn is never said not to have.
-#[test]
-fn words_a_local_server_may_have_had_come_home_as_delivery_unknown() {
-    for (end, expected) in [
-        (End::Unsent, Why::NotSent),
-        (End::Unproven, Why::DeliveryUnknown),
-    ] {
-        let mut c = Custody::default();
-        let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
-        let _ = send_words(&mut c, kumo, 1, "x".into());
-        let _ = c.heard(named(1, 5, MAIN));
-        let told = c.heard(ended(5, MAIN, end));
-        let [Told::Home { why, .. }] = &told[..] else {
-            panic!("{end:?} brings the words home: {told:?}");
-        };
-        assert_eq!(*why, expected, "{end:?}");
-    }
+    assert_eq!(c.heard(ended(5, MAIN, End::Unkept)), NOTHING);
 }
 
 /// A New draft `n` sent as turn 1 from editor 1 and left, so its slot is parked and empty.
@@ -628,6 +609,25 @@ fn an_unkept_new_turn_returns_to_the_provisional_slot_that_sent_it() {
     );
     assert_eq!(c.leave(typed(other, 1), "two".into()), None);
     assert_eq!(parked(&c, second), "two");
+}
+
+/// A turn the model server on this computer never had, and the brain never kept, goes back to New as
+/// not sent, its words still that model's. Mutation: treat it as any unkept end.
+#[test]
+fn an_unkept_local_turn_returns_to_new_and_stays_the_local_models() {
+    for (end, local) in [(End::Unkept, false), (End::UnkeptLocal, true)] {
+        let mut c = Custody::default();
+        let new = new_sent(&mut c);
+        assert_eq!(c.heard(named(1, 5, T)), [moved(new, SlotKey::Task(T))]);
+        let told = c.heard(ended(5, T, end));
+        assert_eq!(told[0], moved(SlotKey::Task(T), new), "{end:?}");
+        assert_eq!(home_write(told), None, "{end:?}: no field to take them");
+        assert_eq!(
+            (parked(&c, new), c.was_local(new)),
+            ("one".to_owned(), local),
+            "{end:?}"
+        );
+    }
 }
 
 #[test]
@@ -706,14 +706,13 @@ fn a_reused_turn_number_on_the_next_pair_matches_no_old_claim() {
 }
 
 #[test]
-fn esc_delete_clear_and_erase_end_a_claim_before_any_return() {
+fn delete_clear_and_erase_end_a_claim_before_any_return() {
     let vetoes = [
-        (Veto::Stop, SlotKey::Kumo, true),
-        (Veto::Delete(A), SlotKey::Task(A), false),
-        (Veto::ClearMain, SlotKey::Kumo, false),
-        (Veto::Erase, SlotKey::Kumo, false),
+        (Veto::Delete(A), SlotKey::Task(A)),
+        (Veto::ClearMain, SlotKey::Kumo),
+        (Veto::Erase, SlotKey::Kumo),
     ];
-    for (veto, slot, keeps_item) in vetoes {
+    for (veto, slot) in vetoes {
         let target = if slot == SlotKey::Kumo { MAIN } else { A };
         let setup = |c: &mut Custody| {
             let shown = if slot == SlotKey::Kumo {
@@ -737,12 +736,178 @@ fn esc_delete_clear_and_erase_end_a_claim_before_any_return() {
         let _ = home_write(c.heard(refused(PAIR, 1, Some(target))));
         assert_eq!(c.held(slot), Some(Why::NotSent));
         let _ = c.veto(veto);
-        assert_eq!(
-            c.held(slot).is_some(),
-            keeps_item,
-            "{veto:?} and the held item"
-        );
+        assert_eq!(c.held(slot), None, "{veto:?} and the held item");
     }
+}
+
+/// How the brain, or its loss, settles a turn whose run is 5.
+#[derive(Clone, Copy, Debug)]
+enum Settled {
+    Kept,
+    Unkept,
+    Refused,
+    Lost,
+}
+
+/// Esc, the box's Stop and a newer message never throw a turn's words away: they come home unless
+/// the brain says it kept the turn, also when that word follows the run's end. A stopped turn holds
+/// up no press meanwhile. Mutations: drop the claim at a stop, at a newer send, or at the end.
+#[test]
+fn a_stopped_or_replaced_turns_words_wait_for_the_brains_word() {
+    let stop_for = Veto::StopFor {
+        pair: PAIR,
+        through: 1,
+        hold: None,
+    };
+    for by in [Some(Veto::Stop), Some(stop_for), None] {
+        for settled in [
+            Settled::Kept,
+            Settled::Unkept,
+            Settled::Refused,
+            Settled::Lost,
+        ] {
+            let case = format!("{by:?}, {settled:?}");
+            let unnamed = matches!(settled, Settled::Refused);
+            if by.is_none() && unnamed {
+                continue;
+            }
+            let mut c = Custody::default();
+            let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+            let cleared = send_words(&mut c, kumo, 1, "first".into());
+            if !unnamed {
+                let _ = c.heard(named(1, 5, MAIN));
+            }
+            if let Some(veto) = by {
+                assert_eq!(c.veto(veto).0, NOTHING, "{case}");
+            }
+            let next = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
+            let _ = c.sent(next, 2, "second".into());
+            if !unnamed {
+                let interrupted = ended(5, MAIN, End::Other);
+                assert_eq!(
+                    c.heard(interrupted),
+                    NOTHING,
+                    "{case}: the brain hasn't said"
+                );
+            }
+            let told = match settled {
+                Settled::Kept => c.heard(Heard::Kept {
+                    pair: PAIR,
+                    run: RunId(5),
+                }),
+                Settled::Unkept => c.heard(ended(5, MAIN, End::Unkept)),
+                Settled::Refused => c.heard(refused(PAIR, 1, Some(MAIN))),
+                Settled::Lost => c.lost(PAIR).0,
+            };
+            let expected = match settled {
+                Settled::Kept => None,
+                Settled::Unkept | Settled::Refused => Some("first"),
+                Settled::Lost => Some("first\n\nsecond"),
+            };
+            assert_eq!(told.is_empty(), expected.is_none(), "{case}: {told:?}");
+            let kept = c.slot(SlotKey::Kumo).and_then(|slot| slot.unsent.clone());
+            let words = kept.map(|item| item.words.into_string());
+            assert_eq!(words.as_deref(), expected, "{case}");
+        }
+    }
+}
+
+/// A clear or erase the user confirmed takes the words it covers, a stopped or replaced turn's still
+/// waiting for the brain's word too, whether it was answered, the brain was lost first or the brain
+/// says meanwhile that it never kept them. A task's words outlive a clear of Kumo's chat. Mutations:
+/// cover only claims no one stopped; cover every slot on a clear; bring them home while it is
+/// unanswered.
+#[test]
+fn a_clear_or_erase_takes_the_stopped_and_replaced_words_it_covers_and_no_others() {
+    let stop = |c: &mut Custody, field| {
+        let _ = c.veto(Veto::Stop);
+        field
+    };
+    let replace = |c: &mut Custody, field: Source| send(c, typed(field, 1), 2);
+    let ways: [fn(&mut Custody, Source) -> Source; 2] = [stop, replace];
+    for (way, by) in ways.into_iter().zip(["stopped", "replaced"]) {
+        for (slot, target) in [(SlotKey::Kumo, MAIN), (SlotKey::Task(A), A)] {
+            for erase in [false, true] {
+                for end in ["answered", "lost", "unkept"] {
+                    let case = format!("{by}, {slot:?}, erase {erase}, {end}");
+                    let mut c = Custody::default();
+                    if slot != SlotKey::Kumo {
+                        show(&mut c, Shown::Detail(slot));
+                    }
+                    let field = typed(boxed(&mut c, 1, slot), 1);
+                    let field = send(&mut c, field, 1);
+                    let _ = c.heard(named(1, 5, target));
+                    let _ = way(&mut c, field);
+                    assert_eq!(c.heard(ended(5, target, End::Other)), NOTHING, "{case}");
+                    let covers = |at| erase || at == SlotKey::Kumo;
+                    let unkept = ended(5, target, End::Unkept);
+                    let told = match end {
+                        "answered" => {
+                            let veto = if erase { Veto::Erase } else { Veto::ClearMain };
+                            let _ = c.veto(veto);
+                            c.heard(unkept)
+                        }
+                        "lost" => {
+                            c.forget_sent((!erase).then_some(SlotKey::Kumo));
+                            c.lost(PAIR).0
+                        }
+                        _ => c.heard_under(unkept, covers),
+                    };
+                    assert_eq!(told.is_empty(), covers(slot), "{case}: {told:?}");
+                }
+            }
+        }
+    }
+    let mut c = Custody::default();
+    let field = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let _ = send(&mut c, field, 1);
+    let refused = refused(PAIR, 1, Some(MAIN));
+    assert_eq!(c.heard_under(refused, |_| true), NOTHING, "a refusal too");
+}
+
+/// Deleting a task takes the words of its stopped or replaced turn too, and of no other task's, whether
+/// the brain then says it never kept them or is lost first. Mutation: spare a stopped turn's words.
+#[test]
+fn deleting_a_task_takes_its_stopped_and_replaced_words_and_no_others() {
+    for replaced in [false, true] {
+        for deleted in [A, B] {
+            for lost in [false, true] {
+                let mut c = Custody::default();
+                show(&mut c, Shown::Detail(SlotKey::Task(A)));
+                let field = typed(boxed(&mut c, 1, SlotKey::Task(A)), 1);
+                let cleared = send(&mut c, field, 1);
+                let _ = c.heard(named(1, 5, A));
+                if replaced {
+                    let _ = send(&mut c, typed(cleared, 1), 2);
+                } else {
+                    let _ = c.veto(Veto::Stop);
+                }
+                assert_eq!(c.heard(ended(5, A, End::Other)), NOTHING);
+                assert_eq!(c.veto(Veto::Delete(deleted)).0, NOTHING);
+                assert_eq!(c.idle(SlotKey::Task(A)), deleted == A, "nothing waits");
+                let told = if lost {
+                    c.lost(PAIR).0
+                } else {
+                    c.heard(ended(5, A, End::Unkept))
+                };
+                let case =
+                    format!("replaced {replaced}, deleted {deleted:?}, lost {lost}: {told:?}");
+                assert_eq!(told.is_empty(), deleted == A, "{case}");
+            }
+        }
+    }
+}
+
+/// A New draft whose turn was stopped before it had a name stays New: no task opens for it, and its
+/// words come home there. Mutation: name it all the same.
+#[test]
+fn a_new_turn_stopped_before_its_name_stays_new() {
+    let mut c = Custody::default();
+    let new = new_sent(&mut c);
+    assert_eq!(c.veto(Veto::Stop).0, NOTHING);
+    assert_eq!(c.heard(named(1, 5, T)), NOTHING);
+    assert_eq!(c.heard(ended(5, T, End::Unkept)), [home(new)]);
+    assert_eq!(parked(&c, new), "one");
 }
 
 /// An unanswered clear or erase takes the sent words and the unsent item it covers before the pair
@@ -1201,23 +1366,33 @@ fn an_offer_needs_the_edit_count_it_was_made_at() {
     );
 }
 
+/// A turn the brain kept is in the chat, whatever its answer then fails with: its words never come
+/// home too, and the task it made stays. Mutation: leave the promotion unconfirmed.
 #[test]
-fn a_sign_in_failure_restores_the_words_and_keeps_a_new_task_that_may_be_stored() {
+fn a_kept_turn_stays_in_its_chat_and_its_new_task_stays_made() {
     let mut c = Custody::default();
     let first = new_sent(&mut c);
     let _ = c.heard(named(1, 5, T));
-    assert_eq!(
-        c.heard(ended(5, T, End::Unsent)),
-        [Told::Home {
-            slot: SlotKey::Task(T),
-            why: Why::NotSent,
-            write: None,
-            from: Field::Box,
-            kind: Kind::Plain,
-        }]
-    );
-    assert!(c.slot(first).is_none(), "the named task stays");
-    assert_eq!(parked(&c, SlotKey::Task(T)), "one");
+    let kept = Heard::Kept {
+        pair: PAIR,
+        run: RunId(5),
+    };
+    assert_eq!(c.heard(kept), NOTHING);
+    assert_eq!(c.heard(ended(5, T, End::Other)), NOTHING);
+    assert_eq!(c.lost(PAIR).0, NOTHING, "the task was made");
+    assert!(c.slot(first).is_none());
+    assert_eq!(parked(&c, SlotKey::Task(T)), "");
+}
+
+/// Words back in `slot`, in no field.
+fn home(slot: SlotKey) -> Told {
+    Told::Home {
+        slot,
+        why: Why::NotSent,
+        write: None,
+        from: Field::Box,
+        kind: Kind::Plain,
+    }
 }
 
 /// A New draft named as task T, with a follow-up sent from the task as turn 2, and run 5 then
@@ -1229,8 +1404,8 @@ fn unkept_behind_a_sibling(c: &mut Custody) -> SlotKey {
     let sibling = typed(boxed(c, 2, SlotKey::Task(T)), 1);
     let permit = permit(c.press(sibling, Kind::Plain, &facts()));
     assert_eq!(permit.target(), Some(T));
-    assert_eq!(c.sent(permit, 2, "one".into()).disposed, Some(1));
-    assert_eq!(c.heard(ended(5, T, End::Unkept)), NOTHING);
+    let _ = c.sent(permit, 2, "two".into());
+    assert_eq!(c.heard(ended(5, T, End::Unkept)), [home(SlotKey::Task(T))]);
     assert!(c.slot(first).is_none(), "turn 2 still addresses the task");
     first
 }
@@ -1246,8 +1421,8 @@ fn an_unkept_failure_keeps_a_new_task_a_sibling_still_addresses_and_rolls_back_a
     assert_eq!(c.veto(Veto::Stop).0, NOTHING);
     assert_eq!(
         c.heard(ended(5, T, End::Unkept)),
-        [moved(SlotKey::Task(T), first)],
-        "the address rolls back though Esc dropped the words"
+        [moved(SlotKey::Task(T), first), home(first)],
+        "Esc never throws the words away"
     );
     assert!(
         c.slot(SlotKey::Task(T)).is_none(),
@@ -1276,7 +1451,13 @@ fn a_rollback_deferred_for_a_sibling_runs_again_when_the_sibling_settles() {
 
     let mut c = Custody::default();
     let first = unkept_behind_a_sibling(&mut c);
-    assert_eq!(c.veto(Veto::Stop).0, [moved(SlotKey::Task(T), first)]);
+    assert_eq!(c.veto(Veto::Stop).0, NOTHING, "its words may come home too");
+    assert_eq!(
+        c.heard(refused(PAIR, 2, Some(T))),
+        [moved(SlotKey::Task(T), first), home(first)]
+    );
+    let words = c.slot(first).and_then(|slot| slot.unsent.clone());
+    assert_eq!(words.expect("both wait").words, "one\n\ntwo");
 
     let mut c = Custody::default();
     let first = unkept_behind_a_sibling(&mut c);
@@ -1348,19 +1529,22 @@ fn a_lost_pair_detaches_an_unconfirmed_new_task_before_its_thread_is_reused() {
 }
 
 #[test]
-fn a_newer_send_disposes_only_its_own_slots_named_turn_once_link_takes_it() {
+fn a_newer_send_leaves_an_earlier_turns_words_to_the_brains_word() {
     let mut c = Custody::default();
     let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
     let cleared = send(&mut c, kumo, 1);
     let _ = c.heard(named(1, 5, MAIN));
     let refused_frame = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
     assert_eq!(c.unsent(refused_frame), None);
-    assert_eq!(c.claims.len(), 1, "a send Link refused disposes nothing");
     let newer = permit(c.press(typed(cleared, 1), Kind::Plain, &facts()));
     let sent = c.sent(newer, 2, "b".into());
-    assert_eq!(sent.disposed, Some(1));
     let _ = apply(&mut c, &sent.clear.expect("clears"));
-    assert_eq!(c.heard(ended(5, MAIN, End::Unsent)), NOTHING);
+    let kept = Heard::Kept {
+        pair: PAIR,
+        run: RunId(5),
+    };
+    assert_eq!(c.heard(kept), NOTHING, "its words are in the chat");
+    assert_eq!(c.heard(ended(5, MAIN, End::Unkept)), NOTHING);
     let _ = home_write(c.heard(refused(PAIR, 2, Some(MAIN))));
 
     let mut c = Custody::default();
@@ -1371,10 +1555,10 @@ fn a_newer_send_disposes_only_its_own_slots_named_turn_once_link_takes_it() {
     show(&mut c, Shown::Chat);
     let kumo = typed(boxed(&mut c, 2, SlotKey::Kumo), 1);
     let replacing = permit(c.press(kumo, Kind::Plain, &facts()));
-    assert_eq!(c.sent(replacing, 2, said(2)).disposed, None);
+    let _ = c.sent(replacing, 2, said(2));
     assert!(
         matches!(
-            c.heard(ended(5, A, End::Unsent)).as_slice(),
+            c.heard(ended(5, A, End::Unkept)).as_slice(),
             [Told::Home {
                 slot: SlotKey::Task(A),
                 ..
@@ -1545,7 +1729,7 @@ fn two_returns_to_one_slot_join_in_its_item() {
     let pictured = typed(cleared, 1);
     let _waits = permit(c.press(pictured, Kind::Pictured, &facts()));
     assert_eq!(c.leave(pictured, "pic".into()), None);
-    let _ = c.heard(ended(5, MAIN, End::Unsent));
+    let _ = c.heard(ended(5, MAIN, End::Unkept));
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
     let _ = c.lost(PAIR);
     let item = c.slot(SlotKey::Kumo).and_then(|slot| slot.unsent.clone());
@@ -2549,6 +2733,40 @@ fn given_back_words_are_known_until_they_are_edited_or_sent() {
     assert_eq!(c.given_back(SlotKey::Kumo), None, "gone with the press");
     let _ = c.sent(pressed, 1, "spoken".into());
     assert_eq!(c.given_back(SlotKey::Kumo), None, "and sent");
+}
+
+/// Spoken words the brain turned down keep its reason as typed ones do: once the field takes them,
+/// when it leaves as they land, or behind Restore when it doesn't take them. Mutations: say a lost
+/// hold's line of them; forget the reason of a fill the field refused.
+#[test]
+fn a_turned_down_holds_reason_stays_with_its_words() {
+    let reason = Some(ErrorKey::ModelUnavailable);
+    let turned = || {
+        let mut c = Custody::default();
+        let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+        let fill = c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD);
+        c.turned_down(SlotKey::Kumo, reason);
+        assert_eq!(c.given_back(SlotKey::Kumo), None, "not before they land");
+        (c, kumo, fill.expect("offered"))
+    };
+    let back = Some(Back::Turn(reason));
+
+    let (mut c, _, fill) = turned();
+    let _ = apply(&mut c, &fill);
+    assert_eq!(c.given_back(SlotKey::Kumo), back, "taken");
+
+    let (mut c, kumo, _) = turned();
+    assert_eq!(c.leave(kumo, Content::default()), None);
+    assert_eq!(c.given_back(SlotKey::Kumo), back, "left as they landed");
+
+    let (mut c, kumo, fill) = turned();
+    let newer = Answer::Declined(typed(kumo, 1));
+    assert_eq!(c.answered(fill.id, newer), None);
+    assert_eq!(c.held_for(SlotKey::Kumo), reason, "behind Restore");
+
+    let (mut c, kumo, _) = turned();
+    assert_eq!(c.leave(typed(kumo, 1), "typed".into()), None);
+    assert_eq!(c.held_for(SlotKey::Kumo), reason, "left with its own words");
 }
 
 /// The brain's reason for turning a turn down stays with its words: parked with no box mounted, left

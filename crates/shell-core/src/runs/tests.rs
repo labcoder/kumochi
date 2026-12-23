@@ -433,6 +433,45 @@ fn a_stopped_turns_refusal_returns_new_without_its_text() {
     assert_eq!(runs.target(), Target::New);
 }
 
+/// A thread named for a turn the brain never kept was never made, whatever the error, so New is the
+/// target again; the failure of a turn it kept leaves the task. Mutation: return New only for the
+/// known refusals.
+#[test]
+fn a_new_turn_the_brain_never_kept_returns_new_whatever_the_error() {
+    for (error, unkept) in [
+        (None, true),
+        (Some(ErrorKey::ModelUnavailable), true),
+        (Some(ErrorKey::LocalMoved), true),
+        (None, false),
+        (Some(ErrorKey::ModelUnavailable), false),
+    ] {
+        let mut runs = answering(1);
+        assert!(runs.select_thread(None));
+        submit(&mut runs, "first");
+        let (run, thread) = (RunId(11), ThreadId(22));
+        let origin = Some(RunOrigin::Typed { turn: 1 });
+        runs.apply_state(run, thread, Phase::Thinking, origin);
+        if unkept {
+            runs.turn_unkept(run);
+        }
+        let reason = error.map(Into::into);
+        let (applied, _) = runs.apply_run_state(run, thread, Phase::Failed, reason, None);
+        let case = format!("{error:?}, unkept {unkept}");
+        let told = unkept.then_some(super::Unkept {
+            thread: Some(thread),
+            reason: error,
+        });
+        assert_eq!(applied.unkept, told, "{case}");
+        assert_eq!(applied.restore.is_some(), unkept, "{case}");
+        let target = if unkept {
+            Target::New
+        } else {
+            Target::Task(thread)
+        };
+        assert_eq!(runs.target(), target, "{case}");
+    }
+}
+
 #[test]
 fn scene_registration_is_exact_and_lasts_until_the_raw_end_on_this_pair() {
     let mut runs = Runs::default();
@@ -560,7 +599,8 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
                 stop: Some(stop(21)),
                 credit: BYTES,
                 visible: false,
-                restore: None
+                restore: None,
+                unkept: None,
             },
         );
         assert!(runs.submitted.is_empty());
@@ -905,6 +945,7 @@ fn three_queued_turns_a_switch_and_esc_never_move_focus_on_late_states() {
                 credit: 0,
                 visible: false,
                 restore: None,
+                unkept: None,
             }
         );
         assert_eq!(runs.target(), Target::New);
@@ -1308,6 +1349,7 @@ fn a_failure_applied_after_esc_is_not_shown() {
                 credit: 0,
                 visible: false,
                 restore: None,
+                unkept: None,
             },
             None
         ),
@@ -1541,6 +1583,7 @@ fn data_before_its_run_state_is_held_until_the_state_names_it() {
             credit: BYTES,
             visible: true,
             restore: None,
+            unkept: None,
         }
     );
     assert_eq!(shown_text(&runs), Some((RunId(3), "early")));
@@ -1575,6 +1618,7 @@ fn esc_cancels_a_turn_whose_run_isnt_named_yet() {
             credit: BYTES,
             visible: false,
             restore: None,
+            unkept: None,
         }
     );
     assert!(runs.shown().is_none(), "nothing of a shows");
@@ -1601,6 +1645,7 @@ fn esc_cancels_a_turn_whose_run_isnt_named_yet() {
             credit: 0,
             visible: true,
             restore: None,
+            unkept: None,
         }
     );
     data(&mut runs, text(2, "b runs"));
@@ -1641,6 +1686,7 @@ fn esc_stops_the_known_run_and_cancels_the_turn_queued_behind_it() {
             credit: BYTES,
             visible: false,
             restore: None,
+            unkept: None,
         },
         "exactly one Stop names a's run"
     );
@@ -1921,6 +1967,7 @@ fn a_reconnect_forgets_turns_esc_cancelled_and_their_held_data() {
             credit: 0,
             visible: true,
             restore: None,
+            unkept: None,
         },
         "b isn't cancelled, and a's held frame is gone"
     );
@@ -1981,6 +2028,7 @@ fn esc_stops_then_clears_then_dismisses_with_a_cancelled_turn_pending() {
             credit: 0,
             visible: false,
             restore: None,
+            unkept: None,
         },
         "a's run is stopped once it's named"
     );
