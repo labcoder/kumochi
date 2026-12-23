@@ -950,7 +950,17 @@ impl InputState {
             if old != RECT::default() {
                 e.shift_caret(client.left - old.left, client.top - old.top);
             }
+            if resized != 0 {
+                e.probe("before resize");
+            }
             e.update(|p| p.client = client, TXTBIT_CLIENTRECTCHANGE | resized);
+            if resized != 0 {
+                e.probe("resized");
+                if probe_variant() >= 2 && self.multiline() {
+                    e.fill_box();
+                    e.probe("resize filled");
+                }
+            }
         } else if transform_changed {
             // The client rectangle stayed put (e.g. a zoom around the field's
             // origin), but client-to-screen mapping changed for TSF/IME.
@@ -1259,7 +1269,9 @@ impl InputState {
         }
         self.update_client_on(e);
         if let Some((mut scroll, caret)) = viewport {
+            e.probe("before restore");
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            e.probe("restored");
             if let Some(at) = caret {
                 let client = e.props().client;
                 let last = (client.bottom - (line * s).ceil() as i32).max(client.top);
@@ -1270,6 +1282,11 @@ impl InputState {
                     scroll.y = (scroll.y + dy).max(0);
                     e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
                 }
+            }
+            e.probe("followed");
+            if probe_variant() >= 1 {
+                e.fill_box();
+                e.probe("filled");
             }
         }
     }
@@ -1887,6 +1904,10 @@ fn line_pitch(style: &nsh_core::ResolvedTextStyle) -> f32 {
         return style.line_height.0;
     }
     ENGINE.with(|e| e.natural_line_height(style))
+}
+
+fn probe_variant() -> u32 {
+    std::env::var("PROBE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
 fn scroll_flags(config: &InputConfig) -> u32 {
@@ -4154,6 +4175,49 @@ mod tests {
     #[test]
     fn a_draft_fills_its_box_when_the_box_grows_with_its_text() {
         check_filled_box((1.0, 80.0), (1.5, 120.0));
+    }
+
+    #[test]
+    fn a_draft_probe() {
+        for (name, repeat, from, to, resize_first, caret_end) in [
+            ("pop-out exact fit", 5, (1.0f32, 80.0f32), (1.5f32, 120.0f32), false, true),
+            ("pop-out exact fit, box first", 5, (1.0, 80.0), (1.5, 120.0), true, true),
+            ("pop-out, box 115", 5, (1.0, 80.0), (1.5, 115.0), false, true),
+            ("long, box first", 20, (1.0, 80.0), (1.5, 120.0), true, true),
+            ("shrink, box 113", 20, (1.5, 113.0), (1.0, 113.0), false, true),
+            ("shrink with box", 20, (1.5, 120.0), (1.0, 80.0), false, true),
+            ("shrink with box, box first", 20, (1.5, 120.0), (1.0, 80.0), true, true),
+            ("reader at the end, caret at the start", 20, (1.5, 120.0), (1.0, 120.0), false, false),
+        ] {
+            eprintln!("CASE {name}");
+            let surface = Surface::new(Default::default());
+            let words = "a line of words that wraps in the draft ".repeat(repeat);
+            let (view, input) = typed_draft(&surface, &words);
+            let text_size = |(scale, height): (f32, f32)| {
+                let mut cfg = input.config.borrow().clone();
+                cfg.style.font_size = Points(14.0 * scale);
+                cfg.style.line_height = Points(20.0 * scale);
+                if resize_first {
+                    resize(&view, (460.0, height));
+                }
+                config(&surface, &view, &cfg);
+                resize(&view, (460.0, height));
+            };
+            text_size(from);
+            if !caret_end {
+                input.send(EM_SETSEL, 0, 0);
+                process(&surface, &view, &input);
+                scroll_to(&view, Points(10_000.0));
+            }
+            editor(&input).probe("START");
+            eprintln!("lines {}", line_count(&input));
+            text_size(to);
+            editor(&input).probe("END");
+            eprintln!("lines {}", line_count(&input));
+            scroll_to(&view, Points(10_000.0));
+            editor(&input).probe("scrolled as far as it goes");
+            destroyed(&surface);
+        }
     }
 
     #[test]

@@ -1047,6 +1047,33 @@ impl Editor {
         self.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
     }
 
+    pub(crate) fn fill_box(&self) {
+        let limit = self.scroll_limit();
+        let mut scroll = POINT::default();
+        self.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+        if scroll.y > limit {
+            scroll.y = limit;
+            self.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+        }
+    }
+
+    pub(crate) fn probe(&self, at: &str) {
+        let mut scroll = POINT::default();
+        self.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+        let (_, end) = self.selection();
+        let c = self.props().client;
+        eprintln!(
+            "PROBE {at}: scroll {} limit {} range {:?} caret {} box {}..{} height {}",
+            scroll.y,
+            self.scroll_limit(),
+            self.vscroll(),
+            self.position(end).y,
+            c.top,
+            c.bottom,
+            c.bottom - c.top
+        );
+    }
+
     /// The farthest the text scrolls down (pixels): the last line at the
     /// client rectangle's bottom. From the services' own scroll range, the
     /// one `EM_SETSCROLLPOS` clamps to, so it holds at any display scale
