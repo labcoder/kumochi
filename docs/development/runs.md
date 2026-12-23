@@ -684,7 +684,9 @@ sequenceDiagram
   newer message and a lost shell end the run during the move as at any other time.
 - **Limits.** A gateway's error page or an empty 5xx isn't a `Whole` refusal, since a gateway can
   fail after the model behind it began to answer, so that message doesn't move. Claude Code reports a
-  used-up plan and a lost connection alike, so nothing moves once its question went in.
+  used-up plan and a lost connection alike, so nothing moves once its question went in. An Anthropic
+  401 retires its key without waiting for its body, so a message whose 401 came in pieces ends with
+  the key's notice, and the next one moves.
 
 ### Connection facts
 
