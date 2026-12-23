@@ -534,9 +534,15 @@ brings it home, with who the hold was for. Custody can't see a field's text, so 
   what parks; an empty field leaving at its source parks the spoken words;
 - otherwise they join the item.
 
-`given_back(slot)` says whether the slot's draft is such words, untouched as far as custody has heard: the
+`given_back(slot)` says what brought the slot's draft back (`Back`), while the draft is those words, untouched
+as far as custody has heard: such a hold, or a turn the brain turned down, with its reason if it gave one. The
 draft still stands at the generation they landed at, with no edits counted. It outlives a leave and a
-takeover. An edit, any other draft and a send end it, and words that joined the item never begin it. A
+takeover. An edit, any other draft and a send end it, as does a `Reminder` for them ("Words for the model on
+this computer"), whatever becomes of the press under it; a press the brain then turns down begins it anew.
+The pump gives the brain's reason with `turned_down`, for the words its `heard` just brought home. An item
+turned down keeps the reason (`held_for`) until Restore brings both into the field. The
+item has one reason for all its words, so a lost hold's words that share it with a turned-down message are
+said under that message's reason; on their own there they begin no line. A
 field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
 the first edit.
 

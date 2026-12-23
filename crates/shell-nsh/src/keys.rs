@@ -1,8 +1,8 @@
 //! The hold the dock's keys feed, shared by every system's keys. The default chord comes through
 //! [`Hold::deliver`] and a saved custom one through [`Hold::hear`]; everything after recognition is
-//! the same. A hold recognized on a ready link takes the talk Esc while its keys are down, unless
-//! its chord is custom, and its key-down, collection generation and end go to the pump's hold
-//! owner, which gives that Esc back through [`Hold::release_talk`] when it refuses the hold. The
+//! the same. A hold recognized on a ready link takes the talk Esc while its keys are down, which only
+//! a custom chord can do without, and its key-down, collection generation and end go to the pump's
+//! hold owner, which gives that Esc back through [`Hold::release_talk`] when it refuses the hold. The
 //! pump hears each effect stamped with the keys that made it, over a route of its own; once that
 //! route fails, the hold gives its Esc back and delivers nothing more. What differs by system comes
 //! through [`ChordKeys`]; plain Esc is each system's own.
@@ -39,10 +39,11 @@ pub(crate) enum Legacy {
 pub(crate) trait ChordKeys {
     /// The talk Esc's registration.
     type Talk;
-    /// Tries once for the talk Esc in `talk`: Esc with the chord's modifiers, held system-wide.
+    /// Tries once for the talk Esc in `talk`: Esc with the modifiers of the default chord, or of the
+    /// saved `custom` one, held system-wide.
     /// It must register through [`TalkEscape::acquire`], so the refusal that sticks until the
     /// release stays there.
-    fn take_talk(&self, talk: &mut TalkEscape<Self::Talk>) -> bool;
+    fn take_talk(&self, talk: &mut TalkEscape<Self::Talk>, custom: Option<ShortcutChord>) -> bool;
     /// Whether the last Esc given back is known to have gone back.
     fn escape_trusted(&self) -> bool;
     /// The live route's talk shortcut.
@@ -258,7 +259,7 @@ impl<K: ChordKeys> Hold<K> {
                 engaged: state.engaged(),
             },
             keys,
-            |talk| keys.take_talk(talk),
+            |talk| keys.take_talk(talk, None),
         );
         Delivered {
             deadline: state.deadline(),
@@ -272,8 +273,9 @@ impl<K: ChordKeys> Hold<K> {
     }
 
     /// Reads `event` for the saved custom chord and tells the pump what it means; returns what the
-    /// chord needs next. Its hold claims no Esc: any Esc the keys see cancels it. Without the
-    /// route's lease nothing starts and nothing opens.
+    /// chord needs next. Its hold talks even when its Esc is refused, since any Esc the keys see
+    /// cancels it; the app in front then gets that Esc too. Without the route's lease nothing
+    /// starts and nothing opens.
     pub(crate) fn hear(&self, keys: &K, event: shortcut::Event, mut at: EventTime) -> Wants {
         let Some(mut live) = self.custom.get().filter(|_| !self.lost.get()) else {
             return Wants::Neutral;
@@ -317,7 +319,10 @@ impl<K: ChordKeys> Hold<K> {
                 engaged: live.engaged(),
             },
             keys,
-            |_| true,
+            |talk| {
+                keys.take_talk(talk, Some(live.chord()));
+                true
+            },
         );
         if let Some(effect) = open_input.filter(|_| permit.is_some()) {
             self.send(NativeEvent::Keys { stamp, effect });
@@ -562,6 +567,8 @@ pub(crate) mod tests {
         static SUSPENDED: Cell<bool> = const { Cell::new(false) };
         /// The saved custom chord's lease, once a test gives it one.
         static CUSTOM: Cell<Option<Lease>> = const { Cell::new(None) };
+        /// The custom chord the last talk Esc was asked for.
+        static ASKED: Cell<Option<ShortcutChord>> = const { Cell::new(None) };
     }
 
     /// Keys whose talk Esc is refused or taken as asked.
@@ -572,7 +579,8 @@ pub(crate) mod tests {
     impl ChordKeys for Fake {
         type Talk = ();
 
-        fn take_talk(&self, talk: &mut TalkEscape<()>) -> bool {
+        fn take_talk(&self, talk: &mut TalkEscape<()>, custom: Option<ShortcutChord>) -> bool {
+            ASKED.set(custom);
             talk.acquire(|| if self.refuse { Err(()) } else { Ok(()) })
                 .is_ok()
         }
@@ -885,9 +893,9 @@ pub(crate) mod tests {
         (effects, ends)
     }
 
-    /// A saved custom chord talks and opens Chat on its own lease through the default's path. Its
-    /// hold takes no talk Esc, so keys that would refuse it still talk. Mutations: ask for the
-    /// Esc; drop the lease from the effects; drop the open.
+    /// A saved custom chord talks and opens Chat on its own lease through the default's path, even
+    /// when its Esc is refused. Mutations: need the Esc; drop the lease from the effects; drop the
+    /// open.
     #[test]
     fn a_custom_chord_talks_and_opens_chat_without_a_talk_escape() {
         let at = Instant::now();
@@ -914,6 +922,43 @@ pub(crate) mod tests {
             (vec![KeyEffect::CheckedOpen(LEASE)], vec![])
         );
         CUSTOM.set(None);
+    }
+
+    /// A custom hold takes Esc with its own chord's modifiers, never the default's, until it is
+    /// released, cancelled by an Esc the keys see, or reset by the claimed one. Mutations: ask for
+    /// the default's; keep it past any of the ends.
+    #[test]
+    fn a_custom_hold_takes_its_own_chord_s_escape_until_its_end() {
+        let keys = Fake { refuse: false };
+        let ends: [fn(&Hold<Fake>, Instant); 3] = [
+            |hold, at| {
+                custom_chord(hold, Edge::Up, at);
+            },
+            |hold, at| {
+                hear(hold, custom::Event::Uncertain, at);
+            },
+            |hold, at| {
+                deliver(hold, &Fake { refuse: false }, Event::Reset, at);
+            },
+        ];
+        for end in ends {
+            let at = Instant::now();
+            let (hold, _heard) = following(ready(), at);
+            let due = at + Duration::from_millis(300);
+            custom_chord(&hold, Edge::Down, at);
+            assert!(!hold.talk_held(), "not before the hold is recognized");
+            hold.hear(&keys, proof(due), EventTime::new(due));
+            assert!(hold.talk_held());
+            assert_eq!(ASKED.take(), ShortcutChord::new(1, Some(6)).ok());
+            end(&hold, due);
+            assert!(!hold.talk_held());
+            CUSTOM.set(None);
+        }
+        let (hold, _heard) = wired(ready());
+        let due = chord(&hold, &keys, Edge::Down, Instant::now()).expect("a deadline");
+        ASKED.set(ShortcutChord::new(1, Some(6)).ok());
+        deliver(&hold, &keys, Event::Deadline, due);
+        assert_eq!(ASKED.take(), None, "the default asks for its own");
     }
 
     /// While a custom chord is live the default's keys do nothing. Mutation: feed them the hold.

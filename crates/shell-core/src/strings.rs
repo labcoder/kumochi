@@ -718,6 +718,8 @@ texts! {
     ShortcutUnwired => "shortcut-unwired",
     ShortcutOldValue => "shortcut-old-value",
     ShortcutVoiceOver => "shortcut-voice-over",
+    ShortcutEscapeStart => "shortcut-escape-start",
+    ShortcutEscapeForceQuit => "shortcut-escape-force-quit",
     ShortcutUnverified => "shortcut-unverified",
     ShortcutSaving => "shortcut-saving",
     ShortcutNotSaved => "shortcut-not-saved",
