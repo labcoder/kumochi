@@ -45,8 +45,8 @@ enum Ask {
     /// The label for a watch is on screen.
     Shown(WatchGen),
     Pose(Pose),
-    /// What kept a press from taking him is over.
-    Grip,
+    /// The screen capture that covered his window is over.
+    Uncovered,
     /// Whether the dock shows its peek and its panel.
     Dock([bool; 2]),
     /// The dock's scale.
@@ -85,11 +85,14 @@ impl<H: Hosts> Desk<H> {
             Ask::Still => return [self.sample(now), None],
             Ask::Shown(watch) => self.perch.shown(watch),
             Ask::Pose(pose) => return [self.pose(&pose), None],
-            Ask::Grip => {
-                if self.perch.host().is_some() && self.perch.body().is_some() {
-                    return [self.follow(Look::Stay(true)), None];
-                }
+            // Hidden meanwhile, his window wasn't shown again, and no press could take him.
+            Ask::Uncovered if self.perch.host().is_none() => {
+                self.hosts.stand(None);
             }
+            Ask::Uncovered if self.perch.body().is_some() => {
+                return [self.follow(Look::Stay(true)), None];
+            }
+            Ask::Uncovered => {}
             Ask::Dock(open) => {
                 let was = std::mem::replace(&mut self.dock, open);
                 let opened = (0..2).any(|part| open[part] && !was[part]);
@@ -347,11 +350,6 @@ pub(crate) fn pose(pose: Pose) {
     ask(Ask::Pose(pose));
 }
 
-/// What kept a press from taking him, such as a screen capture, is over.
-pub(crate) fn regrip() {
-    ask(Ask::Grip);
-}
-
 /// Takes him off his seat for the granted press `stamp`, made as he sat at `revision`; whether he
 /// was still there. Not while a call further up this thread's stack is at the seat.
 pub(crate) fn lift(stamp: u64, revision: u64) -> bool {
@@ -359,6 +357,11 @@ pub(crate) fn lift(stamp: u64, revision: u64) -> bool {
         desk.try_borrow_mut()
             .is_ok_and(|mut desk| desk.lift(stamp, revision))
     })
+}
+
+/// The screen capture that covered his window is over: it stands where it belongs by now.
+pub(crate) fn uncovered() {
+    ask(Ask::Uncovered);
 }
 
 /// The dock is confirmed as `geometry`: one that opened, or changed scale, calls him home.

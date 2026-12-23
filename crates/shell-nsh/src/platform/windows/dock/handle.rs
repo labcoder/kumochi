@@ -14,8 +14,9 @@ use windows::Win32::Foundation::{HWND, LRESULT};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_MOUSEFIRST, WM_MOUSELAST};
 
+use super::super::capture;
 use super::binding::{self, Kind};
-use crate::platform::shell::seat::{self, Perched};
+use crate::platform::shell::seat::Perched;
 
 /// Its window class's own name.
 const NAME: &str = "kumo-handle";
@@ -31,8 +32,6 @@ thread_local! {
     static SEAT: Cell<Option<Perched>> = const { Cell::new(None) };
     /// The pointer is over it, and its leaving will be told.
     static OVER: HoverBoundary = HoverBoundary::default();
-    /// A screen capture has it hidden, from his window's cover until that is restored.
-    static CAPTURED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Its window, while a press can land on it.
@@ -62,23 +61,10 @@ pub(in crate::platform::windows) fn hide() -> bool {
     shown().is_none()
 }
 
-/// Hides it for a screen capture, until [`release`]; whether it's gone.
-pub(in crate::platform::windows) fn capture() -> bool {
-    CAPTURED.set(true);
-    hide()
-}
-
-/// The capture is over, however it ended: he can be taken again as he sits now.
-pub(in crate::platform::windows) fn release() {
-    if CAPTURED.replace(false) {
-        seat::regrip();
-    }
-}
-
 /// Puts it under his window as `grip` has him sit, or takes it away; whether his window is still
 /// directly above the host's.
 pub(super) fn grip(grip: Option<(HostId, Perched)>) -> bool {
-    let Some((host, seat)) = grip.filter(|_| !CAPTURED.get()) else {
+    let Some((host, seat)) = grip.filter(|_| !capture::kumo_covered()) else {
         // One that stays on screen takes presses for no seat, and passes none on.
         hide();
         return true;
@@ -155,6 +141,7 @@ impl Handle {
 
 #[cfg(test)]
 mod tests {
+    use kumochi_shell_core::presence::exclusion::machine::Slot;
     use kumochi_shell_core::presence::kumo::Body;
     use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -163,6 +150,7 @@ mod tests {
 
     use super::super::super::binding::tests::{Window, kumo_under};
     use super::*;
+    use crate::platform::capture::{Op, Reply};
 
     fn over(window: HWND) -> Option<HWND> {
         // SAFETY: a read of the z-order above a live test window.
@@ -211,14 +199,17 @@ mod tests {
 
         assert!(grip(None));
         assert_eq!(shown(), None);
-        assert!(capture());
-        assert!(grip(Some((id(host.0), seat(300.0)))));
-        assert_eq!(shown(), None, "a capture may see it");
-        release();
         assert!(grip(Some((id(host.0), seat(300.0)))));
         there(300.0);
-        assert!(capture());
+        let Reply::Read(held @ Some(_)) = capture::answer(Slot::Kumo, Op::Snapshot, None) else {
+            panic!("his window's receipt");
+        };
+        assert_eq!(capture::answer(Slot::Kumo, Op::Exclude, held), Reply::Done);
         assert_eq!(shown(), None);
-        release();
+        assert!(grip(Some((id(host.0), seat(340.0)))));
+        assert_eq!(shown(), None, "a capture may see it");
+        assert_eq!(capture::answer(Slot::Kumo, Op::Restore, held), Reply::Done);
+        assert!(grip(Some((id(host.0), seat(340.0)))));
+        there(340.0);
     }
 }

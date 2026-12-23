@@ -297,11 +297,15 @@ fn below(window: HWND, above: HWND) -> bool {
     .any(|at| at == window)
 }
 
-/// Shows Kumo's own window directly above `host`'s, or above every window; whether it's there.
+/// Shows Kumo's own window directly above `host`'s, or above every window; whether it's there. One
+/// hidden under a capture stays so, and the seat is asked again once that is over.
 pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
     let Some(window) = panel_like(Kind::Kumo) else {
         return false;
     };
+    if super::capture::kumo_covered() && !presence::shown(window) {
+        return true;
+    }
     let Some(host) = host else {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // SAFETY: the marker names this thread's own live top-level window.
