@@ -1093,6 +1093,12 @@ when a server is saved and whenever a check starts or ends, and is `None` once t
 `Ready`'s `pictures` is what the server will be sent, so it can be off when the user said yes and the
 server's list says the model reads text alone.
 
+After it goes the saved model as the local route's [`Models`](ipc.md#account) list, when that list
+changed: its slug and shown name whether or not the server answers, so the chip keeps its name
+while the server is checked or not running, and its image answer once a check makes it Ready. The
+list is empty once the server is removed, and isn't sent while `LOCAL_CHAT` is off. It goes to the
+shell alone.
+
 **Two names.** The server's own id for its model is a `LocalModelId`, kept exactly as the server
 lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`
 lists a model it was given no alias for by its file path, which can hold the user's name, so the

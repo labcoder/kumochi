@@ -258,6 +258,8 @@ pub struct Settings {
     view_generation: Option<u64>,
     notice: Option<UserError>,
     notice_slot: Option<Slot>,
+    /// Why the microphone's and each appearance setting's last save was refused, until one is kept.
+    refusals: Vec<(Slot, UserError)>,
     taskbar_refusal: Option<TaskbarRefusal>,
     assistant: FieldState,
     user: FieldState,
@@ -445,6 +447,9 @@ impl Settings {
         {
             self.model_queued = None;
         }
+        if !pending.failed {
+            self.forget_refusal(pending.slot);
+        }
         if !pending.failed
             && self
                 .notice_slot
@@ -502,13 +507,12 @@ impl Settings {
 
     /// The appearance choices whose save was refused, by the link or the brain.
     pub fn appearance_not_saved(&self) -> AppearanceFields {
-        let refused = match self.notice_slot {
-            Some(Slot::Appearance(change)) => Some(change),
+        let refused = self.refusals.iter().filter_map(|(slot, _)| match slot {
+            Slot::Appearance(change) => Some(*change),
             _ => None,
-        };
-        [self.appearance_send_failed, refused]
-            .into_iter()
-            .flatten()
+        });
+        refused
+            .chain(self.appearance_send_failed)
             .fold(AppearanceFields::default(), AppearanceFields::with)
     }
 
@@ -516,8 +520,21 @@ impl Settings {
         self.pending.iter().any(|p| p.slot == Slot::Microphone)
     }
 
-    pub fn microphone_not_saved(&self) -> bool {
-        self.notice_slot == Some(Slot::Microphone)
+    pub fn microphone_error(&self) -> Option<&UserError> {
+        self.refusal(|slot| slot == Slot::Microphone)
+    }
+
+    pub fn kumo_rate_error(&self) -> Option<&UserError> {
+        self.refusal(|slot| matches!(slot, Slot::Appearance(AppearanceChange::KumoRate(_))))
+    }
+
+    fn refusal(&self, of: impl Fn(Slot) -> bool) -> Option<&UserError> {
+        let found = self.refusals.iter().find(|(slot, _)| of(*slot));
+        found.map(|(_, error)| error)
+    }
+
+    fn forget_refusal(&mut self, of: Slot) {
+        self.refusals.retain(|(slot, _)| !slot.same_setting(of));
     }
 
     fn send_microphone(
@@ -919,6 +936,12 @@ impl Settings {
             .or(Some(saved))
     }
 
+    pub fn taskbar_saving(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.slot, Slot::Taskbar(_)))
+    }
+
     pub fn taskbar_save_notice(&self) -> Option<&UserError> {
         let refusal = self.taskbar_refusal.as_ref()?;
         (refusal.generation == Some(self.view_generation?)
@@ -1130,6 +1153,10 @@ impl Settings {
         self.notice = Some(error.clone());
         self.notice_slot = failed;
         let slot = failed?;
+        if matches!(slot, Slot::Microphone | Slot::Appearance(_)) {
+            self.forget_refusal(slot);
+            self.refusals.push((slot, error.clone()));
+        }
         if slot == Slot::QuitWarning(None) {
             self.quit_warning_error = Some(error.clone());
         }
@@ -1169,6 +1196,7 @@ impl Settings {
         self.show_screen_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = None;
+        self.refusals.clear();
         self.pending.clear();
         if self
             .notice_slot

@@ -666,7 +666,7 @@ full-width strip beneath the model status.
 
 `shell-core::settings::Settings::voice_section` projects the saved choices and the current
 brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
-Speak answers aloud saves talk-back, and Free up memory when idle sets the speech-input unload
+Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
 policy. All three retain the ordered Settings answer, pending and refusal behavior.
 
 Hearing you and Talking back read their exact installed model-file sizes from the shared
