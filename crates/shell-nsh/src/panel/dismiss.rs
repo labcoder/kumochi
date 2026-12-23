@@ -131,7 +131,9 @@ impl Panel {
 
     fn close_and_refocus(self: &Rc<Self>) {
         self.close_dismissal();
-        if let (Some(opening), Some(button)) = (self.opening.get(), self.dismiss_button.get()) {
+        if let Some(opening) = self.opening.get()
+            && self.dismiss_button.get().is_some()
+        {
             let panel = Rc::downgrade(self);
             self.root.run(|| {
                 drop(request_animation_frame(move |_| {
@@ -141,7 +143,7 @@ impl Panel {
                             panel.opening.get() == Some(opening)
                                 && panel.dismissal.try_get() == Some(None)
                         })
-                        .and_then(|panel| panel.focus_after_picker(button))
+                        .and_then(|panel| panel.dismissal_focus())
                     {
                         focus.focus();
                     }
@@ -150,19 +152,19 @@ impl Panel {
         }
     }
 
-    /// The picker's `button`, or the selected tab where neither of its places shows: the panel can
-    /// change size, or leave the conversation, while the picker is open.
-    fn focus_after_picker(&self, button: ElementRef) -> Option<ElementRef> {
-        match self.header.get() {
-            Some(header)
-                if !self.dismiss_available.get_untracked()
-                    || button.node().is_none()
-                    || !header.converses(self.view.tasks()) =>
-            {
-                header.selected_tab()
-            }
-            _ => Some(button),
+    /// The current opener, or the selected tab when neither place shows it.
+    fn dismissal_focus(&self) -> Option<ElementRef> {
+        let header = self.header.get();
+        if self.dismiss_available.get_untracked()
+            && header.is_none_or(|header| header.converses(self.view.tasks()))
+            && let Some(button) = self
+                .dismiss_button
+                .get()
+                .filter(|button| button.node().is_some())
+        {
+            return Some(button);
         }
+        header.and_then(Header::selected_tab)
     }
 
     fn choose_dismissal(
@@ -209,14 +211,16 @@ impl Panel {
             trigger,
             move || available.get(),
             move || {
-                if panel.upgrade().is_some_and(|panel| {
-                    panel.window_life.get() == Some(life)
-                        && header.admitted.get_untracked()
-                        && !available.get_untracked()
-                        && panel.dismissal.try_get() == Some(None)
-                }) && let Some(tab) = header.selected_tab()
+                if let Some(focus) = panel
+                    .upgrade()
+                    .filter(|panel| {
+                        panel.window_life.get() == Some(life)
+                            && header.admitted.get_untracked()
+                            && panel.dismissal.try_get() == Some(None)
+                    })
+                    .and_then(|panel| panel.dismissal_focus())
                 {
-                    tab.focus();
+                    focus.focus();
                 }
             },
         );
@@ -1081,6 +1085,61 @@ mod tests {
                 [tab_node(&panel.items, &words.get(Text::PanelChat))]
             );
         }
+    }
+
+    #[test]
+    fn a_dismiss_button_rebuilt_before_the_next_frame_keeps_keyboard_focus() {
+        let one = catalog().get(Text::DismissOne);
+        for commit_between in [false, true] {
+            let mut panel = Opened::new([520, 600], 1.0, false);
+            let changes = DRAWINGS.take().expect("the drawing's updates");
+            let [(_, old)] = panel.buttons(&[&one]).try_into().expect("the opener");
+            panel
+                .core
+                .set_states(old, nsh_core::tailwind::state::FOCUSED);
+            panel.settle();
+
+            changes.try_send(false).expect("mounted");
+            if commit_between {
+                panel.core.run_component_tasks();
+                panel
+                    .items
+                    .extend(panel.core.commit().expect("the opener went").items);
+                assert_eq!(panel.buttons(&[&one]), []);
+            }
+
+            changes.try_send(true).expect("mounted");
+            let focused = focused(&panel.settle());
+            let [(_, new)] = panel.buttons(&[&one]).try_into().expect("the new opener");
+            assert_ne!(old, new);
+            assert_eq!(focused, [new], "commit between changes: {commit_between}");
+        }
+    }
+
+    #[test]
+    fn a_picker_cannot_open_when_no_drawing_is_available() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        panel.begin(1, Instant::now());
+        panel.window_life.set(Some(1));
+
+        panel.dismiss_available.set(true);
+        panel.dismiss_available.set(false);
+        panel.arm_dismissal(1);
+        assert!(reports.is_empty(), "a stale press must not ask the pump");
+        assert!(panel.dismissal.with_untracked(Option::is_none));
+
+        panel.dismiss_available.set(true);
+        panel.arm_dismissal(1);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::ArmDismissal { opening: 1, serial })
+                if panel.dismissal.with_untracked(|picker| picker.as_ref().map(|p| p.serial))
+                    == Some(serial)
+        ));
+        panel.close_dismissal();
     }
 
     #[test]
