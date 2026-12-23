@@ -1,4 +1,4 @@
-//! sherpa-onnx v2.0.1's offline recognizer structs, transcribed field for field from its
+//! sherpa-onnx v2.0.1's offline recognizer and text-to-speech structs, transcribed field for field from its
 //! `c-api.h`. The header is the authority: the size, alignment and offset assertions below pin
 //! this transcription, and `measure_sherpa_layout` checks them against the header on the reference
 //! machine.
@@ -203,10 +203,147 @@ pub(super) struct RecognizerResult {
     pub segment_count: i32,
 }
 
+#[repr(C)]
+pub(super) struct RawTts {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+pub(super) struct VitsConfig {
+    pub model: Str,
+    pub lexicon: Str,
+    pub tokens: Str,
+    pub data_dir: Str,
+    pub noise_scale: f32,
+    pub noise_scale_w: f32,
+    pub length_scale: f32,
+    pub dict_dir: Str,
+}
+
+#[repr(C)]
+pub(super) struct MatchaConfig {
+    pub acoustic_model: Str,
+    pub vocoder: Str,
+    pub lexicon: Str,
+    pub tokens: Str,
+    pub data_dir: Str,
+    pub noise_scale: f32,
+    pub length_scale: f32,
+    pub dict_dir: Str,
+}
+
+#[repr(C)]
+pub(super) struct KokoroConfig {
+    pub model: Str,
+    pub voices: Str,
+    pub tokens: Str,
+    pub data_dir: Str,
+    pub length_scale: f32,
+    pub dict_dir: Str,
+    pub lexicon: Str,
+    pub lang: Str,
+}
+
+#[repr(C)]
+pub(super) struct KittenConfig {
+    pub model: Str,
+    pub voices: Str,
+    pub tokens: Str,
+    pub data_dir: Str,
+    pub length_scale: f32,
+    pub lexicon: Str,
+}
+
+#[repr(C)]
+pub(super) struct ZipvoiceConfig {
+    pub tokens: Str,
+    pub encoder: Str,
+    pub decoder: Str,
+    pub vocoder: Str,
+    pub data_dir: Str,
+    pub lexicon: Str,
+    pub feat_scale: f32,
+    pub t_shift: f32,
+    pub target_rms: f32,
+    pub guidance_scale: f32,
+}
+
+#[repr(C)]
+pub(super) struct PocketConfig {
+    pub lm_flow: Str,
+    pub lm_main: Str,
+    pub encoder: Str,
+    pub decoder: Str,
+    pub text_conditioner: Str,
+    pub vocab_json: Str,
+    pub token_scores_json: Str,
+    pub voice_embedding_cache_capacity: i32,
+}
+
+#[repr(C)]
+pub(super) struct SupertonicConfig {
+    pub duration_predictor: Str,
+    pub text_encoder: Str,
+    pub vector_estimator: Str,
+    pub vocoder: Str,
+    pub tts_json: Str,
+    pub unicode_indexer: Str,
+    pub voice_style: Str,
+}
+
+#[repr(C)]
+pub(super) struct TtsModelConfig {
+    pub vits: VitsConfig,
+    pub num_threads: i32,
+    pub debug: i32,
+    pub provider: Str,
+    pub matcha: MatchaConfig,
+    pub kokoro: KokoroConfig,
+    pub kitten: KittenConfig,
+    pub zipvoice: ZipvoiceConfig,
+    pub pocket: PocketConfig,
+    pub supertonic: SupertonicConfig,
+}
+
+#[repr(C)]
+pub(super) struct TtsConfig {
+    pub model: TtsModelConfig,
+    pub rule_fsts: Str,
+    pub max_num_sentences: i32,
+    pub rule_fars: Str,
+    pub silence_scale: f32,
+}
+
+#[repr(C)]
+pub(super) struct GenerationConfig {
+    pub silence_scale: f32,
+    pub speed: f32,
+    pub sid: i32,
+    pub reference_audio: *const f32,
+    pub reference_audio_len: i32,
+    pub reference_sample_rate: i32,
+    pub reference_text: Str,
+    pub num_steps: i32,
+    pub extra: Str,
+    pub phoneme_codepoints: *const i32,
+    pub phoneme_codepoints_lens: *const i32,
+    pub phoneme_codepoints_num_sentences: i32,
+    pub tokens: *const Str,
+    pub tokens_lens: *const i32,
+    pub tokens_num_sentences: i32,
+}
+
+#[repr(C)]
+pub(super) struct GeneratedAudio {
+    pub samples: *const f32,
+    pub n: i32,
+    pub sample_rate: i32,
+}
+
 /// Every size, alignment and offset Kumochi depends on, as `(name, value)`: the structs whole,
-/// each field Kumochi writes, and `text`, the one it reads. `measure_sherpa_layout` prints the
+/// each field Kumochi writes, and the ones it reads. `measure_sherpa_layout` prints the
 /// same names from C.
-pub(super) const LAYOUT: [(&str, usize); 16] = [
+pub(super) const LAYOUT: [(&str, usize); 31] = [
     (
         "sizeof(SherpaOnnxOfflineRecognizerConfig)",
         size_of::<RecognizerConfig>(),
@@ -271,11 +408,69 @@ pub(super) const LAYOUT: [(&str, usize); 16] = [
         "offsetof(SherpaOnnxOfflineRecognizerResult, text)",
         std::mem::offset_of!(RecognizerResult, text),
     ),
+    ("sizeof(SherpaOnnxOfflineTtsConfig)", size_of::<TtsConfig>()),
+    (
+        "sizeof(SherpaOnnxOfflineTtsModelConfig)",
+        size_of::<TtsModelConfig>(),
+    ),
+    (
+        "offsetof(SherpaOnnxOfflineTtsModelConfig, num_threads)",
+        std::mem::offset_of!(TtsModelConfig, num_threads),
+    ),
+    (
+        "offsetof(SherpaOnnxOfflineTtsModelConfig, debug)",
+        std::mem::offset_of!(TtsModelConfig, debug),
+    ),
+    (
+        "offsetof(SherpaOnnxOfflineTtsModelConfig, provider)",
+        std::mem::offset_of!(TtsModelConfig, provider),
+    ),
+    (
+        "offsetof(SherpaOnnxOfflineTtsModelConfig, supertonic)",
+        std::mem::offset_of!(TtsModelConfig, supertonic),
+    ),
+    (
+        "sizeof(SherpaOnnxGenerationConfig)",
+        size_of::<GenerationConfig>(),
+    ),
+    (
+        "offsetof(SherpaOnnxGenerationConfig, speed)",
+        std::mem::offset_of!(GenerationConfig, speed),
+    ),
+    (
+        "offsetof(SherpaOnnxGenerationConfig, sid)",
+        std::mem::offset_of!(GenerationConfig, sid),
+    ),
+    (
+        "offsetof(SherpaOnnxGenerationConfig, num_steps)",
+        std::mem::offset_of!(GenerationConfig, num_steps),
+    ),
+    (
+        "offsetof(SherpaOnnxGenerationConfig, extra)",
+        std::mem::offset_of!(GenerationConfig, extra),
+    ),
+    (
+        "sizeof(SherpaOnnxGeneratedAudio)",
+        size_of::<GeneratedAudio>(),
+    ),
+    (
+        "offsetof(SherpaOnnxGeneratedAudio, samples)",
+        std::mem::offset_of!(GeneratedAudio, samples),
+    ),
+    (
+        "offsetof(SherpaOnnxGeneratedAudio, n)",
+        std::mem::offset_of!(GeneratedAudio, n),
+    ),
+    (
+        "offsetof(SherpaOnnxGeneratedAudio, sample_rate)",
+        std::mem::offset_of!(GeneratedAudio, sample_rate),
+    ),
 ];
 
 /// The values `LAYOUT` must have on x64, worked out from the header by hand.
-const EXPECTED: [usize; 16] = [
-    624, 8, 504, 128, 8, 8, 528, 0, 8, 16, 96, 104, 108, 112, 120, 0,
+const EXPECTED: [usize; 31] = [
+    624, 8, 504, 128, 8, 8, 528, 0, 8, 16, 96, 104, 108, 112, 120, 0, 456, 424, 56, 60, 64, 368,
+    104, 4, 8, 40, 48, 16, 0, 8, 12,
 ];
 
 const _: () = {

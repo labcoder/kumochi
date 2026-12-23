@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use kumochi_protocol::message::{MAX_SAY_BYTES, MAX_SEGMENT_SECONDS};
+
 use crate::supervise::WorkerLost;
 
 /// The lowest capture rate accepted, in Hz [guess].
@@ -13,7 +15,24 @@ pub const MAX_SECONDS: u32 = 60;
 /// The most PCM one decode carries: [`MAX_SECONDS`] at [`MAX_RATE`], 16-bit.
 pub const MAX_PCM_BYTES: usize = 5_760_000;
 
-/// Why speech input's native side failed. It carries no native text and no paths.
+/// The highest rate a voice may speak at, in Hz; Supertonic's is 44,100.
+pub(crate) const MAX_VOICE_RATE: u32 = 48_000;
+/// The most PCM one Speak answers with: the longest segment at [`MAX_VOICE_RATE`], 16-bit.
+#[expect(clippy::as_conversions, reason = "a small constant; const has no From")]
+pub(crate) const MAX_SPOKEN_BYTES: usize = (MAX_VOICE_RATE * MAX_SEGMENT_SECONDS * 2) as usize;
+
+/// A language Supertonic speaks for Kumochi. English has its own voice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceLanguage {
+    /// Spanish.
+    Spanish,
+    /// French.
+    French,
+    /// Brazilian Portuguese.
+    BrazilianPortuguese,
+}
+
+/// Why the speech worker's native side failed. It carries no native text and no paths.
 #[derive(
     Debug, thiserror::Error, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
 )]
@@ -48,11 +67,11 @@ pub enum NativeError {
     /// The native library isn't the pinned release.
     #[error("the native library isn't the pinned release")]
     Abi,
-    /// The recognizer or a stream couldn't be created.
-    #[error("the recognizer or a stream couldn't be created")]
+    /// The recognizer, a stream or the voice couldn't be created.
+    #[error("the recognizer, a stream or the voice couldn't be created")]
     Create,
-    /// The audio can't be handed to the recognizer.
-    #[error("the audio can't be handed to the recognizer")]
+    /// The audio or text can't be handed to the model.
+    #[error("the audio or text can't be handed to the model")]
     Input,
     /// Decoding gave no result.
     #[error("decoding gave no result")]
@@ -60,6 +79,9 @@ pub enum NativeError {
     /// The transcript is too long or isn't UTF-8.
     #[error("the transcript is too long or isn't UTF-8")]
     Text,
+    /// Synthesis gave no audio, or audio that's too long or not finite.
+    #[error("synthesis gave no usable audio")]
+    Synthesis,
     /// The model folder or a model file isn't an ordinary trusted local path.
     #[error("the speech model path is unsafe")]
     ModelPath,
@@ -114,6 +136,14 @@ pub(crate) fn check_audio(rate: u32, samples: usize) -> Result<(), SpeechError> 
     }
 }
 
+/// Checks the text of one Speak, before sending and again in the worker.
+pub(crate) fn check_text(text: &str) -> Result<(), NativeError> {
+    if text.trim().is_empty() || text.len() > MAX_SAY_BYTES || text.contains('\0') {
+        return Err(NativeError::Input);
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) enum SpeechRequest {
     /// Stage the natives from `natives`, load them, create Parakeet's recognizer from `models`
@@ -121,7 +151,14 @@ pub(crate) enum SpeechRequest {
     Load { natives: PathBuf, models: PathBuf },
     /// Transcribe mono 16-bit little-endian PCM at `rate`.
     Decode { rate: u32, pcm: Vec<u8> },
-    /// Drop the recognizer and the natives.
+    /// As `Load`, but Supertonic's voice instead: a worker holds one model.
+    LoadVoice { natives: PathBuf, models: PathBuf },
+    /// Speak `text` whole.
+    Speak {
+        text: String,
+        language: VoiceLanguage,
+    },
+    /// Drop the model and the natives.
     Unload,
     #[cfg(debug_assertions)]
     Fault(SpeechFault),
@@ -137,6 +174,11 @@ impl std::fmt::Debug for SpeechRequest {
 pub(crate) enum SpeechReply {
     Loaded,
     Text(String),
+    /// Mono 16-bit little-endian PCM at `rate`.
+    Spoken {
+        rate: u32,
+        pcm: Vec<u8>,
+    },
     Unloaded,
     NotLoaded,
     Failed(NativeError),
@@ -147,6 +189,7 @@ impl std::fmt::Debug for SpeechReply {
         match self {
             Self::Loaded => f.write_str("Loaded"),
             Self::Text(text) => write!(f, "Text({} bytes)", text.len()),
+            Self::Spoken { rate, pcm } => write!(f, "Spoken({} bytes at {rate} Hz)", pcm.len()),
             Self::Unloaded => f.write_str("Unloaded"),
             Self::NotLoaded => f.write_str("NotLoaded"),
             Self::Failed(error) => write!(f, "Failed({error:?})"),
@@ -177,7 +220,10 @@ pub enum SpeechFault {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PCM_BYTES, SpeechError, SpeechReply, SpeechRequest, check_audio};
+    use super::{
+        MAX_PCM_BYTES, MAX_SAY_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
+        VoiceLanguage, check_audio, check_text,
+    };
 
     #[test]
     fn audio_must_fit_the_rate_bounds_and_both_ceilings() {
@@ -201,6 +247,14 @@ mod tests {
     }
 
     #[test]
+    fn spoken_text_must_say_something_within_the_ceiling() {
+        assert_eq!(check_text(&"a".repeat(MAX_SAY_BYTES)), Ok(()));
+        for text in ["", " \n", "a\0b", &"a".repeat(MAX_SAY_BYTES + 1)] {
+            assert_eq!(check_text(text), Err(NativeError::Input));
+        }
+    }
+
+    #[test]
     fn debug_shows_no_audio_text_or_paths() {
         let request = SpeechRequest::Load {
             natives: "C:\\private\\natives".into(),
@@ -214,5 +268,15 @@ mod tests {
         assert_eq!(format!("{decode:?}"), "SpeechRequest(***)");
         let text = SpeechReply::Text("a private sentence".into());
         assert_eq!(format!("{text:?}"), "Text(18 bytes)");
+        let speak = SpeechRequest::Speak {
+            text: "a private sentence".into(),
+            language: VoiceLanguage::Spanish,
+        };
+        assert_eq!(format!("{speak:?}"), "SpeechRequest(***)");
+        let spoken = SpeechReply::Spoken {
+            rate: 44_100,
+            pcm: vec![7; 4],
+        };
+        assert_eq!(format!("{spoken:?}"), "Spoken(4 bytes at 44100 Hz)");
     }
 }
