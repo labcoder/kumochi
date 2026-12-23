@@ -115,8 +115,13 @@ recovery ends, and the pump with it, at the quit's retire, when the native route
 dock is destroyed. A destroyed dock also quits, because nothing would show the recovery and no
 deadline would be left. A dock that can't be placed quits too.
 
+That is the stopped link's rule only. On an ordinary connected start, a dock whose first place
+fails (on the Mac, a primary display that doesn't map: [presence.md](presence.md)) ends nothing.
+The shell stays up behind its tray, whose Settings still opens the window and whose Quit still
+quits, and the next display change places the dock where the settings asked.
+
 A dock the system hides is still bound, so the recovery waits for it: a display change can leave
-no desktop to place it on for a moment (mixed scales, or the primary screen read two ways), and
+no desktop to place it on for a moment (a primary that doesn't map, or the primary screen read two ways), and
 the next change places it again. The pump owns the bound. `DockPlaced(None)` during a held
 recovery records the instant the dock must show again by (`Recovery::Held(Some(until))`,
 `PLACED_BACK_BY` = 10 s later, a budget and not measured), asks one `Next::Wake` for it, and
@@ -204,7 +209,9 @@ the first bind counts, and a refusal counts too. The window stays the surface's 
 ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
 window:
 - **Place** reads the primary work area, display top and scale through shell-core's `platform::macos::desktop`,
-  builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. It
+  builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. The
+  scale is the primary's own; a display beside it at another scale, mirrored or not mappable
+  changes nothing here ([presence.md](presence.md)). It
   sets that frame, orders the window front without activating it, and applies the wanted picture.
   The top bar spans the full display for centring, preview and snapping, flush with the top
   even over the menu. A camera cutout moves an intersecting bar down, never sideways.
