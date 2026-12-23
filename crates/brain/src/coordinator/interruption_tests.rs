@@ -122,8 +122,8 @@ impl Sweep {
         for effect in effects {
             match effect {
                 Effect::Store(StoreOp::BuildContext(build)) => {
-                    let mut built = screened(build.key, &[build.thread]);
-                    if let Input::ContextBuilt(done) = &mut built
+                    let mut context = screened(build.key, &[build.thread]);
+                    if let Input::ContextBuilt(done) = &mut context
                         && build.snapshot.is_none()
                     {
                         done.snapshot = Some(RunSnapshot {
@@ -131,7 +131,7 @@ impl Sweep {
                             ..defaults()
                         });
                     }
-                    let effects = self.core.handle(built).unwrap();
+                    let effects = self.core.handle(context).unwrap();
                     self.run(effects);
                 }
                 Effect::Store(mut op) => {
@@ -329,8 +329,7 @@ impl Sweep {
         store
             .pages()
             .events_page(T, None, 50)
-            .map(|(rows, _)| rows)
-            .unwrap_or_default()
+            .map_or(Vec::new(), |(rows, _)| rows)
     }
 }
 
@@ -443,7 +442,9 @@ fn every_interruption_stores_a_message_once_with_a_true_label() {
                         PageEventKind::ConnectionFailed { failure, .. } => Some(failure.delivery),
                         _ => None,
                     };
-                    if says != proven(moment, event) {
+                    // runs.md saves a failure with no named cause as generic, whatever it proves.
+                    let unnamed = matches!(event, E::Admission | E::Unreachable | E::Rejected);
+                    if !unnamed && says != proven(moment, event) {
                         wrong.push(format!(
                             "LABEL {says:?}, KNOWN {:?}: {cell}",
                             proven(moment, event)

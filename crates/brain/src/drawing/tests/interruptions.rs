@@ -37,6 +37,7 @@ enum Way {
 /// Until a redraw has shown, nothing but the user's own clear or delete leaves the person with no
 /// drawing, now or after a restart.
 #[test]
+#[expect(clippy::too_many_lines, reason = "each cell is one path, start to end")]
 fn an_interrupted_redraw_never_leaves_no_drawing() {
     use Happens as H;
     let (mut wrong, mut cells) = (Vec::new(), 0);
@@ -59,6 +60,16 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
             H::Replaced,
             H::LateStop,
         ] {
+            // Only a cloud redraw with a free place keeps the old drawing until the new one shows.
+            if way != Way::Cloud
+                && matches!(moment, Moment::Saving | Moment::Saved)
+                && matches!(
+                    event,
+                    H::Stop | H::StepRefused | H::SceneRefused | H::LateStop
+                )
+            {
+                continue;
+            }
             let mut drawing = Drawing::default();
             let mut store = Store {
                 unprepared: true,
