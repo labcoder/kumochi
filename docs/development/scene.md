@@ -89,9 +89,11 @@ table there says which fields each rule covers:
 - A colour ignores case and expands `#rgb`. An unknown colour or style word, such as a node shape
   `cloud`, uses the field's default. A few synonyms are read, such as `above`, `LR` or `rectangle`.
 - `"2"`, `400.0`, `"300ms"` and `"true"` are read as the number or flag, a number where text belongs
-  as that text, and `{"x":1,"y":2}` or `"home"` as a point or a reference. A timing that makes no
-  sense is left out.
-- `null` counts as missing. A style or placement field on a kind that doesn't have it is left out.
+  as that text, and `{"x":1,"y":2}` or `"home"` as a point or a reference, only where one point
+  belongs: a bare one in place of a list, or of a key's time and value, is refused. A timing that
+  makes no sense is left out.
+- `null` counts as missing. A style or placement field on a kind that doesn't have it is left out,
+  but `x` and `y` only on a node, edge, diagram or table, which the layout places.
 - A row, series or shape without an id gets one as an edge does, and a missing `alt` uses `title`.
 
 What would change the meaning or lose content stays refused: an unknown shape or chart `kind`, any

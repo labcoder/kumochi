@@ -174,7 +174,23 @@ fn a_point_or_reference_reads_in_either_spelling() {
             json!({"data":[{"x":0,"y":1},{"x":2,"y":3}]}),
             json!({"data":[[0,1],[2,3]]}),
         ),
+        (
+            "arrow",
+            json!({"via":[{"x":1,"y":2}]}),
+            json!({"via":[[1,2]]}),
+        ),
+        (
+            "anim",
+            json!({"track":"pos","keys":[[0,{"x":1,"y":2}],[400,[3,4]]]}),
+            json!({"track":"pos","keys":[[0,[1,2]],[400,[3,4]]]}),
+        ),
     ]);
+    let data = |data: Value| step("set", &json!({"target":"a","data":data}));
+    assert_eq!(
+        parse_draw_record(&data(json!([{"x":10,"y":20}]))),
+        parse_record(&data(json!([[10, 20]])))
+    );
+    parse_draw_record(&data(json!({"x":10,"y":20}))).expect_err("one point is not a list");
 }
 
 #[test]
@@ -212,6 +228,20 @@ fn a_slip_that_changes_the_meaning_or_carries_content_stays_refused() {
         ("shape", json!({"text":"Hi"}), ErrorCode::UnknownField),
         ("node", json!({"typo":1}), ErrorCode::UnknownField),
         ("series", json!({"x":[1,2]}), ErrorCode::UnknownField),
+        ("series", json!({"x":10,"y":20}), ErrorCode::UnknownField),
+        ("path", json!({"x":10,"y":20}), ErrorCode::UnknownField),
+        // Read as a list, one point would be two values and a key's place its time.
+        (
+            "series",
+            json!({"data":{"x":10,"y":20}}),
+            ErrorCode::Malformed,
+        ),
+        (
+            "anim",
+            json!({"keys":[{"x":0,"y":10},{"x":400,"y":20}]}),
+            ErrorCode::Malformed,
+        ),
+        ("arrow", json!({"via":{"x":1,"y":2}}), ErrorCode::Malformed),
         ("chart", json!({"scale":"log"}), ErrorCode::UnknownField),
         ("edge", json!({"head":"start"}), ErrorCode::UnknownField),
         ("node", json!({"id":7}), ErrorCode::Malformed),

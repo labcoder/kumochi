@@ -31,6 +31,8 @@ enum Rule {
     Kind(Synonyms),
     Time,
     Number,
+    /// Numbers with points at this list level, the only place `{"x":1,"y":2}` is one.
+    Points(usize),
     Flag,
     Label,
     Point,
@@ -108,11 +110,11 @@ const CONTENT: &[(&str, &str, Rule)] = &[
     ("from", "line arrow", Rule::Point),
     ("to", "line arrow", Rule::Point),
     ("target", "highlight callout", Rule::Point),
-    ("via", "line arrow", Rule::Number),
-    ("points", "shape", Rule::Number),
+    ("via", "line arrow", Rule::Points(1)),
+    ("points", "shape", Rule::Points(1)),
     ("r", "shape", Rule::Number),
-    ("data", "series set", Rule::Number),
-    ("keys", "anim", Rule::Number),
+    ("data", "series set", Rule::Points(1)),
+    ("keys", "anim", Rule::Points(2)),
     ("repeat", "anim", Rule::Number),
     ("yoyo", "anim", Rule::Flag),
     ("emphasis", "row set", Rule::Flag),
@@ -219,12 +221,18 @@ fn fix(fields: &mut Fields, kind: &str) {
         .collect();
 }
 
-/// A series's `x` list would be its data and a chart's `"scale":"log"` its reading, so only a
-/// number there is style.
+/// An `x` and `y` are only a place where the layout picks one anyway: on a series they are its data,
+/// and a path or shape would be drawn somewhere else. A chart's `"scale":"log"` is its reading.
 fn misplaced_style(name: &str, value: &RawValue, kind: &str) -> bool {
     puts(kind)
         && STYLE.iter().any(|(field, ..)| *field == name)
-        && (!matches!(name, "x" | "y" | "scale") || from_str::<f64>(value.get()).is_ok())
+        && match name {
+            "x" | "y" => {
+                has("node edge diagram table", kind) && from_str::<f64>(value.get()).is_ok()
+            }
+            "scale" => from_str::<f64>(value.get()).is_ok(),
+            _ => true,
+        }
 }
 
 fn puts(kind: &str) -> bool {
@@ -254,12 +262,14 @@ fn read(rule: &Rule, value: Box<RawValue>) -> Option<Box<RawValue>> {
         }
         (Rule::Time, text) => {
             let time = match text.as_deref().and_then(|text| text.strip_suffix("ms")) {
-                Some(time) => number(&raw(&time.trim_end()), 0),
-                None => number(&value, 0),
+                Some(time) => number(&raw(&time.trim_end()), 0, None),
+                None => number(&value, 0, None),
             };
             from_str::<u64>(time.get()).is_ok().then_some(time)
         }
-        (Rule::Number, _) | (Rule::Point, None) => Some(number(&value, 0)),
+        (Rule::Number, _) => Some(number(&value, 0, None)),
+        (Rule::Points(level), _) => Some(number(&value, 0, Some(*level))),
+        (Rule::Point, None) => Some(number(&value, 0, Some(0))),
         (Rule::Point, Some(id)) => Some(raw(&serde_json::json!({ "ref": id }))),
         (Rule::Flag, Some(text)) => match text.to_ascii_lowercase().parse::<bool>() {
             Ok(flag) => Some(raw(&flag)),
@@ -275,20 +285,24 @@ fn read(rule: &Rule, value: Box<RawValue>) -> Option<Box<RawValue>> {
     }
 }
 
-/// A number written as text, a whole number written as a fraction, or a point written as
-/// `{"x":1,"y":2}`, in a value or a list of them. A colour key's colour is read too.
-fn number(value: &RawValue, depth: usize) -> Box<RawValue> {
+/// A number written as text or a whole number written as a fraction, in a value or a list of them,
+/// and at list level `points` a point written as `{"x":1,"y":2}`. A colour key's colour is read too.
+fn number(value: &RawValue, depth: usize, points: Option<usize>) -> Box<RawValue> {
     let json = value.get();
     if depth < MAX_LIST_DEPTH {
         if let Ok(items) = from_str::<Vec<Box<RawValue>>>(json) {
-            let items: Vec<_> = items.iter().map(|item| number(item, depth + 1)).collect();
+            let items: Vec<_> = items
+                .iter()
+                .map(|item| number(item, depth + 1, points))
+                .collect();
             return raw(&items);
         }
-        if let Ok(point) = from_str::<Fields>(json)
+        if points == Some(depth)
+            && let Ok(point) = from_str::<Fields>(json)
             && point.0.len() == 2
             && let (Some(x), Some(y)) = (point.0.get("x"), point.0.get("y"))
         {
-            return raw(&[number(x, MAX_LIST_DEPTH), number(y, MAX_LIST_DEPTH)]);
+            return raw(&[x, y].map(|value| number(value, MAX_LIST_DEPTH, None)));
         }
     }
     let text = from_str::<String>(json).ok();
