@@ -3058,8 +3058,8 @@ fn a_link_comes_back_from_a_hold_that_starts_no_task() {
         let app = composer.and_then(|c| c.app);
         assert_eq!(app.as_ref().map(AppName::as_str), Some("Notes"), "{end}");
         if matches!(end, "empty" | "refused") {
-            let at = told.iter().find_map(|told| match told {
-                Told::Box(BoxTold::Fill(write)) => Some(chat.apply(write)),
+            let at = told.iter().find_map(|Told::Box(told)| match told {
+                BoxTold::Fill(write) => Some(chat.apply(write)),
                 _ => None,
             });
             drop(chat.linked_turns());
