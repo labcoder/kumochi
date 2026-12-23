@@ -2,7 +2,7 @@ mod axis;
 
 use super::{
     PrepareError,
-    primitives::{Build, covers, ellipse, invariant, rect_corners},
+    primitives::{Build, covers, invariant, rect_corners},
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -101,15 +101,12 @@ pub(super) fn retained_bytes(state: &LayoutState) -> usize {
 struct Drawing {
     bounds: Rect,
     output: Vec<Prim>,
-    /// Whether this is a whole pie whose labels all lie on its disc.
-    on_disc: bool,
 }
 impl Drawing {
     fn new(bounds: Rect) -> Self {
         Self {
             bounds,
             output: Vec::new(),
-            on_disc: false,
         }
     }
     fn rect(&mut self, rect: Rect, radius: f32, color: Paint) {
@@ -292,11 +289,6 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
             let [mut angle, span] = basis
                 .pie
                 .unwrap_or([-std::f64::consts::FRAC_PI_2, std::f64::consts::TAU]);
-            let disc = ellipse(
-                Rect::centered(center, Vec2::new(radius, radius) * 2.0),
-                crate::path::ELLIPSE_SEGMENTS,
-            );
-            out.on_disc = span >= std::f64::consts::TAU;
             for (i, p) in series.data.iter().enumerate() {
                 build.check_cancel()?;
                 let share = (point(p, i).1 / scale) / total;
@@ -328,7 +320,7 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
                         let width = (radius * 0.9).max(1.0);
                         let origin = center + direction(middle) * (radius * 0.64)
                             - Vec2::new(width * 0.5, style.size * 0.65);
-                        let size = out.label(
+                        out.label(
                             pie_label(plot.categories.get(i), global_share)?,
                             origin,
                             width,
@@ -337,8 +329,6 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
                             build.theme.fg.into(),
                             build,
                         )?;
-                        let at = origin + Vec2::new(width, size.y) * 0.5;
-                        out.on_disc &= covers(&disc, Rect::centered(at, size));
                     }
                 }
                 angle = end;
@@ -361,10 +351,11 @@ fn install(
     let opacity = crate::state::object::visual(&source)
         .and_then(|v| v.opacity)
         .map_or(1.0, crate::Finite::get);
-    // A label that reaches past the chart's frame grows the bounds past it.
+    // A label that reaches past the chart's frame grows the bounds past it. A pie's sit on their own
+    // slices, though an end may reach past one.
     let grounded = match drawing.output.first() {
         Some(Prim::Rect { rect, .. }) => covers(&rect_corners(*rect), drawing.bounds),
-        _ => drawing.on_disc,
+        _ => true,
     };
     let mut placed = Placed::new(
         Item {
