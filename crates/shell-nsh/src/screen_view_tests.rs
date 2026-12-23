@@ -148,22 +148,26 @@ fn the_screens_removal_is_announced_as_a_change_and_once() {
             _ => None,
         })
         .collect();
-    let field = |mounted: &Mounted| {
-        (mounted.items.iter())
-            .find_map(|item| match item {
-                MountItem::Input { id, .. } => Some(mounted.edges(*id)[1]),
-                _ => None,
-            })
-            .expect("the field")
+    let height = |mounted: &Mounted, line| {
+        let mut path = Vec::new();
+        mounted.core.key_path(line, &mut path);
+        let around = path.iter().filter(|id| **id != line);
+        let heights = around
+            .filter_map(|id| mounted.core.measure(*id))
+            .map(|place| place.frame.size.height.0);
+        heights.fold(f32::INFINITY, f32::min)
     };
-    let above = field(&mounted);
     mounted.step(move |shown, _| shown.set(on(SlotKey::Kumo, gone)));
     let line = mounted.text_of(&removed).expect("the line shows");
     assert!(texts.contains(&line), "its text was mounted before");
     assert_eq!(region(&mounted, line), Some(LiveRegion::Polite));
+    assert!(height(&mounted, line) > 0.0, "the line has room");
     let task = SlotKey::Task(kumochi_protocol::message::ThreadId(9));
     mounted.step(move |shown, _| shown.set(on(task, None)));
-    assert!((field(&mounted) - above).abs() < f32::EPSILON, "no room");
+    assert!(
+        height(&mounted, line) < f32::EPSILON,
+        "and none while empty"
+    );
     mounted.step(move |shown, _| shown.set(on(SlotKey::Kumo, gone)));
     assert_eq!(region(&mounted, line), Some(LiveRegion::None), "not again");
     mounted.step(move |shown, _| shown.set(on(SlotKey::Kumo, None)));

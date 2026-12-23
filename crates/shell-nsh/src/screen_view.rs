@@ -80,7 +80,7 @@ pub(crate) fn screen_row(attaching: &Attaching) -> (impl IntoElement, View) {
         )
         .element_ref(&chip)
     });
-    let line = view()
+    let removed = view()
         .flex_shrink_0()
         .mx(px(8.0))
         .overflow_hidden()
@@ -98,7 +98,7 @@ pub(crate) fn screen_row(attaching: &Attaching) -> (impl IntoElement, View) {
                 .accessibility_live_region(move || live.get())
                 .text_color(|| theme().secondary_foreground),
         );
-    (screen, line)
+    (screen, removed)
 }
 
 /// Whether [`screen_row`] shows anything.
