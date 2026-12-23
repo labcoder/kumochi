@@ -16,7 +16,8 @@ pub const PERCH_WIDTH: f64 = 32.0;
 /// Kumo's spring: how long it takes to respond, in seconds, and its damping.
 const RESPONSE: f64 = 0.30;
 const DAMPING: f64 = 0.50;
-/// The widest the spring takes him on the way to a wider width, in those widths.
+/// How far past a new width he goes on the way to it at most: this many times a wider one, and a
+/// narrower one over this.
 pub const SWING: f64 = 1.17;
 /// What is left of a move, in physical pixels, once it no longer shows.
 const REST: f64 = 0.25;
@@ -128,12 +129,21 @@ impl Lift {
     pub fn body(&self, now: Instant) -> Body {
         let part = spring(self.elapsed(now));
         let [x, y, wider] = self.left.map(|left| left * part);
+        // The spring goes past by a part of the change, which can be more than all of a small width.
+        let eased = |width: f64| {
+            let least = if self.left[2] > 0.0 {
+                width / SWING
+            } else {
+                0.0
+            };
+            (width + wider).max(least)
+        };
         let (floor, width) = match self.aim {
             Aim::Hand { at, grip, width } => {
-                let width = width + wider;
+                let width = eased(width);
                 ([0, 1].map(|i| at[i] - grip[i] * width), width)
             }
-            Aim::Home(home) => (home.floor, home.width + wider),
+            Aim::Home(home) => (home.floor, eased(home.width)),
         };
         Body {
             floor: [floor[0] + x, floor[1] + y],
@@ -230,16 +240,35 @@ mod tests {
         assert!((lift.body(later).width - 48.0).abs() < 0.25);
     }
 
-    /// Mutation: damp the spring less.
+    /// From the hand on a display of 350% to the closed bar on one of 100%, and back. Mutations: damp
+    /// the spring less; let him go past a small width by a part of the change; hold him to it from
+    /// the start as he grows.
     #[test]
-    fn he_never_swings_wider_than_a_window_leaves_room_for() {
+    fn he_goes_past_a_new_width_by_a_part_of_that_width_at_most() {
         let start = Instant::now();
-        let speck = Body { width: 1.0, ..HOME };
-        let lift = Lift::grab(speck, [720, 60], 48.0, start);
-        let widest = (0..1000)
-            .map(|ms| lift.body(after(start, ms)).width)
-            .fold(0.0, f64::max);
-        assert!(widest > 48.0 * 1.15 && widest <= 48.0 * SWING, "{widest}");
+        let bar = Body {
+            width: 22.4,
+            ..HOME
+        };
+        let held = Body {
+            floor: [900.0, 400.0],
+            width: 168.0,
+        };
+        let widths = |lift: Lift| (0..1000).map(move |ms| lift.body(after(start, ms)).width);
+
+        let narrowest = widths(Lift::leave(held, bar, start)).fold(f64::MAX, f64::min);
+        assert!(
+            narrowest >= 22.4 / SWING && narrowest < 22.4 * 0.9,
+            "{narrowest}"
+        );
+        let mut lift = Lift::grab(held, [900, 390], 48.0, start);
+        lift.carry(22.4, start);
+        assert!(widths(lift).all(|width| width >= 22.4 / SWING));
+
+        let lift = Lift::grab(bar, [720, 60], 168.0, start);
+        assert!(near(lift.body(start), bar), "a grab moves nothing");
+        let widest = widths(lift).fold(0.0, f64::max);
+        assert!(widest > 168.0 * 1.1 && widest <= 168.0 * SWING, "{widest}");
     }
 
     /// Mutations: start the return from the pointer's pose at full width; from home.
