@@ -5,7 +5,10 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{LocalServer, LoopbackAddress, ModelChoice, ShortcutChord, ShortcutView, ThreadId};
+use super::{
+    LocalServer, LoopbackAddress, ModelChoice, ShortcutChord, ShortcutView, SpokenLanguage,
+    ThreadId,
+};
 use crate::voice::VoicePart;
 
 /// The longest name, in Unicode scalar values.
@@ -459,6 +462,8 @@ pub enum SettingsOp {
     /// Read which models the server at this address lists; it saves nothing. A newer one takes its
     /// place, and the last is answered with [`super::ControlToShell::LocalModels`]. Appended.
     ListLocalModels(LoopbackAddress),
+    /// Choose the language spoken replies use, from the next reply. Appended.
+    SetSpokenLanguage(SpokenLanguage),
 }
 
 impl SettingsOp {
@@ -493,7 +498,8 @@ impl SettingsOp {
             | Self::SetWarnOnWorkingQuit(_)
             | Self::SetHelpInstructions(_)
             | Self::CheckLocalServer
-            | Self::ListLocalModels(_) => false,
+            | Self::ListLocalModels(_)
+            | Self::SetSpokenLanguage(_) => false,
         }
     }
 }
@@ -572,6 +578,8 @@ pub struct SettingsView {
     /// Appended last so an older shell reads it as trailing bytes and refuses the view, never
     /// misreads an earlier field.
     pub help_instructions: Option<HelpInstructions>,
+    /// The language spoken replies use. Appended.
+    pub spoken_language: SpokenLanguage,
 }
 
 /// The most frames a second Kumo draws. The shell paces to the display, so the rate it runs at
@@ -630,7 +638,7 @@ impl From<MaxFrameRate> for Option<u16> {
 mod tests {
     use super::{
         AssistantName, DockEdge, DockPosition, MAX_NAME_CHARS, MaxFrameRate, NameError, NotACap,
-        Permille, SettingsOp, SettingsView, SttUnload, ThreadId, UserName,
+        Permille, SettingsOp, SettingsView, SpokenLanguage, SttUnload, ThreadId, UserName,
     };
     use crate::voice::VoicePart;
 
@@ -693,6 +701,7 @@ mod tests {
             microphone: None,
             warn_on_working_quit: super::DEFAULT_WARN_ON_WORKING_QUIT,
             help_instructions: None,
+            spoken_language: crate::message::SpokenLanguage::English,
         }
     }
 
@@ -754,7 +763,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 2, 0, 0, 1, 0][..],
+                &[0, 0, 2, 0, 0, 1, 0, 0][..],
             ),
             (
                 SettingsView {
@@ -770,12 +779,13 @@ mod tests {
                     microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
                     warn_on_working_quit: false,
                     help_instructions: Some(super::HelpInstructions::new("Hola\ny tu").unwrap()),
+                    spoken_language: SpokenLanguage::BrazilianPortuguese,
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
                 &[
                     1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l', b'a',
-                    10, b'y', b' ', b't', b'u',
+                    10, b'y', b' ', b't', b'u', 3,
                 ],
             ),
             (
@@ -793,7 +803,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0, 0, 1, 0],
+                &[2, 2, 0, 0, 0, 1, 0, 0],
             ),
             (
                 SettingsView {
@@ -801,7 +811,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 2, 0, 0, 1, 0],
+                &[3, 0, 2, 0, 0, 1, 0, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -973,6 +983,7 @@ mod tests {
             (15, SettingsOp::SetShowScreen(false)),
             (15, SettingsOp::SetShowScreen(true)),
             (16, SettingsOp::LoadSpeechInput),
+            (27, SettingsOp::SetSpokenLanguage(SpokenLanguage::French)),
         ];
         for (tag, op) in ops {
             let bytes = postcard::to_allocvec(&op).expect("encodes");
@@ -994,6 +1005,7 @@ mod tests {
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[8, 3]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[9, 4]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[27, 4]).is_err());
         assert_eq!(SttUnload::default(), SttUnload::Kept);
     }
 
@@ -1199,6 +1211,7 @@ mod tests {
             SettingsOp::CancelVoiceInstall,
             SettingsOp::SetHoldToTalk(false),
             SettingsOp::LoadSpeechInput,
+            SettingsOp::SetSpokenLanguage(SpokenLanguage::Spanish),
         ] {
             assert!(!op.changes_hold_consent(), "{op:?}");
         }

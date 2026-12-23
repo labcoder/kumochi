@@ -54,8 +54,8 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{
     AppName, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort,
     HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, RunOrigin, SceneId, SegmentId,
-    SpeechDecision, SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
-    WorkingTask,
+    SpeechDecision, SpeechDispatch, SpeechRetirement, SpokenLanguage, Step, ThreadId, ThreadOp,
+    UserError, WorkingTask,
 };
 
 use crate::config::DefaultIntent;
@@ -619,11 +619,11 @@ pub enum Input {
         /// The generation withdrawn.
         generation: OutputGeneration,
     },
-    /// Spoken replies were loaded or unloaded; a run admitted while they're loaded, with an output
-    /// device, speaks its answer.
+    /// Whether spoken replies are loaded, and their language, changed; a run admitted while
+    /// they're loaded, with an output device, speaks its whole answer in that language.
     SpokenReplies {
-        /// They're loaded.
-        loaded: bool,
+        /// The language they're loaded for.
+        language: Option<SpokenLanguage>,
     },
     /// The user turned showing the screen off: every run's screen picture is withdrawn.
     ShowScreenOff,
@@ -862,6 +862,8 @@ pub enum Effect {
         rate: u32,
         /// What to say.
         text: Content,
+        /// The language the run was admitted to speak.
+        language: SpokenLanguage,
     },
     /// Let the pump forward `samples` more of `run`'s audio.
     Credit {
@@ -934,9 +936,11 @@ struct Start {
     audience: Audience,
 }
 
-/// What a new turn's user event holds: words just typed, or a stored message's words again.
+/// What a new turn's user event holds: words the person just typed or spoke, words Kumochi composed
+/// for them, or a stored message's words again.
 enum Words {
     Typed(Content),
+    Composed(Content),
     Repeat(
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
@@ -1274,8 +1278,8 @@ pub struct Coordinator {
     output: Option<(u32, OutputGeneration, ReportMode)>,
     /// The newest generation the shell withdrew on this connection; it never announces again.
     withdrawn: Option<OutputGeneration>,
-    /// Spoken replies are loaded.
-    spoken: bool,
+    /// The language spoken replies are loaded for.
+    spoken: Option<SpokenLanguage>,
     /// The registered queued pair's narration; `None` on a Legacy pair or before registration.
     narration: Option<Narration>,
     preview: preview::Preview,
@@ -1370,7 +1374,7 @@ impl Coordinator {
             signed_out: None,
             output: None,
             withdrawn: None,
-            spoken: false,
+            spoken: None,
             narration: None,
             preview: preview::Preview::default(),
             task_app: None,
@@ -2138,13 +2142,13 @@ impl Coordinator {
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
-        (text, audience): (Content, Audience),
+        (words, audience): (Words, Audience),
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.start_turn(
             kumochi_protocol::message::RunOrigin::Typed { turn },
             thread,
-            Words::Typed(text),
+            words,
             Start {
                 audience,
                 ..Start::default()
@@ -2166,7 +2170,7 @@ impl Coordinator {
             return (thread, None, None);
         }
         self.last_thread = ThreadId(self.last_thread.0 + 1);
-        let Words::Typed(text) = words else {
+        let (Words::Typed(text) | Words::Composed(text)) = words else {
             return (self.last_thread, None, None);
         };
         let app = self
@@ -2233,13 +2237,15 @@ impl Coordinator {
                     && self.pictured(screen.route, screen.model.as_ref())
             })
         };
+        let written = matches!(words, Words::Typed(_));
         let begin = match words {
-            Words::Typed(text) => StoreOp::BeginTurn {
+            Words::Typed(text) | Words::Composed(text) => StoreOp::BeginTurn {
                 thread,
                 title,
                 app,
                 run,
                 text,
+                written,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
                 local_default: DefaultIntent::Unknown,
                 audience,
@@ -2369,9 +2375,10 @@ impl Coordinator {
             ending: None,
             reply: self
                 .output
-                .filter(|_| self.spoken && !self.preview_busy())
-                .map(|(rate, generation, mode)| {
-                    crate::voice::reply::Reply::new(run, rate, generation, mode)
+                .zip(self.spoken)
+                .filter(|_| !self.preview_busy())
+                .map(|((rate, generation, mode), language)| {
+                    crate::voice::reply::Reply::new(run, language, rate, generation, mode)
                 }),
         }
     }

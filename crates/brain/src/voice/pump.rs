@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use super::gpu::Resident;
 use super::supertonic;
-use super::tts::{Speak, TtsError, TtsEvent, TtsHandle};
+use super::tts::{OPENING, Speak, TtsError, TtsEvent, TtsHandle};
 
 /// TTS events one Speak's channel holds before the TTS thread parks [guess].
 const CHANNEL: usize = 4;
@@ -64,6 +64,8 @@ pub(crate) struct Pump {
     /// The CPU voice for what Phonon can't speak, as the runtime last found it. Weak for the same
     /// reason.
     supertonic: Option<Weak<supertonic::Resident>>,
+    /// How long a GPU voice has to make a reply's [`OPENING`]: as long as that takes to play.
+    opening: Duration,
     /// Whether any of the run's audio was forwarded, after which it never changes voice.
     heard: bool,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
@@ -96,6 +98,7 @@ impl Pump {
             language: SpokenLanguage::default(),
             gpu: None,
             supertonic: None,
+            opening: OPENING,
             heard: false,
             credit: 0,
             active: None,
@@ -105,6 +108,12 @@ impl Pump {
 
     pub(crate) fn set_output(&mut self, output: OutputMode) {
         self.output = output;
+    }
+
+    /// Gives a GPU voice `limit` for a reply's opening, however slowly a test runs.
+    #[cfg(test)]
+    pub(crate) fn set_opening(&mut self, limit: Duration) {
+        self.opening = limit;
     }
 
     /// The voice the next Speaks use for what Phonon can't speak.
@@ -160,6 +169,7 @@ impl Pump {
                     language: self.language,
                     out,
                     gpu,
+                    opening: retry.is_some().then_some(self.opening),
                     supertonic: supertonic.as_ref().and_then(Weak::upgrade),
                 };
                 let sent = self.tts.try_speak(speak).is_ok();
@@ -284,6 +294,9 @@ impl Pump {
                 TtsEvent::Failed { error, .. } => {
                     let (segment, retry) = (active.segment, active.retry.take());
                     self.active = None;
+                    // shortcut: a slow or failed GPU voice unloads and reloads by itself once a
+                    // session, so two slow replies leave it off until a restart or Retry; reload it
+                    // when the card frees up if that happens in practice.
                     if let Some((rate, text)) = retry {
                         tracing::warn!("the GPU voice failed before any sound; the CPU speaks");
                         self.gpu = None;

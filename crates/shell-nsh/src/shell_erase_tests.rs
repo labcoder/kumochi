@@ -2028,6 +2028,7 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     shell.check.start = Some(Box::new(|_, _| panic!("capture must not start")));
@@ -2095,6 +2096,7 @@ fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
         },
     });
     let section = shell.prefs.voice_section(shell.voice_host());
@@ -2127,6 +2129,7 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     let wired = shell.prefs.voice_section(shell.voice_host());
@@ -2163,6 +2166,57 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
         sent(&heard),
         [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
     );
+}
+
+/// The host installs the other voice and saves a language only where the brain offers that voice.
+#[test]
+fn the_other_voice_and_its_language_are_taken_only_where_offered() {
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::{PartState, SpokenLanguage, VoiceView};
+    use kumochi_protocol::voice::VoicePart;
+
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.voice_models = super::VoiceModels::BOTH;
+    let offer = |shell: &mut Shell, multilingual| {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::Ready,
+                multilingual,
+            },
+        });
+    };
+    let press = |shell: &mut Shell, press| {
+        let press = SettingsPress::Voice {
+            generation: 1,
+            press,
+        };
+        in_panel(shell, panel, press);
+        sent(&heard)
+    };
+    offer(&mut shell, None);
+    sent(&heard);
+    let spanish = VoicePress::Language(SpokenLanguage::Spanish);
+    assert_eq!(press(&mut shell, spanish), []);
+    offer(&mut shell, Some(PartState::NotInstalled));
+    let section = shell.prefs.voice_section(shell.voice_host());
+    let install = section.languages.expect("offered").model.setup;
+    let install = install.expect("install the voice");
+    assert_eq!(
+        press(&mut shell, VoicePress::Model(install)),
+        [ControlToBrain::Settings(SettingsOp::InstallVoice(
+            VoicePart::SpokenRepliesMultilingual
+        ))]
+    );
+    assert_eq!(
+        press(&mut shell, spanish),
+        [ControlToBrain::Settings(SettingsOp::SetSpokenLanguage(
+            SpokenLanguage::Spanish
+        ))]
+    );
+    offer(&mut shell, None);
+    assert_eq!(press(&mut shell, VoicePress::Model(install)), []);
 }
 
 #[test]
@@ -2212,6 +2266,7 @@ fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     shell.erase_screen();

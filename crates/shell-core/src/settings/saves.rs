@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{
     AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, ErrorKey, KumoRate,
-    Look, MaxFrameRate, MicrophoneId, ModelSlug, SttUnload,
+    Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -27,6 +27,7 @@ pub enum Save {
     WarnOnWorkingQuit(bool),
     SuppressQuitWarning(u64),
     SttUnload(SttUnload),
+    SpokenLanguage(SpokenLanguage),
     Voice(VoiceIntent),
     Microphone(Option<MicrophoneId>),
     /// Save one choice without changing the other appearance settings.
@@ -136,6 +137,7 @@ impl Settings {
                 self.send_show_screen(on, send)
             }
             Save::SttUnload(policy) => self.send_stt_unload(policy, send),
+            Save::SpokenLanguage(language) => self.send_spoken_language(language, send),
             Save::WarnOnWorkingQuit(on) => {
                 self.send_quit_warning(QuitWarningWrite::General(on), send)
             }

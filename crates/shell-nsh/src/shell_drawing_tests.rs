@@ -4438,6 +4438,7 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
     let view = kumochi_protocol::message::VoiceView {
         speech_input: ready,
         spoken_replies: ready,
+        multilingual: None,
     };
     shell.apply(LinkEvent::Voice {
         generation: 1,

@@ -279,9 +279,9 @@ it ("The fixture engine").
 
 ## Asking about a part
 
-A click on a labelled 3D solid sends `DataToBrain::AskAbout { turn, scene, element }` on the
-data pipe. It carries ids only, never text. It queues with `TextSubmit` in one FIFO of turns,
-so the two keep their order and share the 64-turn bound. The coordinator counts it as a turn on
+`DataToBrain::AskAbout { turn, scene, element }` on the data pipe asks about a labelled 3D solid.
+The brain answers it, but no shell sends it yet. It carries ids only, never text. It queues with
+`TextSubmit` in one FIFO of turns, so the two keep their order and share the 64-turn bound. The coordinator counts it as a turn on
 the connection, like `TextSubmit`, and classifies it once, whether or not the part resolves,
 so the delete fences it passed retire (`coordinator/ask.rs`).
 
@@ -296,8 +296,9 @@ None }`. That takes no run id, and the debug log names only whether the ask was 
 
 Otherwise the ask becomes the turn text from `ask-about-part`, `ask-about-part-info` and
 `ask-about-part-alt` in `locales/en/brain.ftl`, which quote the drawing's own text as
-descriptive data. It runs in the scene's thread, never the shell's selected one, as a typed
-turn would: it uses that thread's model and history and gets the builder's local-time
+descriptive data. The turn is stored as words the person didn't write (`runs.written`), so a path
+in a label never offers a video. It runs in the scene's thread, never the shell's selected one, as
+a typed turn would: it uses that thread's model and history and gets the builder's local-time
 suffix. A part click has no replacement consent, so it is refused if another task is
 working. Right after its first state, and before the immediate failure of
 an ask sent while signed out, the brain sends `Focus { run, thread }` so the shell follows it.

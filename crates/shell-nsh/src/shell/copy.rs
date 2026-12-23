@@ -652,6 +652,7 @@ mod tests {
             view: VoiceView {
                 speech_input,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             },
         };
         shell.apply(voice(1, PartState::Ready));

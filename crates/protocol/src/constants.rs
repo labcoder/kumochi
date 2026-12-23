@@ -29,10 +29,14 @@ pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/
 pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
 
 /// Kumochi's own documents: where the repository keeps each, and the name the package gives
-/// it. About opens them by that name.
-pub const DOCUMENTS: [(&str, &str); 2] = [
+/// it. About opens the first two by that name.
+pub const DOCUMENTS: [(&str, &str); 3] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
+    (
+        "assets/licenses/BigScience-Open-RAIL-M.txt",
+        "supertonic-license.txt",
+    ),
 ];
 
 /// The assistant's name until the user picks their own.
@@ -682,8 +686,7 @@ pub const DIAGRAM_PICTURES: bool = false;
 
 /// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
 /// drawn and no file is opened (OSC-961).
-// shortcut: dormant until the desk checks on Windows and the Mac pass, and until a stored turn says
-// whether the person wrote it: an ask about a drawing's part quotes the model's words (OSC-961).
+// shortcut: dormant until the desk checks on Windows and the Mac pass (OSC-961).
 pub const CHAT_VIDEO: bool = false;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.

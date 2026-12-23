@@ -88,6 +88,18 @@ pub(crate) fn must_order(
     Ok(false)
 }
 
+/// Whether `own` must be ordered, given which of them our own app says are `up`: the list can go on
+/// showing one that was just hidden where it stood.
+pub(crate) fn out_of_place(
+    list: &[Listed],
+    host: &Listed,
+    process: i32,
+    own: &[usize],
+    up: &[bool],
+) -> Result<bool, AboveError> {
+    Ok(must_order(list, host, process, own)? || up.contains(&false))
+}
+
 /// The desktop point a `point` in the Mac dock's units names: desktop points times the
 /// primary display's scale on every display, as the Mac dock gives its pointer. [`facts`]
 /// answers in the same units, so the two change together.
@@ -331,8 +343,9 @@ impl Follow {
         }
     }
 
-    /// The displays changed, so the same window may read as other facts now: told as a move,
-    /// since a look compares only the window. Nothing once it's gone.
+    /// The displays changed, so the same window may read as other facts now, or our own app was shown
+    /// again and a window it had hidden before is still hidden: told as a move, since a look compares
+    /// only the window. Nothing once it's gone.
     pub(crate) fn displays_changed(&mut self, now: Instant) -> Option<HostChange> {
         (self.sight != Sight::Gone).then(|| {
             self.stir(now);
@@ -465,7 +478,7 @@ mod tests {
 
     use super::{
         Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, must_order,
-        ours_above, points, shown, under,
+        ours_above, out_of_place, points, shown, under,
     };
     use crate::platform::host::{AboveError, Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
@@ -738,6 +751,26 @@ mod tests {
         };
         assert_eq!(must_order(&[], &away, 7, &[2]), Err(AboveError));
         assert_eq!(must_order(&[two, away], &away, 7, &[2]), Err(AboveError));
+    }
+
+    /// Mutations: go by the list alone, which can still show a window that was just hidden; order
+    /// one of ours against a host that isn't on screen.
+    #[test]
+    fn a_hidden_window_of_ours_is_out_of_place_wherever_the_list_has_it() {
+        let host = window(4, 9, 0, AT);
+        let two = window(2, 7, 0, AT);
+        let three = window(3, 7, 0, AT);
+        let away = |list: &[Listed], up: [bool; 2]| out_of_place(list, &host, 7, &[2, 3], &up);
+        assert_eq!(away(&[two, three, host], [true, true]), Ok(false));
+        for up in [[false, true], [true, false]] {
+            assert_eq!(away(&[two, three, host], up), Ok(true), "one hidden");
+        }
+        assert_eq!(away(&[host, two, three], [true, true]), Ok(true), "under");
+        let gone = Listed {
+            on_screen: false,
+            ..host
+        };
+        assert_eq!(out_of_place(&[], &gone, 7, &[2], &[false]), Err(AboveError));
     }
 
     /// Two of ours, front to back, over the host. Mutations: look only at the one nearest the

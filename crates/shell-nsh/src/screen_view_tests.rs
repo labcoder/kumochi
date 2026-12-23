@@ -190,6 +190,50 @@ fn a_press_on_a_button_that_has_changed_asks_nothing() {
     }
 }
 
+/// The screen button and the chip each go away with the focus in them: the words get it in that same
+/// update, once, whatever changes next, and never from a control that took it first or takes it
+/// after. Mutations: wait a frame; ask without looking at who has the focus.
+#[test]
+fn a_screen_control_that_goes_hands_on_only_a_focus_nobody_took() {
+    use nsh_core::tailwind::state::FOCUSED;
+
+    let newer = ScreenCheck {
+        notice: OFFERED.notice.next(),
+        ..OFFERED
+    };
+    let before = || boxed(Ok(OFFERED), Some(OFFERED), None);
+    let dropped = move || boxed(Ok(newer), None, Some(Text::TypedScreenRemoved));
+    let not_ready = || boxed(Err(ScreenWhy::NotReady), None, None);
+    for of_chip in [true, false] {
+        for taken_first in [false, true] {
+            let state = format!("chip: {of_chip}, taken first: {taken_first}");
+            let mut mounted = mounted(before());
+            let mut leave = mounted.all_named(&catalog().get(Text::TypedScreenRemove));
+            leave.sort_by(|a, b| mounted.edges(*a)[1].total_cmp(&mounted.edges(*b)[1]));
+            let [chip, button] = leave[..] else {
+                panic!("the chip's and the button: {leave:?}");
+            };
+            let goes = if of_chip { chip } else { button };
+            let model = mounted.named("Luna").expect("the model chip");
+            mounted.core.set_states(goes, FOCUSED);
+            mounted.settle();
+            let focuses = mounted.focuses();
+            if taken_first {
+                mounted.core.set_states(goes, 0);
+                mounted.core.set_states(model, FOCUSED);
+            }
+            mounted.step(move |shown, _| shown.set(dropped()));
+            let handed = focuses + usize::from(!taken_first);
+            assert_eq!(mounted.focuses(), handed, "{state}");
+            mounted.step(move |shown, _| shown.set(not_ready()));
+            mounted.core.set_states(model, FOCUSED);
+            mounted.core.run_frame(nsh_core::time::now());
+            mounted.settle();
+            assert_eq!(mounted.focuses(), handed, "{state}, after a frame");
+        }
+    }
+}
+
 /// Both buttons, the model, Send and the row above keep apart in the smallest dock with large text.
 /// Mutations: leave the row out of the card's least height; let the model's name take the row.
 #[test]

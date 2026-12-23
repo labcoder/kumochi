@@ -1079,6 +1079,7 @@ fn serve_op(
             app,
             run,
             text,
+            written,
             screen,
             local_default,
             audience,
@@ -1103,7 +1104,7 @@ fn serve_op(
                         match store.begin_linked_turn(
                             (thread, title, app.as_ref()),
                             run,
-                            &text,
+                            (&text, written),
                             screen,
                             replaced,
                             claim,

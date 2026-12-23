@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::host::{HostId, place_above};
+use kumochi_shell_core::platform::host::HostId;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -20,8 +20,9 @@ use nsh_platform_macos::objc2_app_kit::{
     NSWindowOrderingMode,
 };
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_view};
+use objc2_quartz_core::CATransaction;
 
-use super::dock;
+use super::{dock, handle};
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
 use crate::platform::{DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, WINDOW_MARKER};
@@ -147,7 +148,7 @@ fn own(named: &'static Named, mtm: MainThreadMarker) -> Option<Retained<NSWindow
     apart(window, [host.as_ref(), dock.as_ref()])
 }
 
-fn kumo(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+pub(super) fn kumo(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     own(&KUMO, mtm)
 }
 
@@ -161,10 +162,11 @@ pub(super) fn place_puffs(frame: [i32; 4], scale: f32) -> bool {
     let (Some(mtm), Some(sheet)) = (MainThreadMarker::new(), moved(&PUFFS, frame, scale)) else {
         return false;
     };
-    if let Some(kumo) = kumo(mtm) {
-        sheet.orderWindow_relativeTo(NSWindowOrderingMode::Below, kumo.windowNumber());
-    }
-    true
+    kumo(mtm).is_none_or(|kumo| {
+        handle::unless_hidden(|| {
+            sheet.orderWindow_relativeTo(NSWindowOrderingMode::Below, kumo.windowNumber());
+        })
+    })
 }
 
 /// The window `named`'s marker sits in, once moved to `frame`.
@@ -183,19 +185,25 @@ fn moved(named: &'static Named, frame: [i32; 4], scale: f32) -> Option<Retained<
 pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
     let window = kumo(MainThreadMarker::new()?)?;
     let Some(host) = host else {
-        window.setLevel(NSStatusWindowLevel);
-        window.orderFrontRegardless();
-        return Some(());
+        let raised = handle::unless_hidden(|| {
+            window.setLevel(NSStatusWindowLevel);
+            window.orderFrontRegardless();
+            // Sent now: the next order goes by how the system's list has him standing.
+            CATransaction::flush();
+        });
+        return raised.then_some(());
     };
     // On any other level he would show over every window.
     window.setLevel(NSNormalWindowLevel);
-    place_above(&[usize::try_from(window.windowNumber()).ok()?], host).ok()
+    let own = usize::try_from(window.windowNumber()).ok()?;
+    handle::stand(own, host).then_some(())
 }
 
 pub(super) fn hide_kumo() {
     if let Some(window) = MainThreadMarker::new().and_then(kumo) {
         window.orderOut(None);
     }
+    handle::retire();
 }
 
 /// The text view of the multi-line input `node` mounts in `window`. Single-line,
@@ -479,6 +487,12 @@ impl Drop for NamingMarker {
     fn drop(&mut self) {
         if self.owner {
             self.named.try_with(RefCell::take).ok();
+            // Nothing takes a press for a Kumo whose window nobody finds any more.
+            if handle::seat().is_some()
+                && MainThreadMarker::new().is_some_and(|mtm| kumo(mtm).is_none())
+            {
+                handle::retire();
+            }
         }
     }
 }
