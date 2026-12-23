@@ -913,6 +913,10 @@ pub(super) mod tests {
             std::iter::successors(Some(below), previous).any(|at| at == above)
         };
         let (panel, question) = (Window::top_level(), Window::top_level());
+        // Adopted while hidden: a shown question asks for the foreground as its marker arrives.
+        let mut marker = Marker::new(Kind::Quit);
+        move_under(marker.window().expect("the one quit marker"), question.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
         for window in [panel.0, question.0] {
             let _was_visible = show(window, SW_SHOWNOACTIVATE);
             forward(window);
@@ -923,9 +927,6 @@ pub(super) mod tests {
             "nothing puts the question back yet"
         );
         let _panel = panel_under(panel.0);
-        let mut marker = Marker::new(Kind::Quit);
-        move_under(marker.window().expect("the one quit marker"), question.0);
-        marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
         forward(panel.0);
         assert!(over(question.0, panel.0), "the panel came forward");
         let _was_visible = show(question.0, SW_HIDE);
