@@ -631,9 +631,7 @@ impl crate::runtime::Brain {
         &self,
         recipient: Option<(ConnectionKind, &ModelSlug)>,
     ) -> ScreenHolds {
-        // An Off withdraws every picture again as its save commits, so a typed message is offered
-        // the screen only once that's done.
-        let typed = self.holds.typed.on() && !self.screen_turning_off();
+        let typed = self.holds.typed.on() && self.show_screen_settled_off();
         let consent = Consent::new(self.show_screen_enabled(), typed);
         picture_gate(
             &self.coordinator,

@@ -761,6 +761,8 @@ async fn a_screen_hold_captures_the_display_under_its_checks() {
 async fn a_release_runs_the_gate_the_stamps_and_the_path_before_any_capture() {
     let scratch = Scratch::new("screen-hold-release-checks");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
+    // The switch off then leaves an offer for typed messages only, which no hold may use.
+    brain.holds.typed.on = true;
     let (out, mut output) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
     let ready_notify = Notify::new();

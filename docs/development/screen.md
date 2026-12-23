@@ -204,7 +204,9 @@ tick the check until typed screen is switched on (OSC-1105).
 
 The user's `show_screen` switch is for holds. With it off, a ticked message still asks for its one
 picture, under a `ScreenHolds::TypedOnly` offer ([ipc.md](ipc.md#screen-holds)), and a message without
-the tick carries none. Turning it off still withdraws every picture on its way, a typed one included,
+the tick carries none. That offer needs the switch known to be saved off
+([settings.md](settings.md)), so a file that can't be read or a save that isn't confirmed offers a ticked
+message nothing. Turning it off still withdraws every picture on its way, a typed one included,
 and a check ticked before it is refused, since the offer's revision moved.
 
 The brain captures only once it has read the turn's thread and found it on the offered model. Words sent
