@@ -129,9 +129,9 @@ fn a_narrowed_search_keeps_search_and_never_says_it_matched_nothing() {
     );
 }
 
-struct Overview<const REFUSED: bool = false>;
+struct Overview<const REFUSED: bool = false, const REASON: bool = false>;
 
-impl<const REFUSED: bool> Component for Overview<REFUSED> {
+impl<const REFUSED: bool, const REASON: bool> Component for Overview<REFUSED, REASON> {
     type Props = ();
     type Event = NoEvent;
 
@@ -142,6 +142,7 @@ impl<const REFUSED: bool> Component for Overview<REFUSED> {
             state.told(BoxTold::Unsent {
                 thread: ThreadId(2),
                 text: Text::TurnUnsentKept,
+                reason: REASON.then_some(ErrorKey::LocalUnsent),
             });
         }
         content(state, || false, |_| {})
@@ -274,18 +275,29 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
     }
 }
 
+/// The line gives the brain's reason after it, when there is one. Mutations: drop the reason in
+/// `TasksState::told`, or in `notice_line`.
 #[test]
 fn an_unsent_reply_stays_readable_and_distinct_on_its_card() {
-    for look in [palette::Look::Day, palette::Look::Dusk] {
+    let plain = || Root::new::<Overview<true>>(|| ());
+    let reasoned = || Root::new::<Overview<true, true>>(|| ());
+    let kept = "Not sent. Your message is kept.";
+    let why = "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
+               it for the model on this computer.";
+    for (look, root, message) in [
+        (palette::Look::Day, plain(), kept),
+        (palette::Look::Dusk, plain(), kept),
+        (palette::Look::Day, reasoned(), why),
+        (palette::Look::Dusk, reasoned(), why),
+    ] {
         let mut core = Core::new(
             TextEngine::default(),
             Extent::new(Points(520.0), Points(1200.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
         core.set_appearance(palette::appearance(look));
-        core.mount_root(&Root::new::<Overview<true>>(|| ()));
+        core.mount_root(&root);
         let items = core.commit().expect("the overview mounted").items;
-        let message = "Not sent. Your message is kept.";
         let (node, style) = palette::tests::assert_card_text(&core, &items, look, message, None);
         assert_eq!(style.font_size, Points(12.0));
         let ink = nsh_core::color::Rgba::from(style.color);
@@ -702,6 +714,7 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text: Text::TurnBusy,
+        reason: None,
     });
     let shows = |state: TasksState| {
         (
@@ -714,7 +727,7 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
         shows(state),
         (
             "21 to 25".into(),
-            Some((ThreadId(2), Text::TurnBusy)),
+            Some((ThreadId(2), Text::TurnBusy, None)),
             Some(ThreadId(2))
         )
     );
@@ -1729,7 +1742,7 @@ mod detail {
             );
             header.admitted.set(true);
             effect(move || {
-                let notice = tasks.notice.get().map(|(_, text)| text);
+                let notice = tasks.notice.get().map(|(_, text, _)| text);
                 WORDS.with_borrow_mut(|words| words.2 = notice);
             });
             spawn(async move {
@@ -2299,6 +2312,7 @@ fn an_unsent_reply_says_so_under_its_own_card() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     let shows = || {
         (
@@ -2306,9 +2320,12 @@ fn an_unsent_reply_says_so_under_its_own_card() {
             state.answering.get_untracked(),
         )
     };
-    assert_eq!(shows(), (Some((ThreadId(2), text)), None));
+    assert_eq!(shows(), (Some((ThreadId(2), text, None)), None));
     state.toggle(ThreadId(5));
-    assert_eq!(shows(), (Some((ThreadId(2), text)), Some(ThreadId(5))));
+    assert_eq!(
+        shows(),
+        (Some((ThreadId(2), text, None)), Some(ThreadId(5)))
+    );
     state.toggle(ThreadId(2));
     assert_eq!(shows(), (None, Some(ThreadId(2))));
 }
@@ -2325,9 +2342,13 @@ fn a_notice_leaves_with_its_card() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     state.show(shown());
-    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    assert_eq!(
+        state.notice.get_untracked(),
+        Some((ThreadId(2), text, None))
+    );
     state.show(ready(Vec::new(), 0));
     state.show(shown());
     assert_eq!(state.notice.get_untracked(), None);
@@ -2346,6 +2367,7 @@ fn a_notice_stays_while_the_list_is_not_ready() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     for list in [List::Offline, List::Loading] {
         state.show(Cards {
@@ -2354,5 +2376,8 @@ fn a_notice_stays_while_the_list_is_not_ready() {
         });
     }
     state.show(shown());
-    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    assert_eq!(
+        state.notice.get_untracked(),
+        Some((ThreadId(2), text, None))
+    );
 }

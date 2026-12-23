@@ -10,6 +10,7 @@ use kumochi_shell_core::input::shortcut::{
     capture::Outcome,
 };
 use kumochi_shell_core::link::Session;
+use kumochi_shell_core::platform::SYSTEM_ESCAPE;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -574,6 +575,11 @@ impl Section {
             line.push('\n');
             line.push_str(&strings.with_keys(Text::ShortcutVoiceOver, keys::DEFAULT));
         }
+        let shown = self.candidate.or(chord).filter(|_| self.can_listen());
+        if let Some(opens) = shown.and_then(system_escape) {
+            line.push('\n');
+            line.push_str(&strings.get(opens));
+        }
         line
     }
 }
@@ -584,6 +590,13 @@ fn voice_over_modifier(chord: ShortcutChord) -> bool {
     const CONTROL: u8 = 1 | 2;
     const OPTION: u8 = 4;
     chord.modifiers() & CONTROL != 0 && chord.modifiers() & OPTION != 0
+}
+
+/// What Esc also opens while `chord` is held, when the system keeps that combination for itself.
+fn system_escape(chord: ShortcutChord) -> Option<Text> {
+    let (modifiers, opens) = SYSTEM_ESCAPE;
+    let sided = chord.modifiers();
+    ((sided | sided >> 1) & 0b0101_0101 == modifiers).then_some(opens)
 }
 
 /// What a section says of lost keys: the permission to turn on, or that they can't be heard.
@@ -1257,7 +1270,10 @@ pub(super) mod tests {
             ShortcutView::Custom(ShortcutChord::new(1, Some(6)).unwrap()),
         );
         let section = Section::project(&binding, KeysState::Armed);
-        assert_eq!(section.description(), format!("{LEFT_CTRL} + F6"));
+        assert_eq!(
+            section.description(),
+            format!("{LEFT_CTRL} + F6{}", escape_line(1))
+        );
         let (_core, items) = mount(Section::project(&binding, KeysState::Unwired));
         let labels: Vec<_> = items
             .iter()
@@ -1346,7 +1362,8 @@ pub(super) mod tests {
             candidate.description(),
             format!(
                 "{DEFAULT}\nNot saved: {LEFT_CTRL} + F6\n\
-                 Once saved, this is your shortcut in every app. Choose Restore default to switch back."
+                 Once saved, this is your shortcut in every app. Choose Restore default to switch back.{}",
+                escape_line(1)
             )
         );
         assert_eq!(
@@ -1389,7 +1406,56 @@ pub(super) mod tests {
         }
         for modifiers in [1 | 64, 4 | 64, 2 | 128] {
             let (running, saved) = described(modifiers, true);
-            assert_eq!(running, saved);
+            assert_eq!(running, format!("{saved}{}", escape_line(modifiers)));
+        }
+    }
+
+    /// The line, on one of its own, a heard chord takes when this system keeps Esc with its
+    /// modifiers.
+    pub(crate) fn escape_line(modifiers: u8) -> &'static str {
+        match modifiers {
+            1..=3 if !cfg!(target_os = "macos") => {
+                "\nWith these keys, pressing Esc to cancel can also open Start."
+            }
+            68 | 132 | 196 if cfg!(target_os = "macos") => {
+                "\nWith these keys, pressing Esc to cancel can also open Force Quit."
+            }
+            _ => "",
+        }
+    }
+
+    /// Esc's other effect is named while its chord is recorded and once it is saved, on either
+    /// side, and for no other chord. Mutations: read left keys alone; match a chord that only
+    /// contains the combination; read the saved chord under a recorded one; say it of keys that
+    /// aren't heard.
+    #[test]
+    fn a_chord_whose_escape_the_system_keeps_says_what_it_opens() {
+        let strings = catalog();
+        for modifiers in 1..=u8::MAX {
+            let Ok(chord) = ShortcutChord::new(modifiers, Some(6)) else {
+                continue;
+            };
+            let saved = Section {
+                saved: Some(ShortcutView::Custom(chord)),
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            };
+            let (name, line) = (strings.shortcut_name(chord), escape_line(modifiers));
+            assert_eq!(saved.description(), format!("{name}{line}"));
+            let recorded = |candidate, saved| Section {
+                candidate: Some(candidate),
+                saved: Some(saved),
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            };
+            let recording = recorded(chord, ShortcutView::Default).description();
+            assert!(recording.ends_with(line), "{recording}");
+            assert_eq!(recording.contains("pressing Esc"), !line.is_empty());
+            let replacing = recorded(keys::DEFAULT, ShortcutView::Custom(chord)).description();
+            assert!(!replacing.contains("pressing Esc"), "{replacing}");
+            let lost = Section {
+                role: KeysState::Lost(KeysLoss::Failed),
+                ..saved
+            };
+            assert!(!lost.description().contains("pressing Esc"));
         }
     }
 

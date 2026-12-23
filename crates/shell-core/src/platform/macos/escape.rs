@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::fmt;
 use std::ptr;
 
+use kumochi_protocol::message::ShortcutChord;
 use objc2::MainThreadMarker;
 
 type OsStatus = i32;
@@ -150,6 +151,19 @@ impl MacEscape {
     /// key.
     pub fn register_talk(mtm: MainThreadMarker, press: fn()) -> Result<Self, MacEscapeRefused> {
         Self::hold(mtm, TALK, TALK_MODIFIERS, press)
+    }
+
+    /// The same for the saved custom `chord`: Esc with its modifiers, on either side.
+    ///
+    /// # Errors
+    /// `MacEscapeRefused::Status` as for the talk chord's, and for the combination macOS keeps for
+    /// itself: Option + Command + Esc, Force Quit.
+    pub fn register_with_chord(
+        mtm: MainThreadMarker,
+        chord: ShortcutChord,
+        press: fn(),
+    ) -> Result<Self, MacEscapeRefused> {
+        Self::hold(mtm, TALK, crate::platform::mac_keys::carbon(chord), press)
     }
 
     fn hold(
