@@ -140,6 +140,8 @@ pub(super) fn card(
 
     let of = source.clone();
     let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
+    let of = source.clone();
+    let settled = computed(move || form.get().is_some_and(|form| pictures.settled(&of, form)));
     let grows = computed(move || {
         let natural = shown.with(|shown| shown.as_ref().map(|shown| shown.natural));
         let sizes = boxes.get().zip(natural);
@@ -172,19 +174,22 @@ pub(super) fn card(
         });
     });
     let words = Rc::clone(strings);
-    // A press can change the card's height, at once or when the larger picture lands.
-    let (list, pressed) = (use_context::<List>(), stored(None));
-    let (row, height) = (element_ref(), stored(Points(0.0)));
+    // A press changes the card's height, at once or when the picture it asks for is drawn.
+    let (list, pressed, row) = (use_context::<List>(), stored(None), element_ref());
+    let show = move || {
+        if let Some((list, press)) = list.zip(pressed.replace(None)) {
+            list.keep_in_view(row, press);
+        }
+    };
+    effect(move || {
+        if settled.get() {
+            show();
+        }
+    });
     view()
         .w_full()
         .element_ref(&frame)
-        .on_layout(move |bounds: &Bounds<Points>| {
-            width.set(bounds.size.width);
-            let resized = height.replace(bounds.size.height) != bounds.size.height;
-            if let (true, Some(list), Some(since)) = (resized, list, pressed.get()) {
-                list.keep_in_view(row, since);
-            }
-        })
+        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
@@ -199,9 +204,13 @@ pub(super) fn card(
                     sized && face.with(Option::is_some)
                 };
                 let act = move |act: fn(Pictures, Place)| {
-                    pressed.replace(list.map(List::moves_so_far));
-                    if let Some(at) = at.get_untracked() {
-                        act(pictures, at);
+                    let Some(at) = at.get_untracked() else {
+                        return;
+                    };
+                    pressed.replace(list.map(List::press));
+                    act(pictures, at);
+                    if settled.get_untracked() {
+                        show();
                     }
                 };
                 buttons(&words, act, reads, large, computed(sized)).element_ref(&row)

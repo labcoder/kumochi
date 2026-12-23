@@ -44,6 +44,10 @@ impl ScrollIntent {
     }
 }
 
+/// One press, and what had moved the reader by then.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Press(u64, u64);
+
 /// Scrolls `list` by `distance` from `position`.
 fn scroll_by(list: ElementRef, position: ListScrollPosition, distance: f32) {
     list.scroll_to_index(
@@ -575,33 +579,43 @@ impl List {
         });
     }
 
-    /// A count that changes whenever something moves the reader.
-    pub(super) fn moves_so_far(self) -> u64 {
-        self.serial.get()
+    /// Counts a press whose button [`List::keep_in_view`] is to show.
+    pub(super) fn press(self) -> Press {
+        self.presses
+            .with(|presses| *presses = presses.wrapping_add(1));
+        self.latest_press()
     }
 
-    /// Scrolls just far enough to show all of `part` and a focus ring around it, unless something
-    /// has moved the reader `since`.
-    pub(super) fn keep_in_view(self, part: ElementRef, since: u64) {
+    fn latest_press(self) -> Press {
+        Press(self.presses.get(), self.serial.get())
+    }
+
+    /// Scrolls just far enough to show all of `part` and a focus ring around it, as the next commit
+    /// lays it out. Nothing moves if there has been another press since `press`, if the reader has
+    /// moved, or while the list follows its end, which keeps what is above the end where it is.
+    pub(super) fn keep_in_view(self, part: ElementRef, press: Press) {
+        let position = self.element.measure_scroll_position();
         let (part, list) = (part.measure(), self.element.measure());
         spawn(async move {
-            let (Some(part), Some(list)) = (part.await, list.await) else {
+            let (Some(position), Some(part), Some(list)) = (position.await, part.await, list.await)
+            else {
                 return;
             };
+            if !self.active.get_untracked()
+                || self.latest_press() != press
+                || self.following_newest()
+            {
+                return;
+            }
             let top = part.page.y.0 - RING_REACH - (list.page.y.0 + LIST_TOP);
             let bottom = part.page.y.0 + part.frame.size.height.0 + RING_REACH
                 - (list.page.y.0 + list.frame.size.height.0);
             let distance = if bottom > 0.0 { bottom } else { top.min(0.0) };
-            if distance == 0.0 || self.moves_so_far() != since {
-                return;
+            if distance != 0.0 {
+                self.keyboard_scroll(ScrollIntent::for_motion(px(distance)), move |list| {
+                    scroll_by(list, position, distance);
+                });
             }
-            self.at_viewport(HistoryEdge::Inside, move |_, position, _, _| {
-                if let Some(position) = position {
-                    self.keyboard_scroll(ScrollIntent::for_motion(px(distance)), move |list| {
-                        scroll_by(list, position, distance);
-                    });
-                }
-            });
         });
     }
 

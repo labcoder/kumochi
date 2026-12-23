@@ -198,92 +198,96 @@ impl Mounted {
     }
 
     fn settle(&mut self) {
-        for _ in 0..60 {
-            self.woken.store(false, Ordering::Relaxed);
-            self.core.run_component_tasks();
-            let batch = self.core.commit();
-            let mut events = Vec::new();
-            self.core.take_events(&mut events);
-            if batch.is_none()
-                && events.is_empty()
-                && (self.held || !self.core.wants_frame())
-                && !self.woken.load(Ordering::Relaxed)
-            {
-                return;
-            }
-            for item in batch.into_iter().flat_map(|batch| batch.items) {
-                match item {
-                    MountItem::ViewProps { id, props } => {
-                        self.focusable.extend(props.focusable.map(|can| (id, can)));
-                        self.props.insert(id, props);
-                    }
-                    MountItem::ViewStyle { id, style, .. } => {
-                        self.fills.insert(id, style.background_color.0);
-                    }
-                    MountItem::Insert { child, parent, .. } => {
-                        self.parents.insert(child, parent);
-                    }
-                    MountItem::AccessibilityLabel { id, label } => {
-                        if let Some(props) = self.props.get_mut(&id) {
-                            props.accessibility.label = label;
-                        }
-                    }
-                    MountItem::Text { id, text, .. } => {
-                        self.text.insert(id, text.text.clone());
-                    }
-                    MountItem::Image { id, source, .. } => {
-                        let data = source.and_then(|source| source.data);
-                        let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
-                        self.images.insert(id, [width, height]);
-                    }
-                    MountItem::ScrollBy { id, dy, .. } => {
-                        let applied = self.applied.entry(id).or_default();
-                        *applied += 1;
-                        let y = self.offsets.entry(id).or_default();
-                        *y += dy.0;
-                        self.core
-                            .set_scroll_offset(id, point(Points(0.0), Points(*y)), *applied);
-                    }
-                    MountItem::Command {
-                        id,
-                        command: Command::ScrollTo { x, y, .. },
-                    } => {
-                        let applied = self.applied.entry(id).or_default();
-                        *applied += 1;
-                        self.offsets.insert(id, y.0);
-                        self.core.set_scroll_offset(id, point(x, y), *applied);
-                    }
-                    MountItem::Delete { id } => {
-                        self.props.remove(&id);
-                        self.text.remove(&id);
-                        self.images.remove(&id);
-                        self.fills.remove(&id);
-                        self.applied.remove(&id);
-                    }
-                    _ => {}
+        let settled = (0..60).any(|_| self.turn());
+        assert!(settled, "the conversation did not settle");
+    }
+
+    /// One turn of the shell, and whether there was nothing left to do.
+    fn turn(&mut self) -> bool {
+        self.woken.store(false, Ordering::Relaxed);
+        self.core.run_component_tasks();
+        let batch = self.core.commit();
+        let mut events = Vec::new();
+        self.core.take_events(&mut events);
+        if batch.is_none()
+            && events.is_empty()
+            && (self.held || !self.core.wants_frame())
+            && !self.woken.load(Ordering::Relaxed)
+        {
+            return true;
+        }
+        for item in batch.into_iter().flat_map(|batch| batch.items) {
+            match item {
+                MountItem::ViewProps { id, props } => {
+                    self.focusable.extend(props.focusable.map(|can| (id, can)));
+                    self.props.insert(id, props);
                 }
-            }
-            for event in events {
-                match event {
-                    JsEvent::Event(id, kind, payload) => {
-                        self.core.component_event(id, kind, &payload);
-                    }
-                    JsEvent::LayoutListener {
-                        host,
-                        id,
-                        listener,
-                        frame,
-                    } => {
-                        self.core.component_layout(host, id, &listener, frame);
-                    }
-                    _ => {}
+                MountItem::ViewStyle { id, style, .. } => {
+                    self.fills.insert(id, style.background_color.0);
                 }
-            }
-            if !self.held && self.core.wants_frame() {
-                self.core.run_frame(nsh_core::time::now());
+                MountItem::Insert { child, parent, .. } => {
+                    self.parents.insert(child, parent);
+                }
+                MountItem::AccessibilityLabel { id, label } => {
+                    if let Some(props) = self.props.get_mut(&id) {
+                        props.accessibility.label = label;
+                    }
+                }
+                MountItem::Text { id, text, .. } => {
+                    self.text.insert(id, text.text.clone());
+                }
+                MountItem::Image { id, source, .. } => {
+                    let data = source.and_then(|source| source.data);
+                    let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
+                    self.images.insert(id, [width, height]);
+                }
+                MountItem::ScrollBy { id, dy, .. } => {
+                    let applied = self.applied.entry(id).or_default();
+                    *applied += 1;
+                    let y = self.offsets.entry(id).or_default();
+                    *y += dy.0;
+                    self.core
+                        .set_scroll_offset(id, point(Points(0.0), Points(*y)), *applied);
+                }
+                MountItem::Command {
+                    id,
+                    command: Command::ScrollTo { x, y, .. },
+                } => {
+                    let applied = self.applied.entry(id).or_default();
+                    *applied += 1;
+                    self.offsets.insert(id, y.0);
+                    self.core.set_scroll_offset(id, point(x, y), *applied);
+                }
+                MountItem::Delete { id } => {
+                    self.props.remove(&id);
+                    self.text.remove(&id);
+                    self.images.remove(&id);
+                    self.fills.remove(&id);
+                    self.applied.remove(&id);
+                }
+                _ => {}
             }
         }
-        panic!("the conversation did not settle");
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    self.core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => {
+                    self.core.component_layout(host, id, &listener, frame);
+                }
+                _ => {}
+            }
+        }
+        if !self.held && self.core.wants_frame() {
+            self.core.run_frame(nsh_core::time::now());
+        }
+        false
     }
 
     /// Lets every card look at where it is.
@@ -370,10 +374,15 @@ impl Mounted {
     }
 
     fn press(&mut self, button: &str) {
+        self.tap(button);
+        self.settle();
+    }
+
+    /// Presses `button` and leaves what follows to the next turns.
+    fn tap(&mut self, button: &str) {
         let id = self.button(button).expect("the button shows");
         let press = EventPayload::Press(PressEvent::default());
         assert!(self.core.component_event(id, EventKind::Press, &press));
-        self.settle();
     }
 
     /// The scroll view of the one picture made larger, which is that picture to a screen reader.
@@ -1237,6 +1246,47 @@ fn a_reader_who_moves_on_is_left_there_when_the_larger_picture_lands() {
     let left = m.offsets.clone();
     m.answer(asked, limited([880, 200]));
     assert_eq!(m.offsets, left);
+}
+
+#[test]
+fn a_second_press_drops_the_scroll_for_the_first() {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
+    let answer = [lines(0, 10), fenced(&long), lines(10, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    low(&mut m, "Show code");
+    let before = m.offsets.clone();
+
+    m.tap("Show code");
+    m.turn();
+    m.press("Show picture");
+    assert!((below(&m, "Show code") + 10.0).abs() < 0.5);
+    assert_eq!(m.offsets, before);
+}
+
+/// The code of the diagram below grows it with no press and no change of rows, as an answer being
+/// written does.
+#[test]
+fn a_list_that_follows_its_end_goes_on_following_it() {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(40));
+    let mut m = Mounted::new(&[&[fenced(SVG), fenced(&long)].join("\n\n")]);
+    for _ in 0..2 {
+        let asked = m.next();
+        m.answer(asked, limited([440, 40]));
+    }
+    m.press("Larger");
+    let asked = m.next();
+    m.tell(|c, _| c.pictures.turn((RowKey::Event(EventId(1)), 1)));
+    let list = m.list();
+    let end = |m: &Mounted| m.core.measure(m.list()).unwrap().page.y.0;
+    assert!(m.top("Smaller") < end(&m), "the pressed button is above");
+    let before = m.offsets[&list];
+    m.answer(asked, limited([880, 80]));
+    assert!(m.offsets[&list] >= before, "it doesn't go back up");
+    assert!(m.ask(|c| c.reading.get_untracked()) == Reading::Following);
 }
 
 /// The picture that takes the room is then too near to give it back.

@@ -2394,8 +2394,9 @@ flowchart LR
   conversation.
 - **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
   Larger only once its picture lands. The list then scrolls just far enough to show the button and
-  its focus ring, and not at all when they already show or the reader has moved since the press
-  (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists).
+  its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
+  when they already show, after another press, when the reader has moved since, or while it follows
+  its end.
 
 #### Issue cards
 
