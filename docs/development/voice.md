@@ -779,16 +779,24 @@ LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared
 switch enabled on Windows x64, the installer can load the separately installed GPU part while
 replies continue on the CPU. The speech pump chooses at a reply's first Speak: GPU only if its
 install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
-even if the GPU becomes ready between sentences. If a chosen GPU worker is lost, the reply's
-speech fails rather than changing voices. A later reply can take the CPU route, or use a new
-GPU worker after the installer's bounded reload. A memory refusal leaves the GPU unavailable
-until a later load; ordinary replies never retry the load. Only `voice::gpu` keeps the voice
-alive: the pump holds it weakly between Speaks, so a stopped or finished reply never keeps a
-retired voice, or its container, from being deleted. Removing or repairing the part waits
-for the owning job to confirm the worker has exited. Elsewhere the worker entry refuses before
-dispatching, and on Windows for
-another processor a load gets `Unsupported`. The worker and the brain share the request, reply
-and content-free error types in `platform::voice_wire`.
+even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
+any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
+there for the reply. A voice that sends no PCM within 3 seconds of a request (a guess) counts as
+failed, so a card busy with something else costs a short wait, not the answer. So does a Speak with
+words that ends without a sound. Once any audio was forwarded, a failure, including speech cut at
+its length limit, ends the reply's speech rather than changing voices. Either failure retires the
+worker; a Stop doesn't. A later reply can take the CPU route, or use a new GPU worker after the
+installer's bounded reload. A memory refusal leaves the GPU unavailable until a later load; ordinary
+replies never retry the load. Each Speak's end says whether the GPU is at its memory budget. If it
+is and no other Speak starts within 10 seconds (a guess), the voice unloads the same way, as a load
+failure with no reload. One lock admits a Speak or retires the voice, so an unload never lands on a
+Speak that has started. The wait lets a reply finish; a longer pause inside one ends its speech.
+Only `voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
+finished reply never keeps a retired voice, or its container, from being deleted. Removing or
+repairing the part waits for the owning job to confirm the worker has exited. Elsewhere the worker
+entry refuses before dispatching, and on Windows for another processor a load gets `Unsupported`.
+The worker and the brain share the request, reply and content-free error types in
+`platform::voice_wire`.
 
 ```mermaid
 flowchart LR
@@ -842,7 +850,7 @@ flowchart LR
   folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
   profile is deleted. On the RTX 3090, in a fresh profile, the first Speak's first PCM came after
   8.4 s and 9.5 s in two runs; a second worker in the same profile took 146 ms and 122 ms. So the
-  first Speak after the part is installed is slow once.
+  first Speak after the part is installed is slow once, and the load's warm-up takes it.
 - **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
   worker can't open the folders above it from its container, so the brain checks the path first:
   `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight
@@ -880,7 +888,10 @@ flowchart LR
      - If the load left less than `BUDGET_FLOOR` (64 MiB, a guess) free, this process is at its
        budget, where Windows starts moving its memory to shared memory: `Failed(OverBudget)`.
 
-     Either way the voice is freed first.
+     Between the two, the worker speaks one word that nobody hears, so the slow first Speak in a
+     new container profile happens during the load; if that fails natively, the load is
+     `Failed(WarmUp)` and the worker is used up. The budget check therefore also covers the memory
+     speaking takes. On either check's failure the voice is freed first.
 
   Both values come from an RTX 3090 (24 GiB) with the pinned Vulkan natives: two loads in one
   worker lowered free memory by about 1,852 and 1,849 MiB, and the second load after an unload
@@ -898,7 +909,8 @@ flowchart LR
 - **`Speak { seq, lang, text }`** streams the voice reading `text` (UTF-8, 1 to 960 bytes counting
   a byte for each `<`, which the prompt escapes) as
   `Pcm { seq, pcm }` replies, mono 16-bit little-endian at `Ready`'s rate, up to 96,000 bytes
-  each, then one `Done { seq, end }`. The worker renders the backbone's `tts` chat template in
+  each, then one `Done { seq, end, low_memory }`, where `low_memory` says free memory is under
+  `BUDGET_FLOOR` at the end. The worker renders the backbone's `tts` chat template in
   Rust, fixed to English and the female voice; a test holds it to the pinned template's own
   rendering. Every `<` in the text gets a space after it, so the text can't name any of the
   backbone's 140 special tokens, which all start with `<`. The prompt decodes from position 0 and

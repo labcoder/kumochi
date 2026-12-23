@@ -42,6 +42,8 @@ pub(crate) use tests::mcp::draft::draft_launch;
 pub(crate) use tests::routes::pictured_claude_run;
 #[cfg(all(test, windows))]
 pub(crate) use tests::routes::{built_for, pictured_run};
+#[cfg(test)]
+pub(crate) use tests::speech::speaking;
 mod thread_op;
 mod tools;
 mod typed;
