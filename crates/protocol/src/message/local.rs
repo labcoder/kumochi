@@ -113,7 +113,8 @@ pub struct LocalServerView {
 /// What a server on this computer lists, for the user to pick a model from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelList {
-    /// In the server's order, or, when some are left out, the saved and suggested models first.
+    /// In the server's order, or, when some are left out, the saved one first, then the suggested ones
+    /// from the strongest down.
     pub rows: Vec<LocalModelRow>,
     /// The server lists models that `rows` leaves out.
     pub more: bool,

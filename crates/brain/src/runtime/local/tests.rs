@@ -1064,13 +1064,27 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     brain.close().await;
 }
 
+/// A model is a suggested one by its whole name, not by as much of it as is shown.
+#[test]
+fn a_longer_name_that_shows_as_a_suggested_model_is_not_one() {
+    use super::{LocalTier, suggested};
+
+    let file = "LFM3-VL-2B-Q4_K_M.gguf";
+    let padded = format!("/models/{file}{}-other-Q8.gguf", " ".repeat(400));
+    assert_eq!(super::shown(&id(&padded)).as_str(), file);
+    assert_eq!(suggested(&id(&padded)), None);
+    let exact = format!("/models/{file}");
+    assert_eq!(suggested(&id(&exact)), Some(LocalTier::Light));
+    assert_eq!(suggested(&id("gemma4:12b")), Some(LocalTier::Balanced));
+}
+
 fn row(model: &str) -> kumochi_protocol::message::LocalModelRow {
     kumochi_protocol::message::LocalModelRow {
         model: id(model),
         name: super::shown(&id(model)),
         text_only: false,
         remote: false,
-        tier: super::LocalTier::named(super::shown(&id(model)).as_str()),
+        tier: super::suggested(&id(model)),
     }
 }
 
@@ -1218,6 +1232,20 @@ fn a_long_model_list_keeps_the_saved_and_suggested_models() {
     let mut kept = vec!["m63".to_owned(), "gemma4:12b".to_owned()];
     kept.extend_from_slice(&models[..62]);
     assert_eq!(cut(&models, Some("m63")), (kept, true));
+
+    // Copies of a light one push out neither the saved model nor a stronger one.
+    let path = |n: usize, file: &str| {
+        let folder = format!("/{n:04}");
+        let rest = "f".repeat(1_024 - folder.len() - file.len() - 1);
+        format!("{folder}{rest}/{file}")
+    };
+    let mut models: Vec<String> = (0..62).map(|n| path(n, "LFM3-VL-2B-Q4_K_M.gguf")).collect();
+    models.push(path(62, "Inkling-2-Mini-UD-Q2_K_XL.gguf"));
+    models.push(path(63, "mine.gguf"));
+    let (rows, more) = cut(&models, Some(&models[63]));
+    assert!(more);
+    assert_eq!(rows[..2], [models[63].clone(), models[62].clone()]);
+    assert_eq!(rows[2..], models[..rows.len() - 2]);
 
     let long = |n: usize| format!("{n:04}{}", "l".repeat(1_020));
     let models: Vec<String> = (0..64).map(long).collect();

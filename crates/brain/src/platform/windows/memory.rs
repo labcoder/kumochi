@@ -7,6 +7,7 @@ use windows::Win32::Graphics::Dxgi::{
 
 /// The dedicated memory of the largest graphics card. A model runs on one card, so several don't add
 /// up.
+// shortcut: graphics that share the computer's memory can report a little as dedicated, too little to change a tier; ask Direct3D whether a card shares it before showing this number.
 pub(crate) fn installed_memory() -> Memory {
     largest_card().map_or(Memory::Unknown, Memory::Graphics)
 }

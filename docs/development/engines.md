@@ -813,8 +813,8 @@ along, for the shell to call `fitting` with. No screen shows it yet.
 - **The unified sizes** are guesses. No tier has run on a Mac.
 - **A server's model is one of the three by its exact name** (`LocalTier::named`), in any case: the
   measured file's, its Hugging Face name, or a tag Ollama lists the same quantization under
-  (`gemma4:12b`, `lfm3-vl:2b`). The file itself isn't compared. Ollama's own `inkling-2-mini` is a larger
-  build, so it isn't Strong.
+  (`gemma4:12b`, `lfm3-vl:2b`). That's the whole name, not the shortened one that's shown. The file
+  itself isn't compared. Ollama's own `inkling-2-mini` is a larger build, so it isn't Strong.
 - **Installed memory counts, not free memory**, so the offer doesn't change while another app uses
   some. With several cards the largest counts, never their sum. Memory that can't be read offers
   Light alone. Windows gives each card's dedicated memory through DXGI, and Apple silicon its one
@@ -1160,7 +1160,8 @@ sequenceDiagram
     that answers `/api/tags`; one that refuses it with a 4xx, or whose answer isn't that list, marks
     no model. This is what was true when it was read, and each run still asks again.
   - At most 64 rows are sent, and fewer when long ids would fill the control pipe's 64 KiB frame. When
-    some are left out, `more` says so and the saved and suggested models come first.
+    some are left out, `more` says so and the saved model comes first, then the suggested ones from the
+    strongest down.
 - **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds
   nothing. The coordinator, once it has accepted that build, has the runtime ask
   (`Effect::SizeLocal`), and the answer (`LocalSized`) builds the run's request. Nothing keeps it past
