@@ -1,0 +1,68 @@
+//! Opening a video file a message names: one read-only handle on a regular file of this device, whose
+//! content is here, reached through no link. Each system adds what makes a place local there.
+
+use std::io;
+use std::path::Path;
+
+use crate::attach::Unread;
+
+#[cfg(target_os = "macos")]
+pub(crate) use super::macos::clip::open;
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) use super::unsupported::open_clip as open;
+#[cfg(windows)]
+pub(crate) use super::windows::clip::open;
+
+/// Where a full path starts.
+#[derive(Clone, Copy)]
+pub(crate) enum Root {
+    /// At a lettered drive.
+    Drive,
+    /// At `/`.
+    Slash,
+}
+
+/// Where one starts here.
+pub(crate) const ROOT: Root = if cfg!(windows) {
+    Root::Drive
+} else {
+    Root::Slash
+};
+
+/// Checks each folder on the way to `file`, from the root down, so none is looked into before the
+/// one that holds it passed `also`. A linked folder is refused, a junction too. A synced folder's
+/// own mark isn't a link.
+#[cfg_attr(
+    not(any(test, windows, target_os = "macos")),
+    expect(dead_code, reason = "no clip opens on this system")
+)]
+pub(super) fn real_folders(
+    file: &Path,
+    also: impl Fn(&Path) -> Result<(), Unread>,
+) -> Result<(), Unread> {
+    let folders: Vec<_> = file.ancestors().skip(1).collect();
+    for folder in folders.into_iter().rev() {
+        let listed = std::fs::symlink_metadata(folder).map_err(|error| why(&error))?;
+        if !listed.is_dir() {
+            return Err(Unread::NotAFile);
+        }
+        also(folder)?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(
+    not(any(test, windows, target_os = "macos")),
+    expect(dead_code, reason = "no clip opens on this system")
+)]
+pub(super) fn why(error: &io::Error) -> Unread {
+    match error.kind() {
+        io::ErrorKind::NotFound => Unread::Missing,
+        io::ErrorKind::PermissionDenied => Unread::Denied,
+        _ => Unread::Failed,
+    }
+}
+
+#[cfg(test)]
+#[path = "clip_tests.rs"]
+mod tests;

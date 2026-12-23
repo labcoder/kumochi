@@ -169,10 +169,10 @@ fn a_blocked_read_is_cancelled() {
 
 /// A folder Windows syncs for a provider that never connects, so nothing could fetch a file's
 /// content. Dropping it ends the sync and takes the files out of it.
-struct Synced(scratch::Scratch);
+pub(in crate::platform::windows) struct Synced(scratch::Scratch);
 
 impl Synced {
-    fn new(dir: scratch::Scratch) -> Self {
+    pub(in crate::platform::windows) fn new(dir: scratch::Scratch) -> Self {
         let registration = CF_SYNC_REGISTRATION {
             StructSize: size(&CF_SYNC_REGISTRATION::default()),
             ProviderName: w!("Kumochi tests"),
@@ -205,7 +205,7 @@ impl Synced {
     }
 
     /// A synced file of `bytes` whose content is on this device.
-    fn here(&self, name: &str, bytes: &[u8]) -> PathBuf {
+    pub(in crate::platform::windows) fn here(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, bytes).expect("written");
         let file = File::options()
@@ -230,7 +230,7 @@ impl Synced {
     }
 
     /// An online-only file of `len` bytes: its name and size are here, its content is not.
-    fn away(&self, name: &str, len: i64) -> PathBuf {
+    pub(in crate::platform::windows) fn away(&self, name: &str, len: i64) -> PathBuf {
         let relative = HSTRING::from(name);
         let identity = b"away";
         let mut placeholders = [CF_PLACEHOLDER_CREATE_INFO {

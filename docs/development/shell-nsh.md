@@ -4245,9 +4245,13 @@ that test red.
 
 ## Videos
 
-Nothing in the shell shows a video yet. The backends can play one local MP4 inside this process,
-from a file the shell already opened: `video_file(VideoFile)`. A string source, path or URL, is
-still refused, because the root's capabilities grant no file or host.
+A message the person wrote that names a local MP4 can show a card that plays it. It is off:
+`CHAT_VIDEO` in `crates/protocol/src/constants.rs` stays false until the desk checks on Windows and
+the Mac pass, and until then no message is read for a path and no file is opened (OSC-961).
+
+The backends play one local MP4 inside this process, from a file the shell already opened:
+`video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
+capabilities grant no file or host.
 
 ```mermaid
 flowchart LR
@@ -4284,7 +4288,43 @@ flowchart LR
 - **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
   `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
 
-**The risk.** The system's decoders run in the shell's process with the user's rights, and they are
+### The card in chat
+
+```mermaid
+flowchart LR
+    M["the person's message"] -->|"ClipPath::in_message"| C["card: name, Play video"]
+    C -->|press| O["ClipPath::open, off the UI thread"]
+    O -->|checked file| P["the one Player"]
+    O -->|why not| L["a line on the card"]
+    P --> V["video_file and our controls"]
+```
+
+- **Which messages.** The first full path to an `.mp4` in the person's own message, in quotes or bare
+  (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
+  `..` show no card. Neither does a path in an answer, so a model can't have a file opened. The model
+  gets the same text as before, and `ClipPath`'s `Debug` leaves the path out.
+- **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
+- **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
+  down, and a linked one, a junction too, is refused before anything in it is looked at. OneDrive's
+  mark on a synced folder isn't a link, so a synced file plays when its content is on the device. An
+  online-only one is refused, not fetched. Windows is asked what the drive letter stands for before
+  the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
+  disk volume passes. The open file must then still be where its path says. On the Mac each folder's
+  volume must be local, and the open itself refuses a link anywhere on the path.
+- **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
+  file or an event that comes late for an ended play is dropped. The view mounts the video only while
+  its play lasts, so ending the play closes the file.
+- **What ends it.** Its card scrolled fully out of sight (looked at 150 ms after a scroll, as a
+  diagram's is), its host hiding, another thread, Clear chat, Delete everything, and sending a
+  message, which lays the list out anew. Coming back shows the card, and playing takes a new press.
+- **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
+- **Controls.** One button through every state, so a press never takes the focus from under the
+  keyboard, then a seek bar and the time. They are ours on both systems: the backends' own bars can't
+  be reached by keyboard on Windows and tell the shell of no pause.
+
+### The risk
+
+The system's decoders run in the shell's process with the user's rights, and they are
 large native code reading a file someone else may have made. A bug in one could crash Kumochi or
 run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
 decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the

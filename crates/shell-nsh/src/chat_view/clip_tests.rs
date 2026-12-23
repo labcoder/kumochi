@@ -1,0 +1,312 @@
+//! A conversation with videos, whose files the test opens by hand and whose player it plays.
+
+use std::sync::mpsc;
+
+use async_channel::Sender;
+use kumochi_protocol::message::{
+    ClearChatOutcome, EraseState, EventId, PageEvent, PageEventKind, ThreadId,
+};
+use kumochi_shell_core::link::LinkEvent;
+use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue};
+
+use super::super::pictures::tests::{MAIN, Mounted, hear};
+use super::*;
+
+/// What the bug report says, and its file's full path on this system.
+const ONE: &str = if cfg!(windows) {
+    r"C:\Clips\one.mp4"
+} else {
+    "/clips/one.mp4"
+};
+const TWO: &str = if cfg!(windows) {
+    r"C:\Clips\two.mp4"
+} else {
+    "/clips/two.mp4"
+};
+
+type File = Result<VideoFile, NoPlay>;
+
+/// The files asked for, each with where its answer goes.
+type Asked = mpsc::Receiver<(ClipPath, Sender<File>)>;
+
+fn chat(said: &[(PageEventKind, &str)]) -> (Mounted, Asked) {
+    let (ask, asked) = mpsc::channel();
+    let open: Open = Rc::new(move |clip| {
+        let (tell, told) = async_channel::bounded(1);
+        ask.send((clip, tell)).expect("the test waits");
+        told
+    });
+    (mounted(said, Some(open)), asked)
+}
+
+fn mounted(said: &[(PageEventKind, &str)], open: Option<Open>) -> Mounted {
+    let events = (1..).zip(said).map(|(id, (kind, text))| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run: None,
+        kind: kind.clone(),
+        text: (*text).to_owned(),
+        cut: false,
+    });
+    Mounted::with_media(events.collect(), |_| None, open)
+}
+
+/// The smallest file that starts as an MP4.
+fn mp4() -> VideoFile {
+    let path = std::env::temp_dir().join(format!(
+        "kumochi-clip-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&path, b"\0\0\0\x08ftyp").expect("a scratch file");
+    let file = std::fs::File::open(&path).expect("the scratch file");
+    let file = VideoFile::mp4(file).expect("readable").expect("an MP4");
+    std::fs::remove_file(&path).ok();
+    file
+}
+
+/// Presses the highest Play video and gives it an open file.
+fn play(m: &mut Mounted, asked: &Asked) {
+    m.press("Play video");
+    let (_, answer) = asked.try_recv().expect("a file is asked for");
+    answer.try_send(Ok(mp4())).expect("the card waits");
+    m.settle();
+    assert_eq!(m.videos.len(), 1);
+}
+
+fn paused(m: &Mounted) -> Vec<bool> {
+    m.videos.values().map(|video| video.paused).collect()
+}
+
+fn happens(m: &mut Mounted, kind: EventKind, numbers: &[(&'static str, f64)]) {
+    let id = *m.videos.keys().next().expect("a video");
+    let numbers = numbers.iter();
+    let payload = EventPayload::Map(
+        numbers
+            .map(|&(name, number)| (name, PayloadValue::Number(number)))
+            .collect(),
+    );
+    assert!(m.core.component_event(id, kind, &payload));
+    m.settle();
+}
+
+fn loaded(m: &mut Mounted) {
+    let facts = [("duration", 65.0), ("width", 640.0), ("height", 360.0)];
+    happens(m, EventKind::Load, &facts);
+}
+
+#[test]
+fn a_message_that_names_a_video_shows_its_card_and_opens_nothing() {
+    let says = format!("It breaks here: \"{ONE}\"");
+    let (mut m, asked) = chat(&[(PageEventKind::User, &says)]);
+    m.look();
+    assert!(m.says("one.mp4") && m.button("Play video").is_some());
+    assert!(m.named(AccessibilityRole::Group, "one.mp4").is_some());
+    assert!(m.videos.is_empty());
+    assert!(asked.try_recv().is_err(), "no file before a press");
+}
+
+#[test]
+fn no_card_shows_for_kumos_words_or_other_words_or_while_videos_are_off() {
+    let (m, _asked) = chat(&[
+        (PageEventKind::AssistantText, ONE),
+        (PageEventKind::User, "no path in one.mp4"),
+        (PageEventKind::User, r"\\server\share\one.mp4"),
+        (PageEventKind::User, "//server/share/one.mp4"),
+    ]);
+    assert_eq!(m.button("Play video"), None);
+    let off = mounted(&[(PageEventKind::User, ONE)], None);
+    assert!(off.says(ONE));
+    assert_eq!(off.button("Play video"), None);
+}
+
+#[test]
+fn a_press_plays_the_named_file_with_our_controls_and_pauses_it() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    m.press("Play video");
+    let (clip, answer) = asked.try_recv().expect("a file is asked for");
+    assert_eq!(Some(clip), ClipPath::in_message(ONE));
+    assert!(m.videos.is_empty(), "nothing plays before the file opens");
+    let file = mp4();
+    answer.try_send(Ok(file.clone())).expect("the card waits");
+    m.settle();
+    let video = m.videos.values().next().expect("a video");
+    assert_eq!(
+        (video.source.as_deref(), video.file.as_ref()),
+        (None, Some(&file))
+    );
+    assert!(!video.controls && !video.paused && !video.repeat);
+    loaded(&mut m);
+    assert!(m.says("0:00 / 1:05"));
+    happens(&mut m, EventKind::Progress, &[("currentTime", 7.4)]);
+    assert!(m.says("0:07 / 1:05"));
+    let position = m.named(AccessibilityRole::Adjustable, "Position in the video");
+    assert!(position.is_some());
+    m.press("Pause");
+    assert_eq!(paused(&m), [true]);
+    m.press("Play video");
+    assert_eq!(paused(&m), [false]);
+    assert!(asked.try_recv().is_err(), "the same play goes on");
+    assert_eq!(m.seeks, [0.0; 0]);
+}
+
+#[test]
+fn a_video_at_its_end_starts_over_on_a_press() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    loaded(&mut m);
+    happens(&mut m, EventKind::End, &[]);
+    assert!(m.says("1:05 / 1:05"));
+    assert_eq!(paused(&m), [true]);
+    m.press("Play video");
+    assert_eq!((paused(&m), m.seeks.as_slice()), (vec![false], &[0.0][..]));
+}
+
+#[test]
+fn a_second_video_ends_the_first() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE), (PageEventKind::User, TWO)]);
+    play(&mut m, &asked);
+    let first = m.videos.keys().copied().next();
+    m.press("Play video");
+    assert!(m.videos.is_empty(), "the first ends at the press");
+    let (clip, answer) = asked.try_recv().expect("a file is asked for");
+    assert_eq!(Some(clip), ClipPath::in_message(TWO));
+    answer.try_send(Ok(mp4())).expect("the card waits");
+    m.settle();
+    assert_eq!(m.videos.len(), 1);
+    assert_ne!(m.videos.keys().copied().next(), first);
+}
+
+/// A video at the top of a list long enough to scroll it away.
+fn tall() -> (Mounted, Asked) {
+    let words = "A line of prose.\n\n".repeat(60);
+    chat(&[
+        (PageEventKind::User, ONE),
+        (PageEventKind::AssistantText, &words),
+    ])
+}
+
+#[test]
+fn a_video_stops_once_it_is_scrolled_out_of_sight_and_stays_stopped() {
+    let (mut m, asked) = tall();
+    m.scroll_to(0.0);
+    m.look();
+    play(&mut m, &asked);
+    m.scroll_to(40.0);
+    m.look();
+    assert_eq!(m.videos.len(), 1, "part of it still shows");
+    m.scroll_to(900.0);
+    m.look();
+    assert!(m.videos.is_empty());
+    m.scroll_to(0.0);
+    m.look();
+    assert!(m.videos.is_empty() && m.button("Play video").is_some());
+    assert!(asked.try_recv().is_err());
+}
+
+#[test]
+fn a_video_stops_when_its_host_hides_even_before_its_file_opens() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    m.tell(|_, active| active.set(false));
+    assert!(m.videos.is_empty());
+    m.tell(|_, active| active.set(true));
+    assert!(m.videos.is_empty());
+
+    m.press("Play video");
+    let (_, answer) = asked.try_recv().expect("a file is asked for");
+    m.tell(|_, active| active.set(false));
+    drop(answer.try_send(Ok(mp4())));
+    m.settle();
+    m.tell(|_, active| active.set(true));
+    assert!(m.videos.is_empty());
+}
+
+#[test]
+fn leaving_the_thread_ends_the_video_for_good() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    m.tell(|conversation, _| {
+        let here = conversation.chat.with(|chat| chat.stretch());
+        conversation.clips.follow((here.0, Some(ThreadId(9))));
+        conversation.clips.follow(here);
+    });
+    assert!(m.videos.is_empty());
+    m.look();
+    assert!(m.videos.is_empty());
+}
+
+#[test]
+fn deleting_the_chat_or_everything_ends_the_video_before_another_frame() {
+    let cleared = LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: MAIN,
+        outcome: ClearChatOutcome::CleanupPending { last_run: None },
+    };
+    let erasing = LinkEvent::ProfileErase {
+        generation: 1,
+        request: None,
+        state: EraseState::Erasing,
+        maintenance: true,
+    };
+    for ends in [cleared, erasing] {
+        let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+        play(&mut m, &asked);
+        if matches!(ends, LinkEvent::MainChatCleared { .. }) {
+            m.shell.chat.fixture_update(|_, runs| {
+                assert_eq!(runs.confirm_clear_main_chat(|_| true), Ok(()));
+            });
+        }
+        hear(&mut m, ends);
+        assert!(m.videos.is_empty());
+    }
+}
+
+#[test]
+fn a_file_that_cannot_play_leaves_the_card_saying_why() {
+    let cant = "Kumochi can't play that file.";
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    m.press("Play video");
+    let (_, answer) = asked.try_recv().expect("a file is asked for");
+    let missing = Err(NoPlay::Unread(Unread::Missing));
+    answer.try_send(missing).expect("the card waits");
+    m.settle();
+    assert!(m.videos.is_empty() && m.says("That file isn't there."));
+
+    play(&mut m, &asked);
+    assert!(!m.says("That file isn't there."), "a press asks again");
+    let id = *m.videos.keys().next().expect("a video");
+    let message = "no decoder".to_owned();
+    let failed = EventPayload::Error { message };
+    assert!(m.core.component_event(id, EventKind::Error, &failed));
+    m.settle();
+    assert!(m.videos.is_empty() && m.says(cant));
+
+    play(&mut m, &asked);
+    assert!(!m.says(cant));
+    // Sound alone, as with a codec the system lacks.
+    happens(&mut m, EventKind::Load, &[("duration", 65.0)]);
+    assert!(m.videos.is_empty() && m.says(cant));
+    assert!(m.says("one.mp4") && m.button("Play video").is_some());
+}
+
+#[test]
+fn the_talk_keys_pause_a_video_until_the_person_plays_it() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    m.tell(|conversation, _| conversation.hush());
+    assert_eq!(paused(&m), [true]);
+    m.look();
+    assert_eq!(paused(&m), [true]);
+    m.press("Play video");
+    assert_eq!(paused(&m), [false]);
+}
+
+#[test]
+fn a_time_reads_as_a_player_shows_it() {
+    let shown = [0.0, 7.9, 65.0, 750.0, 3723.0].map(clock);
+    assert_eq!(shown, ["0:00", "0:07", "1:05", "12:30", "1:02:03"]);
+    let odd = [-1.0, f64::NAN, f64::INFINITY].map(clock);
+    assert_eq!(odd, ["0:00"; 3]);
+}

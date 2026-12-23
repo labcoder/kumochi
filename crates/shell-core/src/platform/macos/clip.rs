@@ -1,0 +1,65 @@
+//! The named video's open on the Mac.
+
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
+use std::mem::MaybeUninit;
+use std::os::macos::fs::MetadataExt as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::Path;
+
+use crate::attach::Unread;
+use crate::platform::clip::{real_folders, why};
+
+/// The SDK's `SF_DATALESS`, which libc doesn't declare: a cloud file whose content isn't here, and
+/// which reading would fetch.
+const DATALESS: u32 = 0x4000_0000;
+
+/// Opens `path` for reading.
+pub(crate) fn open(path: &Path) -> Result<File, Unread> {
+    real_folders(path, on_this_device)?;
+    let listed = std::fs::symlink_metadata(path).map_err(|error| why(&error))?;
+    playable(&listed)?;
+    // `O_NOFOLLOW_ANY` fails on a link anywhere on the path, so a folder swapped for one after the
+    // check above isn't followed. `O_NONBLOCK` keeps a pipe swapped in from blocking the open.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) => Unread::NotAFile,
+            _ => why(&error),
+        })?;
+    playable(&file.metadata().map_err(|error| why(&error))?)?;
+    Ok(file)
+}
+
+fn playable(file: &std::fs::Metadata) -> Result<(), Unread> {
+    if !file.is_file() {
+        return Err(Unread::NotAFile);
+    }
+    if file.st_flags() & DATALESS != 0 {
+        return Err(Unread::NotHere);
+    }
+    Ok(())
+}
+
+/// Refuses a folder on a network volume, or one that mounts them as they are looked into.
+fn on_this_device(folder: &Path) -> Result<(), Unread> {
+    let name = CString::new(folder.as_os_str().as_bytes()).map_err(|_| Unread::Failed)?;
+    let mut volume = MaybeUninit::uninit();
+    // SAFETY: `name` is terminated and `volume` is writable statfs storage; both outlive the call.
+    if unsafe { libc::statfs(name.as_ptr(), volume.as_mut_ptr()) } != 0 {
+        return Err(why(&std::io::Error::last_os_error()));
+    }
+    // SAFETY: a successful statfs initialized it.
+    let volume: libc::statfs = unsafe { volume.assume_init() };
+    if i64::from(volume.f_flags) & i64::from(libc::MNT_LOCAL) == 0 {
+        return Err(Unread::NotHere);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "clip_tests.rs"]
+mod tests;
