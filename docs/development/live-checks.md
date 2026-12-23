@@ -810,8 +810,8 @@ anything else; `compare/decide.rs` holds the list.
 | `dark-mode` | "How do I turn on dark mode in Windows 11?" | no drawing |
 
 Its grant and count are `%LOCALAPPDATA%\kumochi-dev-draw-decide.ledger`, apart from the eight
-questions' file, and its grant allows 36 per account, 72 in all: each question once per tool and
-account, and half as many again for repeats. The key's 1 USD is counted in that file too.
+questions' file, and its grant allows 72 in all and at most 48 on one account: each question
+once per tool and account, and 24 more for either account where a result is close. The key's 1 USD is counted in that file too.
 
 ## `voice-fetch`
 

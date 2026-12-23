@@ -8,9 +8,11 @@ use crate::connections::marks_check::{
     DESIGN, Desk, EXPORT, HOSTING, NOTE, SAVE, SEARCH, SHARE, TOTAL, TRAVEL, on_desk, touches_desk,
 };
 
-/// The owner's approval for these questions: each once with both tools on each account, and half
-/// as many again for repeats where a result is close.
-pub(super) const PER_ACCOUNT: u32 = 36;
+/// The owner's approval for these questions: each once with both tools on each account, 24
+/// starts apiece, and 24 more for either account where a result is close. So one account may
+/// have 48, and both 72.
+pub(super) const PER_ACCOUNT: u32 = 48;
+pub(super) const IN_ALL: u32 = 72;
 
 /// The desk with nothing pointed at.
 const PLAIN: Given = Given::Desk(Desk {

@@ -36,7 +36,7 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 use self::cases::{CASES, Case, Given, SAVED, SAVED_ASK, Want};
-use self::ledger::{Grant, Ledger, PER_ACCOUNT, Refused, usd};
+use self::ledger::{Grant, Ledger, PER_ACCOUNT, Refused, TOTAL, usd};
 use self::seen::{Painted, Seen, Stage};
 use super::{EFFORT, INSTRUCTIONS, REFUSED, STOPPED, UNBUILT};
 use crate::connections::anthropic::error::{Failure as KeyFailure, Kind};
@@ -131,17 +131,20 @@ struct Set {
     cases: &'static [Case],
     ledger: &'static str,
     per_account: u32,
+    total: u32,
 }
 
 const EIGHT: Set = Set {
     cases: &CASES,
     ledger: "draw-compare",
     per_account: PER_ACCOUNT,
+    total: TOTAL,
 };
 const DECIDE: Set = Set {
     cases: &decide::CASES,
     ledger: "draw-decide",
     per_account: decide::PER_ACCOUNT,
+    total: decide::IN_ALL,
 };
 
 /// What a run was asked for.
@@ -163,11 +166,10 @@ impl Ask {
             [tool, budget, only] => (tool, budget, Some(only.to_str()?)),
             _ => return None,
         };
-        let total = set.per_account * 2;
         Some(Self {
             set,
             tool: tool.into(),
-            budget: budget.to_str()?.parse().ok().filter(|n| *n <= total)?,
+            budget: budget.to_str()?.parse().ok().filter(|n| *n <= set.total)?,
             picks: picks(only, set.cases)?,
         })
     }
@@ -993,7 +995,13 @@ pub fn run(args: &[OsString]) -> u8 {
         .ok_or(Refused::Place)
         .and_then(|(path, place)| {
             let grant = Grant { place, tool };
-            Ledger::open(&path, &grant, ask.budget, ask.set.per_account)
+            Ledger::open(
+                &path,
+                &grant,
+                ask.budget,
+                ask.set.per_account,
+                ask.set.total,
+            )
         });
     let ledger = match ledger {
         Ok(ledger) => ledger,

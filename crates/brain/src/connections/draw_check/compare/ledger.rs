@@ -13,7 +13,7 @@ pub(super) const PER_ACCOUNT: u32 = 24;
 pub(super) const TOTAL: u32 = 48;
 const _: () = assert!(
     PER_ACCOUNT * 2 == TOTAL && Route::ALL.len() == 2,
-    "both accounts' shares are the whole approval, so no other check holds the total"
+    "both accounts' shares are the eight questions' whole approval"
 );
 
 /// The most the key's calls may cost across every run, in ten-millionths of a dollar: the
@@ -65,8 +65,10 @@ pub(super) struct Ledger {
     started: [u32; Route::ALL.len()],
     /// What this run may still start.
     left: u32,
-    /// Each account's share of the approval.
+    /// The most starts the approval gives one account.
     per_account: u32,
+    /// The most starts the approval gives both accounts together.
+    total: u32,
     /// What the key's starts have cost in every run: each its worst case, until its answer's
     /// counts settle it.
     spent: u64,
@@ -78,12 +80,14 @@ pub(super) struct Ledger {
 
 impl Ledger {
     /// Opens the ledger at `path`, as granted or as earlier runs left it, for a run of at most
-    /// `budget` starts, under an approval of `per_account` starts on each account.
+    /// `budget` starts, under an approval of at most `per_account` starts on one account and
+    /// `total` on both.
     pub(super) fn open(
         path: &Path,
         grant: &Grant,
         budget: u32,
         per_account: u32,
+        total: u32,
     ) -> Result<Self, Refused> {
         let mut text = String::new();
         let file = OpenOptions::new()
@@ -110,6 +114,7 @@ impl Ledger {
             started: [0; Route::ALL.len()],
             left: budget,
             per_account,
+            total,
             spent: 0,
             unsettled: None,
             over: false,
@@ -145,7 +150,13 @@ impl Ledger {
     pub(super) fn has_room(&mut self, route: Route, starts: u32, worst: u64) -> bool {
         self.over |= !self.affords(route, worst);
         let paid = route != Route::AnthropicKey || !self.over;
-        paid && self.left >= starts && self.started[route.index()] + starts <= self.per_account
+        paid && self.left >= starts && self.allows(route, starts)
+    }
+
+    /// Whether the approval still has `starts` for `route`: its own share and both accounts'.
+    fn allows(&self, route: Route, starts: u32) -> bool {
+        let all: u32 = self.started.iter().sum();
+        self.started[route.index()] + starts <= self.per_account && all + starts <= self.total
     }
 
     /// What the key's starts have cost so far, in ten-millionths of a dollar.
@@ -175,7 +186,7 @@ impl Ledger {
     /// # Errors
     /// The count didn't reach the disk, so nothing may be sent.
     pub(super) fn start(&mut self, route: Route, worst: u64) -> io::Result<bool> {
-        let spent = self.left == 0 || self.started[route.index()] >= self.per_account;
+        let spent = self.left == 0 || !self.allows(route, 1);
         if spent || !self.affords(route, worst) {
             return Ok(false);
         }
@@ -217,7 +228,7 @@ impl Ledger {
             format!("{}={started}/{}", route.name(), self.per_account)
         });
         let total: u32 = self.started.iter().sum();
-        let (all, spent, limit) = (self.per_account * 2, usd(self.spent), usd(KEY_LIMIT));
+        let (all, spent, limit) = (self.total, usd(self.spent), usd(KEY_LIMIT));
         format!("{chatgpt} {key} total={total}/{all} key-usd={spent}/{limit}")
     }
 }

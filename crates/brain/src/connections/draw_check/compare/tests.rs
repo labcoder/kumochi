@@ -173,7 +173,7 @@ fn open(path: &Path, budget: u32) -> Result<Ledger, Refused> {
         place: "here".to_owned(),
         tool: "one".to_owned(),
     };
-    Ledger::open(path, &grant, budget, PER_ACCOUNT)
+    Ledger::open(path, &grant, budget, PER_ACCOUNT, TOTAL)
 }
 
 fn pairs(only: Option<&str>) -> Vec<Pair> {
@@ -600,7 +600,7 @@ fn a_spent_budget_a_damaged_ledger_and_a_grant_missing_or_for_another_run_start_
             tool: tool.to_owned(),
         };
         assert_eq!(
-            Ledger::open(&path, &grant, 1, PER_ACCOUNT).expect_err(place),
+            Ledger::open(&path, &grant, 1, PER_ACCOUNT, TOTAL).expect_err(place),
             want
         );
     }

@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 
-use super::super::decide::{CASES, PER_ACCOUNT};
+use super::super::decide::{CASES, IN_ALL, PER_ACCOUNT};
 use super::super::ledger::{Grant, KEY_LIMIT, Ledger};
 use super::super::{Answer, Ask, Route, dry, judge, offers, picks, prepare};
 use super::{PARABOLA, answered, granted, peer, run, session};
@@ -68,7 +68,7 @@ async fn a_right_answer_to_each_decision_question_passes_with_each_account_on_it
         place: "here".to_owned(),
         tool: "one".to_owned(),
     };
-    let ledger = Ledger::open(&path, &grant, 48, PER_ACCOUNT).expect("a new ledger");
+    let ledger = Ledger::open(&path, &grant, 48, PER_ACCOUNT, IN_ALL).expect("a new ledger");
     let replies = |route| -> VecDeque<Vec<u8>> {
         let twice = |(_, text, draw)| [answered(route, text, draw), answered(route, text, draw)];
         RIGHT.into_iter().flat_map(twice).collect()
@@ -95,7 +95,7 @@ async fn a_right_answer_to_each_decision_question_passes_with_each_account_on_it
             "summary account=chatgpt tool=file pairs=12 passed=12 starts=12",
             "summary account=anthropic-key tool=built-in pairs=12 passed=12 starts=12",
             "summary account=anthropic-key tool=file pairs=12 passed=12 starts=12",
-            "summary approval chatgpt=24/36 anthropic-key=24/36 total=48/72 key-usd=0.0180600/1.0000000",
+            "summary approval chatgpt=24/48 anthropic-key=24/48 total=48/72 key-usd=0.0180600/1.0000000",
         ]
     );
     // The first words of the full tool and of the short one, and each account's tool in the file.
@@ -288,23 +288,34 @@ fn the_decision_list_takes_its_own_questions_and_a_budget_within_its_approval() 
 }
 
 #[test]
-fn the_decision_count_stops_each_account_at_thirty_six_starts() {
+fn the_decision_count_stops_one_account_at_forty_eight_starts_and_both_at_seventy_two() {
     let dir = scratch::dir("draw-decide-cap");
     let path = granted(dir.join("starts.ledger"));
     let grant = Grant {
         place: "here".to_owned(),
         tool: "one".to_owned(),
     };
-    let mut ledger = Ledger::open(&path, &grant, 72, PER_ACCOUNT).expect("a new ledger");
-    for route in Route::ALL {
-        for start in 1..=36 {
-            assert!(ledger.start(route, 0).expect("counted"), "{start}");
-        }
-        assert!(!ledger.start(route, 0).expect("no write"));
+    // A run's budget above the approval, so only the approval can be what stops a start.
+    let mut ledger = Ledger::open(&path, &grant, 100, PER_ACCOUNT, IN_ALL).expect("a new ledger");
+    for start in 1..=48 {
+        assert!(ledger.start(Route::ChatGpt, 0).expect("counted"), "{start}");
     }
+    assert!(!ledger.start(Route::ChatGpt, 0).expect("no write"));
+    assert!(ledger.has_room(Route::AnthropicKey, 2, 0));
+    for start in 1..=24 {
+        assert!(
+            ledger.start(Route::AnthropicKey, 0).expect("counted"),
+            "{start}"
+        );
+    }
+    assert!(
+        !ledger.has_room(Route::AnthropicKey, 1, 0),
+        "both have had 72"
+    );
+    assert!(!ledger.start(Route::AnthropicKey, 0).expect("no write"));
     assert_eq!(
         ledger.words(),
-        "chatgpt=36/36 anthropic-key=36/36 total=72/72 key-usd=0.0000000/1.0000000"
+        "chatgpt=48/48 anthropic-key=24/48 total=72/72 key-usd=0.0000000/1.0000000"
     );
 }
 
@@ -349,7 +360,7 @@ fn the_keys_cost_outlives_a_run_and_an_answer_without_counts_stays_at_its_worst(
     let dir = scratch::dir("draw-decide-cost");
     let path = granted(dir.join("starts.ledger"));
     let key = Route::AnthropicKey;
-    let mut ledger = Ledger::open(&path, &grant(), 72, PER_ACCOUNT).expect("a new ledger");
+    let mut ledger = Ledger::open(&path, &grant(), 72, PER_ACCOUNT, IN_ALL).expect("a new ledger");
     assert!(ledger.start(key, 300_000).expect("counted"));
     assert_eq!(ledger.spent(), 300_000, "its worst case until it answers");
     ledger.settle(7_525).expect("written");
@@ -363,11 +374,11 @@ fn the_keys_cost_outlives_a_run_and_an_answer_without_counts_stays_at_its_worst(
     );
     // A later run, as a repeat is: the answer that never reported its counts is still charged.
     let mut ledger =
-        Ledger::open(&path, &grant(), 72, PER_ACCOUNT).expect("as the last run left it");
+        Ledger::open(&path, &grant(), 72, PER_ACCOUNT, IN_ALL).expect("as the last run left it");
     assert_eq!(ledger.spent(), 307_525);
     assert_eq!(
         ledger.words(),
-        "chatgpt=0/36 anthropic-key=2/36 total=2/72 key-usd=0.0307525/1.0000000"
+        "chatgpt=0/48 anthropic-key=2/48 total=2/72 key-usd=0.0307525/1.0000000"
     );
     let room = KEY_LIMIT - 307_525;
     assert!(
@@ -394,7 +405,8 @@ async fn a_key_question_that_could_pass_a_dollar_isnt_asked_and_chatgpt_carries_
     let path = granted(dir.join("starts.ledger"));
     // An earlier run's key start that never reported its counts, charged 0.999 USD.
     std::fs::write(&path, format!("{}anthropic-key 9990000\n", super::GRANT)).expect("the ledger");
-    let ledger = Ledger::open(&path, &grant(), 72, PER_ACCOUNT).expect("as the last run left it");
+    let ledger =
+        Ledger::open(&path, &grant(), 72, PER_ACCOUNT, IN_ALL).expect("as the last run left it");
     let replies = |name: &str| {
         let (_, text, draw) = RIGHT
             .into_iter()
@@ -447,7 +459,7 @@ async fn a_key_question_that_could_pass_a_dollar_isnt_asked_and_chatgpt_carries_
     assert_eq!(
         lines.last().map(String::as_str),
         Some(
-            "summary approval chatgpt=4/36 anthropic-key=1/36 total=5/72 key-usd=0.9990000/1.0000000"
+            "summary approval chatgpt=4/48 anthropic-key=1/48 total=5/72 key-usd=0.9990000/1.0000000"
         )
     );
     assert_eq!(
@@ -458,7 +470,7 @@ async fn a_key_question_that_could_pass_a_dollar_isnt_asked_and_chatgpt_carries_
     assert_eq!(chatgpt.0.lock().expect("peer").requests.len(), 4);
 }
 
-/// The sixteen calls of the second run: a question asked with the file's tool alone, beside one
+/// The nineteen calls of the second run: a question asked with the file's tool alone, beside one
 /// asked with both, on a count file that already holds the first run's forty-eight starts.
 #[tokio::test]
 async fn a_pick_that_names_its_tool_is_asked_with_that_tool_alone() {
@@ -471,7 +483,8 @@ async fn a_pick_that_names_its_tool_is_asked_with_that_tool_alone() {
         "anthropic-key 900000\ncost 75149\n".repeat(24)
     );
     std::fs::write(&path, before).expect("the first run's count");
-    let ledger = Ledger::open(&path, &grant(), 16, PER_ACCOUNT).expect("as the last run left it");
+    let ledger =
+        Ledger::open(&path, &grant(), 19, PER_ACCOUNT, IN_ALL).expect("as the last run left it");
     let right = |route, name: &str| {
         let (_, text, draw) = RIGHT
             .into_iter()
@@ -480,10 +493,15 @@ async fn a_pick_that_names_its_tool_is_asked_with_that_tool_alone() {
         answered(route, text, draw)
     };
     let luna = Route::ChatGpt;
-    let chatgpt: VecDeque<_> = [("dark-mode", 3), ("water-cycle", 3), ("total-short", 6)]
-        .into_iter()
-        .flat_map(|(name, times)| (0..times).map(move |_| right(luna, name)))
-        .collect();
+    let chatgpt: VecDeque<_> = [
+        ("dark-mode", 3),
+        ("water-cycle", 3),
+        ("total-short", 6),
+        ("find-order", 3),
+    ]
+    .into_iter()
+    .flat_map(|(name, times)| (0..times).map(move |_| right(luna, name)))
+    .collect();
     let key: VecDeque<_> = ["dark-mode", "dark-mode", "water-cycle", "water-cycle"]
         .map(|name| right(Route::AnthropicKey, name))
         .into();
@@ -494,6 +512,7 @@ async fn a_pick_that_names_its_tool_is_asked_with_that_tool_alone() {
         ["chatgpt/dark-mode/file"; 3],
         ["chatgpt/water-cycle/file"; 3],
         ["chatgpt/total-short"; 3],
+        ["chatgpt/find-order/file"; 3],
     ]
     .concat()
     .into_iter()
@@ -505,26 +524,29 @@ async fn a_pick_that_names_its_tool_is_asked_with_that_tool_alone() {
     let pairs = prepare(&offers, &picks).expect("every body builds");
     let mut planned = Vec::new();
     dry(&offers, &pairs, None, "one", &mut planned).expect("memory takes every line");
-    assert!(planned.starts_with(b"summary planned=16 result=dry\n"));
+    assert!(planned.starts_with(b"summary planned=19 result=dry\n"));
     let (code, lines, _) = run(&mut session, &pairs).await;
     assert_eq!(code, 0);
-    assert_eq!(lines.len(), 16 + 4 + 1, "{lines:#?}");
+    assert_eq!(lines.len(), 19 + 4 + 1, "{lines:#?}");
     assert!(
-        lines[..16]
+        lines[..19]
             .iter()
             .all(|line| line.ends_with(" result=pass"))
     );
     let tools = |account: &str| -> Vec<_> {
-        let of = lines[..16].iter().filter(|line| line.contains(account));
+        let of = lines[..19].iter().filter(|line| line.contains(account));
         of.map(|line| line.contains(" tool=file ")).collect()
     };
     // Thirty starts came before the total, fifteen pairs' worth, so its first pair starts with
     // the file's tool and the order alternates from there.
     let both = [true, false, false, true, true, false];
-    assert_eq!(tools(" account=chatgpt "), [[true; 6], both].concat());
+    assert_eq!(
+        tools(" account=chatgpt "),
+        [&[true; 6][..], &both, &[true; 3]].concat()
+    );
     assert_eq!(tools(" account=anthropic-key "), [true; 4]);
     for (sent, file, built_in, count) in [
-        (chatgpt, "Draws. Long.", "Draw a small 2D visual when", 12),
+        (chatgpt, "Draws. Long.", "Draw a small 2D visual when", 15),
         (key, "Draws. Short.", "Call draw in this answer for", 4),
     ] {
         let requests = &sent.0.lock().expect("peer").requests;
@@ -549,7 +571,7 @@ async fn a_pick_that_names_its_tool_is_asked_with_that_tool_alone() {
     assert_eq!(
         lines.last().map(String::as_str),
         Some(
-            "summary approval chatgpt=36/36 anthropic-key=28/36 total=64/72 key-usd=0.1833676/1.0000000"
+            "summary approval chatgpt=39/48 anthropic-key=28/48 total=67/72 key-usd=0.1833676/1.0000000"
         )
     );
 }
