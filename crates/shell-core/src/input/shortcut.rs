@@ -365,7 +365,7 @@ pub struct Live {
     /// When each held key's press was queued, in keyboard ticks, in `shortcut.held`'s order.
     queued: [Option<u64>; 4],
     first_press: Option<u64>,
-    /// While holding: when its keys are proved next, and whether the last proof failed.
+    /// While holding: when its keys are proved next, and whether one was found up.
     recheck: Option<(Instant, bool)>,
 }
 
@@ -424,12 +424,14 @@ impl Live {
         self.first_press
     }
 
-    /// What `event` counts as when it's read at `read`: a key read once a missing one was due to be
-    /// proved again can't end the hold as a release, however late the timer runs.
+    /// What `event` counts as when it's read at `read`. Once a key was found up, only a release read
+    /// before the next proof is due ends the hold as one, however late the timer runs.
     #[must_use]
     pub fn admit(&self, event: Event, read: Instant) -> Event {
         match (event, self.recheck) {
-            (Event::Key { .. }, Some((due, true))) if read >= due => Event::Uncertain,
+            (Event::Key { edge, .. }, Some((due, true))) if edge == Edge::Down || read >= due => {
+                Event::Uncertain
+            }
             _ => event,
         }
     }
@@ -439,8 +441,9 @@ impl Live {
     /// the one before it.
     ///
     /// A hold's keys are proved again every [`RECHECK`]. The key state can show a release before
-    /// its event is read, so one proof that only misses keys waits for that event. A second in a
-    /// row cancels, as any other key down does at once.
+    /// its event is read, so a proof that only misses keys waits for that event until the next one.
+    /// That one cancels, even with the key down again, since a press can't undo a lost release. Any
+    /// other key down cancels at once.
     pub fn observe(&mut self, mut event: Event, now: Instant, queued: Option<u64>) -> Reduction {
         if let Event::Deadline { due, held } = event
             && let Some((next, doubted)) = self.recheck
@@ -453,7 +456,7 @@ impl Live {
                 .iter()
                 .flatten()
                 .all(|id| expected.0.contains(&Some(*id)));
-            if proved || (missing && !doubted) {
+            if !doubted && (proved || missing) {
                 self.recheck = Some((now.max(due) + RECHECK, !proved));
                 return Reduction::default();
             }

@@ -761,10 +761,11 @@ fn a_live_key_stamped_before_the_last_event_still_ends_the_hold() {
     assert_eq!((released.effects, released.cancelled), (ended, false));
 }
 
-/// A live hold proves its keys every quarter second until the release. One proof that only misses
-/// keys waits for a release still to be read; a second in a row cancels, as any other key does at
-/// once, and only a neutral starts over. Mutations: never ask again; cancel at the first miss;
-/// forgive every miss; forgive another key; keep the doubt after a proof.
+/// A live hold proves its keys every quarter second until the release. A proof that only misses
+/// keys waits for a release still to be read; the next cancels whatever is down, and so does a new
+/// press, since neither can undo a lost release. Another key cancels at once, and only a neutral
+/// starts over. Mutations: never ask again; cancel at the first miss; forgive every miss; forgive
+/// another key; let a later proof clear the doubt; let a new press by.
 #[test]
 fn a_live_hold_whose_keys_go_missing_twice_is_cancelled() {
     let t = Instant::now();
@@ -793,8 +794,11 @@ fn a_live_hold_whose_keys_go_missing_twice_is_cancelled() {
             "a release may still be read"
         );
         assert_eq!(live.wants(), Wants::Keys(Some(at(t, 800))));
-        assert_eq!(live.observe(proof(800, down), at(t, 800), None), cancelled);
-        assert_eq!(live.wants(), Wants::Neutral);
+        for again in [down, &[1, 2]] {
+            let mut live = live;
+            assert_eq!(live.observe(proof(800, again), at(t, 800), None), cancelled);
+            assert_eq!(live.wants(), Wants::Neutral);
+        }
     }
     for doubt in [
         proof(550, &[1, 3]),
@@ -805,17 +809,15 @@ fn a_live_hold_whose_keys_go_missing_twice_is_cancelled() {
     }
 
     let mut live = holding();
-    live.observe(proof(550, &[1]), at(t, 550), None);
-    live.observe(proof(800, &[1, 2]), at(t, 800), None);
-    assert_eq!(
-        live.observe(proof(1050, &[1]), at(t, 1050), None),
-        Reduction::default(),
-        "a proof in between clears the doubt"
-    );
+    let press = key(F6, 2, Edge::Down, &[1, 2]);
+    assert_eq!(live.admit(press, at(t, 540)), press);
+    live.observe(proof(550, &[1, 2]), at(t, 550), None);
+    live.observe(proof(800, &[1]), at(t, 800), None);
+    assert_eq!(live.admit(press, at(t, 810)), Event::Uncertain);
     let release = key(F6, 2, Edge::Up, &[1]);
-    assert_eq!(live.admit(release, at(t, 1299)), release);
-    assert_eq!(live.admit(release, at(t, 1300)), Event::Uncertain);
-    let released = live.observe(release, at(t, 1060), None);
+    assert_eq!(live.admit(release, at(t, 1049)), release);
+    assert_eq!(live.admit(release, at(t, 1050)), Event::Uncertain);
+    let released = live.observe(release, at(t, 810), None);
     assert_eq!(
         (released.effects, released.cancelled),
         (

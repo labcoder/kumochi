@@ -187,9 +187,9 @@ from when it happened.
 
 A key-up can go untold: secure input starts, or an elevated window takes the front. So a hold's keys
 are proved again every 250 ms. A chord key found up may only be a release still to be read, so the
-first such proof waits. A second in a row cancels the hold, and so does a release read only after
-that second proof was due. Another key down, secure input or a changed layout cancels at once. A
-cancelled hold sends nothing.
+hold waits for it until the next proof is due. After that, or at a new press, it is cancelled even
+if the key is down again: a press can't undo a lost release. Another key down, secure input or a
+changed layout cancels at once. A cancelled hold sends nothing.
 
 The boundary a key must come after is the time `Neutral` itself was proved, never the stamp of the
 event that asked for the proof. Keys still queued from before a new route or a reset can't count.
