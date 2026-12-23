@@ -19,7 +19,7 @@ const CALL: &str = "toolu_reused";
 const MODEL: &str = "claude-sonnet-5-5";
 
 #[path = "anthropic_tests/local_words.rs"]
-mod local_words;
+pub(super) mod local_words;
 #[path = "anthropic_tests/pictured_stop.rs"]
 mod pictured_stop;
 
