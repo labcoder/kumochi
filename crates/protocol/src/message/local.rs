@@ -6,7 +6,8 @@ use std::num::NonZeroU16;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LocalModelId, UserError};
+use super::{LocalModelId, ModelName, UserError};
+use crate::local_tier::{LocalTier, Memory};
 
 /// Text that isn't a loopback address and port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -109,6 +110,33 @@ pub struct LocalServerView {
     pub state: LocalServerState,
 }
 
+/// What a server on this computer lists, for the user to pick a model from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelList {
+    /// In the server's order, or, when some are left out, the saved one first, then the suggested ones
+    /// from the strongest down.
+    pub rows: Vec<LocalModelRow>,
+    /// The server lists models that `rows` leaves out.
+    pub more: bool,
+    /// This computer's memory, for [`crate::local_tier::fitting`].
+    pub memory: Memory,
+}
+
+/// One model a server lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelRow {
+    /// The server's exact id, to save.
+    pub model: LocalModelId,
+    /// What to show for it: never a folder's name.
+    pub name: ModelName,
+    /// The list says it reads text alone.
+    pub text_only: bool,
+    /// It runs on Ollama's servers, not on this computer, so it can't be picked.
+    pub remote: bool,
+    /// The suggested model it is, by its name.
+    pub tier: Option<LocalTier>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +234,47 @@ mod tests {
             assert!(!format!("{view:?}").contains("Zebra"), "{view:?}");
         }
         assert!(!format!("{set:?}").contains("Zebra"), "{set:?}");
+    }
+
+    #[test]
+    fn the_model_list_is_appended_and_prints_no_model() {
+        let address = LoopbackAddress::new("[::1]:9").expect("an address");
+        assert_eq!(
+            postcard::to_allocvec(&SettingsOp::ListLocalModels(address)).expect("encodes"),
+            [&[26, 7][..], b"[::1]:9"].concat()
+        );
+        let row = LocalModelRow {
+            model: LocalModelId::new("/Zebra-7731").expect("an id"),
+            name: ModelName::new("Zebra-7731").expect("a name"),
+            text_only: false,
+            remote: true,
+            tier: Some(LocalTier::Strong),
+        };
+        let list = LocalModelList {
+            rows: vec![row],
+            more: true,
+            memory: Memory::Graphics(5),
+        };
+        for (result, tail) in [
+            (
+                Ok(list),
+                [
+                    &[0, 1, 11][..],
+                    b"/Zebra-7731",
+                    &[10],
+                    b"Zebra-7731",
+                    &[0, 1, 1, 2, 1, 0, 5],
+                ]
+                .concat(),
+            ),
+            (Err(ErrorKey::LocalNotAnswering.into()), vec![1, 68, 0, 0]),
+        ] {
+            let message = ControlToShell::LocalModels { address, result };
+            assert_eq!(
+                postcard::to_allocvec(&message).expect("encodes"),
+                [&[52, 7][..], b"[::1]:9", &tail].concat()
+            );
+            assert!(!format!("{message:?}").contains("Zebra"), "{message:?}");
+        }
     }
 }

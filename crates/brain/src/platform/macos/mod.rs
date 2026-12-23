@@ -29,6 +29,8 @@ pub(super) mod instance;
 )]
 pub(super) mod leaf;
 pub(super) mod log;
+#[expect(unsafe_code, reason = "reads the installed memory from sysctl")]
+pub(super) mod memory;
 #[expect(
     unsafe_code,
     reason = "the parent watch owns Darwin process and kqueue calls"

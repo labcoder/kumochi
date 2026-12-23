@@ -5,7 +5,10 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{LocalServer, ModelChoice, ShortcutChord, ShortcutView, SpokenLanguage, ThreadId};
+use super::{
+    LocalServer, LoopbackAddress, ModelChoice, ShortcutChord, ShortcutView, SpokenLanguage,
+    ThreadId,
+};
 use crate::voice::VoicePart;
 
 /// The longest name, in Unicode scalar values.
@@ -456,6 +459,9 @@ pub enum SettingsOp {
     SetLocalServer(Option<LocalServer>),
     /// Check the saved model server again; it saves nothing. Appended.
     CheckLocalServer,
+    /// Read which models the server at this address lists; it saves nothing. A newer one takes its
+    /// place, and the last is answered with [`super::ControlToShell::LocalModels`]. Appended.
+    ListLocalModels(LoopbackAddress),
     /// Choose the language spoken replies use, from the next reply. Appended.
     SetSpokenLanguage(SpokenLanguage),
 }
@@ -492,6 +498,7 @@ impl SettingsOp {
             | Self::SetWarnOnWorkingQuit(_)
             | Self::SetHelpInstructions(_)
             | Self::CheckLocalServer
+            | Self::ListLocalModels(_)
             | Self::SetSpokenLanguage(_) => false,
         }
     }
@@ -976,7 +983,7 @@ mod tests {
             (15, SettingsOp::SetShowScreen(false)),
             (15, SettingsOp::SetShowScreen(true)),
             (16, SettingsOp::LoadSpeechInput),
-            (26, SettingsOp::SetSpokenLanguage(SpokenLanguage::French)),
+            (27, SettingsOp::SetSpokenLanguage(SpokenLanguage::French)),
         ];
         for (tag, op) in ops {
             let bytes = postcard::to_allocvec(&op).expect("encodes");
@@ -998,7 +1005,7 @@ mod tests {
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[8, 3]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[9, 4]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[26, 4]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[27, 4]).is_err());
         assert_eq!(SttUnload::default(), SttUnload::Kept);
     }
 

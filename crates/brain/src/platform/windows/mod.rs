@@ -13,6 +13,7 @@ mod fault;
 mod folders;
 mod fs;
 mod library;
+mod memory;
 #[expect(dead_code, reason = "A6 opens OCR; tests never run native recognition")]
 pub(crate) mod ocr;
 mod pipe;
@@ -49,6 +50,7 @@ pub use kumochi_process::{Helper, Job};
 pub(super) use library::{
     Library, RawExport, missing_dependency, modules, open_locked, system_dir,
 };
+pub(crate) use memory::installed_memory;
 #[cfg(test)]
 pub(crate) use pipe::test_pair;
 pub(crate) use pipe::{

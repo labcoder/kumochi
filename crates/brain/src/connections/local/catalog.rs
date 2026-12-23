@@ -2,10 +2,11 @@
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
 //! how large its context is. Before each run also Ollama's `GET /api/tags`, which says whether a model
 //! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
-//! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. No
-//! credential or word of the user's is sent, and no id, byte or status text is logged or kept.
-//! See docs/development/engines.md, "The local server's check".
+//! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. Settings
+//! reads the first two lists for the user to pick from. No credential or word of the user's is sent,
+//! and no id, byte or status text is logged or kept. See docs/development/engines.md, "The local server's check".
 
+use std::collections::HashSet;
 use std::fmt;
 use std::future::poll_fn;
 use std::pin::pin;
@@ -30,8 +31,8 @@ use crate::connections::model::wire::Body;
 pub(crate) const CATALOG_DEADLINE: Duration = Duration::from_secs(5);
 /// The most body bytes the list may take.
 pub(crate) const MAX_CATALOG_BYTES: usize = 1 << 20;
-/// The most entries the list may hold, counted before any is skipped.
-pub(crate) const MAX_LISTED: usize = 64;
+/// The most entries the list may hold, counted before any is skipped [guess].
+pub(crate) const MAX_LISTED: usize = 1024;
 
 /// What the list says of the saved model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,50 @@ pub(crate) async fn lists(
             Some(entry) => (Listed::Yes, entry.context),
         },
     )
+}
+
+/// One model a server lists, for the user to pick from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Offered {
+    pub(crate) model: LocalModelId,
+    /// As [`Listed::TextOnly`].
+    pub(crate) text_only: bool,
+    /// Ollama passes it on to its own servers.
+    pub(crate) remote: bool,
+}
+
+/// Every model the server at `endpoint` lists that can be saved, in its order, both lists within one
+/// `deadline` and while `fence` stays open. It's true when it was read: a run still asks where its
+/// model runs.
+///
+/// # Errors
+/// As [`lists`], for either of Ollama's lists too.
+pub(crate) async fn offers(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    deadline: Duration,
+) -> Result<Vec<Offered>, Failure> {
+    let by = Instant::now() + deadline;
+    let listing: Listing = asked(endpoint, fence, budget, by, Ask::Get("/v1/models")).await?;
+    let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
+    let tags = known(tags)?;
+    let away: Option<HashSet<&str>> = tags.as_ref().map(|tags| {
+        let away = tags.models.iter().filter(|tag| tag.remote());
+        away.map(|tag| tag.model.as_str()).collect()
+    });
+    let entries = listing.data.0.into_iter().filter_map(|entry| {
+        let model = LocalModelId::new(&entry.id).ok()?;
+        let remote = away
+            .as_ref()
+            .is_some_and(|away| away.contains(model.as_str()) || cloud_named(&model));
+        Some(Offered {
+            model,
+            text_only: entry.text_only,
+            remote,
+        })
+    });
+    Ok(entries.collect())
 }
 
 /// The name a run asks the server at `endpoint` for `model` by, and the context size it runs it with,
@@ -152,11 +197,16 @@ struct Tag {
 impl Tags {
     /// Whether any entry with `model`'s exact id says it runs elsewhere; `None` when it isn't listed.
     fn remote(&self, model: &LocalModelId) -> Option<bool> {
-        let named = |at: &Option<String>| at.as_deref().is_some_and(|at| !at.is_empty());
         let entries = self.models.iter().filter(|tag| tag.model == model.as_str());
-        entries
-            .map(|tag| named(&tag.remote_host) || named(&tag.remote_model))
-            .reduce(|one, other| one || other)
+        entries.map(Tag::remote).reduce(|one, other| one || other)
+    }
+}
+
+impl Tag {
+    /// Whether it says its model runs elsewhere.
+    fn remote(&self) -> bool {
+        let named = |at: &Option<String>| at.as_deref().is_some_and(|at| !at.is_empty());
+        named(&self.remote_host) || named(&self.remote_model)
     }
 }
 

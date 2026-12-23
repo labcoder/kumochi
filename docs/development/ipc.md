@@ -892,7 +892,9 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
   `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
   ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
-  `SettingsOp::SetSpokenLanguage` appends tag 26, and `SettingsView.spoken_language` follows the help
+  `SettingsOp::ListLocalModels` appends tag 26, and `ControlToShell::LocalModels` (52) answers the last
+  one with what the server at its address lists, or why that wasn't read.
+  `SettingsOp::SetSpokenLanguage` appends tag 27, and `SettingsView.spoken_language` follows the help
   instructions. `VoiceView.multilingual` follows the two parts it had, and is empty where the brain
   can't offer that voice.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
@@ -1078,8 +1080,9 @@ requires the same build on both sides, so no older peer meets either.
 ### The app a task is linked to
 
 `DataToBrain::TaskApp { turn, app }` appends data-to-brain tag 19. It names the app that turn `turn`'s
-new task was started from. `AppName` is 1 to 64 characters on one line, with no control, direction or
-invisible character except the joiners U+200C and U+200D, checked on both sides; its `Debug` prints only a length.
+new task was started from. `AppName` is 1 to 64 characters on one line, one of them a letter or digit
+that draws, with no control, direction or invisible character from its list. The joiners U+200C and
+U+200D are allowed. It's checked on both sides, and its `Debug` prints only a length.
 
 - The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
   `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). The next typed turn or the
