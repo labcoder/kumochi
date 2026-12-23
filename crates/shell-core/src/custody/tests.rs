@@ -3086,6 +3086,86 @@ fn a_turned_down_holds_reason_stays_with_its_words() {
     assert_eq!(c.held_for(SlotKey::Kumo), reason, "left with its own words");
 }
 
+/// A lost hold's picture is told of with its words wherever they went: parked, filled in, left as they
+/// landed, behind Restore and once restored, or turned down for a reason; a later loss changes only its
+/// own words' line. A hold with no picture never mentions one. Mutations: keep one record for every
+/// conversation; forget it behind Restore, at a restore or with a reason; spend it for words that
+/// joined later.
+#[test]
+fn a_lost_picture_is_told_of_with_its_words_wherever_they_went() {
+    const KUMO: SlotKey = SlotKey::Kumo;
+    let speak = |c: &mut Custody, gesture, pictured| {
+        let gesture = GestureId(gesture);
+        let _none = c.hold(gesture, PAIR).expect("admitted");
+        c.opened(gesture, PAIR);
+        c.listens(gesture, PAIR, CLOUD, pictured);
+        c.released(gesture, PAIR);
+        assert_eq!(hears(c, gesture, "spoken"), NOTHING);
+    };
+    let lose = |c: &mut Custody, gesture, pictured| {
+        speak(c, gesture, pictured);
+        let told = c.lost(PAIR).0;
+        let [Told::Spoken { write, .. }] = told.as_slice() else {
+            panic!("the words come home: {told:?}");
+        };
+        write.clone()
+    };
+    let draft = |c: &Custody, slot| (c.given_back(slot), c.given_back_pictured(slot));
+    let item = |c: &Custody| (c.held(KUMO).is_some(), c.held_pictured(KUMO));
+    let nothing = (None, false);
+    for pictured in [true, false] {
+        let back = (Some(Back::Hold), pictured);
+
+        let mut c = Custody::default();
+        assert_eq!(lose(&mut c, 1, pictured), None);
+        assert_eq!(draft(&c, KUMO), back, "parked");
+        show(&mut c, Shown::Detail(SlotKey::Task(A)));
+        assert_eq!(lose(&mut c, 2, !pictured), None);
+        assert_eq!(draft(&c, KUMO), back, "after a loss elsewhere");
+        let there = (Some(Back::Hold), !pictured);
+        assert_eq!(draft(&c, SlotKey::Task(A)), there);
+        show(&mut c, Shown::Chat);
+        assert_eq!(lose(&mut c, 3, !pictured), None);
+        assert_eq!(draft(&c, KUMO), back, "after a loss that waits behind it");
+        assert_eq!(item(&c), (true, !pictured));
+
+        let mut c = Custody::default();
+        let field = boxed(&mut c, 1, KUMO);
+        let fill = lose(&mut c, 1, pictured).expect("offered");
+        assert_eq!(draft(&c, KUMO), nothing, "not before they land");
+        let mut left = c.clone();
+        let filled = apply(&mut c, &fill);
+        assert_eq!(draft(&c, KUMO), back, "filled");
+        assert_eq!(c.leave(typed(filled, 1), "edited".into()), None);
+        assert_eq!(draft(&c, KUMO), nothing, "edited");
+        assert_eq!(left.leave(field, Content::default()), None);
+        assert_eq!(draft(&left, KUMO), back, "left as they landed");
+
+        let mut c = Custody::default();
+        let field = typed(boxed(&mut c, 1, KUMO), 1);
+        let fill = lose(&mut c, 1, pictured).expect("offered");
+        let newer = typed(field, 2);
+        assert_eq!(c.answered(fill.id, Answer::Declined(newer)), None);
+        assert_eq!((draft(&c, KUMO), item(&c)), (nothing, (true, pictured)));
+        let restore = c.restore(newer, "typed").expect("restores");
+        let mut joined = c.clone();
+        let _ = apply(&mut c, &restore);
+        let restored = (pictured.then_some(Back::Hold), pictured);
+        assert_eq!((draft(&c, KUMO), item(&c)), (restored, (false, false)));
+        assert_eq!(lose(&mut joined, 2, !pictured), None);
+        let _ = apply(&mut joined, &restore);
+        assert_eq!(draft(&joined, KUMO), restored, "only what it carried");
+        assert_eq!(item(&joined), (true, !pictured), "and only what joined");
+
+        let mut c = Custody::default();
+        speak(&mut c, 1, pictured);
+        let _ = c.adopted(GestureId(1), PAIR, tail(9));
+        let reason = Some(ErrorKey::ModelUnavailable);
+        let _ = c.heard_under(ended(9, MAIN, End::Unkept), reason, |_| false);
+        assert_eq!(draft(&c, KUMO), (Some(Back::Turn(reason)), pictured));
+    }
+}
+
 /// The brain's reason for turning a turn down stays with its words: parked with no box mounted, left
 /// by a field that would have taken them, or behind Restore until they reach the field, where it
 /// ends like any other. Words that joined them there meanwhile have no part in it. Mutations: forget

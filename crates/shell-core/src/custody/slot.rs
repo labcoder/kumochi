@@ -116,6 +116,8 @@ pub(super) struct Unsent {
     local: bool,
     /// What brought them back, if the brain turned them down.
     back: Option<Back>,
+    /// How many of the holds whose words these are had a picture, which didn't come back.
+    pictures: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +161,8 @@ struct Out {
     local: bool,
     /// What brought back a fill's words.
     back: Back,
+    /// The pictures lost with a fill's words, or with a carry's item as it went out.
+    pictures: u32,
 }
 
 impl Out {
@@ -213,8 +217,8 @@ pub(super) struct Slot {
     /// does not change whose words the old field still holds.
     last_leave: Option<(Source, Gen, bool)>,
     /// What brought the draft back, and the generation its words became the draft at: an edited or
-    /// replaced draft stands at another one or counts edits.
-    pub(super) given_back: Option<(Gen, Back)>,
+    /// replaced draft stands at another one or counts edits. Last, whether a picture was lost with it.
+    pub(super) given_back: Option<(Gen, Back, bool)>,
     /// The draft, parked or in the field, holds words that were for the model on this computer.
     /// Edits keep it so; an emptied field ends it.
     pub(super) local: bool,
@@ -290,6 +294,7 @@ impl Slot {
             carried: Content::default(),
             local: false,
             back: Back::Hold,
+            pictures: 0,
         });
         Write {
             id,
@@ -333,9 +338,10 @@ impl Slot {
     }
 
     /// What brought the draft back, while it is those words, untouched as far as custody has heard.
-    pub(super) fn given_back(&self) -> Option<Back> {
-        let (at, back) = self.given_back?;
-        (at == self.generation && self.seen == 0).then_some(back)
+    /// With it, whether a hold's picture was lost with them.
+    pub(super) fn given_back(&self) -> Option<(Back, bool)> {
+        let (at, back, pictured) = self.given_back?;
+        (at == self.generation && self.seen == 0).then_some((back, pictured))
     }
 
     /// The brain's reason for turning down the unsent item.
@@ -353,8 +359,27 @@ impl Slot {
         match (&mut self.unsent, &mut self.out) {
             (Some(item), _) => item.back = Some(back),
             (None, Some(out)) if out.purpose == Purpose::Fill => out.back = back,
-            (None, _) => self.given_back = Some((self.generation, back)),
+            (None, _) => self.given_back = Some((self.generation, back, false)),
         }
+    }
+
+    /// The hold whose words just came home had a picture, which didn't: it is told of wherever
+    /// [`Self::turned_down`] would keep a reason.
+    pub(super) fn picture_lost(&mut self) {
+        match (&mut self.unsent, &mut self.out) {
+            (Some(item), _) => item.pictures += 1,
+            (None, Some(out)) if out.purpose == Purpose::Fill => out.pictures += 1,
+            (None, _) => {
+                if let Some((_, _, pictured)) = &mut self.given_back {
+                    *pictured = true;
+                }
+            }
+        }
+    }
+
+    /// Whether the unsent item holds words of a hold whose picture didn't come back.
+    pub(super) fn held_pictured(&self) -> bool {
+        self.unsent.as_ref().is_some_and(|item| item.pictures > 0)
     }
 
     /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
@@ -420,7 +445,9 @@ impl Slot {
                             out.prior,
                         ));
                     }
-                    Purpose::Fill => self.given_back = Some((self.generation, out.back)),
+                    Purpose::Fill => {
+                        self.given_back = Some((self.generation, out.back, out.pictures > 0));
+                    }
                     // What was sent left the field, so whose it was went with it.
                     Purpose::Clear => self.unmark_local(),
                     Purpose::Resync if out.words.is_empty() => self.unmark_local(),
@@ -518,7 +545,7 @@ impl Slot {
                     self.spent_carry(&out);
                 }
                 if out.purpose == Purpose::Fill {
-                    self.given_back = Some((out.generation, out.back));
+                    self.given_back = Some((out.generation, out.back, out.pictures > 0));
                 }
                 if out.local {
                     self.mark_local();
@@ -802,6 +829,9 @@ impl Slot {
         let carried = (self.unsent.as_ref())
             .filter(|_| purpose == Purpose::Carry)
             .map_or_default(|item| item.words.clone());
+        let pictures = (self.unsent.as_ref())
+            .filter(|_| purpose == Purpose::Carry)
+            .map_or(0, |item| item.pictures);
         let local = match purpose {
             Purpose::Carry => self.unsent.as_ref().is_some_and(|i| i.local),
             Purpose::Late => self.last_leave.is_some_and(|(_, _, local)| local),
@@ -817,6 +847,7 @@ impl Slot {
             carried,
             local,
             back: Back::Hold,
+            pictures,
         });
         write
     }
@@ -828,11 +859,14 @@ impl Slot {
             let Some(rest) = item.words.as_str().strip_prefix(out.carried.as_str()) else {
                 return Some(item);
             };
-            self.given_back = item.back.map(|back| (out.generation, back));
+            let pictured = out.pictures > 0;
+            self.given_back = (item.back.or(pictured.then_some(Back::Hold)))
+                .map(|back| (out.generation, back, pictured));
             let rest = rest.strip_prefix("\n\n").unwrap_or(rest);
             (!rest.is_empty()).then(|| Unsent {
                 words: rest.into(),
                 back: None,
+                pictures: item.pictures - out.pictures,
                 ..item
             })
         });
@@ -876,6 +910,7 @@ impl Slot {
             why,
             local,
             back: None,
+            pictures: 0,
         });
         Some(self.offer(
             id,
@@ -927,7 +962,7 @@ impl Slot {
                 }
                 self.parked = draft.words;
                 self.adopt(generation);
-                self.given_back = Some((generation, Back::Hold));
+                self.given_back = Some((generation, Back::Hold, false));
                 None
             }
             None => {
@@ -939,10 +974,13 @@ impl Slot {
 
     /// A fill's words, which the field didn't take, join the unsent item with what brought them back.
     fn keep_fill(&mut self, out: Out) {
-        let back = out.back;
+        let (back, pictures) = (out.back, out.pictures);
         self.keep(Why::NotSent, out.home());
-        if let (Back::Turn(_), Some(item)) = (back, &mut self.unsent) {
-            item.back.get_or_insert(back);
+        if let Some(item) = &mut self.unsent {
+            item.pictures += pictures;
+            if let Back::Turn(_) = back {
+                item.back.get_or_insert(back);
+            }
         }
     }
 
@@ -955,12 +993,14 @@ impl Slot {
                 why: item.why,
                 local: item.local || local,
                 back: item.back,
+                pictures: item.pictures,
             },
             None => Unsent {
                 words,
                 why,
                 local,
                 back: None,
+                pictures: 0,
             },
         });
     }

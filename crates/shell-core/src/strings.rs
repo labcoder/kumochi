@@ -623,6 +623,7 @@ texts! {
     HoldLostRestored => "hold-lost-restored",
     HoldLostPictured => "hold-lost-pictured",
     HoldLostRestoredPictured => "hold-lost-restored-pictured",
+    PictureNotKept => "picture-not-kept",
     ScreenNotIncludedModel => "screen-not-included-model",
     ScreenNotIncludedNotReady => "screen-not-included-not-ready",
     ScreenNotIncludedNothingThere => "screen-not-included-nothing-there",

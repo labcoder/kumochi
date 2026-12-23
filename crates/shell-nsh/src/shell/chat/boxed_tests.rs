@@ -2264,6 +2264,43 @@ fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
     assert_eq!(chat.shell.box_says_for_tests(), (Some(says.into()), None));
 }
 
+/// A lost picture stays told of beside its own words: after a later loss in another conversation, and
+/// behind Restore, and beside the brain's reason. Mutations: remember the newest loss alone; leave the
+/// picture out of the item's line or a reason's.
+#[test]
+fn a_lost_picture_is_told_of_after_a_later_loss_and_behind_restore() {
+    let to = Reader::Unknown { local: false };
+    let (plain, pictured) = (Text::HoldLostRestored, Text::HoldLostRestoredPictured);
+    let mut chat = chat_open();
+    let home = |chat: &mut Opened, target, says| {
+        chat.shell.chat.hold_home(target, MARK.into(), &to, says);
+        chat.step().0
+    };
+    let _ = home(&mut chat, Target::Kumo, pictured);
+    let _ = home(&mut chat, Target::Task(ThreadId(9)), plain);
+    let says = chat.shell.box_says_for_tests();
+    assert_eq!(says, (Some(pictured.into()), None));
+
+    let reason = ErrorKey::ModelUnavailable;
+    chat.shell.chat.custody(|custody| {
+        custody.turned_down(SlotKey::Kumo, Some(reason));
+        custody.picture_lost(SlotKey::Kumo);
+    });
+    let _ = home(&mut chat, Target::Task(ThreadId(9)), plain);
+    let says = chat.shell.box_says_for_tests();
+    assert_eq!(
+        says,
+        (Some(Said::ErrorPictured(reason)), None),
+        "with a reason"
+    );
+
+    for (says, pictured) in [(plain, false), (pictured, true)] {
+        let shown = home(&mut chat, Target::Kumo, says).expect("the item's line changed");
+        let held = (shown.held, shown.held_pictured);
+        assert_eq!(held, (Some(Why::NotSent), pictured), "behind Restore");
+    }
+}
+
 /// A dead pair wakes the pump with a `Tick` before the link says it is lost, and the brain's last
 /// frames can still be queued behind that wake. The hold waits for the loss itself: its words come
 /// home once, whether they were heard before the wake or after it and whether or not a run was named,

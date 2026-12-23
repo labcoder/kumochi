@@ -558,9 +558,14 @@ this computer"), whatever becomes of the press under it; a press the brain then 
 The pump gives the brain's reason with `turned_down`, for the words its `heard` just brought home. An item
 turned down keeps the reason (`held_for`) until Restore brings both into the field. The
 item has one reason for all its words, so a lost hold's words that share it with a turned-down message are
-said under that message's reason; on their own there they begin no line. A
+said under that message's reason; on their own there they begin no line, unless their hold had a picture. A
 field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
 the first edit.
+
+A hold's picture never comes home, and the box says so wherever the hold's words are: `given_back_pictured`
+for the draft, `held_pictured` for the item, whose line says it until Restore, and then for the draft the
+words joined. Each slot has its own record, so a loss elsewhere changes nothing. The item counts its lost
+pictures, so a carry spends only those of the words it took.
 
 A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
 it was out stay held.
