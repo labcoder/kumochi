@@ -26,6 +26,14 @@ enum ScrollIntent {
 }
 
 impl ScrollIntent {
+    fn for_motion(delta: Points) -> Self {
+        if delta.0 < 0.0 {
+            Self::Read(HistoryEdge::Older)
+        } else {
+            Self::FollowAtEnd
+        }
+    }
+
     fn edge(self) -> HistoryEdge {
         match self {
             Self::Read(edge) => edge,
@@ -186,11 +194,7 @@ impl List {
                 && (event.size == Size::default() || event.size == size)
             {
                 self.advance_within_row(basis, event.delta.y);
-                if event.delta.y.0 < 0.0 {
-                    ScrollIntent::Read(HistoryEdge::Older)
-                } else {
-                    ScrollIntent::FollowAtEnd
-                }
+                ScrollIntent::for_motion(event.delta.y)
             } else {
                 ScrollIntent::Read(HistoryEdge::Inside)
             };
