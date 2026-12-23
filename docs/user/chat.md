@@ -84,7 +84,9 @@ video. A video never starts by itself, and only one plays at a time. It stops wh
 of sight, send a message, open another chat or close the panel, and pauses when you hold to talk.
 Kumochi doesn't play files on network drives, through links or shortcuts to other folders, or kept
 only online. Those, and a file that is missing or can't be played, leave the card with a line saying
-why. Messages from before this version show no card.
+why. Some videos play on one computer and not another: HEVC, for example, doesn't play on every
+Windows PC. If the end of a file is missing, Windows says it can't play the file when it gets there,
+and a Mac stays on the last picture. Messages from before this version show no card.
 
 When Kumo uses a tool to answer, such as drawing or searching your chats, that work appears as a
 small line inside the reply, at the point where it happened. While a tool runs, the line says
