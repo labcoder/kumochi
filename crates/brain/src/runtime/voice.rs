@@ -313,6 +313,13 @@ impl Brain {
             .is_some_and(|voice| voice.deletes[installer::index(part)].is_some())
     }
 
+    /// Whether the GPU voice's container, if there is one, was left by a folder deleted outside
+    /// Kumochi. A removal still owed deletes its own container and has to hear the result.
+    pub(crate) fn gpu_container_unowned(&self, models: &Path) -> bool {
+        let part = VoicePart::SpokenRepliesGpu;
+        !self.config.removing().contains(&part) && !models.join(part.dir()).exists()
+    }
+
     /// Starts voice at brain start, with no network: installed parts with complete files load
     /// except speech input when Hold to talk is off. `stuck` names the removals whose folders
     /// couldn't be deleted; every other

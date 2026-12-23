@@ -2334,6 +2334,36 @@ fn the_gpu_part_stays_owed_until_its_container_is_gone() {
     );
 }
 
+/// The start-up sweep drops its result, so it must never delete a container a removal still owes.
+#[tokio::test]
+async fn the_startup_sweep_leaves_an_owed_container_to_its_removal() {
+    for (removing, folder, swept) in [
+        ("[\"spoken-replies-gpu\"]", false, false),
+        ("[\"spoken-replies\"]", false, true),
+        ("[]", false, true),
+        ("[]", true, false),
+    ] {
+        let scratch = Scratch::new("voice-container-sweep");
+        let models = scratch.dir().join("models");
+        std::fs::create_dir_all(&models).expect("scratch folder");
+        if folder {
+            std::fs::create_dir(models.join(VoicePart::SpokenRepliesGpu.dir())).expect("part");
+        }
+        std::fs::write(
+            scratch.dir().join(CONFIG_FILE),
+            format!("[voice]\nremoving = {removing}\n"),
+        )
+        .expect("seeded");
+        let brain = test_support::brain(&scratch, "");
+        assert_eq!(
+            brain.gpu_container_unowned(&models),
+            swept,
+            "removing {removing}, folder {folder}"
+        );
+        brain.close().await;
+    }
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 #[tokio::test]
 async fn unsupported_removal_preserves_the_pending_intent_and_refuses_new_work() {

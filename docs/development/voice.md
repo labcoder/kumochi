@@ -815,8 +815,10 @@ flowchart LR
   entry through the platform's `remove_tree`, which deletes a junction or link as itself and never
   follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
   junction the worker left there either. A folder that can't be emptied, or a profile still in
-  use, keeps the profile, and the removal stays owed: Settings shows it failed, and Remove or the
-  next start tries again; a folder Windows can't look up is left to the profile delete. With no capabilities
+  use, keeps the profile, and the removal stays owed in the brain, so another Remove or the next
+  start tries again. Settings doesn't show the GPU part yet. While a removal is owed, the start-up
+  sweep for a missing part leaves the profile to it. A folder Windows can't look up is left to the
+  profile delete. With no capabilities
   Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
   launches with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` beside the job list and the two
   inherited pipe ends, which need no access check. The container SID is granted read and execute
