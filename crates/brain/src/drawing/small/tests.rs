@@ -251,6 +251,50 @@ fn stop_drops_a_link_without_releasing_its_ids() {
 }
 
 #[test]
+fn a_small_addition_skips_an_id_reserved_by_a_stopped_mermaid_step() {
+    let (mut scene, steps) =
+        records(new(r#"{"alt":"Graph","links":[{"from":"A"}]}"#).expect("first box"));
+    let mut budget = GlobalBudget::default();
+    commit(&mut scene, &mut budget, &steps[0]);
+    let late = json!({"step":{"id":"late","put":[
+        {"diagram":{"id":"aux"}},
+        {"mermaid":{"in":"aux","src":"flowchart TB\nsmall-3[Reserved]"}}
+    ]}});
+    let Record::Step(late) = parse_record(late.to_string().as_bytes()).expect("Mermaid step")
+    else {
+        panic!("step fixture");
+    };
+    commit(&mut scene, &mut budget, &late);
+    assert!(scene.handle(&id("small-3")).is_some());
+    scene
+        .stop(
+            &StopCut {
+                activated: 1,
+                revealed: Bounded::new(vec![scene.handle(&id("small-1")).expect("first box")])
+                    .expect("one handle"),
+            },
+            &mut budget,
+        )
+        .expect("drop the Mermaid step");
+    let (recovered, _) = picture(&scene);
+    assert_eq!(recovered.handle(&id("small-3")), None);
+
+    let (_, added) = records(
+        continuing(
+            r#"{"alt":"Graph","links":[{"from":"A","to":"B"}]}"#,
+            &recovered,
+        )
+        .expect("new link"),
+    );
+    let [Op::Node(b), Op::Edge(ab)] = &*added[0].put else {
+        panic!("one new box and one arrow");
+    };
+    assert_eq!((&b.id, &ab.id), (&id("small-4"), &id("small-5")));
+    commit(&mut scene, &mut budget, &added[0]);
+    assert_eq!(scene.handle(&id("small-3")), None);
+}
+
+#[test]
 fn ambiguous_box_labels_never_pick_a_target() {
     let (mut scene, mut steps) =
         records(new(r#"{"alt":"Graph","links":[{"from":"A","to":"B"}]}"#).expect("new graph"));
