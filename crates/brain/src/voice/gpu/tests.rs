@@ -770,23 +770,18 @@ async fn a_run_speaks_the_language_it_started_with() {
             );
         }
     }
-    pump.speak(
-        RunId(2),
-        SegmentId(0),
-        24_000,
-        "Son 42.".to_owned(),
-        SpokenLanguage::Spanish,
-        None,
-    );
+    let (mut reply, effects) = speaking("Son 42.\n\nSon 43.\n\n");
+    let (run, segment, rate, text) = spoken(effects).remove(0);
+    pump.speak(run, segment, rate, text, SpokenLanguage::Spanish, None);
+    let (run, event) = timeout(WAIT, pump.next()).await.expect("segment end");
     assert_eq!(
-        timeout(WAIT, pump.next()).await.expect("segment end"),
-        (
-            RunId(2),
-            TtsEvent::Failed {
-                segment: 0,
-                error: TtsError::Language
-            }
-        )
+        event,
+        TtsEvent::Failed {
+            segment: 0,
+            error: TtsError::Language
+        }
     );
+    let effects = reply.handle(tts_input(run, event)).expect("current run");
+    assert_eq!(spoken(effects), [], "the rest of the reply stays text");
     rig.actor.abort();
 }
