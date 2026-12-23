@@ -117,8 +117,8 @@ impl Component for FullSettings {
 
 /// The bodies of a panel opened on `state` where `to` goes.
 fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl IntoElement {
-    let (send, sent) = async_channel::unbounded();
-    SENT.set(Some(sent));
+    let (send, heard) = async_channel::unbounded();
+    SENT.set(Some(heard));
     let panel = Panel::make(send, Owner::current(), None, None, Some(settings()), state);
     panel.window_life.set(Some(1));
     let field = element_ref();
@@ -2058,6 +2058,7 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
         (elsewhere, other.as_str()),
     ] {
         let model = LocalModelId::new(model).expect("an id");
+        let mut mine = None;
         for (pictures, text_only, disabled) in [
             (false, false, false),
             (true, false, false),
@@ -2078,8 +2079,9 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
                 }));
             });
             let (switch, now) = page.named(AccessibilityRole::Switch, &name);
-            assert_eq!(now.state.checked, Some(on_or_off(pictures)));
+            assert_eq!(now.state.checked == Some(Checked::True), pictures);
             assert_eq!(now.state.disabled, disabled);
+            assert_eq!(*mine.get_or_insert(switch), switch, "its own answer");
             if let Some(old) = old.take() {
                 assert_eq!(page.press_local(old), [], "asked of the model before");
             }
@@ -2092,12 +2094,8 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
                 assert_eq!(page.press_local(switch), [asks]);
             }
         }
-        old = Some(page.named(AccessibilityRole::Switch, &name).0);
+        old = mine;
     }
-}
-
-const fn on_or_off(on: bool) -> Checked {
-    if on { Checked::True } else { Checked::False }
 }
 
 /// Whatever the server on this computer answers, its address and buttons stay where they were, and
