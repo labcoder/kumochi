@@ -34892,6 +34892,15 @@ mod views {
         assert_eq!(recoveries(|_, _, _| {}), 1);
         assert_eq!(recoveries(|c, _, to| c.set_states(to, FOCUSED)), 0);
         assert_eq!(recoveries(|c, from, _| c.set_states(from, 0)), 0);
+        let at_root = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.set_states(ROOT_ID, FOCUSED);
+        });
+        let at_frame = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.run_frame(crate::time::now());
+        });
+        assert_eq!((at_root, at_frame), (0, 0), "focus left before removal");
         assert_eq!(
             recoveries(|c, _, id| {
                 c.apply(Op::Command {

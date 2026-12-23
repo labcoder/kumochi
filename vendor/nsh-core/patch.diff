@@ -1094,7 +1094,7 @@ index ae5519b..1446e10 100644
      fn bottom_aligned_list_preserves_native_bottom_bounce() {
          let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..8335243 100644
+index 6c63e63..0ca8159 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -1306,7 +1306,15 @@ index 6c63e63..8335243 100644
              let Some(diff) = self.windows.get_mut(&id).and_then(|r| r.take_diff()) else {
                  continue;
              };
-@@ -4400,10 +4472,11 @@ impl<M: TextEngine> Core<M> {
+@@ -4391,6 +4463,7 @@ impl<M: TextEngine> Core<M> {
+         for c in &mut self.containers {
+             c.seen.clear();
+         }
++        let had_focus = self.focus.is_some();
+         self.commit_round();
+         // The components' own lists bind the cells the layout asked for
+         // here, and lay out again (JS's lists ask JS, through the engine);
+@@ -4400,10 +4473,11 @@ impl<M: TextEngine> Core<M> {
          // round moved, and what they change goes out in this batch too.
          for _ in 0..MAX_VIRTUAL_ROUNDS {
              let watched = self.sync_watches();
@@ -1319,13 +1327,14 @@ index 6c63e63..8335243 100644
                  && !watched
                  && !std::mem::take(&mut self.cull_made)
                  && !std::mem::take(&mut self.placeholders_resized)
-@@ -4424,6 +4497,27 @@ impl<M: TextEngine> Core<M> {
+@@ -4424,6 +4498,28 @@ impl<M: TextEngine> Core<M> {
          if self.sync_quit_requests() {
              self.commit_round();
          }
++        // shortcut: a prior batch's unreported focus move is invisible until the platform acknowledges it.
 +        if let Some(fallback) = self.components.executor.focus_fallback.take()
++            && had_focus
 +            && self.focus.is_none()
-+            && !self.blur_held
 +            && !self.mount.iter().any(|item| {
 +                matches!(
 +                    item,
@@ -1347,7 +1356,7 @@ index 6c63e63..8335243 100644
          // Settle relations after late culling, list parking, or overlay unmounts.
          if !self.relators.is_empty() {
              self.sync_relations();
-@@ -4800,6 +4894,10 @@ impl<M: TextEngine> Core<M> {
+@@ -4800,6 +4896,10 @@ impl<M: TextEngine> Core<M> {
                  // silence as the writer having stopped.
                  continue;
              };
@@ -1358,7 +1367,7 @@ index 6c63e63..8335243 100644
              // A culled view is made for it.
              if !self.nodes[key as usize].created && !self.uncull(key) {
                  continue;
-@@ -6678,6 +6776,10 @@ impl<M: TextEngine> Core<M> {
+@@ -6678,6 +6778,10 @@ impl<M: TextEngine> Core<M> {
              DesktopCommand::SetMenu(Some(items)) | DesktopCommand::PopupMenu { items, .. } => {
                  *items = checked(items, &mut check);
              }
@@ -1369,7 +1378,7 @@ index 6c63e63..8335243 100644
              DesktopCommand::SetTray(Some(tray)) => {
                  check(&mut tray.icon);
                  tray.menu = checked(&tray.menu, &mut check);
-@@ -7565,6 +7667,10 @@ impl<M: TextEngine> Core<M> {
+@@ -7565,6 +7669,10 @@ impl<M: TextEngine> Core<M> {
          let mut rebuild_span = false;
          let mut copy_text_changed = false;
          let mut slop_moved = false;
@@ -1380,7 +1389,7 @@ index 6c63e63..8335243 100644
          match prop {
              Prop::Source(source) => {
                  if let Some(image) = node.rare.as_deref_mut().and_then(|r| r.image.as_mut()) {
-@@ -7642,7 +7748,15 @@ impl<M: TextEngine> Core<M> {
+@@ -7642,7 +7750,15 @@ impl<M: TextEngine> Core<M> {
                      let centered = centers_content(&scroll.behavior);
                      let b = &mut scroll.behavior;
                      match prop {
@@ -1396,7 +1405,7 @@ index 6c63e63..8335243 100644
                          ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                          ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                          ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
-@@ -8649,9 +8763,20 @@ impl<M: TextEngine> Core<M> {
+@@ -8649,9 +8765,20 @@ impl<M: TextEngine> Core<M> {
                      flags |= dirty::NATIVE;
                  }
              }
@@ -1419,7 +1428,7 @@ index 6c63e63..8335243 100644
                      if input.value != value {
                          input.value = value;
                          flags |= dirty::INPUT_VALUE;
-@@ -8662,6 +8787,7 @@ impl<M: TextEngine> Core<M> {
+@@ -8662,6 +8789,7 @@ impl<M: TextEngine> Core<M> {
              Prop::DefaultValue(value) => {
                  if let Some(input) = node.input.as_mut()
                      && !input.value_set
@@ -1427,7 +1436,7 @@ index 6c63e63..8335243 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8795,23 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8797,23 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -1451,7 +1460,7 @@ index 6c63e63..8335243 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8832,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8834,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -1460,7 +1469,7 @@ index 6c63e63..8335243 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11266,7 +11411,8 @@ impl<M: TextEngine> Core<M> {
+@@ -11266,7 +11413,8 @@ impl<M: TextEngine> Core<M> {
          if let Some(input) = node.input.as_mut() {
              input.content = None;
              flags |= dirty::INPUT;
@@ -1470,7 +1479,7 @@ index 6c63e63..8335243 100644
                  flags |= dirty::INPUT_VALUE;
              }
          }
-@@ -11367,8 +11513,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11515,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -1486,7 +1495,7 @@ index 6c63e63..8335243 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -11672,10 +11823,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11672,10 +11825,13 @@ impl<M: TextEngine> Core<M> {
                      });
                  }
                  if flags & dirty::INPUT_VALUE != 0 {
@@ -1501,7 +1510,7 @@ index 6c63e63..8335243 100644
                      });
                  }
              }
-@@ -12140,18 +12294,14 @@ impl<M: TextEngine> Core<M> {
+@@ -12140,18 +12296,14 @@ impl<M: TextEngine> Core<M> {
          let baselines = self.attachment_baselines(key);
          let mut parts = TextAttachments {
              alignments: crate::AttachmentAlignments::default(),
@@ -1522,7 +1531,7 @@ index 6c63e63..8335243 100644
          self.hide_attachments(key, false);
          if multiplier != 1.0 {
              if let Some(strut) = &mut text.paragraph_strut {
-@@ -12165,22 +12315,43 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,22 +12317,43 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -1569,7 +1578,7 @@ index 6c63e63..8335243 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12365,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12367,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -1579,7 +1588,7 @@ index 6c63e63..8335243 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12385,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12387,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -1598,7 +1607,7 @@ index 6c63e63..8335243 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12404,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12406,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -1609,7 +1618,7 @@ index 6c63e63..8335243 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -12293,15 +12472,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12293,15 +12474,16 @@ impl<M: TextEngine> Core<M> {
                      // inline box's does: an empty attachment at each end in
                      // the span's style, so its background spans it too.
                      let (first, last) = span_padding(child, out.rtl);
@@ -1634,7 +1643,7 @@ index 6c63e63..8335243 100644
                      // A link with a hint (its URL) hears the pointer come
                      // over its characters and leave them. A span that takes
                      // no presses (a `RichEditor`'s link mark: the editor's
-@@ -13684,9 +13864,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13866,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -1645,7 +1654,7 @@ index 6c63e63..8335243 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13890,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13892,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -1657,7 +1666,7 @@ index 6c63e63..8335243 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13905,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13907,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -1668,7 +1677,7 @@ index 6c63e63..8335243 100644
                      cx.prepared = None;
                  }
              }
-@@ -13748,9 +13929,13 @@ impl<M: TextEngine> Core<M> {
+@@ -13748,9 +13931,13 @@ impl<M: TextEngine> Core<M> {
          if let Some(l) = self.nodes[key as usize].layout {
              // Padding of spans is no view's.
              let cx = self.text_cx(l);
@@ -1684,7 +1693,7 @@ index 6c63e63..8335243 100644
              }
          }
          let attached = self.nodes[key as usize]
-@@ -14639,7 +14824,8 @@ impl<M: TextEngine> Core<M> {
+@@ -14639,7 +14826,8 @@ impl<M: TextEngine> Core<M> {
          let list = self.nodes[key as usize].list.as_mut().expect("list");
          list.paced = paced;
          let mut binds = Vec::new();
@@ -1694,7 +1703,7 @@ index 6c63e63..8335243 100644
          if edges.end {
              self.events.push(crate::element::JsEvent::Event(
                  id,
-@@ -14676,32 +14862,26 @@ impl<M: TextEngine> Core<M> {
+@@ -14676,32 +14864,26 @@ impl<M: TextEngine> Core<M> {
              }
          }
 
@@ -1737,7 +1746,7 @@ index 6c63e63..8335243 100644
          let content_len = list.content_len();
          let blocks = list.blocks();
          // Cells left without an item, or not showing theirs yet (a paced
-@@ -15414,7 +15594,14 @@ fn commit_text<M: TextEngine>(
+@@ -15414,7 +15596,14 @@ fn commit_text<M: TextEngine>(
              EventKind::TextLayout,
              text_lines(engine, &text, &layout),
          ));
@@ -1753,7 +1762,7 @@ index 6c63e63..8335243 100644
      }
      if !text.attachments.is_empty() {
          placements.push((key, layout.clone(), content));
-@@ -15447,9 +15634,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15636,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -1764,7 +1773,7 @@ index 6c63e63..8335243 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15997,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15999,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1775,7 +1784,7 @@ index 6c63e63..8335243 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16206,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16208,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1788,7 +1797,7 @@ index 6c63e63..8335243 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16229,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16231,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1797,7 +1806,7 @@ index 6c63e63..8335243 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16243,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16245,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1811,7 +1820,7 @@ index 6c63e63..8335243 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16284,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16286,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1822,7 +1831,7 @@ index 6c63e63..8335243 100644
              if greedy && size.width.0 <= measured {
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
-@@ -16360,13 +16547,22 @@ fn apply_native(control: &mut NativeProps, prop: NativeProp) {
+@@ -16360,13 +16549,22 @@ fn apply_native(control: &mut NativeProps, prop: NativeProp) {
          (NativeProps::WebView(p), P::Zoomable(v)) => p.zoomable = v,
          (NativeProps::WebView(p), P::UrlSchemes(v)) => p.url_schemes = v,
          (NativeProps::WebView(p), P::DeferDownloads(v)) => p.defer_downloads = v,
@@ -1846,7 +1855,7 @@ index 6c63e63..8335243 100644
          (NativeProps::Video(p), P::Poster(v)) => p.poster = v,
          (NativeProps::Video(p), P::Paused(v)) => p.paused = v,
          (NativeProps::Video(p), P::Muted(v)) => p.muted = v,
-@@ -16827,8 +17023,6 @@ fn shown_by(item: &MountItem) -> Shown {
+@@ -16827,8 +17025,6 @@ fn shown_by(item: &MountItem) -> Shown {
  struct TextAttachments<'a> {
      /// Where each sits in its line.
      alignments: crate::AttachmentAlignments,
@@ -1856,7 +1865,7 @@ index 6c63e63..8335243 100644
      /// ([`Core::attachment_baselines`]).
      baselines: &'a [(Key, Points)],
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..718abc2 100644
+index f7b1e56..18a4b57 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -3323,7 +3332,7 @@ index f7b1e56..718abc2 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -33492,6 +34858,52 @@ mod views {
+@@ -33492,6 +34858,61 @@ mod views {
          assert!(shown.contains(&"log in out in out".into()), "{shown:?}");
      }
 
@@ -3361,6 +3370,15 @@ index f7b1e56..718abc2 100644
 +        assert_eq!(recoveries(|_, _, _| {}), 1);
 +        assert_eq!(recoveries(|c, _, to| c.set_states(to, FOCUSED)), 0);
 +        assert_eq!(recoveries(|c, from, _| c.set_states(from, 0)), 0);
++        let at_root = recoveries(|c, from, _| {
++            c.set_states(from, 0);
++            c.set_states(ROOT_ID, FOCUSED);
++        });
++        let at_frame = recoveries(|c, from, _| {
++            c.set_states(from, 0);
++            c.run_frame(crate::time::now());
++        });
++        assert_eq!((at_root, at_frame), (0, 0), "focus left before removal");
 +        assert_eq!(
 +            recoveries(|c, _, id| {
 +                c.apply(Op::Command {
@@ -3376,7 +3394,7 @@ index f7b1e56..718abc2 100644
      #[derive(Clone, PartialEq, Props)]
      struct AnchoredCornerProps {
          corner: crate::element::Prop<Option<Slot>>,
-@@ -35533,6 +36945,222 @@ mod rust_windows {
+@@ -35533,6 +36954,222 @@ mod rust_windows {
          ));
      }
  
@@ -3599,7 +3617,7 @@ index f7b1e56..718abc2 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +45131,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +45140,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -3615,7 +3633,7 @@ index f7b1e56..718abc2 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +45150,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +45159,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -3664,7 +3682,7 @@ index f7b1e56..718abc2 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -48674,6 +50339,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
+@@ -48674,6 +50348,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
      assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
  }
  
@@ -3795,7 +3813,7 @@ index f7b1e56..718abc2 100644
  /// A scroll view of height 100 holding `rows` rows of `height` points in a
  /// wrapper (id 4), the rows' ids `10 + 2 * i`, committed (and what waits
  /// made) at the top.
-@@ -59104,6 +60893,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
+@@ -59104,6 +60902,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
      assert_eq!(scrolled(&batch), 0.0);
  }
  
@@ -3859,7 +3877,7 @@ index f7b1e56..718abc2 100644
  /// A text whose lines change just ahead of its width stops being measured
  /// ahead: it would be typeset twice per width.
  #[test]
-@@ -69215,6 +71061,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
+@@ -69215,6 +71070,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
      assert_eq!(style.outline.offset, px(-2.0));
  }
  
@@ -3968,7 +3986,7 @@ index f7b1e56..718abc2 100644
  /// A bubble sized by its content in a 200pt column, holding wrapping text
  /// above a horizontal scroll (or a plain view) of `wide` points: the frames
  /// of the bubble and of the text (#4182).
-@@ -76545,3 +78493,319 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +78502,319 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -9362,7 +9380,7 @@ index 37ec9a9..91dc2ae 100644
      fn filters_lose_dots_case_and_empty_extensions() {
          let filter = FileFilter::new("Markdown", [".MD", "*.markdown", "", "md", " txt "]);
 diff --git a/src/element/ambient.rs b/src/element/ambient.rs
-index f27865e..ab4af75 100644
+index f27865e..9e65902 100644
 --- a/src/element/ambient.rs
 +++ b/src/element/ambient.rs
 @@ -1,3 +1,4 @@
@@ -9382,7 +9400,7 @@ index f27865e..ab4af75 100644
      answer
  }
 
-+/// After removal, run the last fallback once in this commit if nothing else took focus.
++/// Run the last fallback once if this commit removed focus and nothing else took it.
 +/// The callback must check that its destination still lives.
 +#[doc(hidden)]
 +pub fn if_focus_unclaimed(f: impl FnOnce() + 'static) {

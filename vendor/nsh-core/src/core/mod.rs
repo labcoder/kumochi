@@ -4463,6 +4463,7 @@ impl<M: TextEngine> Core<M> {
         for c in &mut self.containers {
             c.seen.clear();
         }
+        let had_focus = self.focus.is_some();
         self.commit_round();
         // The components' own lists bind the cells the layout asked for
         // here, and lay out again (JS's lists ask JS, through the engine);
@@ -4497,9 +4498,10 @@ impl<M: TextEngine> Core<M> {
         if self.sync_quit_requests() {
             self.commit_round();
         }
+        // shortcut: a prior batch's unreported focus move is invisible until the platform acknowledges it.
         if let Some(fallback) = self.components.executor.focus_fallback.take()
+            && had_focus
             && self.focus.is_none()
-            && !self.blur_held
             && !self.mount.iter().any(|item| {
                 matches!(
                     item,

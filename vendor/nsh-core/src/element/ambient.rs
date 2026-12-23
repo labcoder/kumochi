@@ -705,7 +705,7 @@ pub fn dialog(dialog: AlertDialogRequest) -> DialogAnswer {
     answer
 }
 
-/// After removal, run the last fallback once in this commit if nothing else took focus.
+/// Run the last fallback once if this commit removed focus and nothing else took it.
 /// The callback must check that its destination still lives.
 #[doc(hidden)]
 pub fn if_focus_unclaimed(f: impl FnOnce() + 'static) {

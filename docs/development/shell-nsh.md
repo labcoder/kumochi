@@ -5145,9 +5145,9 @@ scroll sample from the previous mapping still carries its old IDs.
 
 Finishing a reply replaces its own live controls. If one held focus, Chat asks
 `nsh-core` to return focus to the list with the cursor on the replacement message,
-without scrolling. `if_focus_unclaimed` runs at most once, after row removal and
-focus reconciliation in the same batch. A native focus, a pending blur or another
-focus command wins instead. Waiting a frame would race the next Tab.
+without scrolling. `if_focus_unclaimed` runs at most once, when a batch starts with
+focus and ends without it. Another focus command in the batch wins. If focus already
+left before the update, Chat does nothing. Waiting a frame would race the next Tab.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three
