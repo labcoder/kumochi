@@ -3,7 +3,7 @@
 //! thread, the surface wgpu makes on it, the alpha mode it composites with and the step that
 //! configures it; whether the system removed a device, and the watch that wakes the stage thread
 //! when a device finished its work or is gone; the stage thread's host: its wake, timer and wait,
-//! its messages, the refresh, and the host window; DirectWrite's or Core Text's shaping for the
+//! its messages, the refresh, the heaps' give-back, and the host window; DirectWrite's or Core Text's shaping for the
 //! owner side's measure; and the label raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
 
@@ -37,6 +37,14 @@ pub const HOSTS: bool = self::macos::HOSTING;
 /// Whether this system's stage opens a host for a drawing: no other system has one.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const HOSTS: bool = false;
+
+/// Asks the system to take back memory the process's heaps keep after it is freed; false when the
+/// system refuses, which costs nothing but the memory.
+#[cfg(windows)]
+pub(crate) const GIVE_BACK: Option<fn() -> bool> = Some(self::windows::give_back);
+/// None: only Windows' heaps were measured keeping what a drawing freed.
+#[cfg(not(windows))]
+pub(crate) const GIVE_BACK: Option<fn() -> bool> = None;
 
 /// Extra time to prove a hidden panel is gone on a system that destroys it off the stage thread.
 pub(crate) const RETIRE_PROOF_GRACE: Duration =
