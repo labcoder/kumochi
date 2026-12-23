@@ -3,7 +3,6 @@
 use nsh_core::element::{Composition, Input, cleanup};
 use nsh_core::{InputSplice, InputStage, InputWrite, StampedEdit, StampedValue};
 
-use super::sent::added;
 use super::{Answer, BoxEditor, Write};
 
 pub(super) enum Request {
@@ -32,8 +31,6 @@ struct Attempt {
 pub(super) struct Delivery {
     pub(super) bound: bool,
     composing: bool,
-    /// The words the composition last showed.
-    composed: String,
     last: Option<StampedEdit>,
     waiting: Option<Request>,
     attempt: Option<Attempt>,
@@ -82,7 +79,7 @@ impl BoxEditor {
             })
             .on_composition_change(move |event: &Composition| {
                 if event.composing {
-                    self.begin_composition(&event.text);
+                    self.begin_composition();
                 } else if self.end_composition() {
                     changed();
                 }
@@ -150,31 +147,19 @@ impl BoxEditor {
         self.edited_by(&edit.text, edit.stamp, edit.splice)
     }
 
-    /// A composition began or changed: `words` is what it shows.
-    pub(super) fn begin_composition(self, words: &str) {
+    pub(super) fn begin_composition(self) {
         self.delivery.with(|d| {
             d.composing = true;
-            words.clone_into(&mut d.composed);
             d.invalidate();
         });
     }
 
     pub(super) fn end_composition(self) -> bool {
-        let (last, composed, waiting) = self.delivery.with(|d| {
+        let (last, waiting) = self.delivery.with(|d| {
             d.composing = false;
-            (
-                d.last.take(),
-                std::mem::take(&mut d.composed),
-                d.waiting.take(),
-            )
+            (d.last.take(), d.waiting.take())
         });
-        let changed = last.is_some_and(|edit| {
-            // A commit says no range. One that only added the words last shown says where.
-            let said = edit.splice.or_else(|| {
-                (self.draft).with_untracked(|draft| added(draft, &edit.text, &composed))
-            });
-            self.edited_by(&edit.text, edit.stamp, said)
-        });
+        let changed = last.is_some_and(|edit| self.edited_by(&edit.text, edit.stamp, edit.splice));
         if let Some(request) = waiting {
             self.decide(request);
         }

@@ -47,21 +47,3 @@ pub(super) fn fits(before: &str, after: &str, splice: InputSplice) -> bool {
         && before().take(start).eq(after().take(start))
         && before().skip(end).eq(after().skip(made))
 }
-
-/// The edit that put `composed`, the words a composition last showed, after `before`, when
-/// `after` is the two together and nothing else: an input method's commit that said no range.
-/// The lengths show nothing was replaced. Where letters repeat, the same words may have gone in
-/// earlier, so it names the earliest place and sent words there count as changed.
-pub(super) fn added(before: &str, after: &str, composed: &str) -> Option<InputSplice> {
-    if composed.is_empty() || after.strip_prefix(before) != Some(composed) {
-        return None;
-    }
-    let fits_at = |at: &usize| after[*at..].strip_prefix(composed) == Some(&before[*at..]);
-    let places = before.char_indices().map(|(at, _)| at);
-    let start = units(&before[..places.into_iter().find(fits_at).unwrap_or(before.len())]);
-    Some(InputSplice {
-        start,
-        end: start,
-        inserted: units(composed),
-    })
-}

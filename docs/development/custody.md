@@ -91,12 +91,9 @@ edit. A composition's edits reach the draft as one, with the one range that cove
 range is checked against the text before and after the composition, not each step. Where one of
 a composition's edits gives no range and the one beside it does, the two can't join, so the
 draft takes what came before as an edit of its own, there, and the rest is counted from it. Neither desktop's field
-reports a range for a composition, committed or cancelled. One commit is known for an addition
-all the same: when the text after it is the text before it plus exactly the words the
-composition last showed (`sent::added`), the lengths show nothing was replaced, and the box
-counts it as an edit that put them there. Where letters repeat the same words may have gone in
-earlier, so the earliest place counts. A commit that differs from the words last shown, as
-pinyin's does, says nothing. The box
+reports a range for a composition, committed or cancelled, so a clear that lands after a commit
+declines: the text can't tell words added after the sent ones from words composed over them,
+and the words a composition showed last need not be what it put in. The box
 keeps a record for each of the last sixteen sources it sent from until a write lands (a press
 custody refuses never hears of a clear, so the oldest goes first), which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
