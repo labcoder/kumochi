@@ -675,35 +675,59 @@ fn a_range_that_is_not_the_edit_says_nothing() {
 
 /// A composition's edits reach the draft as one, with what they replaced between them: composed
 /// after the sent words it stays an append, and composed over them the commit is new words
-/// though it spells the same. When one of them says no range, what the others showed is kept:
-/// only a composition none of whose ranges touched the sent words is decided as before them.
-/// Mutations: keep only the last marked edit's range, or drop the ranges an edit that says
-/// nothing can't join.
+/// though it spells the same. Where one of them says no range and another does, they don't
+/// join: the draft takes what came before as an edit of its own, there, so what each range showed
+/// is kept, and words typed over themselves stay new though the composition ends on the same
+/// text. Only a composition none of whose ranges touched the sent words is decided as before
+/// them. Mutations: keep only the last marked edit's range, or drop the ranges an edit that
+/// says nothing can't join.
 #[test]
 fn a_composition_says_what_all_its_edits_replaced() {
-    for (sent, marks, left) in [
+    const AT_END: [bool; 3] = [false, false, true];
+    const SPLIT: [bool; 3] = [false, true, true];
+    for (sent, marks, told, left) in [
         (
             "sent",
             [
                 ("sent\u{306B}", Some((4, 4, 1))),
                 ("sent\u{65E5}\u{672C}", Some((4, 5, 2))),
             ],
+            AT_END,
             "\u{65E5}\u{672C}",
         ),
         (
             "sent",
             [("\u{306B}", Some((0, 4, 1))), ("sent", Some((0, 1, 4)))],
+            AT_END,
             "sent",
         ),
         // Typed over the sent letter, then an edit that says nothing.
-        ("a", [("ap", Some((0, 1, 2))), ("apple", None)], "apple"),
+        (
+            "a",
+            [("ap", Some((0, 1, 2))), ("apple", None)],
+            SPLIT,
+            "apple",
+        ),
         // An edit that says nothing, then everything there replaced.
-        ("a", [("ab", None), ("apple", Some((0, 2, 5)))], "apple"),
+        (
+            "a",
+            [("ab", None), ("apple", Some((0, 2, 5)))],
+            SPLIT,
+            "apple",
+        ),
         // One sent letter typed over itself, then an edit that says nothing: the clear declines.
-        ("ab", [("ab", Some((0, 1, 1))), ("abc", None)], "abc"),
+        ("ab", [("ab", Some((0, 1, 1))), ("abc", None)], SPLIT, "abc"),
         // Added after the sent letter, then an edit that says nothing; and none saying anything.
-        ("a", [("ab", Some((1, 1, 1))), ("abc", None)], "bc"),
-        ("a", [("ap", None), ("apple", None)], "pple"),
+        ("a", [("ab", Some((1, 1, 1))), ("abc", None)], SPLIT, "bc"),
+        ("a", [("ap", None), ("apple", None)], AT_END, "pple"),
+        // The sent letter typed over itself, then an edit that says nothing and leaves the same
+        // text: the retyped letter is new, and the draft is told of it where the two part.
+        (
+            "a",
+            [("a", Some((0, 1, 1))), ("a", None)],
+            [false, true, false],
+            "a",
+        ),
     ] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
@@ -718,8 +742,8 @@ fn a_composition_says_what_all_its_edits_replaced() {
         };
         let stamp = field.stamp();
         field.begin_composition();
-        for (text, splice) in marks {
-            assert!(!field.native_edit(&nsh_core::StampedEdit {
+        let edits = marks.map(|(text, splice)| {
+            field.native_edit(&nsh_core::StampedEdit {
                 text: text.into(),
                 stamp,
                 splice: splice.map(|(start, end, inserted)| InputSplice {
@@ -727,15 +751,16 @@ fn a_composition_says_what_all_its_edits_replaced() {
                     end,
                     inserted,
                 }),
-            }));
-        }
-        assert!(field.end_composition());
+            })
+        });
+        let changed = [edits[0], edits[1], field.end_composition()];
         let write = desk.custody.sent(permit, 1, sent.into()).clear;
         desk.editors.told(BoxTold::Clear {
             write: write.expect("the field is cleared"),
             sent: sent.into(),
         });
         assert_eq!(field.draft.get_untracked(), left, "{sent}: {marks:?}");
+        assert_eq!(changed, told, "{sent}: {marks:?}");
     }
 }
 

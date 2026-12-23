@@ -38,13 +38,6 @@ pub(crate) enum Input {
     /// The model chip and its picker.
     Pick(PickInput),
     /// The screen button and its chip.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the view presses it once the box draws the button (OSC-1105)"
-        )
-    )]
     Screen(ScreenInput),
     /// The picture button and the image's chip.
     Attach(AttachInput),

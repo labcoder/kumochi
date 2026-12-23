@@ -460,6 +460,9 @@ impl BoxEditor {
             let sent = Sent::Whole(units(&words));
             let input = input(at, words);
             // Only these send words a clear then takes off.
+            // shortcut: a press custody refuses keeps its record until a write lands, and every
+            // edit walks them all; retire the oldest once an edit with no range declines
+            // (OSC-1852).
             let sends = matches!(
                 input,
                 BoxInput::Press { .. }
@@ -840,7 +843,7 @@ impl BoxEditor {
 
     /// Each press's words after an edit made `after` of `before`, by `splice` if it is the edit
     /// between the two; false when it said no range and changed nothing.
-    pub(super) fn replaced(self, before: &str, after: &str, splice: Option<InputSplice>) -> bool {
+    fn replaced(self, before: &str, after: &str, splice: Option<InputSplice>) -> bool {
         let splice = splice.filter(|edit| {
             (edit.end > edit.start || edit.inserted > 0) && fits(before, after, *edit)
         });

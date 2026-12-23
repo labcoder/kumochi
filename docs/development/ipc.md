@@ -1101,7 +1101,14 @@ U+200D are allowed. It's checked on both sides, and its `Debug` prints only a le
   turn queue.
 - It permits nothing: no capture, control or microphone.
 
-Kumochi's shell sends it for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
+`ControlToBrain::HoldApp { gesture, app }` appends control tag 52 and does the same for a hold's words.
+The shell sends it as the keys come up, before that hold's `KeyUp`, and a name that can't be queued fails
+the hold. The brain keeps it with the pending hold only: another gesture's name is dropped, a second one
+replaces the first, and a hold that ends takes it along. A hold for an open task never uses it. The brain
+takes a name only once it has admitted the hold. The shell can't send one with words sooner, because the
+microphone starts after that.
+
+Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
 links one yet.
 
 ### Repeating a message
@@ -1793,6 +1800,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `HoldRecognized` | `gesture`, optional `thread`, `selection`, `pointer`, `lease`, `t_qpc`, optional `notice` |
 | Shell to brain | `KeyDown` | `gesture`, `t_qpc`; it only warms speech input, never starts a run |
 | Shell to brain | `KeyUp` | `gesture`, `t_qpc`, `chunks`: the `MicPcm` chunks the hold sent |
+| Shell to brain | `HoldApp` | `gesture`, `app`: the app its new task is linked to, sent before `KeyUp` ([the app a task is linked to](#the-app-a-task-is-linked-to)) |
 | Shell to brain | `GestureCancel` | `gesture` |
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
