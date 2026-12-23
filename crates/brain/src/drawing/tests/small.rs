@@ -4,6 +4,8 @@ use crate::context::ConnectionTag;
 const LOCAL: ConnectionTag = ConnectionTag(7);
 const PARK: &str =
     r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"},{"from":"Park","to":"Lake"}]}"#;
+const TEA: &str = r#"{"alt":"Making tea","links":[{"from":"Water","to":"Kettle"}]}"#;
+const RAIN: &str = r#"{"alt":"How rain forms","links":[{"from":"Cloud","to":"Drops"}]}"#;
 
 #[test]
 fn small_call_carriers_do_not_format_arguments() {
@@ -105,6 +107,128 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
         duplicate.calls[0].tool_text(),
         "drawn: []; Links already shown. Nothing changed.; This tool cannot remove existing boxes or arrows."
     );
+}
+
+#[test]
+fn new_links_choose_a_new_diagram_or_the_one_with_the_named_boxes() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+
+    let draws = [
+        ("tea", TEA, Some(SceneId(1))),
+        (
+            "cup",
+            r#"{"alt":"A cup","links":[{"from":"Cup"}]}"#,
+            Some(SceneId(1)),
+        ),
+        ("rain", RAIN, Some(SceneId(2))),
+        (
+            "rain-river",
+            r#"{"alt":"Water flows","links":[{"from":"Drops","to":"River"}]}"#,
+            Some(SceneId(2)),
+        ),
+        (
+            "one-match",
+            r#"{"alt":"Drink water","links":[{"from":"Water","to":"Kettle"},{"from":"Kettle","to":"Pour"}]}"#,
+            Some(SceneId(1)),
+        ),
+    ];
+    for (id, args, scene) in draws {
+        let targets = drawing.small_targets(THREAD, LOCAL);
+        let out = store.run(&mut drawing, local(1, id, targets, args));
+        assert_eq!(out.calls[0].error, None, "{id}");
+        assert_eq!(out.calls[0].scene, scene, "{id}");
+    }
+    let visible = store.visible();
+    assert_eq!(visible.len(), 2);
+    assert_eq!(visible[0].log.len(), 3);
+    assert_eq!(visible[1].log.len(), 2);
+    assert_eq!(store.cleared, []);
+}
+
+#[test]
+fn a_link_clash_names_only_matched_boxes_from_the_same_local_server() {
+    const OTHER: &str = "zqxforeignlocalname";
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    let tea = store.run(&mut drawing, local(1, "tea", Vec::new(), TEA));
+    assert_eq!(tea.calls[0].scene, Some(SceneId(1)));
+    let rain = br#"{"records":[{"begin":{"scene":"rain","surface":"overlay","alt":"Rain","others":"keep"}},{"step":{"id":"start","put":[{"node":{"id":"cloud","label":"Cloud"}},{"node":{"id":"water","label":"Water"}}]}},{"end":{}}]}"#;
+    let rain = store.run(&mut drawing, call(1, "rain", rain.to_vec()));
+    assert_eq!(rain.calls[0].scene, Some(SceneId(2)));
+    store.run(&mut drawing, closed(1));
+    drawing.local_author(RunId(2), ConnectionTag(8));
+    let foreign = format!(r#"{{"alt":"Other server","links":[{{"from":"{OTHER}"}}]}}"#);
+    let out = store.run(&mut drawing, local(2, "foreign", Vec::new(), &foreign));
+    assert_eq!(out.calls[0].error, None);
+    store.run(&mut drawing, closed(2));
+    drawing.local_author(RunId(3), LOCAL);
+    let before = store.visible();
+
+    let split = format!(
+        r#"{{"alt":"Crossed links","links":[{{"from":"Kettle","to":"Cloud"}},{{"from":"{OTHER}","to":"New"}}]}}"#
+    );
+    for (id, args, labels) in [
+        ("split", split.as_str(), r#"["Cloud","Kettle"]"#),
+        (
+            "tie",
+            r#"{"alt":"A tie","links":[{"from":"Water","to":"Mist"}]}"#,
+            r#"["Water"]"#,
+        ),
+    ] {
+        let targets = drawing.small_targets(THREAD, LOCAL);
+        let out = store.run(&mut drawing, local(3, id, targets, args));
+        assert_eq!(trace(&out), Vec::<String>::new());
+        let end = &out.calls[0];
+        assert_eq!(
+            end.tool_text(),
+            format!(
+                "drawn: []; stopped: These box names do not identify one diagram: {labels}.; This tool cannot remove existing boxes or arrows."
+            )
+        );
+        for name in ["Kettle", "Cloud", "Water", OTHER] {
+            crate::test_support::assert_no_preview(&format!("{end:?}"), name);
+            if let Some(error) = &end.error {
+                crate::test_support::assert_no_preview(&error.to_string(), name);
+            }
+        }
+        assert_eq!(store.visible(), before);
+    }
+    assert_eq!(store.cleared, []);
+
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let args = r#"{"alt":"Rain and water","links":[{"from":"Cloud","to":"Water"}]}"#;
+    let unique = store.run(&mut drawing, local(3, "unique", targets, args));
+    assert_eq!(unique.calls[0].error, None);
+    assert_eq!(unique.calls[0].scene, Some(SceneId(2)));
+}
+
+#[test]
+fn link_selection_uses_the_current_name_of_a_relabeled_box() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    let full = br#"{"records":[{"begin":{"scene":"rain","surface":"overlay","alt":"Rain","others":"keep"}},{"step":{"id":"start","put":[{"node":{"id":"cloud","label":"Mist"}}]}},{"step":{"id":"rename","set":[{"target":"cloud","label":"Cloud"}]}},{"end":{}}]}"#;
+    let out = store.run(&mut drawing, call(1, "rename", full.to_vec()));
+    assert_eq!(out.calls[0].error, None);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let before = store.visible();
+
+    let cloud = r#"{"alt":"Rain","links":[{"from":"Cloud","to":"Drops"}]}"#;
+    let out = store.run(&mut drawing, local(1, "current", targets.clone(), cloud));
+    assert_eq!(trace(&out), Vec::<String>::new());
+    assert_eq!(
+        out.calls[0].tool_text(),
+        "drawn: []; stopped: This drawing can't take additional boxes or links.; This tool cannot remove existing boxes or arrows."
+    );
+    assert_eq!(store.visible(), before);
+
+    let mist = r#"{"alt":"Mist","links":[{"from":"Mist","to":"Ground"}]}"#;
+    let out = store.run(&mut drawing, local(1, "former", targets, mist));
+    assert_eq!(out.calls[0].error, None);
+    assert_eq!(out.calls[0].scene, Some(SceneId(2)));
 }
 
 #[test]

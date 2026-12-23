@@ -228,6 +228,7 @@ impl CallEnd {
             }
             text.push_str(&match error {
                 CallError::Step(error) => error.tool_text(),
+                CallError::Small(error) => error.tool_text(),
                 error => error.to_string(),
             });
             text.push_str(match error {
@@ -511,14 +512,14 @@ impl Drawing {
         let name = WireId::try_from(format!("small-{}-{}", call.run.0, call.id.as_str()))
             .expect("the run and host draw call form a bounded scene id");
         let current = if self.small_targets(call.thread, tag) == targets {
-            match targets {
-                [] => Ok(None),
-                [target] => self
-                    .live(target.scene)
-                    .map(|index| Some(&self.scenes[index].state))
-                    .ok_or(small::SmallError::StaleTarget),
-                _ => Err(small::SmallError::AmbiguousTarget),
-            }
+            targets
+                .iter()
+                .map(|target| {
+                    self.live(target.scene)
+                        .map(|index| &self.scenes[index].state)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(small::SmallError::StaleTarget)
         } else {
             Err(small::SmallError::StaleTarget)
         };
