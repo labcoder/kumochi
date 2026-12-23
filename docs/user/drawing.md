@@ -54,8 +54,13 @@ colors; the next drawing takes the new look.
 Drawings that were on screen come back after Kumochi reconnects. If you stop a drawing, the
 parts that had already finished appearing stay on screen.
 
-Asking for a change to the same subject continues its drawing. A new subject normally
-replaces this conversation's earlier drawings once the new drawing's first step is saved.
+Local models can make new drawings without changing or replacing drawings from earlier
+answers. For a separate diagram, use different box names or dismiss the old drawing before
+reusing its names.
+
+With a cloud model, asking for a change to the same subject continues its drawing. A new
+subject normally replaces this conversation's earlier drawings once the new drawing's first
+step is saved.
 Normally their last picture stays briefly until the new drawing starts on the same drawing
 layer. This visual hold lasts at most 250 ms while the interface is running and can end sooner
 when space is tight; it does not keep the old drawings available for further changes. If the
