@@ -2884,10 +2884,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
         "recovery did not resume following"
     );
     while let Ok(input) = m.inputs.try_recv() {
-        assert!(!matches!(
-            input,
-            Input::Scrolled(_, Reading::Following, _, ..)
-        ));
+        assert!(!matches!(input, Input::Scrolled(_, Reading::Following, ..)));
         m.chat.fixture_input(&input);
     }
     check_unmarked_gestures_in_stored_answer(&mut m);

@@ -806,7 +806,7 @@ impl Chat {
                 let admitted = *mapping == m.member().1.mapping()
                     && m.conversation().chat_scrolled(*reading, *edge);
                 if let Some(receipt) = receipt {
-                    drop(receipt.try_send(admitted));
+                    let _ = receipt.try_send(admitted);
                 }
                 if !admitted {
                     return;
