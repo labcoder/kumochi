@@ -20743,10 +20743,10 @@ index 0000000..aed2f0d
 +mod tests;
 diff --git a/src/native/video/open_file_tests.rs b/src/native/video/open_file_tests.rs
 new file mode 100644
-index 0000000..1532ed1
+index 0000000..6ff6d0c
 --- /dev/null
 +++ b/src/native/video/open_file_tests.rs
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,602 @@
 +// Added for Kumochi: playing one open file (docs/development/shell-nsh.md).
 +use std::{
 +    cell::UnsafeCell,
@@ -21219,35 +21219,44 @@ index 0000000..1532ed1
 +    assert_eq!(play_file(&file), (Outcome::ShowedAFrame, true));
 +}
 +
++/// A file that starts as an MP4 when it is opened, and then holds `now`.
++fn turned_into(now: &[u8]) -> (Scratch, VideoFile) {
++    let scratch = Scratch::new(&boxed(b"ftyp", &[&vec![0; now.len() - 8]]));
++    let file = scratch.open();
++    std::fs::write(&scratch.0, now).unwrap();
++    (scratch, file)
++}
++
 +#[test]
 +#[ignore = "needs Media Foundation, which Windows Server and N editions lack: cargo test -p nsh-platform-windows --lib -- --ignored --test-threads 1 open_file"]
 +fn only_the_mp4_reader_gets_a_file() {
 +    let (address, calls) = server();
 +    let broadcast = format!("[Address]\r\nNSC Format Version=3.0\r\nUnicast URL={address}\r\n");
-+    let behind = |body: &[u8]| {
-+        let head = boxed(b"ftyp", &[b"isom", &[0; 4]]);
-+        Scratch::new(&[&head, body].concat()).open()
-+    };
-+    // Frames of silence, which the reader for MP3s finds behind any head.
-+    let frame = [&[0xFF, 0xFB, 0x90, 0][..], &[0; 413]].concat();
-+    let sound = behind(&frame.repeat(40));
++    // Two hundred samples of silence.
++    let mut sound = b"RIFF\xB4\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1F\0\0\x80\x3E\0\0\x02\0\x10\0data\x90\x01\0\0".to_vec();
++    sound.resize(sound.len() + 400, 0);
 +
-+    let bytes = bytes(started(), &sound, Arc::new(AtomicBool::new(true))).unwrap();
++    let (_scratch, file) = turned_into(&sound);
++    let bytes = bytes(started(), &file, Arc::new(AtomicBool::new(true))).unwrap();
 +    let left_alone = play(None, |engine| give(engine, &bytes).unwrap());
 +    println!("control, a sound and the engine left alone: {left_alone:?}");
 +    assert_eq!(left_alone, Outcome::PlaysASound);
 +
 +    // The engine still tries its other readers, and the stream refuses them.
 +    let refused = (Outcome::Failed(4, STG_E_ACCESSDENIED), false);
-+    for (what, file) in [
-+        ("a sound", sound),
-+        ("noise", behind(&[0x5A; 4096])),
++    for (what, now) in [
++        ("a sound", &sound[..]),
 +        (
 +            "captions",
-+            behind(b"<SAMI><BODY><SYNC Start=0><P>x</P></SYNC></BODY></SAMI>"),
++            b"<SAMI><BODY><SYNC Start=0><P>x</P></SYNC></BODY></SAMI>",
 +        ),
-+        ("a broadcast's address", behind(broadcast.as_bytes())),
++        ("a broadcast's address", broadcast.as_bytes()),
++        (
++            "noise behind an MP4's head",
++            b"\0\0\0\x08ftypZZZZZZZZZZZZZZZZZZZZZZZZ",
++        ),
 +    ] {
++        let (_scratch, file) = turned_into(now);
 +        let outcome = play_file(&file);
 +        println!("{what}: {outcome:?}");
 +        assert_eq!(outcome, refused, "{what}");

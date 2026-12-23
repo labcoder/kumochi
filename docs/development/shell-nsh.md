@@ -4213,9 +4213,9 @@ still refused, because the root's capabilities grant no file or host.
 
 ```mermaid
 flowchart LR
-    F["an open File"] --> V["VideoFile::mp4: starts with ftyp?"]
+    F["an open File"] --> V["VideoFile::mp4: starts with an ftyp box?"]
     V --> E["video_file(..)"]
-    E --> W["Windows: a byte stream typed video/mp4"] --> MF["Media Foundation's media engine"]
+    E --> W["Windows: a stream only the MP4 reader can read"] --> MF["Media Foundation's media engine"]
     E --> M["Mac: a resource loader for a made-up address"] --> AV["AVFoundation's player"]
 ```
 
@@ -4226,14 +4226,20 @@ flowchart LR
   that is mid-read keeps it until that read ends.
 - **Its first length.** Each read names its own place in the file and stops at the length the file
   had when it was opened. A file cut short while it plays ends early on Windows and fails on the Mac.
-- **Only an MP4.** Each system picks a reader by content, and a playlist's reader fetches what the
-  playlist names. So `VideoFile::mp4` refuses a file that doesn't start with an `ftyp` box.
+- **Only the MP4 reader, on Windows.** `VideoFile::mp4` refuses a file that doesn't start with an
+  `ftyp` box that fits in it, but anything may follow that box. Media Foundation's engine offers a
+  file its MP4 reader refuses to every other reader on the machine, and nothing here checks what
+  those do with a file. So `video/open_file.rs` gives the engine an extension that asks for the reader
+  registered for MP4s and no other, and the stream gives its bytes only to that one. The engine still
+  loads its other readers for a file the MP4 reader refuses (`mfasfsrcsnk`, `mfds`, `mfmkvsrcsnk`,
+  `mfmpeg2srcsnk`, `mfnetsrc` and `mfsrcsnk` on Windows 11). Each is refused at its first read, and
+  can learn only the file's length.
 - **No other file or address.** An MP4 can say that its pictures are elsewhere. Microsoft documents
   that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
   crafted files and watches both the address and the file they name, after controls that show each
-  would be seen. On the Mac the asset forbids every such reference, and isn't used unless
-  AVFoundation confirms it. `cargo test -p nsh-platform-macos --lib native::open_file` loads an open
-  file that way without a window.
+  would be seen, and that a clip with the same box beside its own pictures plays. On the Mac the
+  asset forbids every such reference, and isn't used unless AVFoundation confirms it. `cargo test
+  -p nsh-platform-macos --lib native::open_file` loads an open file that way without a window.
 - **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
   videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
   else. `media` stays banned.
@@ -4243,8 +4249,8 @@ flowchart LR
 **The risk.** The system's decoders run in the shell's process with the user's rights, and they are
 large native code reading a file someone else may have made. A bug in one could crash Kumochi or
 run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
-decoders are the system's own and get its updates, and on Windows a third-party decoder the user
-installed for these formats may be used as in any other player. Moving playback into a contained
+decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
+user installed for these formats may be used as in any other player. Moving playback into a contained
 process would need its own window and sound path.
 
 ## The NativeShell pin
