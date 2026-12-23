@@ -4418,7 +4418,7 @@ fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
             .expect("the position dropdown has notes");
         let has_hint = items.iter().any(|item| {
             matches!(item, MountItem::Text { id, text, .. }
-                if text.text == "Nearest preset: Top left" && path_from_root(&items, *id).contains(&notes))
+                if text.text == "Nearest: Top left" && path_from_root(&items, *id).contains(&notes))
         });
 
         choose_bar_position(
@@ -4553,7 +4553,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 
     const HELP: &str = "Or drag it along any edge";
     const CUSTOM: &str = "Custom position";
-    const NEAREST: &str = "Nearest preset: Top center";
+    const NEAREST: &str = "Nearest: Top center";
 
     GENERAL_PRESSES.with_borrow_mut(Vec::clear);
     let (send, receive) = async_channel::bounded(1);
@@ -4564,7 +4564,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     let trigger = labelled(&items, "Bar position");
     core.set_tree_order_tracking(true);
     items.extend(core.commit().expect("initial tree order").items);
-    assert_bar_position(&items, trigger, CUSTOM, &["Nearest preset: Top left"]);
+    assert_bar_position(&items, trigger, CUSTOM, &["Nearest: Top left"]);
 
     let update =
         |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, change: PositionUpdate| {

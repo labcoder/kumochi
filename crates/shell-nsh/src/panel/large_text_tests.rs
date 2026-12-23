@@ -1559,6 +1559,18 @@ fn fields_save(page: &mut Saving) {
     page.prefs.cancel_help();
 }
 
+/// Puts the bar at a custom place with the longest hint, at a preset, and back.
+fn bar_moves(page: &mut Saving) {
+    for (place, hint) in [(None, Some(Text::BottomCenter)), (Some(0), None)] {
+        page.show(move |s| {
+            let general = Arc::make_mut(&mut s.general);
+            (general.position, general.nearest_position) = (place, hint);
+        });
+        page.check("the bar at another place");
+    }
+    page.show_prefs();
+}
+
 /// A save answered within 200 ms never shows, neither over the help nor over an earlier refusal,
 /// which goes only with the answer. A refusal shows at once.
 #[test]
@@ -1613,11 +1625,11 @@ fn a_refusal_shows_short_and_reads_whole() {
 
 /// At the usual text size the room a row keeps for its save is no taller than what it says at
 /// rest, so nothing on the page shows an empty line. The tests' letters are wider than the app's,
-/// so 580 stands for the panel's usual 520.
+/// so 560 stands for the panel's usual 520.
 #[test]
 fn no_row_keeps_an_empty_line_at_rest() {
     let mut found = Vec::new();
-    for width in [580.0, 920.0] {
+    for width in [560.0, 920.0] {
         for section in [Section::General, Section::Privacy, Section::Voice] {
             let page = Saving::open(section, width, 1.0).page;
             let (hidden, texts) = (page.invisible(), page.texts());
@@ -1691,14 +1703,7 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         (920.0, 1.0),
     ] {
         let mut page = Saving::open(Section::General, width, scale);
-        for (place, hint) in [(None, Some(Text::BottomCenter)), (Some(0), None)] {
-            page.show(move |s| {
-                let general = Arc::make_mut(&mut s.general);
-                (general.position, general.nearest_position) = (place, hint);
-            });
-            page.check("the bar at another place");
-        }
-        page.show_prefs();
+        bar_moves(&mut page);
         fields_save(&mut page);
         assert!(
             page.prefs
