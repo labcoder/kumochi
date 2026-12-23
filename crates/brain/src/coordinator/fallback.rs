@@ -188,6 +188,7 @@ impl Coordinator {
         current.picture_recipient = None;
         if unsent {
             current.progress.first_grant = None;
+            current.progress.answered = false;
         }
         effects.push(Effect::Data(DataToShell::EventsChanged {
             thread: current.thread,

@@ -491,16 +491,17 @@ fn a_move_that_isnt_stored_ends_the_run_with_the_first_error() {
 }
 
 /// Stop, or the run's deadline, while the move is being stored ends the run, and the store's late
-/// answer builds nothing.
-/// A newer message does the same, and only a message no cloud model was sent reads as unsent.
+/// answer builds nothing. After it, only a message no cloud model was sent ends as unsent, stopped or
+/// replaced by a newer one. Mutations: let the deadline wait for the store; count the cloud's failure
+/// as an answer.
 #[test]
 fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
-    let stop = Input::Stop {
+    let stop = || Input::Stop {
         run: R,
         revealed: Vec::new(),
     };
     for (input, end) in [
-        (stop, RunEnd::Interrupted(Interruption::Stop)),
+        (stop(), RunEnd::Interrupted(Interruption::Stop)),
         (Input::Deadline { run: R }, RunEnd::Failed(Failure::Budget)),
     ] {
         let mut core = self::core();
@@ -517,21 +518,22 @@ fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
         );
     }
 
-    for (failure, end) in [
-        (overloaded(), Interruption::Replaced),
-        (unreachable(), Interruption::ReplacedUnsent),
+    let newer = || Input::Turn {
+        turn: 2,
+        thread: Some(MAIN),
+        text: "never mind".into(),
+    };
+    for (failure, input, end) in [
+        (overloaded(), stop(), Interruption::Stop),
+        (unreachable(), stop(), Interruption::StoppedUnsent),
+        (overloaded(), newer(), Interruption::Replaced),
+        (unreachable(), newer(), Interruption::ReplacedUnsent),
     ] {
         let mut core = self::core();
         sending(&mut core, Some(MAIN));
         finish(&mut core, failure);
         stored(&mut core);
-        let effects = core
-            .handle(Input::Turn {
-                turn: 2,
-                thread: Some(MAIN),
-                text: "never mind".into(),
-            })
-            .expect("a turn is never stale");
+        let effects = core.handle(input).expect("current");
         assert_eq!(end_of(&effects), Some(RunEnd::Interrupted(end)));
     }
 }
