@@ -247,7 +247,7 @@ The view clears to zero alpha, then paints shell-core's physical `Shapes::row_sp
 without antialiasing. That's the band at rest, the corridor and rounded card when the peek is
 open, and the band alone once a panel grew from the peek. Only the pill's rectangle reaches
 beyond the work area. The wider band or corridor stops at the menu bar and any side Dock.
-Kumo's illustration adds no hit pixels. A short press released in the gap
+Kumo's illustration adds no hit pixels while he can't be pulled ([the pull](kumo.md#the-pull)). A short press released in the gap
 below the mark reports the leave skipped during the press, starting the usual hover grace.
 The input panel keeps the full open extent even at rest: on a resize, AppKit can report a new
 frame before the next click uses it. Only the window rounds out to whole points, not the hit
@@ -4650,6 +4650,11 @@ selection. Multiline fills accept LF, not CR, so the text round-trips. The adapt
 the whole native write and restores the prior draft and selection on failure. Lowering the
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+
+On Windows, changing text size need not change display scale. RichEdit keeps explicit formats
+on existing runs and paragraphs even when its defaults change. The field compares the resolved
+font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
+to the draft after any composition ends. A one-line draft then fits again when text shrinks.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
