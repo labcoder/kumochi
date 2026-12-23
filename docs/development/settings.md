@@ -575,6 +575,11 @@ table's own; putting an edited one back makes it count again. It's separate from
 still decides whether the screen's picture is taken at all. A table whose endpoint or model is missing
 or isn't readable names no server and stays on disk.
 
+A local model is saved as `default_model` only while its server is ready and lists it; a choice saved
+earlier stays while the server is away. With no saved default and ChatGPT signed out, the saved server's
+model stands in as the default. `SettingsView` shows it as one, and the settings go out again when it
+comes or goes, but nothing is written.
+
 `SetLocalServer(Some(LocalServer { address, model, pictures }))` appends tag 24 and saves the table,
 and `None` removes it. The address is a `LoopbackAddress`, so a message naming any other host, or a
 port of zero, doesn't decode. Once the file is written the brain checks the saved server; a removed one

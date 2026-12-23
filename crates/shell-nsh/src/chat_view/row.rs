@@ -92,6 +92,9 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Notice(Notice::TaskDeleted, _), _) => {
             centered(caption(strings.get(Text::ThreadDeleted)))
         }
+        (RowKey::Notice(Notice::TurnsLeftOut, _), _) => {
+            centered(caption(strings.get(Text::ChatTurnsLeftOut)))
+        }
         (RowKey::Notice(Notice::ModelChanged, _), _) => {
             let body = words(c, key);
             centered(caption(move || body.with(|(line, _)| line.clone())))
@@ -336,7 +339,9 @@ fn status_lines(
 
 /// A failed message's delivery line: its status, then the repeat its page offers, which reads
 /// Sending… and can't be pressed while it goes, so a press hands the focus to the message box as a
-/// send does. A refusal's reason shows beside it, or alone once the page no longer offers it.
+/// send does. A refusal's reason shows beside it, or alone once the page no longer offers it. A
+/// message written for the model on this computer shows the line that says so, and a press goes
+/// with the cloud model that line names.
 fn delivery_line(
     list: List,
     strings: &Strings,
@@ -385,17 +390,30 @@ fn delivery_line(
         |body| body.with_untracked(|(words, _)| strings.chat_message(&label, words)),
     );
     let visit = list.visit.get();
+    let c = list.conversation;
+    let asked = computed(move || mine.for_local.then(|| c.repeat_line(event)).flatten());
     line.child(
         compact(label, Kind::Link, move || sending || !list.active.get())
             .accessibility_label(move || Some(SharedString::from(name.clone())))
             .on_press(move || {
                 if !sending && list.accepts(visit) {
-                    list.send(Input::Repeat(event, how));
+                    let under = asked.get_untracked().map(|(_, to)| to);
+                    list.send(Input::Repeat(event, how, under));
                     list.field.focus();
                 }
             }),
     )
     .children(reason)
+    .child(when(
+        move || !sending && asked.with(Option::is_some),
+        move || {
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(caption(move || {
+                    SharedString::from(asked.get().map_or_else(String::new, |(line, _)| line))
+                }))
+        },
+    ))
 }
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if

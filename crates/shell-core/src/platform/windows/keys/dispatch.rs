@@ -270,10 +270,7 @@ impl Keys {
             }
             _ => return false,
         };
-        if event.breaks_continuity() {
-            self.shortcut_epoch.set(self.shortcut_epoch.get() + 1);
-            self.focused_lost(at.instant);
-        }
+        self.observe_continuity(event, at.instant);
         self.forward(hwnd, event, id, at);
         // Last, so a reset in this message can't end what the proof arms.
         self.rearm_shortcut();
@@ -282,7 +279,35 @@ impl Keys {
             || (message == WM_HOTKEY && self.deliver.get().is_some())
     }
 
-    fn forward(&self, hwnd: HWND, event: Event, id: Option<PhysicalKey>, mut at: EventTime) {
+    /// The registered plain Esc, already claimed by its window: `cancel` stands in for the ordinary
+    /// delivery, and what any Esc does to the keys, the shortcut and the timer still happens.
+    pub fn on_claimed_plain_escape(&self, hwnd: HWND, cancel: impl Fn(EventTime)) {
+        let at = EventTime::new(Instant::now());
+        self.physical.borrow_mut().reset();
+        self.observe_continuity(Event::Escape, at.instant);
+        self.forward_or(hwnd, Event::Escape, None, at, Some(&cancel));
+    }
+
+    fn observe_continuity(&self, event: Event, now: Instant) {
+        if event.breaks_continuity() {
+            self.shortcut_epoch.set(self.shortcut_epoch.get() + 1);
+            self.focused_lost(now);
+        }
+    }
+
+    fn forward(&self, hwnd: HWND, event: Event, id: Option<PhysicalKey>, at: EventTime) {
+        self.forward_or(hwnd, event, id, at, None);
+    }
+
+    /// Forwards `event`; a `claimed` one is told to that instead of the ordinary delivery.
+    fn forward_or(
+        &self,
+        hwnd: HWND,
+        event: Event,
+        id: Option<PhysicalKey>,
+        mut at: EventTime,
+        claimed: Option<&dyn Fn(EventTime)>,
+    ) {
         screen_watch::heard(event, id, at.dismiss_escape);
         if at.dismiss_escape.is_some() {
             if let Some(deliver) = self.deliver.get() {
@@ -318,7 +343,10 @@ impl Keys {
             tracing::debug!(stage = ?InputStage::Native, reason = ?InputReason::DeadlineOverdue, queue, "held speech input boundary");
         }
         let deliver = self.deliver.get();
-        let mut deadline = if let Some(deliver) = deliver {
+        let mut deadline = if let Some(cancel) = claimed {
+            cancel(at);
+            None
+        } else if let Some(deliver) = deliver {
             // `at` stays the event's time; the timer counts from now, since delivery takes time.
             deliver(event, at)
         } else {

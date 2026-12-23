@@ -574,6 +574,7 @@ impl Brain {
             Input::Turn { .. }
                 | Input::TypedPicture(_)
                 | Input::ReplaceTask { .. }
+                | Input::LocalTurn { .. }
                 | Input::Repeat { .. }
                 | Input::Ask { .. }
         );
@@ -1335,7 +1336,7 @@ impl Brain {
 
     /// The offer for the model asked about, else the default, now, and the sign-in of its route.
     fn offered(&self) -> (ScreenHolds, Option<crate::context::ConnectionTag>) {
-        let default = self.config.view().default_model.clone();
+        let default = self.default_choice().display().ok().flatten();
         let recipient = match &self.holds.asked {
             Some(asked) => Some((asked.connection, &asked.slug)),
             None => default

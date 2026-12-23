@@ -330,6 +330,20 @@ pub enum SavedChoice {
     /// Saved, but this build can't run it: an effort it doesn't know or a malformed record. Runs
     /// refuse it; a Set or Clear replaces it.
     Unavailable,
+    /// This model on this computer, for good: the task holds turns that weren't for a cloud model,
+    /// so the brain refuses every write to it.
+    Kept(ModelChoice),
+}
+
+impl SavedChoice {
+    /// The thread's own model, when it has one this build can run.
+    #[must_use]
+    pub fn own(&self) -> Option<&ModelChoice> {
+        match self {
+            Self::Chosen(own) | Self::Kept(own) => Some(own),
+            Self::Inherit | Self::Unavailable => None,
+        }
+    }
 }
 
 /// The brain's committed answer about one thread's model choice.

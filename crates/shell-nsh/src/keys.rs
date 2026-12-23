@@ -154,8 +154,8 @@ impl<K: ChordKeys> Hold<K> {
 
     /// Whether the link is on its way out, so no input may start.
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no input surface pulls Kumo while dormant")
+        not(any(windows, test)),
+        expect(dead_code, reason = "only the Windows dock pulls Kumo so far")
     )]
     pub(crate) fn stopping(&self) -> bool {
         self.link.is_quitting() || self.link.restarting()
@@ -165,8 +165,8 @@ impl<K: ChordKeys> Hold<K> {
     /// as any Esc does; else it revokes a released hold's tail and wants a fresh chord, so no key
     /// that was down through the pull starts one.
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no input surface pulls Kumo while dormant")
+        not(any(windows, test)),
+        expect(dead_code, reason = "only the Windows dock pulls Kumo so far")
     )]
     pub(crate) fn pull_escape(&self, stamp: u64, keys: &K, at: EventTime) {
         let mut gesture = self.gesture.get();

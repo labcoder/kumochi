@@ -5,11 +5,13 @@ use std::fmt;
 
 #[cfg(test)]
 use kumochi_protocol::message::ModelChoice;
-use kumochi_protocol::message::{ChoiceRead, ChoiceRev, EventId, RunId, ThreadId, ThreadKind};
+use kumochi_protocol::message::{
+    ChoiceRead, ChoiceRev, ConnectionKind, EventId, RunId, SavedChoice, ThreadId, ThreadKind,
+};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::choice::StoredChoice;
-use super::threads::{kind_of, local_tag};
+use super::threads::{HOLDS_LOCAL, LOCAL_THREAD, Reader, TIED, kind_of, local_tag};
 use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
 use crate::context::{Body, ConnectionTag, Item, Summary};
@@ -22,8 +24,10 @@ pub(crate) struct Source {
     /// False while it's being deleted.
     pub(crate) live: bool,
     pub(crate) title: String,
-    /// A local task: its saved route is the local server, so no other route reads it.
+    /// No other thread's cloud request may read it or its title.
     pub(crate) local: bool,
+    /// Its own requests go to a model on this computer alone.
+    pub(crate) tied: bool,
 }
 
 impl fmt::Debug for Source {
@@ -33,6 +37,7 @@ impl fmt::Debug for Source {
             .field("live", &self.live)
             .field("title_bytes", &self.title.len())
             .field("local", &self.local)
+            .field("tied", &self.tied)
             .finish()
     }
 }
@@ -180,8 +185,10 @@ impl Snapshot<'_> {
         let found = self
             .0
             .query_row(
-                "SELECT kind, state = 'live', title, connection IS 'local_chat' FROM threads
-                 WHERE id = ?1",
+                &format!(
+                    "SELECT t.kind, t.state = 'live', t.title, {LOCAL_THREAD}, {TIED}
+                     FROM threads t WHERE t.id = ?1"
+                ),
                 params![id],
                 |row| {
                     Ok(Source {
@@ -189,6 +196,7 @@ impl Snapshot<'_> {
                         live: row.get(1)?,
                         title: row.get(2)?,
                         local: row.get(3)?,
+                        tied: row.get(4)?,
                     })
                 },
             )
@@ -196,8 +204,10 @@ impl Snapshot<'_> {
         Ok(found)
     }
 
-    /// The thread's conversation after `after`, oldest first: its messages and its stored rounds'
-    /// items and results. It reads newest first and stops at the first run boundary past
+    /// What `reader` may read of the thread's conversation after `after`, oldest first: the messages
+    /// and stored rounds' items and results of the runs stored for it, and for a local server the
+    /// messages of cloud runs and of ones sent on that never reached a cloud model. It reads newest
+    /// first and stops at the first run boundary past
     /// `budget` bytes, since older runs couldn't fit the request.
     ///
     /// # Errors
@@ -205,20 +215,27 @@ impl Snapshot<'_> {
     pub(crate) fn conversation(
         &self,
         thread: ThreadId,
+        reader: Reader<'_>,
         after: Option<EventId>,
         budget: usize,
     ) -> Result<Vec<Item>, StoreError> {
         let thread = sql_id(thread.0, StoreError::NoThread)?;
         let after = after.map_or(Ok(0), |id| sql_id(id.0, StoreError::Read))?;
         let mut statement = self.0.prepare(
-            "SELECT id, run, kind, coalesce(text, ''), coalesce(body, '') FROM events
-             WHERE thread = ?1 AND id > ?2 AND run IS NOT NULL
-             AND run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
-                             WHERE r.thread = ?1 AND o.run IS NOT NULL)
-             AND kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
-             ORDER BY id DESC",
+            "SELECT e.id, e.run, e.kind, coalesce(e.text, ''), coalesce(e.body, '')
+             FROM events e JOIN runs s ON s.id = e.run
+             WHERE e.thread = ?1 AND e.id > ?2
+             AND e.run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
+                               WHERE r.thread = ?1 AND o.run IS NOT NULL)
+             AND e.kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
+             AND CASE WHEN ?3 IS NULL THEN s.cloud = 1 OR (s.id = ?4 AND s.sent_on = ?5)
+                 ELSE s.local_tag IS ?3 OR ((s.cloud = 1 OR s.sent_on IS NOT NULL)
+                                            AND e.kind IN ('user', 'assistant_text'))
+                 END
+             ORDER BY e.id DESC",
         )?;
-        let mut rows = statement.query(params![thread, after])?;
+        let (run, sent_on) = reader.answering();
+        let mut rows = statement.query(params![thread, after, reader.local_tag(), run, sent_on])?;
         let mut items: Vec<Item> = Vec::new();
         let mut bytes = 0_usize;
         while let Some(row) = rows.next()? {
@@ -324,7 +341,7 @@ impl Snapshot<'_> {
         Ok(found)
     }
 
-    /// The thread's ended runs with events after `after`, oldest first, each with its size.
+    /// The thread's ended cloud runs with events after `after`, oldest first, each with its size.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -341,6 +358,7 @@ impl Snapshot<'_> {
                         + length(CAST(coalesce(events.body, '') AS BLOB)))
              FROM events JOIN runs ON runs.id = events.run
              WHERE events.thread = ?1 AND events.id > ?2 AND runs.state <> 'active'
+             AND runs.cloud = 1
              GROUP BY events.run ORDER BY min(events.id)",
         )?;
         let rows = statement.query_map(params![thread, after], |row| {
@@ -354,7 +372,8 @@ impl Snapshot<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The thread's messages after `after` through `through`, oldest first. It stops at the
+    /// The messages of the thread's cloud runs after `after` through `through`, oldest first, for
+    /// its summary, which only a cloud model writes or reads. It stops at the
     /// first run boundary past `budget` bytes, since later runs couldn't fit the request, and
     /// then also returns the first event it didn't read.
     ///
@@ -372,7 +391,8 @@ impl Snapshot<'_> {
         let through = sql_id(through.0, StoreError::Read)?;
         let mut statement = self.0.prepare(
             "SELECT id, run, kind, coalesce(text, '') FROM events
-             WHERE thread = ?1 AND id > ?2 AND id <= ?3 AND run IS NOT NULL
+             WHERE thread = ?1 AND id > ?2 AND id <= ?3
+             AND run IN (SELECT id FROM runs WHERE thread = ?1 AND cloud = 1)
              AND run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
                              WHERE r.thread = ?1 AND o.run IS NOT NULL)
              AND kind IN ('user', 'assistant_text') ORDER BY id",
@@ -461,8 +481,8 @@ impl Snapshot<'_> {
         Ok(excerpt)
     }
 
-    /// A live task's first ask, while its title is still its first words; `None` for the main
-    /// thread, a task being deleted or gone, or one the user or a model titled.
+    /// A live task's first ask in a cloud run, while its title is still its first words; `None` for
+    /// the main thread, a task being deleted or gone, or one the user or a model titled.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -475,6 +495,7 @@ impl Snapshot<'_> {
             .query_row(
                 "SELECT threads.deletion_generation, coalesce(events.text, '')
                  FROM threads JOIN events ON events.thread = threads.id
+                 JOIN runs ON runs.id = events.run AND runs.cloud = 1
                  WHERE threads.id = ?1 AND threads.state = 'live' AND threads.kind = 'thread'
                  AND threads.title_source = 'words' AND events.kind = 'user'
                  ORDER BY events.id LIMIT 1",
@@ -499,7 +520,8 @@ impl Snapshot<'_> {
         self.stored_choice(thread)?.display().map_err(Into::into)
     }
 
-    /// `thread`'s committed model choice and its revision, by id; `Missing` unless it's live.
+    /// `thread`'s committed model choice and its revision, by id; `Missing` unless it's live. A
+    /// local one [`Store::set_model`] would refuse to replace is `Kept`.
     ///
     /// # Errors
     /// Fails when SQLite fails or the stored revision is negative.
@@ -510,8 +532,10 @@ impl Snapshot<'_> {
         let found = self
             .0
             .query_row(
-                "SELECT model, effort, connection, model_choice_rev FROM threads
-                 WHERE id = ?1 AND state = 'live'",
+                &format!(
+                    "SELECT model, effort, connection, model_choice_rev, {HOLDS_LOCAL}
+                     FROM threads t WHERE id = ?1 AND state = 'live'"
+                ),
                 params![id],
                 |row| {
                     Ok((
@@ -521,15 +545,21 @@ impl Snapshot<'_> {
                             row.get_ref(2)?.as_str_or_null()?,
                         ),
                         row.get::<_, i64>(3)?,
+                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((choice, revision)) = found else {
+        let Some((choice, revision, kept)) = found else {
             return Ok(ChoiceRead::Missing);
         };
         Ok(ChoiceRead::Found {
-            choice: choice.saved(),
+            choice: match choice.saved() {
+                SavedChoice::Chosen(own) if kept && own.connection == ConnectionKind::LocalChat => {
+                    SavedChoice::Kept(own)
+                }
+                choice => choice,
+            },
             revision: ChoiceRev(u64::try_from(revision).map_err(|_| StoreError::Read)?),
         })
     }
@@ -577,6 +607,19 @@ impl Snapshot<'_> {
             )
             .optional()?;
         Ok(bound.is_some())
+    }
+
+    /// Whether `run`'s turn was stored for the local server `tag` names. What answers a run is
+    /// read by whoever its turn was stored for, so no other model may answer it.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn stored_for(&self, run: RunId, tag: ConnectionTag) -> Result<bool, StoreError> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE id = ?1 AND local_tag = ?2)",
+            params![sql_id(run.0, StoreError::NoRun)?, local_tag(tag)],
+            |row| row.get(0),
+        )?)
     }
 
     /// The local date and time to the minute when `run` started, from the system's time zone, so
