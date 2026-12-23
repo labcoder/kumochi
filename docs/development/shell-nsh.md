@@ -4360,16 +4360,20 @@ flowchart LR
     F["an open File"] --> V["VideoFile::mp4: starts with an ftyp box?"]
     V --> E["video_file(..)"]
     E --> W["Windows: a stream only the MP4 reader can read"] --> MF["Media Foundation's media engine"]
-    E --> M["Mac: a resource loader for a made-up address"] --> AV["AVFoundation's player"]
+    E --> M["Mac: the number of the open file"] --> AV["AVFoundation's player"]
 ```
 
-- **One file.** The player gets the open handle's bytes and no path, so there is no file or folder
-  to grant. `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it
-  is the local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go
-  of the file too, though its last frame may still show for a removal animation; a system thread
-  that is mid-read keeps it until that read ends.
-- **Its first length.** Each read names its own place in the file and stops at the length the file
-  had when it was opened. A file cut short while it plays ends early on Windows and fails on the Mac.
+- **One file.** The player gets the open handle and no path, so there is no file or folder to grant.
+  On the Mac that is `/dev/fd/N`: opening it gives another descriptor of the same open file. The
+  asset keeps the number taken for as long as it lives, so the number can't become another file's.
+  `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it is the
+  local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go of the
+  file too, though its last frame may still show for a removal animation; on the Mac the asset holds
+  the file until AVFoundation lets go of it, and on Windows a system thread that is mid-read keeps
+  it until that read ends.
+- **Its first length, on Windows.** Each read names its own place in the file and stops at the length
+  the file had when it was opened. A file cut short while it plays ends early. On the Mac
+  AVFoundation does its own reading.
 - **Only the MP4 reader, on Windows.** `VideoFile::mp4` refuses a file that doesn't start with an
   `ftyp` box that fits in it, but anything may follow that box. Media Foundation's engine offers a
   file its MP4 reader refuses to every other reader on the machine, and nothing here checks what
@@ -4382,8 +4386,12 @@ flowchart LR
   that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
   crafted files and watches both the address and the file they name, after controls that show each
   would be seen, and that a clip with the same box beside its own pictures plays. On the Mac the
-  asset forbids every such reference, and isn't used unless AVFoundation confirms it. `cargo test
-  -p nsh-platform-macos --lib native::open_file` loads an open file that way without a window.
+  asset forbids every such reference, and isn't used unless AVFoundation confirms it. That
+  confirmation isn't enough by itself: on macOS 26.5, bytes given through a resource loader followed
+  a reference movie to an address and a plain path to another file, with the restriction set and
+  read back. It holds for a `file:` address, which is why the Mac plays the open file's number.
+  `cargo test -p nsh-platform-macos --lib native::open_file` plays the same crafted files there,
+  without a window.
 - **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
   videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
   else. `media` stays banned.

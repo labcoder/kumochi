@@ -1448,8 +1448,6 @@ struct VideoHost {
     /// The source a player was opened with ahead of the first props
     /// ([`Self::prepare`]).
     prepared: Option<(Option<Arc<str>>, Option<VideoFile>)>,
-    /// What answers for an open file, which the player doesn't keep alive.
-    loader: Option<Retained<open_file::FileLoader>>,
 }
 
 impl VideoHost {
@@ -1468,7 +1466,6 @@ impl VideoHost {
             repeat: Rc::default(),
             ended: Rc::default(),
             prepared: None,
-            loader: None,
         }
     }
 
@@ -1619,10 +1616,7 @@ impl VideoHost {
         self.ended.set(false);
         let asset = match (file, source) {
             (None, None) => return,
-            (Some(file), _) => open_file::asset(file).map(|(asset, loader)| {
-                self.loader = Some(loader);
-                asset
-            }),
+            (Some(file), _) => open_file::asset(file),
             (None, Some(source)) => {
                 let url = match locate(source, base) {
                     Some(Location::Uri(uri)) => NSURL::URLWithString(&NSString::from_str(&uri)),
@@ -1715,9 +1709,6 @@ impl VideoHost {
         if let Some(player) = self.player.take() {
             // SAFETY: AVPlayer's documented API.
             let _: () = unsafe { msg_send![&player, pause] };
-        }
-        if let Some(loader) = self.loader.take() {
-            loader.close();
         }
     }
 
