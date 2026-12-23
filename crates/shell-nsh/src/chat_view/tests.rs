@@ -3354,6 +3354,27 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(m.words().contains(&MINE), "the message itself is unchanged");
 }
 
+/// The line under a turn that fell back says why, and which model answered. Mutation: show the
+/// event's own text, which is empty.
+#[test]
+fn a_turn_that_fell_back_shows_why_and_who_answered() {
+    use kumochi_protocol::message::{ConnectionKind, FallbackReason, ModelName};
+
+    let line = PageEventKind::FellBack {
+        why: FallbackReason::PlanUsedUp,
+        from: ConnectionKind::ChatGpt,
+        model: ModelName::new("Qwen3 8B").expect("name"),
+    };
+    let m = stored(&[
+        (PageEventKind::User, MINE),
+        (line, ""),
+        (PageEventKind::AssistantText, "Hello"),
+    ]);
+    assert!(m.words().contains(
+        &"Your ChatGPT plan is used up for now. Qwen3 8B on this computer took this one."
+    ));
+}
+
 /// A held-back repeat's row shows its line and stays pressable, and the press says which model that
 /// line named; a message that was never the local model's shows none.
 #[test]

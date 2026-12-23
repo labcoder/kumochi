@@ -1002,7 +1002,8 @@ The tag is appended like the two above, and NativeShell draws it as a centred ca
 `FellBack { why, from, model }` (tag 17) is the line between a turn its cloud model couldn't take and
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
 `FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
-A failed turn that fell back reads as `FailedLocal`. The shells read the line and don't draw it yet.
+A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line under its turn
+([shell-nsh.md](shell-nsh.md#chat)); the GPUI shell reads it and shows nothing.
 
 ### Reply speech hints
 

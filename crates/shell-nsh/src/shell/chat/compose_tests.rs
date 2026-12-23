@@ -165,6 +165,18 @@ impl Opened {
 
     /// Kumo's history reads `kind` as its one message, event 1.
     fn stored(&mut self, kind: PageEventKind) {
+        self.paged(vec![PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind,
+            text: "my words".into(),
+            cut: false,
+        }]);
+    }
+
+    /// Kumo's history reads `events`, newest first.
+    fn paged(&mut self, events: Vec<PageEvent>) {
         let _ = self.shell.apply(LinkEvent::Data {
             generation: 1,
             bytes: 40,
@@ -172,14 +184,7 @@ impl Opened {
                 request: self.read.take().expect("Kumo's history was read"),
                 thread: ThreadId(1),
                 next: None,
-                events: vec![PageEvent {
-                    id: EventId(1),
-                    created_ms: 0,
-                    run: None,
-                    kind,
-                    text: "my words".into(),
-                    cut: false,
-                }],
+                events,
             },
         });
     }
@@ -3013,6 +3018,59 @@ next"
                 }]
             );
             assert_eq!(line(&opened), None);
+        }
+    }
+
+    /// A turn that fell back to the model on this computer was written for a cloud one, so the line
+    /// its repeat waits under says who had it, not who it was written for. Mutation: say one line
+    /// for both.
+    #[test]
+    fn a_turn_that_fell_back_says_the_local_model_had_it_before_it_goes_to_a_cloud_one() {
+        use kumochi_protocol::message::{
+            DeliveryProof, FallbackReason, HistoryFailure, HistoryFailureCause,
+        };
+
+        let failure = |delivery| {
+            Some(HistoryFailure {
+                cause: HistoryFailureCause::Replaced,
+                delivery,
+            })
+        };
+        for (failure, press) in [
+            (failure(DeliveryProof::NotSent), "Try again"),
+            (failure(DeliveryProof::PartialAnswer), "Ask again"),
+        ] {
+            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            drop(opened.step());
+            let event = |id, kind| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: Some(RunId(1)),
+                kind,
+                text: String::new(),
+                cut: false,
+            };
+            let line = PageEventKind::FellBack {
+                why: FallbackReason::Outage,
+                from: ChatGpt,
+                model: ModelName::new("Qwen").expect("name"),
+            };
+            opened.paged(vec![
+                event(2, line),
+                event(1, PageEventKind::FailedLocal { failure }),
+            ]);
+            opened.repeat_under(None);
+            assert_eq!(opened.repeats(), []);
+            let asked = opened
+                .shell
+                .chat
+                .repeat_line(EventId(1), &crate::words::catalog());
+            assert_eq!(
+                asked.map(|(line, _)| line),
+                Some(format!(
+                    "The model on this computer had this one. Press {press} to send it to Luna."
+                ))
+            );
         }
     }
 
