@@ -52,6 +52,8 @@ pub(crate) fn host_at([x, y]: [i32; 2]) -> Option<HostFacts> {
         0,
     )?;
     let own = i32::try_from(std::process::id()).ok()?;
+    // The inverse of the Mac dock's pointer, which is desktop points times the primary's scale
+    // on every display; the two change together.
     let point = [f64::from(x) / scale, f64::from(y) / scale];
     seen(&under(&listed(list), own, point)?, &desktop, mtm)
 }

@@ -1338,9 +1338,11 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
   so it has no facts and gets no drop; the bar and buttons told are always inside the frame.
   A watched host resized that small reads as gone, not `Covered`: it's the window's own size,
-  not something in its way. A desktop that doesn't map onto physical pixels with one scale
-  (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
-  read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
+  not something in its way. A window on a display of another scale than the primary's reads on
+  that display's own pixels (`presence::desktop`); only a desktop whose primary doesn't map
+  onto physical pixels has no hosts at all. `host_at` takes its point as the Mac dock's pointer
+  gives it, desktop points times the primary's scale on every display. shortcut: an app that
+  draws its own title bar is read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
   banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
 - The Mac's list has no notices, so its `watch_host` looks at its one window on a run-loop

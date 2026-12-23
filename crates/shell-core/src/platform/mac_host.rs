@@ -82,7 +82,8 @@ pub(crate) fn must_order(
 
 /// The perch's facts for a window with these `bounds` (desktop points), on physical pixels.
 /// `visible` holds every screen's `visibleFrame` (`[x, y, width, height]` in bottom-left
-/// points); the work area and scale are those of the display under the title bar. A window that
+/// points); the work area and scale are those of the display under the title bar, and every
+/// edge is on that display's own pixels, wherever its scale puts it. A window that
 /// fills its display is full screen and has no caption. None when the title bar is on no
 /// display, the window is too small to hold a standard bar's buttons, or an edge doesn't fit a
 /// pixel.
@@ -104,22 +105,26 @@ pub(crate) fn facts(bounds: [f64; 4], desktop: &Desktop, visible: &[[f64; 4]]) -
         bottom: display.bounds.origin[1]
             .checked_add(i32::try_from(display.bounds.size[1]).ok()?)?,
     };
+    // Rounded on the display's own scale first, then moved by whole pixels to its place.
+    let offset = display.offset();
+    let placed =
+        |axis: usize, scaled: f64| i32::try_from(i64::from(pixel(scaled)?) + offset[axis]).ok();
     let primary = f64::from(desktop.primary().points[1]);
     let work_area = visible.iter().find_map(|&[x, bottom, width, height]| {
         let top = primary - (bottom + height);
         let area = PhysicalRect {
-            left: pixel((x * scale).ceil())?,
-            top: pixel((top * scale).ceil())?,
-            right: pixel(((x + width) * scale).floor())?,
-            bottom: pixel(((top + height) * scale).floor())?,
+            left: placed(0, (x * scale).ceil())?,
+            top: placed(1, (top * scale).ceil())?,
+            right: placed(0, ((x + width) * scale).floor())?,
+            bottom: placed(1, ((top + height) * scale).floor())?,
         };
         (area.usable() && screen.contains(area)).then_some(area)
     })?;
     let frame = PhysicalRect {
-        left: pixel((x * scale).round())?,
-        top: pixel((y * scale).round())?,
-        right: pixel(((x + width) * scale).round())?,
-        bottom: pixel(((y + height) * scale).round())?,
+        left: placed(0, (x * scale).round())?,
+        top: placed(1, (y * scale).round())?,
+        right: placed(0, ((x + width) * scale).round())?,
+        bottom: placed(1, ((y + height) * scale).round())?,
     };
     if !frame.usable() {
         return None;
@@ -580,6 +585,29 @@ mod tests {
     /// One display above the other, the window across both with most of it on the lower one:
     /// the work area is the upper one's, where its title bar is. Mutation: pick the display by
     /// the window's middle.
+    /// A 1x display beside a 2x primary sits at the larger scale's place, so its windows read
+    /// on its own scale and then move by whole pixels. Mutations: scale alone, with no move;
+    /// move by the primary's scale.
+    #[test]
+    fn a_window_on_a_display_of_another_scale_reads_on_that_displays_pixels() {
+        let desktop = Desktop::map(&[
+            screen(1, [0.0, 0.0], [1000.0, 800.0], 2),
+            screen(2, [1000.0, 0.0], [800.0, 600.0], 1),
+        ])
+        .expect("maps");
+        // AppKit's y grows up from the primary's bottom; each screen keeps a 25 point menu bar.
+        let visible = [[0.0, 0.0, 1000.0, 775.0], [1000.0, 200.0, 800.0, 575.0]];
+        let beside = facts([1100.0, 100.0, 400.0, 300.0], &desktop, &visible).expect("reads");
+        assert_eq!(beside.frame, rect(2100, 100, 2500, 400));
+        assert_eq!(beside.work_area, rect(2000, 25, 2800, 600));
+        assert_eq!(beside.title_bar, Some(rect(2100, 100, 2500, 128)));
+        assert_eq!(beside.monitor_dpi, 96);
+        let primary = facts([100.0, 100.0, 400.0, 300.0], &desktop, &visible).expect("reads");
+        assert_eq!(primary.frame, rect(200, 200, 1000, 800));
+        assert_eq!(primary.work_area, rect(0, 50, 2000, 1600));
+        assert_eq!(primary.monitor_dpi, 192);
+    }
+
     #[test]
     fn the_work_area_is_the_title_bars_display() {
         let desktop = Desktop::map(&[
