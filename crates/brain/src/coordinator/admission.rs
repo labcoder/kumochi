@@ -693,10 +693,10 @@ impl Coordinator {
         let ready = build.blocked.is_empty();
         current.withdraw_work();
         super::reply_mood::withdraw(current, effects);
-        if let Some(call) = self.drawing.withdraw_small(key)
-            && let Some(draw) = current.draw_calls.iter().find(|draw| draw.call == call)
-        {
-            current.ledger.withdraw_draw(&draw.key);
+        while let Some(call) = self.drawing.withdraw_small(key) {
+            if let Some(draw) = current.draw_calls.iter().find(|draw| draw.call == call) {
+                current.ledger.withdraw_draw(&draw.key);
+            }
         }
         self.revoke_mcp(key.run, effects);
         self.close_provider_round(key.run, effects);

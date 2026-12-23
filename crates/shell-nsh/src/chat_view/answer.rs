@@ -912,7 +912,11 @@ mod tests {
         rich(
             document,
             strings,
-            super::super::Conversation::new(Chat::default()),
+            super::super::Conversation::with_media(
+                Chat::default(),
+                super::super::Pictures::new(None),
+                None,
+            ),
             RowKey::Answer(kumochi_protocol::message::RunId(0)),
             signal(BTreeMap::new()),
             |_| {},

@@ -290,7 +290,7 @@ pub(crate) enum NativeEvent {
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     /// Which of About's documents are there to open.
-    Documents([bool; 2]),
+    Documents([bool; crate::platform::settings_view::Document::ALL.len()]),
     /// The system didn't open a document.
     DocumentFailed,
     /// The sign-in entry as the system read it back, and whether it refused the change asked.
@@ -596,6 +596,11 @@ pub(crate) enum SettingsPress {
     Pick {
         generation: u64,
         input: crate::platform::shell::chat::pick::PickInput,
+    },
+    /// Settings › Models' own model server.
+    Local {
+        generation: u64,
+        press: kumochi_shell_core::settings::LocalPress,
     },
     /// One of About's documents, to open in the system's viewer.
     OpenDocument {
@@ -1040,6 +1045,8 @@ pub(crate) struct Shell {
     /// Whether this shell takes a confirmation: the platform's [`Host::DELETE_EVERYTHING`], which
     /// the tests set themselves.
     delete_everything: bool,
+    /// This build offers a model server on this computer; only a test turns it on.
+    local_chat: bool,
     /// The opening a confirmation is taken for now, and the last one issued.
     opening: Option<u64>,
     openings: u64,
@@ -1149,6 +1156,7 @@ impl Shell {
             screen: Screen::default(),
             connections: connections::Mounted::default(),
             delete_everything: Os::DELETE_EVERYTHING,
+            local_chat: kumochi_protocol::constants::LOCAL_CHAT,
             opening: None,
             openings: 0,
             window: 0,
@@ -3051,6 +3059,26 @@ impl Shell {
                 self.receive_settings(generation, view, update);
                 None
             }
+            LinkEvent::LocalServer { generation, saved } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.prefs.set_local_server(saved);
+                None
+            }
+            LinkEvent::LocalModels {
+                generation,
+                address,
+                result,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.prefs.set_local_models(address, result);
+                None
+            }
             LinkEvent::MainChatCleared {
                 generation,
                 request,
@@ -3149,6 +3177,9 @@ impl Shell {
             | LinkEvent::CaptureFailed { .. }
             // Stale: an error from another connection, or with none open, has no save to undo.
             | LinkEvent::Error { .. }
+            // Another connection's.
+            | LinkEvent::LocalServer { .. }
+            | LinkEvent::LocalModels { .. }
             // These control events were offered to their mounted owners above.
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }
@@ -3182,9 +3213,6 @@ impl Shell {
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::LinkPreview { .. }
             | LinkEvent::MovedToLocal { .. }
-            // No screen shows them yet.
-            | LinkEvent::LocalServer { .. }
-            | LinkEvent::LocalModels { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.

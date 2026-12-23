@@ -116,6 +116,112 @@ fn empty_lists_and_a_mixed_call_have_explicit_feedback() {
 }
 
 #[test]
+fn shapes_that_links_replace_are_never_read() {
+    const LINKS: &str = r#""alt":"Diagram","links":[{"from":"A","to":"B"}]"#;
+    for shapes in [
+        r#"[{"kind":"square","position":"far_right"}]"#,
+        r#"[{"kind":"hexagon"}]"#,
+        "null",
+    ] {
+        let raw = format!(r#"{{{LINKS},"shapes":{shapes}}}"#);
+        let expansion = new(&raw).expect("links win");
+        assert_eq!(expansion.notes, ["Used links and skipped the shapes."]);
+        let (_, steps) = records(expansion);
+        assert!(matches!(
+            &*steps[0].put,
+            [Op::Node(_), Op::Node(_), Op::Edge(_)]
+        ));
+        assert!(!screen_safe(raw.as_bytes()), "{shapes}");
+        let raw = format!(r#"{{"alt":"Marks","links":[],"shapes":{shapes}}}"#);
+        assert_eq!(new(&raw).unwrap_err(), SmallError::Invalid);
+    }
+    let raw = format!(r#"{{{LINKS},"shapes":[]}}"#);
+    assert_eq!(new(&raw).expect("links").notes, ["Ignored empty shapes."]);
+    assert!(screen_safe(raw.as_bytes()));
+}
+
+#[test]
+fn shapes_beside_links_are_refused_only_for_words_no_link_names() {
+    let beside = |shapes: &str| {
+        new(&format!(
+            r#"{{"alt":"Flow","links":[{{"from":"Idea","to":"Draft"}},{{"from":"Aside"}}],"shapes":{shapes}}}"#
+        ))
+    };
+    for shapes in [
+        r#"[{"kind":"rectangle","text":"Idea"},{"kind":"rectangle","position":"bottom","text":"Notes"}]"#,
+        r#"[{"kind":"text","text":"idea"}]"#,
+    ] {
+        assert_eq!(
+            beside(shapes).unwrap_err(),
+            SmallError::LooseBox,
+            "{shapes}"
+        );
+    }
+    for shapes in [
+        r#"[{"kind":"rectangle","text":"Idea"},{"kind":"circle","text":" Draft "},{"kind":"text","text":"Aside"}]"#,
+        r#"[{"kind":"circle"},{"kind":"square","text":"  "}]"#,
+        r#"[{"kind":"hexagon"},{"kind":"rectangle","text":"Notes"}]"#,
+    ] {
+        let expansion = beside(shapes).expect("links win");
+        assert_eq!(expansion.notes, ["Used links and skipped the shapes."]);
+        assert_eq!(
+            records(expansion).1,
+            records(beside("[]").expect("links")).1
+        );
+    }
+}
+
+#[test]
+fn stages_that_step_back_are_grouped_by_number_and_not_repaired_otherwise() {
+    let staged = |links: &[(&str, &str, Option<usize>)]| {
+        let links: Vec<_> = links
+            .iter()
+            .map(|(from, to, stage)| match stage {
+                Some(stage) => json!({"from":from,"to":to,"stage":stage}),
+                None => json!({"from":from,"to":to}),
+            })
+            .collect();
+        new(&json!({"alt":"Family","links":links}).to_string())
+    };
+    let (rosa, ines, leo) = (("Rosa", "Leo"), ("Rosa", "Ines"), ("Ines", "Max"));
+    let back = [
+        (rosa.0, rosa.1, Some(1)),
+        (ines.0, ines.1, Some(2)),
+        (leo.0, leo.1, Some(1)),
+    ];
+    let steps = records(staged(&back).expect("stages 1, 2, 1")).1;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(
+        steps,
+        records(staged(&[back[0], back[2], back[1]]).expect("stages 1, 1, 2")).1
+    );
+    for stages in [
+        [Some(1), Some(3), Some(1)],
+        [Some(2), Some(3), Some(2)],
+        [Some(1), Some(2), None],
+    ] {
+        let links: Vec<_> = back
+            .iter()
+            .zip(stages)
+            .map(|((from, to, _), stage)| (*from, *to, stage))
+            .collect();
+        assert_eq!(staged(&links).unwrap_err(), SmallError::Stage, "{stages:?}");
+    }
+}
+
+#[test]
+fn a_shape_in_the_default_color_is_drawn_as_one_with_none() {
+    let steps = |color: &str| {
+        let raw = format!(
+            r#"{{"alt":"Marks","shapes":[{{"kind":"circle"{color}}},{{"kind":"text","text":"Hi"{color}}}]}}"#
+        );
+        records(new(&raw).expect("two marks")).1
+    };
+    assert_eq!(steps(r#","color":"default""#), steps(""));
+    assert_ne!(steps(r#","color":"red""#), steps(""));
+}
+
+#[test]
 fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
     let expansion = new(
         r#"{"alt":"Badge","shapes":[{"kind":"circle","color":"blue","size":"large","text":"OK"},

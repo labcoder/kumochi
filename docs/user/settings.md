@@ -138,9 +138,10 @@ The taskbar button opens Chat or restores its open window; **Close window** uses
 quit path, including its working-task confirmation.
 
 **Version and build** identifies the running app. Its copy button copies that complete value.
-In NativeShell, **About** shows the version, with links to Help and the source code. In an
-installed Windows build or a Mac app bundle, it also opens the packaged **License** and
-**Third-party notices** in your usual text viewer.
+In NativeShell, **About** shows Kumo and the version, with links to Help and the source code. In an
+installed Windows build or a Mac app bundle, **Licenses and notices** opens a list: Kumochi's
+license, the third-party notices, and the license of each voice and speech model. Each opens in
+your usual text viewer. The list is closed again the next time you open Settings.
 **Quit** ends Kumochi through the same shutdown path as the tray, and remains available offline.
 
 Settings stays open when you switch to another app. Esc first stops active work or clears a

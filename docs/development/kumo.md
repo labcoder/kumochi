@@ -214,8 +214,14 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
   window opens under one. The handle on a seated Kumo (below) has no slot: it is off the screen
   before his window is covered, or the capture is refused, and it is back once that is over.
-- shortcut: he and his label keep the size in pixels that the dock's display gave them, settled
-  before the switch goes on.
+- **Another display.** His size in the hand is 48 points of the display the pointer is on, so it eases
+  to more or fewer pixels as he crosses (`KumoPull::over`). The Mac has one unit for the whole
+  desktop, so nothing changes there. The label is as big as text on the display of the window it
+  names. His window is sized once, with room for both on the display of the largest scale: the label
+  under him or over his head, and him at the widest his spring takes him. It works out how many
+  pixels make its own point from its laid-out width. The window's reported state has the size Windows
+  suggests for the new display until he has been still a moment. shortcut: a display of a larger
+  scale plugged in while he is away can cut him off there until he has been home.
 
 ## The label
 
@@ -749,7 +755,7 @@ flowchart LR
   The eyes glance toward the next action after settling. Greeting and the small guide share a
   visibility-scoped timer and native transform drivers for idle floats, blinks and repeat glances.
   Hiding, minimizing or enabling reduced motion cancels the work; restoring restarts only
-  the idle wait. Voice, About, and the other Kumo fallback art do not use this motion or paint.
+  the idle wait. Voice, [About](#abouts-kumo) and the other Kumo fallback art do not use this motion or paint.
   See [Welcome motion](onboarding.md#welcome-motion) for sizes and timing.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
@@ -900,3 +906,20 @@ and the pump passes Kumo's facts through `Runs::kumo_reply_expression` before te
 passes that run as playing and tells Speaking until a read finds the lease gone.
 `Runs::reply_expression_ends` gives the Done window's end, which no event marks; the pump tells
 it as `Told.then`.
+
+## About's Kumo
+
+About's Kumo (`ui::kumo::view::about_face`) is the same presenter and shader, 127 points wide where
+the peek's is 64. He follows no live facts. `happy_moves` gives him a Happy reply's smile, and every
+four seconds one of two moves takes a turn: an Excited reply's two hops, then a finished task's hop
+with its light. Ready's blink fits in the four seconds. Between them he asks for no frame.
+
+`Place` gives the shader a box that reaches past the 160-point square he is laid out in, because a
+hop's light would otherwise end in a straight edge at the square.
+
+He is mounted only while About shows in a window that is neither hidden nor minimized, and NativeShell's
+`lifecycle()` isn't `Background`: Windows still calls a window visible while the display is off.
+Otherwise he has no shader, frame or timer. Reduced motion shows the smile, still. Where shaders
+don't draw he keeps the smile's still plain views: with no timer once NativeShell reports no shaders
+at all, and with the moves' timer still running if only his own is refused. About draws its page again only when the documents it
+found change, so nothing else on the screen restarts him.
