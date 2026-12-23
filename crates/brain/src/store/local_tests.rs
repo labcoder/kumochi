@@ -691,6 +691,10 @@ fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
             if let Some(end) = end {
                 store.end_run(task, run, &[], end).expect("ended");
             }
+            if end.is_some() {
+                drop(store);
+                store = opened(&scratch);
+            }
             let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
             let reads = |reader| {
                 let items = snapshot.conversation(task, reader, None, 1024);
@@ -722,6 +726,34 @@ fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
                 "{end:?}: {set:?}"
             );
         }
+    }
+}
+
+/// Words found to have reached their model only after their run ended change a page nothing else
+/// refreshes, so the store names its thread. Mutation: name it for a run still going.
+#[test]
+fn words_that_reached_their_model_after_the_end_name_the_page_to_refresh() {
+    use super::RunEnd;
+    use kumochi_protocol::message::{ConnectionKind, ScreenRecipient};
+
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("slug"),
+    };
+    for ended in [false, true] {
+        let scratch = Scratch::new(&format!("local-reached-late-{ended}"));
+        let mut store = opened(&scratch);
+        let main = store.main_thread().expect("main");
+        let run = RunId(1);
+        store
+            .begin_routed_turn((main, None), run, "hi", None, None, Claim::SentOn(&to))
+            .expect("stored");
+        if ended {
+            store.end_run(main, run, &[], RunEnd::Done).expect("ended");
+        }
+        let page = store.reached_cloud(run, &to).expect("marked");
+        assert_eq!(page, ended.then_some(main));
+        assert_eq!(store.reached_cloud(run, &to).expect("read"), None, "once");
     }
 }
 

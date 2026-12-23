@@ -1785,51 +1785,59 @@ fn a_first_build_refused_before_any_grant_saves_the_turn_as_not_sent() {
     }
 }
 
-/// Words sent on to a cloud model by name are the cloud's from the grant of the first request that
-/// carries them, which is written once and right after it. Nothing before that says so, however the
-/// run ends, and nothing says so when the model on this computer answers instead. Mutations: write
-/// it when the engine starts; write it at every grant.
-#[test]
-fn only_its_first_grant_makes_a_turn_sent_on_the_clouds() {
-    use kumochi_protocol::message::ScreenRecipient;
-
-    type Cut = (&'static str, fn() -> Input);
-
-    let to = ScreenRecipient {
+/// The model run 10's words are sent on to.
+fn words_to() -> kumochi_protocol::message::ScreenRecipient {
+    kumochi_protocol::message::ScreenRecipient {
         connection: KEY,
         slug: ModelSlug::new("m").expect("slug"),
-    };
-    let reached = |effects: &[Effect]| {
-        let written =
-            |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. }));
-        effects.iter().filter(written).count()
-    };
-    let ask = || Input::SendReady {
+    }
+}
+
+/// How many times `effects` make a turn the cloud's.
+fn reached(effects: &[Effect]) -> usize {
+    let written = |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. }));
+    effects.iter().filter(written).count()
+}
+
+fn ask_to_send() -> Input {
+    Input::SendReady {
         key: SendKey::Build(key()),
         hold: None,
-    };
-    let sent_on = || {
-        let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
-        core.handle(ready(KEY, 7, &["m"])).expect("ready");
-        let taken = core.handle(Input::LocalTurn {
-            turn: 1,
-            thread: None,
-            working: None,
-            sent_on: Some(to.clone()),
-            text: "hi".into(),
-        });
-        assert_eq!(reached(&taken.expect("a turn")), 0);
-        core
-    };
-    let again = || Input::Turn {
-        turn: 2,
-        thread: Some(T),
-        text: "now".into(),
-    };
-    let stop = || Input::Stop {
-        run: R,
-        revealed: Vec::new(),
-    };
+    }
+}
+
+/// Run 10, written for a local model and sent on to a cloud one by name.
+fn words_sent_on() -> Coordinator {
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(ready(KEY, 7, &["m"])).expect("ready");
+    let taken = core.handle(Input::LocalTurn {
+        turn: 1,
+        thread: None,
+        working: None,
+        sent_on: Some(words_to()),
+        text: "hi".into(),
+    });
+    assert_eq!(reached(&taken.expect("a turn")), 0);
+    core
+}
+
+/// The same run with its first request granted, which alone says nothing.
+fn sent_on_granted() -> (Coordinator, crate::coordinator::LeaseId) {
+    let mut core = words_sent_on();
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    let started = core.handle(built(Some(choice(KEY, "m")))).expect("current");
+    assert_eq!(reached(&started), 0, "a request that waits for its grant");
+    let granted = core.handle(ask_to_send()).expect("current");
+    assert_eq!(reached(&granted), 0, "nothing is written yet");
+    (core, lease_of(&granted))
+}
+
+/// Words sent on to a cloud model by name stay the user's when their run ends before any grant.
+/// Mutation: write them as the cloud's when the engine starts.
+#[test]
+fn a_turn_sent_on_is_never_the_clouds_without_a_grant() {
+    type Cut = (&'static str, fn() -> Input);
+
     let cuts: [Cut; 5] = [
         ("stopped", || Input::Stop {
             run: R,
@@ -1853,13 +1861,13 @@ fn only_its_first_grant_makes_a_turn_sent_on_the_clouds() {
         .into_iter()
         .enumerate()
         {
-            let mut core = sent_on();
+            let mut core = words_sent_on();
             let mut effects = Vec::new();
             for input in before.into_iter().chain([cut()]) {
                 effects.extend(core.handle(input).expect("current"));
             }
             // A late ask, as from a transport that hasn't heard yet.
-            effects.extend(core.handle(ask()).unwrap_or_default());
+            effects.extend(core.handle(ask_to_send()).unwrap_or_default());
             assert_eq!(reached(&effects), 0, "{name} at {at}");
             assert!(
                 !effects
@@ -1869,23 +1877,81 @@ fn only_its_first_grant_makes_a_turn_sent_on_the_clouds() {
             );
         }
     }
-    for ends in [stop, again] {
-        let mut core = sent_on();
-        core.handle(Input::TurnStored { run: R }).expect("current");
-        let started = core.handle(built(Some(choice(KEY, "m")))).expect("current");
-        assert_eq!(reached(&started), 0, "a request that waits for its grant");
-        let granted = core.handle(ask()).expect("current");
-        let at = |found: fn(&Effect) -> bool| granted.iter().position(found).expect("once");
-        assert!(
-            at(|effect| matches!(effect, Effect::Grant(_)))
-                < at(|effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. })))
-        );
-        assert!(granted.contains(&Effect::Store(StoreOp::ReachedCloud {
-            run: R,
-            to: to.clone()
-        })));
-        assert_eq!(reached(&granted), 1);
-        assert_eq!(reached(&core.handle(ask()).expect("current")), 0);
+}
+
+/// Words sent on to a cloud model by name are the cloud's once that model has them, or may: a send
+/// that carries them may have written, or the model began to answer. That's written once. A send that
+/// wrote nothing leaves them the user's, whichever comes first, its receipt or its failure.
+/// Mutations: write it at the grant; write it for a send that wrote nothing or for a failure; forget
+/// the model after a send that wrote nothing.
+#[test]
+fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
+    use crate::connections::anthropic::error::Failure as Anthropic;
+    use crate::engines::{EngineFailure, Finish, TurnEvent};
+
+    let again = || Input::Turn {
+        turn: 2,
+        thread: Some(T),
+        text: "now".into(),
+    };
+    let stop = || Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    let marked = Effect::Store(StoreOp::ReachedCloud {
+        run: R,
+        to: words_to(),
+    });
+    let event = |event| Input::Engine { key: key(), event };
+    let says = || event(TurnEvent::TextDelta("Hel".into()));
+    let fails = || {
+        event(TurnEvent::Finished(Finish::Failed(
+            EngineFailure::Anthropic(Anthropic::Unreachable),
+        )))
+    };
+    let ends: [&dyn Fn() -> Input; 3] = [&stop, &again, &fails];
+    for ends in ends {
+        let (mut core, lease) = sent_on_granted();
+        let sent = core
+            .handle(Input::SendSettled { lease })
+            .expect("its lease");
+        assert!(sent.contains(&marked), "{sent:?}");
+        assert_eq!(reached(&core.handle(says()).expect("current")), 0);
         assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+
+        let (mut core, lease) = sent_on_granted();
+        let began = core.handle(says()).expect("current");
+        assert!(began.contains(&marked), "{began:?}");
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+        let late = core
+            .handle(Input::SendSettled { lease })
+            .expect("its lease");
+        assert_eq!(reached(&late), 0);
+
+        let (mut core, lease) = sent_on_granted();
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+        let late = core
+            .handle(Input::SendSettled { lease })
+            .expect("its lease");
+        assert_eq!(reached(&late), 1, "it may have gone before the run ended");
+
+        for receipt_first in [false, true] {
+            let (mut core, lease) = sent_on_granted();
+            let mut inputs = [Input::SendUnsent { lease }, ends()];
+            if !receipt_first {
+                inputs.reverse();
+            }
+            for input in inputs {
+                assert_eq!(reached(&core.handle(input).expect("current")), 0);
+            }
+        }
     }
+
+    let (mut core, lease) = sent_on_granted();
+    core.handle(Input::SendUnsent { lease }).expect("its lease");
+    let lease = lease_of(&core.handle(ask_to_send()).expect("current"));
+    let sent = core
+        .handle(Input::SendSettled { lease })
+        .expect("its lease");
+    assert!(sent.contains(&marked), "a later send carries them");
 }

@@ -639,8 +639,9 @@ pub enum StoreOp {
         /// The run.
         run: RunId,
     },
-    /// The first request carrying a run's words was granted to the cloud model the user sent them
-    /// on to, so the run is ordinary cloud history from here. A failed write leaves it local.
+    /// The cloud model the user sent a run's words on to has them, or may, so the run is ordinary
+    /// cloud history from here. A failed write leaves it local. `LineNoted` answers when the run
+    /// had already ended.
     ReachedCloud {
         /// The run.
         run: RunId,

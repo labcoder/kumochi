@@ -539,12 +539,12 @@ fn sent_on_with(picked: crate::coordinator::Picked) -> Coordinator {
 }
 
 /// Words for a local model sent on to a cloud model with a picture, the screen's or a file's, are
-/// written as only that model's, and are the cloud's only once a request carrying them is granted.
-/// Asking the store for that grant isn't it, and nor is a picture lost, a stop, another turn or a
-/// lost shell before it. Mutations: write either picture's words as anyone's; mark them when the
-/// store is asked.
+/// written as only that model's, and are the cloud's only once a request carrying them may have been
+/// written. Asking the store for its grant isn't it, and nor is that grant, a picture lost, a stop,
+/// another turn or a lost shell before it. Mutations: write either picture's words as anyone's; mark
+/// them when the store is asked, or at the grant.
 #[test]
-fn a_picture_s_words_sent_on_are_the_clouds_only_from_its_grant() {
+fn a_picture_s_words_sent_on_are_the_clouds_only_once_they_may_have_gone() {
     use crate::coordinator::Picked;
 
     type Cut = (&'static str, fn() -> Input);
@@ -623,12 +623,14 @@ fn a_picture_s_words_sent_on_are_the_clouds_only_from_its_grant() {
         let granted = core
             .handle(Input::ScreenGrantStored { lease, result })
             .unwrap();
-        lease_of(&granted);
+        assert_eq!(reached(&granted), 0, "{picked:?}: only granted");
+        let lease = lease_of(&granted);
+        let sent = core.handle(Input::SendSettled { lease }).unwrap();
         let marked = StoreOp::ReachedCloud {
             run: R,
             to: captured(),
         };
-        assert!(granted.contains(&Effect::Store(marked)), "{granted:?}");
-        assert_eq!(reached(&granted), 1);
+        assert!(sent.contains(&Effect::Store(marked)), "{sent:?}");
+        assert_eq!(reached(&sent), 1);
     }
 }

@@ -221,6 +221,53 @@ fn pictured_stdin_distinguishes_no_write_from_a_partial_first_chunk() {
     }
 }
 
+/// A text send settles as written once the pump admits any of it, and as unsent when the launch was
+/// revoked first. One with a grant of its own isn't marked by text. Mutations: never mark text; mark
+/// it before it's admitted.
+#[test]
+fn a_text_send_says_whether_any_of_it_was_admitted() {
+    for (revoked, granted, written) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let (start, launch) = admit(question(Duration::from_secs(60))).expect("launch");
+        let (inputs, mut settled) = tokio::sync::mpsc::unbounded_channel();
+        let id = LeaseId {
+            key: SendKey::Build(BuildKey {
+                run: RunId(1),
+                round: 1,
+                attempt: 1,
+            }),
+            send: 1,
+        };
+        launch
+            .hold_send(
+                SendLease::new(id, inputs).with_picture(granted.then(PictureGrant::open_for_tests)),
+            )
+            .expect("held");
+        start
+            .round_stdin
+            .try_send(Input::Chunk(b"hi".to_vec()))
+            .expect("queued");
+        start.round_stdin.try_send(Input::End).expect("queued");
+        if revoked {
+            let _ = launch.lease().revoke();
+        }
+        let super::Start { stdin, control, .. } = start;
+        let mut pipe = Vec::new();
+        write_input(&mut pipe, stdin, &control, Stdin::default());
+        assert_eq!(pipe.is_empty(), revoked);
+        drop(control.seal_send());
+        let expected = if written {
+            CoordinatorInput::SendSettled { lease: id }
+        } else {
+            CoordinatorInput::SendUnsent { lease: id }
+        };
+        assert_eq!(settled.try_recv(), Ok(expected), "{revoked} {granted}");
+    }
+}
+
 /// A seed of exactly the cap reaches the child whole, in full chunks, and uses up the one seed.
 #[cfg(windows)]
 #[tokio::test]

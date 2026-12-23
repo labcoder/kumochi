@@ -385,6 +385,20 @@ impl Control {
             .is_ok()
     }
 
+    /// [`Self::admit`] for a chunk of text: a held send with no grant of its own may have written
+    /// from here on. The slot stays locked, so a teardown never takes the send in between.
+    fn admit_text(&self) -> bool {
+        let mut slot = self.send.lock().unwrap_or_else(PoisonError::into_inner);
+        let admitted = self.admit();
+        if admitted
+            && let SendSlot::Open(Some(lease)) = &mut *slot
+            && !lease.carries_picture()
+        {
+            lease.wrote();
+        }
+        admitted
+    }
+
     fn admit_picture(&self, until: Instant) -> Result<PictureWrite, StdinRefused> {
         let mut slot = self.send.lock().unwrap_or_else(PoisonError::into_inner);
         let SendSlot::Open(Some(lease)) = &mut *slot else {
@@ -1143,7 +1157,12 @@ fn write_input(
         if pictured.is_some() {
             tests::pause_picture(control, |hooks| hooks.write.take());
         }
-        if !control.admit() {
+        let admitted = if pictured.is_some() {
+            control.admit()
+        } else {
+            control.admit_text()
+        };
+        if !admitted {
             return;
         }
         #[cfg(test)]

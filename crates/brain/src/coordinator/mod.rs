@@ -380,8 +380,9 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// `thread` holds a new line: the default model's or a stopped task's in Kumo's conversation,
-    /// or that older turns were left out.
+    /// `thread`'s page changed: a new line, such as the default model's or a stopped task's in
+    /// Kumo's conversation or that older turns were left out, or an ended turn's words that a cloud
+    /// model turned out to have had.
     LineNoted {
         /// The conversation it landed in.
         thread: ThreadId,
@@ -999,7 +1000,7 @@ struct Run {
     arrived: availability::Arrived,
     /// What the run answers on, from its first admitted build on.
     route: Option<crate::context::Route>,
-    /// The cloud model the user sent its words on to, until a request carrying them is granted.
+    /// The cloud model the user sent its words on to, until that model has them.
     sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     /// The sources of the builds admitted since its first round's, which a key round carries on.
     sent: Vec<ThreadId>,
