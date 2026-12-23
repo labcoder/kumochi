@@ -52,8 +52,8 @@ jobs:
           if (-not $user::SystemParametersInfoW($SPI_SETFOREGROUNDLOCKTIMEOUT, 0, [IntPtr]::Zero, 0)) { throw "Windows kept its foreground lock" }
           Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' AutoRestartShell 0
           Stop-Process -Name explorer, WWAHost, SearchHost, StartMenuExperienceHost -Force -ErrorAction SilentlyContinue
-      # The test counts its capped children itself, and passes when one wasn't in front, so all four
-      # are required here.
+      # The test counts its capped children itself, and passes when one was denied only the opening or
+      # wasn't in front, so all four of each are required here.
       - name: Test
         shell: bash
         run: |
@@ -61,6 +61,6 @@ jobs:
           cargo test -p kumochi-brain --locked --lib -- --ignored --exact --nocapture \
             platform::windows::container::tests::a_capped_job_keeps_the_clipboard_from_its_child 2>&1 \
             | tee "$RUNNER_TEMP/clipboard.log"
-          want='capped children denied the clipboard: 4 of 4 windowless, 4 of 4 in front'
+          want='capped children denied the read: 4 of 4 windowless, 4 of 4 in front'
           said=$(grep -Fxc "$want" "$RUNNER_TEMP/clipboard.log" || true)
           [[ "$said" == 1 ]] || { echo "::error::wanted once: $want"; exit 1; }
