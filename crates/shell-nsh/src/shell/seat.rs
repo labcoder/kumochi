@@ -45,6 +45,8 @@ enum Ask {
     /// The label for a watch is on screen.
     Shown(WatchGen),
     Pose(Pose),
+    /// What kept a press from taking him is over.
+    Grip,
     /// Whether the dock shows its peek and its panel.
     Dock([bool; 2]),
     /// The dock's scale.
@@ -57,6 +59,8 @@ struct Desk<H: Hosts> {
     perch: Perch<H>,
     /// How the view sized his window.
     sheet: Option<(Sheet, f32)>,
+    /// Where his window last went.
+    at: Option<Body>,
     /// His window is among the other apps' windows, or hidden with one, not above them all.
     down: bool,
     dock: [bool; 2],
@@ -68,6 +72,7 @@ impl<H: Hosts> Desk<H> {
             perch: Perch::new(hosts.clone(), notices),
             hosts,
             sheet: None,
+            at: None,
             down: false,
             dock: [false; 2],
         }
@@ -80,6 +85,11 @@ impl<H: Hosts> Desk<H> {
             Ask::Still => return [self.sample(now), None],
             Ask::Shown(watch) => self.perch.shown(watch),
             Ask::Pose(pose) => return [self.pose(&pose), None],
+            Ask::Grip => {
+                if self.perch.host().is_some() && self.perch.body().is_some() {
+                    return [self.follow(Look::Stay(true)), None];
+                }
+            }
             Ask::Dock(open) => {
                 let was = std::mem::replace(&mut self.dock, open);
                 let opened = (0..2).any(|part| open[part] && !was[part]);
@@ -93,11 +103,15 @@ impl<H: Hosts> Desk<H> {
             Ask::Scale(scale) => {
                 let was = self.sheet.map(|(_, was)| was.to_bits());
                 if was.is_some_and(|was| was != scale.to_bits()) && self.perch.seated() {
+                    self.hosts.grip(None);
                     self.perch.call_home();
                     return [Some(NativeEvent::Perched(None)), None];
                 }
             }
-            Ask::Quit => self.perch.quit(),
+            Ask::Quit => {
+                self.hosts.grip(None);
+                self.perch.quit();
+            }
         }
         [None, None]
     }
@@ -188,12 +202,16 @@ impl<H: Hosts> Desk<H> {
                 Look::Stay(true) => {}
                 Look::Move(body) => moved = Some(body),
                 Look::Covered => {
+                    self.hosts.grip(None);
                     self.hosts.hide();
                     return None;
                 }
-                Look::Home => return Some(NativeEvent::Perched(None)),
+                Look::Home => {
+                    self.hosts.grip(None);
+                    return Some(NativeEvent::Perched(None));
+                }
             }
-            if moved.is_none_or(|body| self.place(body)) && self.stand() {
+            if moved.is_none_or(|body| self.place(body)) && self.stand() && self.grip() {
                 break;
             }
             look = if std::mem::replace(&mut refused, true) {
@@ -210,9 +228,24 @@ impl<H: Hosts> Desk<H> {
     }
 
     /// Puts his window around `body`; whether it went there.
-    fn place(&self, body: Body) -> bool {
-        self.sheet
+    fn place(&mut self, body: Body) -> bool {
+        self.at = self
+            .sheet
             .is_some_and(|(sheet, scale)| self.hosts.place(sheet.frame(body), scale))
+            .then_some(body);
+        self.at.is_some()
+    }
+
+    /// Lets a press take him once he sits still, and not before; whether his window is still
+    /// directly above his host's.
+    fn grip(&self) -> bool {
+        let revision = self.perch.revision();
+        let still = self.perch.body().filter(|_| self.perch.body() == self.at);
+        let grip = self
+            .perch
+            .host()
+            .zip(still.map(|body| Perched { revision, body }));
+        self.hosts.grip(grip)
     }
 
     /// Puts his window directly above his host's; whether it went there.
@@ -230,11 +263,13 @@ impl<H: Hosts> Desk<H> {
             return None;
         }
         if seat.is_none() && std::mem::take(&mut self.down) {
+            self.hosts.grip(None);
             self.hosts.stand(None);
         }
         let there = self.place(pose.body);
         pose.told.try_send(there).ok();
-        let body = self.perch.body().filter(|_| !there)?;
+        seat?;
+        let body = self.perch.body().filter(|_| !there || !self.grip())?;
         self.follow(Look::Move(body))
     }
 }
@@ -277,6 +312,10 @@ impl Hosts for System {
     fn hide(&self) {
         Os::hide_kumo();
     }
+
+    fn grip(&self, grip: Option<(HostId, Perched)>) -> bool {
+        Os::grip_kumo(grip)
+    }
 }
 
 thread_local! {
@@ -306,6 +345,11 @@ pub(crate) fn shown(watch: WatchGen) {
 
 pub(crate) fn pose(pose: Pose) {
     ask(Ask::Pose(pose));
+}
+
+/// What kept a press from taking him, such as a screen capture, is over.
+pub(crate) fn regrip() {
+    ask(Ask::Grip);
 }
 
 /// Takes him off his seat for the granted press `stamp`, made as he sat at `revision`; whether he

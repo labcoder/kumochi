@@ -33,6 +33,10 @@ pub(in crate::platform::shell) struct System {
     pub(in crate::platform::shell) unmoved: Cell<u32>,
     /// The system won't put his window anywhere.
     pub(in crate::platform::shell) stuck: Cell<bool>,
+    /// How a press can take him now.
+    pub(in crate::platform::shell) grip: Cell<Option<(HostId, Perched)>>,
+    /// The next grip leaves his window under his host's.
+    pub(in crate::platform::shell) buried: Cell<bool>,
     /// The host starts to slide off screen as his window is next put above it.
     pub(in crate::platform::shell) slides: Cell<bool>,
 }
@@ -92,6 +96,11 @@ impl Hosts for Fake {
 
     fn hide(&self) {
         self.0.own.borrow_mut().push(Own::Hide);
+    }
+
+    fn grip(&self, grip: Option<(HostId, Perched)>) -> bool {
+        self.0.grip.set(grip);
+        grip.is_none() || !self.0.buried.take()
     }
 }
 

@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use windows::Win32::Foundation::HWND;
 
 use super::binding::{self, Kind};
-use super::dock::PROXY;
+use super::dock::{PROXY, handle};
 use crate::platform::capture::{Held, Op, Reply};
 
 /// The slots with windows here, in the order `HELD` keeps their receipts.
@@ -65,6 +65,31 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
     let Some(index) = index else {
         return Reply::Failed;
     };
+    let current = HELD.with_borrow(|receipts| {
+        let life = receipts[index]
+            .as_ref()
+            .map(|(life, _)| Held { life: *life });
+        life.is_some() && life == held
+    });
+    // The handle on him has no slot: it is off the screen before his window is covered, and back
+    // once that is over.
+    if (slot, op, current) == (Slot::Kumo, Op::Exclude, true) && !handle::capture() {
+        return Reply::Failed;
+    }
+    let reply = apply(index, window, op, held);
+    if slot == Slot::Kumo && (reply == Reply::Gone || (op, reply) == (Op::Restore, Reply::Done)) {
+        handle::release();
+    }
+    reply
+}
+
+/// Excludes or restores `window` under the receipt `held`, if `index` still holds that one.
+fn apply(
+    index: usize,
+    window: Option<(HWND, Rc<Cell<bool>>)>,
+    op: Op,
+    held: Option<Held>,
+) -> Reply {
     HELD.with_borrow_mut(|receipts| {
         let receipt = &mut receipts[index];
         let Some((_, affinity)) = receipt

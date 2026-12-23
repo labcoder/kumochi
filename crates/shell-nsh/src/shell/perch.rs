@@ -15,6 +15,8 @@ use kumochi_shell_core::presence::drag::Generation;
 use kumochi_shell_core::presence::kumo::Body;
 use kumochi_shell_core::presence::perch::{Answer, Seat, seat_target};
 
+use super::seat::Perched;
+
 /// Other apps' windows and his own, as the system has them.
 pub(crate) trait Hosts: Clone {
     /// Its drop ends the watch.
@@ -35,6 +37,11 @@ pub(crate) trait Hosts: Clone {
     fn stand(&self, host: Option<HostId>) -> bool;
 
     fn hide(&self);
+
+    /// Lets a press take him as `grip` has him sit, above that host and under his window, or none.
+    /// Whether his window is still directly above its host: a grip that can't be had is no more than
+    /// that.
+    fn grip(&self, grip: Option<(HostId, Perched)>) -> bool;
 }
 
 /// What the watches told and nobody has read yet. A watch can speak up inside any native call, so

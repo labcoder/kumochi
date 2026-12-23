@@ -37,9 +37,10 @@ enum Pull {
     /// was last `at`.
     Asked {
         stamp: Arc<u64>,
+        origin: Origin,
         at: [i32; 2],
     },
-    Held(u64),
+    Held(u64, Origin),
 }
 
 /// The left button as one check of a held press finds it.
@@ -194,7 +195,7 @@ impl PeekPointer {
     /// The stamp of the bar's press, or of Kumo's admitted one, while it's held.
     pub(crate) fn held_stamp(&self) -> Option<u64> {
         let pull = match &*self.pull.borrow() {
-            Some(Pull::Held(stamp)) => Some(*stamp),
+            Some(Pull::Held(stamp, _)) => Some(*stamp),
             _ => None,
         };
         self.drag.borrow().held_stamp().or(pull)
@@ -277,7 +278,7 @@ impl PeekPointer {
         }
         let stamp = Arc::new(stamp);
         let told = NativeEvent::GrabKumo(Arc::downgrade(&stamp), origin, at);
-        self.pull.replace(Some(Pull::Asked { stamp, at }));
+        self.pull.replace(Some(Pull::Asked { stamp, origin, at }));
         Some(told)
     }
 
@@ -293,10 +294,50 @@ impl PeekPointer {
         if !self.asked(stamp) {
             return None;
         }
-        let Some(Pull::Asked { at, .. }) = self.pull.replace(Some(Pull::Held(stamp))) else {
+        let mut pull = self.pull.borrow_mut();
+        let Some(Pull::Asked { at, origin, .. }) = *pull else {
             return None;
         };
+        *pull = Some(Pull::Held(stamp, origin));
         Some(NativeEvent::Pull(stamp, PullInput::Move(at)))
+    }
+
+    /// The perch the press on Kumo that has the pointer was made on, granted or not.
+    pub(crate) fn pull_origin(&self) -> Option<Origin> {
+        match &*self.pull.borrow() {
+            Some(Pull::Asked { origin, .. } | Pull::Held(_, origin)) => Some(*origin),
+            None => None,
+        }
+    }
+
+    /// Whether a press on him off another app's window still waits for its grant.
+    #[cfg_attr(
+        all(target_os = "macos", not(test)),
+        expect(dead_code, reason = "no input takes him off another app's window yet")
+    )]
+    pub(crate) fn asked_off_a_seat(&self) -> bool {
+        let pull = self.pull.borrow();
+        matches!(
+            &*pull,
+            Some(Pull::Asked {
+                origin: Origin::App(_),
+                ..
+            })
+        )
+    }
+
+    /// Whether the pull goes on as the dock changes from `old` to `new`. Off the peek that has to
+    /// stay as it was. Off another app's window the dock only holds the pointer for it, in pixels
+    /// of the same scale.
+    pub(crate) fn keeps_pull(&self, old: Option<DockGeometry>, new: Option<DockGeometry>) -> bool {
+        let app = matches!(self.pull_origin(), Some(Origin::App(_)));
+        old.zip(new).is_some_and(|(old, new)| {
+            if app {
+                old.scale.to_bits() == new.scale.to_bits()
+            } else {
+                old.keeps_pull(new)
+            }
+        })
     }
 
     /// Whether a press on Kumo has the pointer, granted or not.
@@ -320,11 +361,11 @@ impl PeekPointer {
                 *at = moved;
                 return None;
             }
-            (Pull::Held(stamp), Some(moved)) => {
+            (Pull::Held(stamp, _), Some(moved)) => {
                 return Some(NativeEvent::Pull(*stamp, PullInput::Move(moved)));
             }
             (Pull::Asked { stamp, .. }, None) => (**stamp, PullInput::Aborted),
-            (Pull::Held(stamp), None) => (
+            (Pull::Held(stamp, _), None) => (
                 *stamp,
                 match event {
                     Event::Up {

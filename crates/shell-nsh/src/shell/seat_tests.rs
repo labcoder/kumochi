@@ -365,3 +365,55 @@ fn a_pull_off_his_seat_gives_it_back_or_ends_it_before_the_pull_is_told() {
     assert_eq!(told, [Told::Seat(None), Told::Pull(up)], "a miss");
     assert_eq!(rig.windows.watches.get(), 0);
 }
+
+/// Mutations: let a press take him as he settles; leave the grip on him in the hand, hidden, or on
+/// the way home; grip him as he sat before; keep a seat whose window the grip has under its host's.
+#[test]
+fn a_press_can_take_him_only_as_he_sits_still_where_he_is() {
+    let mut rig = Rig::new();
+    let (watch, seat) = rig.seated();
+    let grip = |rig: &Rig| rig.windows.grip.get();
+    assert_eq!(grip(&rig), None, "landed, not there yet");
+    rig.pose(body(480.0), Some(seat.revision));
+    assert_eq!(grip(&rig), None, "settling");
+    rig.pose(seat.body, Some(seat.revision));
+    assert_eq!(grip(&rig), Some((HOST, seat)));
+
+    let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, 50))));
+    let [Told::Seat(Some(moved))] = told[..] else {
+        panic!("the pump hears where he is: {told:?}");
+    };
+    assert_eq!(grip(&rig), Some((HOST, moved)));
+    rig.changed(watch, Some(Reading::Covered));
+    assert_eq!(grip(&rig), None, "hidden");
+    assert_eq!(rig.ask(Ask::Grip), []);
+    assert_eq!(grip(&rig), None, "still hidden");
+    rig.changed(watch, Some(Reading::Seen(facts(HOST, 50))));
+    let (_, seat) = grip(&rig).expect("back");
+
+    assert!(rig.desk.lift(7, seat.revision));
+    rig.pose(body(600.0), None);
+    assert_eq!(grip(&rig), None, "in the hand");
+    rig.ask(Ask::Step(7, PullInput::Escaped));
+    assert_eq!(grip(&rig), None, "not back yet");
+    let revision = rig.desk.perch.revision();
+    rig.pose(seat.body, Some(revision));
+    assert!(grip(&rig).is_some());
+    rig.windows.grip.set(None);
+    assert_eq!(rig.ask(Ask::Grip), []);
+    assert!(grip(&rig).is_some(), "once a capture is over");
+    rig.ask(Ask::Dock([true, false]));
+    assert_eq!(grip(&rig), None, "on the way home");
+
+    let mut rig = Rig::new();
+    let (_, seat) = rig.seated();
+    rig.windows.buried.set(true);
+    rig.pose(seat.body, Some(seat.revision));
+    let own = rig.windows.own.take();
+    assert_eq!(
+        own.last(),
+        Some(&Own::Stand(Some(HOST))),
+        "put back: {own:?}"
+    );
+    assert!(grip(&rig).is_some());
+}
