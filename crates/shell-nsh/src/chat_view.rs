@@ -44,6 +44,7 @@ mod card;
 pub(crate) use answer::LINK_SCHEMES;
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
+pub(crate) use row::under_newest;
 #[path = "chat_view/pictures.rs"]
 mod pictures;
 #[path = "chat_view/reading.rs"]

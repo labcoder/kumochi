@@ -2549,7 +2549,7 @@ fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor()
     let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
-    let near = size(px(width), px(285.0));
+    let near = size(px(width), px(320.0));
     let tall = size(px(520.0), px(600.0));
     recovery_panel_cases(
         Os::Windows,
@@ -2922,7 +2922,8 @@ fn assert_task_shares_its_dock(
 
     let (words, view) = (visible_frame(&core, list), visible_frame(&core, page));
     let seen = words.bottom().min(view.bottom()) - words.top().max(view.top());
-    let lines = px(3.0 * 20.0 * scale);
+    // Three lines, and the gap, Copy and the list's end under the newest message.
+    let lines = px(3.0 * 20.0 * scale + 6.0 + 28.0 + 8.0);
     let least = if extent.height >= px(444.0) {
         lines
     } else {
@@ -2940,6 +2941,35 @@ fn assert_task_shares_its_dock(
     );
     if extent.height >= px(600.0) && scale < 2.0 {
         assert_eq!(end, px(0.0), "{case}: the heading stays put");
+    }
+    if extent.height >= px(600.0) && scale < 1.5 {
+        let kept = px(60.0 + 28.0);
+        assert_eq!(view.top(), kept, "{case}: Dismiss one… keeps its place");
+    }
+    if end > px(0.0) && extent.height >= px(240.0) {
+        let header = px(if scale > 1.0 { 104.0 } else { 60.0 });
+        assert_eq!(view.top(), header, "{case}: the page follows the tabs");
+    }
+    if card {
+        let title = items_text(&items, "I need a model to think with");
+        let path = path_from_root(&items, title);
+        let (top, bottom) = recovery_scroll_chain(&items, &path).iter().fold(
+            (px(0.0), extent.height),
+            |(top, bottom), &(id, _)| {
+                let frame = visible_frame(&core, id);
+                (top.max(frame.top()), bottom.min(frame.bottom()))
+            },
+        );
+        let (title, card) = (
+            visible_frame(&core, title),
+            visible_frame(&core, path[path.len() - 2]),
+        );
+        assert!(
+            (title.top() >= top && title.top() + px(20.0 * scale) <= bottom)
+                || card.bottom() <= top
+                || card.top() >= bottom,
+            "{case}: {card:?} with its title {title:?} is cut by {top:?} to {bottom:?}"
+        );
     }
 
     let scrolled = items.len();
@@ -3007,7 +3037,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(403.0), px(444.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(340.0), px(500.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");

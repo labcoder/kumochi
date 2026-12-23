@@ -295,7 +295,7 @@ impl HeaderEnd {
         }
     }
 
-    fn icons(self) -> bool {
+    pub(crate) fn icons(self) -> bool {
         self.shows.get() != EndShows::Words
     }
 }
@@ -599,9 +599,10 @@ const ACTION_GAP_MIN: f32 = 2.0;
 /// What the talk keys leave the model chip at 100% text; past it their names are cut.
 const CHIP_MIN: f32 = 64.0;
 
-/// How a page with the message box under it shares a height too short for all of it. The box and
-/// its rows come first, then three lines of the conversation, then the recovery card's action. The
-/// heading takes what they leave, with its name on one line, and scrolls away for the rest.
+/// How a page with the message box under it shares a height too short for all of it. The place kept
+/// for Dismiss one… closes first. Then the box and its rows come first, then three lines of the
+/// conversation, then the recovery card's title line. The heading takes what they leave, with its
+/// name on one line, and scrolls away for the rest.
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
     height: Signal<Option<Points>>,
@@ -613,6 +614,7 @@ pub(crate) struct Room {
     refusal: Signal<Points>,
     refused: Signal<bool>,
     heading: Signal<Points>,
+    tight: Signal<bool>,
     short_name: Signal<bool>,
     carded: Memo<bool>,
     shares_footer: Memo<bool>,
@@ -631,6 +633,7 @@ impl Room {
             refusal: signal(px(0.0)),
             refused: signal(false),
             heading: signal(px(0.0)),
+            tight: signal(false),
             short_name: signal(false),
             carded: computed(carded),
             shares_footer: computed(move || {
@@ -641,7 +644,7 @@ impl Room {
             page: element_ref(),
         };
         effect(move || {
-            let Some(left) = room.beside_card() else {
+            let (Some(all), Some(left)) = (room.over_rows(), room.beside_card()) else {
                 return;
             };
             let line = length(Size::LeadingTitle, 26.0);
@@ -650,8 +653,19 @@ impl Room {
             } else {
                 px(0.0)
             };
-            let whole = room.heading.get() + cut + reading_min() + room.latest();
-            room.short_name.set(whole > left);
+            let page = room.heading.get() + cut + reading_min();
+            room.short_name.set(page + room.latest() > left);
+            let under = if room.carded.get() {
+                chat_view::recovery_viewport_min()
+            } else {
+                px(FLOATING_HEIGHT)
+            };
+            let closed = if room.tight.get_untracked() {
+                px(COMPACT_ICON)
+            } else {
+                px(0.0)
+            };
+            room.tight.set(page + under > all - closed);
         });
         room
     }
@@ -664,6 +678,11 @@ impl Room {
     /// Whether a recovery card has no room of its own, so it scrolls with the box.
     pub(crate) fn shares_footer(self) -> bool {
         self.shares_footer.get()
+    }
+
+    /// Whether the empty place kept for Dismiss one… closes.
+    pub(crate) fn tight(self) -> bool {
+        self.tight.get()
     }
 
     /// Whether the name is cut to one line.
@@ -710,7 +729,12 @@ impl Room {
 
     fn page_min(self) -> Points {
         self.beside_card().map_or(px(0.0), |left| {
-            left.min(self.heading.get() + self.list_min() + self.latest())
+            // A card without room for its title line shows none of itself.
+            if self.carded.get() && self.shares_footer() {
+                left
+            } else {
+                left.min(self.heading.get() + self.list_min() + self.latest())
+            }
         })
     }
 
@@ -1034,9 +1058,9 @@ fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
 }
 
-/// Three lines of the conversation, the least that reads.
+/// Three lines of the conversation, the least that reads, and what the newest message has under it.
 fn reading_min() -> nsh_core::Points {
-    leading() * (3.0 * font_scale())
+    leading() * (3.0 * font_scale()) + chat_view::under_newest()
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box

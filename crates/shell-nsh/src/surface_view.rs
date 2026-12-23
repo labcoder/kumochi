@@ -35,7 +35,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
-use crate::ui::button::{Kind, compact, compact_icon};
+use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
@@ -975,7 +975,18 @@ impl Mount {
                                     .min_w(px(0.0))
                                     .h_full()
                                     .flex_col()
-                                    .children(dismiss_row)
+                                    .children(dismiss_row.map(|row| {
+                                        view()
+                                            .flex_shrink_0()
+                                            .min_h(move || {
+                                                px(if end.icons() || room.tight() {
+                                                    0.0
+                                                } else {
+                                                    COMPACT_ICON
+                                                })
+                                            })
+                                            .child(row)
+                                    }))
                                     .child(
                                         view().flex_1().min_h(px(0.0)).child(typing_view::field(
                                             field,

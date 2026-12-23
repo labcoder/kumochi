@@ -2100,14 +2100,16 @@ disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its pic
 the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
 `typing::Room` shares a height too short for everything, in this order: the message box at its
-smallest with its question and notices, three lines of the conversation, the card's action, then a task's heading. So as the
-room below the header shrinks, the card shrinks and scrolls in its own viewport, a task's name
-drops to one line (its tooltip has the whole name), the heading scrolls away above the
-conversation, and last the card and the same mounted editor scroll in one viewport. The heading
-and the conversation share the page's viewport, and the box and its rows the footer's, so
+smallest with its question and notices, three lines of the conversation with the space Copy keeps
+under the newest message, the card down to its title line, then a task's heading. So as the room
+below the header shrinks, the empty place kept for Dismiss one… closes, the card shrinks and
+scrolls in its own viewport, a task's name drops to one line (its tooltip has the whole name), the
+heading scrolls away above the conversation, and last the card and the same mounted editor scroll
+in one viewport. That viewport rests with none of the card in view; the wheel and Tab bring it.
+The heading and the conversation share the page's viewport, and the box and its rows the footer's, so
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
 are, until the reader scrolls, and a move to another address starts there again. Pressing the
-Tasks tab with a task open brings its heading back. A dock under about 340 points tall can't
+Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
 always give three lines: the box stays whole and the conversation takes what it leaves. The room
 below the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
 returns the footer to the box. The footer also reveals an already focused editor when the dock
@@ -3656,7 +3658,9 @@ only when it changes, from the drawing owner's repaint sample and receipt and th
 targets the picker lists. A failed display read is retried on the next changed sample, not on an
 idle pump turn. With no target or no working connection, drawing host or stage, the button is not
 mounted. In a tall panel its place between the header and the conversation keeps the same height
-without it, so the conversation and composer do not move. The header stays where the overlay
+without it, so the conversation and composer do not move. When the panel can't fit everything
+under it, the empty place closes (`Room::tight`), and the content moves down when the button
+comes. The header stays where the overlay
 draws Kumo; Settings and the task list keep their whole height.
 
 A panel under 240 points tall, by its own window's height, uses header icons instead (`HeaderEnd`):
