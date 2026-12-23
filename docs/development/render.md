@@ -1756,8 +1756,8 @@ flowchart LR
 ```
 
 - **Owner.** `LayoutState::standalone_diagram` (scene) is the only eligibility rule, and
-  `Backing::of` reads it with the view's own card and the palette of the scene the view
-  belongs to, so a look change never recolours a shown drawing's card. `Frames::sample`
+  `Backing::of` reads it with the view's own card, which fits what is drawn (scene.md,
+  "Canvas and overlay placement"), and the palette of the scene the view belongs to, so a look change never recolours a shown drawing's card. `Frames::sample`
   resolves it into the picture's slot once a bound, from the live scene's palette, a frozen
   picture's kept slot or the preview's request palette; `Frames::backing` is what the painter
   reads, and `Frames::card` hands over the card every placed picture was given, backed or not.

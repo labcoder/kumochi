@@ -19,10 +19,10 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::core::{GUID, HRESULT, Interface};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::platform::microphone::stream::{self, Packet, Stream};
+use crate::platform::microphone::stream::{self, Packet, Polled, Stream};
 use crate::platform::microphone::{
-    CAPTURE_BUFFER, Finalization, Format, Generation, MicError, Mode, POLL, PacketBoundary,
-    PacketStatus, Packetizer, Running, Sample,
+    CAPTURE_BUFFER, Finalization, Format, Generation, MicError, Mode, PacketBoundary, PacketStatus,
+    Packetizer, Running, Sample,
 };
 
 pub(super) struct Apartment;
@@ -126,6 +126,18 @@ impl Stream for Source {
     }
 }
 
+impl Polled for Source {
+    type Packet<'a> = WasapiPacket<'a>;
+
+    fn next(&mut self) -> Result<Option<WasapiPacket<'_>>, MicError> {
+        // SAFETY: no buffer is currently held; this is a nonblocking capture-size query.
+        if unsafe { self.input.GetNextPacketSize() }.map_err(|_| MicError::Unavailable)? == 0 {
+            return Ok(None);
+        }
+        WasapiPacket::acquire(&mut self.input, self.format).map(Some)
+    }
+}
+
 impl Drop for Source {
     fn drop(&mut self) {
         if self.stop().is_err() {
@@ -209,13 +221,33 @@ fn live(token: &Generation, session: &AtomicBool) -> Result<(), MicError> {
 }
 
 pub(in crate::platform) fn collection_start() -> Result<u64, MicError> {
+    let (ticks, frequency) = performance_clock()?;
+    capture_cutoff_100ns(ticks, frequency)
+}
+
+/// Key-up on the same clock, rounded back so nothing captured after it is admitted.
+pub(in crate::platform) fn collection_end() -> Result<u64, MicError> {
+    let (ticks, frequency) = performance_clock()?;
+    key_up_100ns(ticks, frequency)
+}
+
+fn performance_clock() -> Result<(i64, i64), MicError> {
     let mut frequency = 0;
     // SAFETY: the output is writable and stays alive through the call.
     unsafe { QueryPerformanceFrequency(&raw mut frequency) }.map_err(|_| MicError::Timestamp)?;
     let mut ticks = 0;
     // SAFETY: the output is writable and stays alive through the call.
     unsafe { QueryPerformanceCounter(&raw mut ticks) }.map_err(|_| MicError::Timestamp)?;
-    capture_cutoff_100ns(ticks, frequency)
+    Ok((ticks, frequency))
+}
+
+fn key_up_100ns(ticks: i64, frequency: i64) -> Result<u64, MicError> {
+    let ticks = u128::try_from(ticks).map_err(|_| MicError::Timestamp)?;
+    let frequency = u128::try_from(frequency).map_err(|_| MicError::Timestamp)?;
+    (ticks * 10_000_000)
+        .checked_div(frequency)
+        .and_then(|at| u64::try_from(at).ok())
+        .ok_or(MicError::Timestamp)
 }
 
 fn capture_cutoff_100ns(ticks: i64, frequency: i64) -> Result<u64, MicError> {
@@ -289,46 +321,12 @@ fn collect(
             rate: source.format.rate,
         })
         .map_err(|_| MicError::Unavailable)?;
-    let result = read(source, token, session, output, packets, &mut raw, boundary);
+    let result = stream::poll(source, token, session, output, packets, &mut raw, boundary);
     if result.is_err() {
         token.cancel();
     }
     raw.zeroize();
     result
-}
-
-fn read(
-    source: &mut Source,
-    token: &Generation,
-    session: &AtomicBool,
-    output: &Sender<MicPcm>,
-    packets: &mut Packetizer,
-    raw: &mut [u8],
-    boundary: &mut PacketBoundary,
-) -> Result<(), MicError> {
-    loop {
-        let now = Instant::now();
-        let mode = token.mode(session, now)?;
-        boundary.observe(mode);
-        if mode == Mode::Release {
-            return Ok(());
-        }
-        // SAFETY: no buffer is currently held; this is a nonblocking capture-size query.
-        if unsafe { source.input.GetNextPacketSize() }.map_err(|_| MicError::Unavailable)? == 0 {
-            std::thread::park_timeout(POLL);
-            continue;
-        }
-        let packet = WasapiPacket::acquire(&mut source.input, source.format)?;
-        let copied =
-            stream::copy_packet(token, session, boundary, source.format, packet, raw, now)?;
-        // The gate and session are still read per frame; only the deadline clock is per copy.
-        let copied_at = Instant::now();
-        for frame in raw[..copied].chunks_exact(source.format.frame_bytes()) {
-            token.mode(session, copied_at)?;
-            packets.push(source.format.mono(frame)?, output)?;
-        }
-        raw[..copied].zeroize();
-    }
 }
 
 struct WasapiPacket<'a> {

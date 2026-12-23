@@ -6,19 +6,24 @@ use std::fs::File;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants;
 use kumochi_protocol::voice::{NATIVE_FILES, NativeFile};
 use kumochi_storage::hold_file;
 
 use super::super::library::{Library, PinError, check_pin};
-use super::super::windows::{missing_dependency, modules, open_locked, system_dir};
+use super::super::windows::{is_held, missing_dependency, modules, open_locked, system_dir};
 use super::super::{hold_chain, owner_only_dir};
 use super::{NativeError, Sherpa, telemetry, untrusted};
 
 pub(super) const SHERPA: &str = "sherpa-onnx-c-api.dll";
 /// Where the pins are staged, under the trusted root.
 const STAGE: [&str; 2] = ["natives", "sherpa-onnx-2.0.1"];
+/// Held in the first staging folder by the one worker that's staging.
+const STAGING_LOCK: &str = "staging.lock";
+/// How long a worker waits for another's copy, well under a load's 30 s [guess].
+const STAGING_WAIT: Duration = Duration::from_secs(15);
 pub(super) const ORT: &str = "onnxruntime.dll";
 
 /// Every module the two pinned DLLs import by name, lower case, from the import tables in
@@ -134,6 +139,8 @@ mod load {
 /// made owner-only. A staged file that matches its pin is kept; any other is replaced by a copy
 /// read through a source handle that refuses writers and checked while it streams. Each staged
 /// file is then opened against writers and deleters, checked and verified through that handle.
+/// Speech input's worker and Supertonic's start together, so one stages at a time; the other then
+/// finds the copies made.
 pub(crate) fn stage(
     source: &Path,
     root: &Path,
@@ -145,6 +152,7 @@ pub(crate) fn stage(
         dir.push(name);
         folders.push(owner_only_dir(&dir).map_err(untrusted)?);
     }
+    let _staging = staging_lock(&root.join(STAGE[0]), STAGING_WAIT)?;
     let mut files = Vec::with_capacity(pins.len());
     for pin in pins {
         let path = dir.join(pin.name);
@@ -162,6 +170,25 @@ pub(crate) fn stage(
         files,
         _folders: folders,
     })
+}
+
+/// The lock file in `natives`, open with no sharing, which Windows lets go of with this process.
+pub(crate) fn staging_lock(natives: &Path, wait: Duration) -> Result<File, NativeError> {
+    let until = Instant::now() + wait;
+    loop {
+        match File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(natives.join(STAGING_LOCK))
+        {
+            Err(error) if is_held(&error) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            lock => return lock.map_err(|_| NativeError::Load),
+        }
+    }
 }
 
 fn hold_verified(path: &Path, pin: &NativeFile) -> Result<File, NativeError> {
