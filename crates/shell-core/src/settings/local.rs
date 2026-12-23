@@ -114,7 +114,7 @@ pub enum LocalStatus {
 }
 
 /// One model to pick.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocalRow {
     /// Where its server listens.
     pub address: LoopbackAddress,
