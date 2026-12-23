@@ -503,6 +503,7 @@ fn trip_open() -> Cards {
             title: "Trip to Lisbon".into(),
             group: Some(Group::NeedsYou),
             stopped: None,
+            app: None,
         },
         ..board_cards()
     }

@@ -309,6 +309,7 @@ fn task_titles_stay_out_of_control_diagnostics_and_recordings() {
                 state: super::TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: Some(super::AppName::new(title).unwrap()),
         })),
     };
     let payload = postcard::to_allocvec(&message).unwrap();

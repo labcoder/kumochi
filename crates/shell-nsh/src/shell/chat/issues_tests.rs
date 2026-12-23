@@ -583,7 +583,7 @@ fn the_file_issue_confirmation_can_scroll_to_its_consequence() {
                         manage_usage: computed(|| false),
                         pick_model: computed(|| false),
                     },
-                    crate::platform::typing_view::Room::new(|| false),
+                    crate::platform::typing_view::Room::fixture(),
                 ),
             );
             view().size_full().child(history).child(recovery)

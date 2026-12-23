@@ -781,7 +781,7 @@ flowchart LR
 | Page message | Direction | Fields |
 |---|---|---|
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
-| `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
+| `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`, optional `app`), `next` |
 | `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `working`, `as_of_ms`), `Changed` or `Narrow` |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
@@ -1079,8 +1079,8 @@ new task was started from. `AppName` is 1 to 64 characters on one line, with no 
 invisible character except the joiners U+200C and U+200D, checked on both sides; its `Debug` prints only a length.
 
 - The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
-  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). Any other turn drops it, and
-  so does a refused one or the pair's end.
+  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). The next typed turn or the
+  pair's end drops it, so a refused turn's name waits in memory until then and links nothing.
 - The shell writes it directly before the turn's submit frame, after any upload, in one step. An
   upload can be cancelled and its turn's number used again, so a name sent before the upload could
   reach a later turn that has no link.

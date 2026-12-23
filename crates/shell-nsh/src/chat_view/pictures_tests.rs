@@ -92,7 +92,7 @@ impl Component for App {
                     manage_usage: computed(|| true),
                     pick_model: computed(|| true),
                 },
-                crate::platform::typing_view::Room::new(|| false),
+                crate::platform::typing_view::Room::fixture(),
             ),
         )
         .0

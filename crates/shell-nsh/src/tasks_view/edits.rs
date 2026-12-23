@@ -19,7 +19,7 @@ use crate::ui::button::{Kind, compact};
 use crate::ui::control::focus_ring;
 use crate::ui::focus;
 use crate::ui::question::question;
-use crate::ui::text::{before_buttons, body, heading, muted_on_card, tooltip};
+use crate::ui::text::{self, before_buttons, body, heading, muted_on_card};
 use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
 
@@ -92,7 +92,7 @@ pub(super) fn name_row(
                         view()
                             .flex_1()
                             .min_w(px(0.0))
-                            .tooltip(tooltip(title))
+                            .tooltip(text::note(move || title().into()))
                             .child(
                                 heading(title, Size::TextTitle, Size::LeadingTitle)
                                     .number_of_lines(move || if short() { 1u32 } else { 2 })

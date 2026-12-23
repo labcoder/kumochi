@@ -2396,6 +2396,7 @@ mod tests {
                 state: super::TaskState::Sleeping,
             }),
             last_line: "🌥".repeat(MAX_LAST_LINE_BYTES / 4),
+            app: None,
         };
         let list = DataToShell::ThreadList {
             request: u32::MAX,
@@ -2408,9 +2409,10 @@ mod tests {
         };
         // Per row: id, a 2-byte length and 320 bytes of title, time, kind, Some, a 1-byte length
         // and 64 bytes of slug, effort, connection, the task, then a 2-byte length and 200 bytes
-        // of last line.
+        // of last line, and no app. A page of long app names too ends early, as one of long titles
+        // from an older build does.
         let task_len = 1 + 1 + 10 + 1 + 10 + 1;
-        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200;
+        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200 + 1;
         let bytes = frame::encode(&list, Pipe::Data).unwrap();
         assert_eq!(MAX_PAGE_ROWS, 50);
         assert_eq!(MAX_PAGE_BYTES, 32 * 1024);

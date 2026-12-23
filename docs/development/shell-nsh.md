@@ -2100,7 +2100,7 @@ disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its pic
 the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
 `typing::Room` shares a height too short for everything, in this order: the message box at its
-smallest, three lines of the conversation, the card's action, then a task's heading. So as the
+smallest with its question and notices, three lines of the conversation, the card's action, then a task's heading. So as the
 room below the header shrinks, the card shrinks and scrolls in its own viewport, a task's name
 drops to one line (its tooltip has the whole name), the heading scrolls away above the
 conversation, and last the card and the same mounted editor scroll in one viewport. The heading
@@ -2526,6 +2526,37 @@ sequenceDiagram
         Box->>Pump: Resume(source, ticket, words)
     end
 ```
+
+#### The box's image
+
+`attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "An attached image"): the
+picture button left of the model chip, and a row above the words with the image's chip, or why there's
+none and **Choose an image…** and **Continue without it**. The row is always the field's sibling, so an
+image never makes the field again. Nothing shows while the pump offers no image.
+
+- **Off always says why.** One decision per control (`pick_off`, `send_off`) turns it off, names it and is
+  its note: an open file window or question counts as much as the image. With an image held and no
+  words, the empty box ends in Send rather than the talk keys, and its hint asks for words.
+- **The file window opens over the host that asked.** The press leaves its window in
+  `Presses::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
+  double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
+  the focus.
+- **The file's name** is one line that loses its middle at the width there is, so its extension shows; a
+  screen reader hears all of it. It hears who the image goes to only while it could go.
+- **Room.** The model's name gives way to row two's right end, losing its middle, which keeps its level.
+  The card's least height grows by the image's row (`BoxState::composer_min`), and so does the room a
+  dock needs before the chat's recovery card scrolls apart from the box.
+- **A press carries what it was made on** ([custody.md](custody.md), "An attached image"), so Enter is
+  refused for the reason Send shows. A held Return submits nothing: × and **Continue without it** hand the
+  focus to the field, and only a fresh press sends.
+
+| Change | Motion | Reduced motion |
+|---|---|---|
+| The button and × under the pointer or pressed | the shared control states | the press lands at once |
+| The row arrives | fades in over `LIGHT_MS`; its height changes at once, so the words never drift | at once |
+| The row leaves, or an image is refused or removed | at once | the same |
+| Preparing to ready | the spinner and the picture cross-fade in place, `LIGHT_MS` | at once |
+| The spinner | turns only while an image is prepared | still |
 
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
@@ -4512,7 +4543,8 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
-starts; macOS registers none, so it refuses there. Nothing in the shell asks yet.
+starts; macOS registers none, so it refuses there. The
+shell asks only for an attached image ("The box's image"), so not while `ATTACH_IMAGES` is off.
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running

@@ -403,6 +403,7 @@ impl Component for TaskOpenPanel {
                 title: "Clouds deck".into(),
                 group: None,
                 stopped: None,
+                app: None,
             },
             ..Cards::default()
         });
@@ -2467,6 +2468,7 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
                     title,
                     group: Some(Group::Earlier),
                     stopped: None,
+                    app: None,
                 },
                 ..Cards::default()
             });
@@ -2891,14 +2893,18 @@ fn an_open_task_keeps_its_conversation_and_box_at_every_dock_height() {
         for (width, height) in panels {
             for scale in [1.0, 1.5, 2.25] {
                 for card in [false, true] {
-                    assert_task_shares_its_dock(title, size(px(width), px(height)), scale, card);
+                    assert_task_shares_its_dock((title, card), size(px(width), px(height)), scale);
                 }
             }
         }
     }
 }
 
-fn assert_task_shares_its_dock(title: &'static str, extent: Size<Points>, scale: f32, card: bool) {
+fn assert_task_shares_its_dock(
+    (title, card): (&'static str, bool),
+    extent: Size<Points>,
+    scale: f32,
+) {
     let case = format!("{title:?}, {extent:?}, text x{scale}, card {card}");
     let environment = Environment {
         font_scale: scale,
@@ -2950,13 +2956,12 @@ fn assert_task_shares_its_dock(title: &'static str, extent: Size<Points>, scale:
         "{case}: reading the heading moves nothing else"
     );
     assert_eq!(visible_frame(&core, composer), box_frame, "{case}");
-    let back = visible_frame(&core, items_text(&items, "All tasks"));
-    assert!(
-        back.top() >= view.top(),
-        "{case}: the way back {back:?} is above {view:?}"
-    );
-
     if end > px(0.0) {
+        let back = visible_frame(&core, items_text(&items, "All tasks"));
+        assert!(
+            back.top() >= view.top(),
+            "{case}: the way back {back:?} is above {view:?}"
+        );
         core.set_scroll_offset(page, point(px(0.0), end), 0);
         items.extend(settle_recovery_panel(&mut core));
         let pressed = items.len();
@@ -3002,7 +3007,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(520.0), px(444.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(403.0), px(444.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");

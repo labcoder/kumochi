@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
+use kumochi_shell_core::attach::AttachId;
 use kumochi_shell_core::custody::{Field, SlotKey};
 use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::kumo::Mood;
@@ -19,15 +20,17 @@ use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
-    request_animation_frame, signal, stored, untracked, view, when,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_path_for, provide_context,
+    px, request_animation_frame, signal, spawn, stored, untracked, view, when,
 };
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 
 use super::tasks_view::{self, TasksState};
-use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP};
+use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP, Presses};
 use crate::platform::box_editor::{BoxEditor, Editors};
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
+use crate::platform::shell::chat::attach::FilePicked;
 use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
@@ -36,6 +39,9 @@ use crate::ui::button::{Kind, compact, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
+
+/// What the file window offers. The worker decides by the bytes, whatever the name says.
+const IMAGE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -46,8 +52,7 @@ pub(super) struct ViewState {
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
     tasks: TasksState,
-    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
-    fence: Stored<Option<InputFence>>,
+    presses: Stored<Presses>,
 }
 
 impl ViewState {
@@ -62,7 +67,7 @@ impl ViewState {
 
     fn make(chat: Option<Conversation>, fence: Option<InputFence>) -> Self {
         Self {
-            fence: stored(fence),
+            presses: stored(Presses { fence, over: None }),
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
@@ -77,9 +82,9 @@ impl ViewState {
         self.tasks.editors
     }
 
-    /// The view's fence on held input.
-    pub(super) fn fence(self) -> Stored<Option<InputFence>> {
-        self.fence
+    /// What a box's presses use on their way to the pump.
+    pub(super) fn presses(self) -> Stored<Presses> {
+        self.presses
     }
 
     /// The Tasks tab's state, which both hosts share.
@@ -104,6 +109,8 @@ impl ViewState {
             composer: self.composer,
             refusal: self.refusal,
             seat: seat(navigation, cards),
+            presses: self.presses,
+            image_height: signal(px(0.0)),
             hint: computed(move || {
                 cards.with(
                     |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
@@ -136,6 +143,37 @@ impl ViewState {
 
     pub(super) fn composer(self, composer: Composer) {
         self.composer.set(composer);
+    }
+
+    /// Opens the system's file window for one image, over the host whose picture button asked, and
+    /// answers for `id`. With no such host it answers as one that couldn't open. The pick is
+    /// revoked, and answered as cancelled, if that window goes first.
+    pub(super) fn pick_image(self, id: AttachId, natives: Sender<NativeEvent>) {
+        let words = catalog();
+        let picked = self.presses.with(|p| p.over.take()).map(|window| {
+            let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
+            let dialog = OpenDialog::files()
+                .title(words.get(Text::AttachWindowTitle))
+                .filter(images);
+            pick_path_for(&window, dialog)
+        });
+        drop(spawn(async move {
+            let answer = match picked {
+                None => FilePicked::Failed,
+                Some(picked) => match picked.await {
+                    Ok(Some(path)) => FilePicked::File(path),
+                    Ok(None) => FilePicked::Cancelled,
+                    Err(error) => {
+                        tracing::warn!(error, "the image file window didn't open");
+                        FilePicked::Failed
+                    }
+                },
+            };
+            natives
+                .send(NativeEvent::ImagePicked(id, answer))
+                .await
+                .ok();
+        }));
     }
 
     /// Custody's tells for one editor: a box's or a card's reply field.
@@ -304,7 +342,7 @@ pub(super) struct ChatMount {
     visit: Signal<Option<chat::Visit>>,
     tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
-    fence: Stored<Option<InputFence>>,
+    presses: Stored<Presses>,
     /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
     converses: Memo<bool>,
     /// A new task's conversation, which shows what it's for until it has one.
@@ -343,14 +381,14 @@ impl ChatMount {
             }
         }
         let route = Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose);
-        let stops = mount.map(|m| (m.visit, m.fence));
+        let stops = mount.map(|m| (m.visit, m.presses));
         move |input| match input {
             compose::Input::Stop(stop) => {
                 // With no visit to go with, a Stop does nothing, its hold's input included.
-                if let Some((visit, fence)) = stops
+                if let Some((visit, presses)) = stops
                     && visit.get_untracked().is_some()
                 {
-                    fence.with(|fence| compose::press_stop(stop, fence.as_ref(), &route));
+                    presses.with(|p| compose::press_stop(stop, p.fence.as_ref(), &route));
                 }
             }
             input => route(input),
@@ -477,7 +515,7 @@ impl Header {
         tasks: TasksState,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
-        fence: Stored<Option<InputFence>>,
+        presses: Stored<Presses>,
     ) -> ChatMount {
         let navigation = self.navigation;
         let converses = computed(move || self.converses(tasks));
@@ -543,7 +581,7 @@ impl Header {
             visit,
             tasks,
             natives,
-            fence,
+            presses,
             converses,
             fresh,
             caught_up,
@@ -846,7 +884,9 @@ impl Mount {
             });
         };
         let conversation = chat.as_ref().map(|mount| mount.conversation);
-        let room = typing_view::Room::new(move || conversation.is_some_and(Conversation::carded));
+        let room = typing_view::Room::new(&boxed, move || {
+            conversation.is_some_and(Conversation::carded)
+        });
         let choose = move |tab, intent| {
             if tab == Tab::Tasks && !inactive(Tab::Tasks) {
                 room.show_heading();
