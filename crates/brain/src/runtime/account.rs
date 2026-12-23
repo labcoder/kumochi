@@ -14,7 +14,7 @@ use std::time::Duration;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, ErrorKey,
-    ModelInfo, PlanState, SettingsOp, UserError,
+    FallbackReason, ModelInfo, PlanState, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -713,6 +713,16 @@ impl Accounts {
             .listing
             .as_ref()
             .map(|listing| listing.models.as_slice())
+    }
+
+    /// Why no catalog was read, once the last read failed. Starting another read clears it. Most
+    /// failures read as offline whatever came back, so only the ones that say more are named.
+    pub(super) fn unread(&self) -> Option<FallbackReason> {
+        Some(match self.catalog.failure.as_ref()?.key() {
+            ErrorKey::PlanUnavailable => FallbackReason::PlanUnavailable,
+            ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
+            _ => FallbackReason::Unavailable,
+        })
     }
 
     #[cfg(test)]
