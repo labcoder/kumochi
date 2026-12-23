@@ -305,7 +305,7 @@ mod tests {
         check("from the bottom");
         order(host, HWND_TOP);
         check("the host raised over both");
-        order(back, HWND_TOP);
+        order(front, back);
         check("the back one in front");
         order(front, HWND_TOPMOST);
         check("the front one always on top");
