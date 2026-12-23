@@ -3608,6 +3608,66 @@ fn a_pictured_new_task_says_the_app_it_is_linked_to() {
     assert_eq!(*name, DataToBrain::TaskApp { turn: 1, app });
 }
 
+/// The same from the box itself: its screen button includes the screen, and its Send carries both the
+/// screen and the app the box shows. Mutations: let Send say it saw no screen; write the turn without
+/// the app.
+#[test]
+fn the_boxes_own_send_carries_the_screen_and_the_linked_app() {
+    use crate::platform::attach_view::tests::Mounted;
+
+    let now = Instant::now();
+    let strings = crate::words::catalog();
+    let mut typed = typed_ready(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    let app = kumochi_protocol::message::AppName::new("Notes").expect("a name");
+    typed.shell.chat.link_new(app.clone());
+    typed.shell.chat_settle(now);
+    typed.shell.exclusion_turn(now);
+    let field = typed.field(now);
+    let source = kumochi_shell_core::custody::Source { edits: 1, ..field };
+    typed.at = Some(source);
+    drop(typed.told_box(now));
+    let shows = |typed: &Typed| typed.shell.composer_for_tests().expect("the box shows");
+    let mut mounted = Mounted::writing(shows(&typed), WORDS, source);
+    assert!(mounted.reads(&strings.linked_app("Notes")));
+    for (button, chip) in [(Text::TypedScreenInclude, true), (Text::MessageSend, false)] {
+        let asked = mounted.asks(&strings.get(button));
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        for input in asked {
+            typed.ask(input, now);
+        }
+        if chip {
+            drop(typed.told_box(now));
+            mounted.project(shows(&typed));
+            assert!(mounted.reads(&strings.get(Text::TypedScreenChip)));
+        }
+    }
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let sent: Vec<_> = std::iter::from_fn(|| typed.sent.try_recv().ok())
+        .filter(|frame| {
+            matches!(
+                frame,
+                DataToBrain::TextSubmit { .. } | DataToBrain::TaskApp { .. }
+            )
+        })
+        .collect();
+    let [
+        name,
+        DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::Screen(_),
+            thread: None,
+            text,
+        },
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(*name, DataToBrain::TaskApp { turn: 1, app });
+    assert_eq!(text.as_str(), WORDS);
+}
+
 /// A link that changes while a new task's pictured message is covered. A second app takes the message
 /// back, with its words and its check, and the next press sends the screen and that app. Removing the
 /// link lets the message go on, with the screen alone. Mutations: leave the cover standing under a new
