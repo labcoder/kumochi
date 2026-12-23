@@ -2017,7 +2017,11 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
 delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
-move mends it. The button's name is its label and the message's words. A press goes to the pump as
+move mends it. A message written for the model on this computer that a cloud model would now get
+(`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
+this computer. Press Try again to send it to …", read out politely, and a press under that line sends
+it to that model only. If the model has changed since, the line changes and nothing goes.
+The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
 one that would stop another task's run asks the box's question first,
@@ -2586,9 +2590,10 @@ sequenceDiagram
     `MODEL_WRITE_TIME`, rereads, and the chip and an open picker go back to the saved choice
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
-    default, and while the default is local, or none because the brain couldn't read its settings,
-    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed;
-    so does a chat whose own choice is a local model. A chat's picker never lists local models.
+    default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
+    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
+    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
   the chip edits something else, such as another chat, a New chat promoted to a task or a chat
@@ -2609,6 +2614,8 @@ sequenceDiagram
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
+- **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
+  centred caption before the turn it's about: `chat-turns-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3464,28 +3471,33 @@ when the brain's `ScreenHolds` says the setting is off.
 
 ### Dismiss one drawing or mark
 
-The docked typing panel's **Dismiss one…** opens a focused picker. The button has a row of its own
-between the header and the conversation, in line with the header's button. The header stays at the
-top of the panel, where the overlay draws Kumo, and Settings and the task list keep their whole
-height. A panel under 240 points tall, by its own window's height, has no room for the row. Its
-header shows icons instead (`HeaderEnd`): **Dismiss one…**, then **Open as window**. Each keeps its
-whole name for a screen reader and in its tooltip. Where only one fits it is **Dismiss one…**, as
-the tray menu has the other. Under about 335 points wide, or 410 at 150% text, neither fits, so
-nothing there dismisses one drawing alone. Point at the drawing or mark without clicking, then
-activate **Dismiss at pointer** with Enter, Space or an assistive action.
+The docked typing panel's **Dismiss one…** opens a focused picker. The shell publishes availability
+only when it changes, from the drawing owner's repaint sample and receipt and the same eligible
+targets the picker lists. With no target or no working connection, drawing host or stage, the button is not
+mounted. In a tall panel its place between the header and the conversation keeps the same height
+without it, so the conversation and composer do not move. The header stays where the overlay
+draws Kumo; Settings and the task list keep their whole height.
+
+A panel under 240 points tall, by its own window's height, uses header icons instead (`HeaderEnd`):
+**Dismiss one…**, then **Open as window**. Each keeps its whole name for a screen reader and in its
+tooltip. Where only one fits it is **Dismiss one…** if available, otherwise **Open as window**.
+Under about 335 points wide, or 410 at 150% text, neither fits. Point at the drawing or mark without
+clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
 The picker also lists the choices with their approximate location. A drawing is named by its own
 title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
 readable title is left without control and direction characters. Titled drawings in the same place
 also say their side of each other (left, middle or right; upper or lower when they are further
 apart that way), and so do untitled ones. A titled one that still shares its place and side
 with any other row, a mark's included, adds its number: two long titles can be cut to the same
-words, and a title can read like a numbered name. A title is cut to its row,
-never what follows it, and the button's accessible name has all of both. A failed cursor read
+words, and a title can read like a numbered name. Names start at the same edge of their rows.
+A titled row keeps its location and number at the far end. Only the title is cut to fit, and the
+button's accessible name has all of both. A failed cursor read
 closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
 header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
 the text size. Esc cancels and returns focus to the opener, or to the
-selected tab if the opener went while the picker was open; leaving or reopening the panel
-cancels without pulling focus back.
+selected tab if the opener went while the picker was open. An availability change does not close
+an open picker. If the opener itself had focus when it went, focus moves to the selected tab;
+otherwise focus stays where it is. Leaving or reopening the panel cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
 the picker can list drawings again as soon as the trail starts fading.
@@ -4632,6 +4644,11 @@ selection. Multiline fills accept LF, not CR, so the text round-trips. The adapt
 the whole native write and restores the prior draft and selection on failure. Lowering the
 limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
+
+On Windows, changing text size need not change display scale. RichEdit keeps explicit formats
+on existing runs and paragraphs even when its defaults change. The field compares the resolved
+font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
+to the draft after any composition ends. A one-line draft then fits again when text shrinks.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`

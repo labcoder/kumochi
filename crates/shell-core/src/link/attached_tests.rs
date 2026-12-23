@@ -169,6 +169,32 @@ fn an_attached_submit_goes_only_with_its_image_and_an_image_only_with_one() {
     assert_eq!(sent[2], submit(1, "look"));
 }
 
+/// Words sent on with an image go as any attached submit does: with it, never without. Mutations:
+/// let `send_data` queue one; refuse it its image.
+#[test]
+fn an_attached_submit_whose_words_were_sent_on_goes_only_with_its_image() {
+    let (link, sent) = LinkHandle::recording();
+    let session = Session::detached(1, Incarnation(1));
+    let submit = DataToBrain::TextSubmit {
+        turn: 1,
+        screen: ScreenChoice::AttachedSentOn(ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("synthetic-model").expect("a slug"),
+        }),
+        thread: None,
+        text: "look".into(),
+    };
+    assert_eq!(
+        link.send_data(&session, submit.clone()),
+        Err(SendDenied::Busy)
+    );
+    link.send_attached(&session, submit.clone(), sealed_of(&[1, 2, 3]))
+        .expect("it goes");
+    let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2], submit);
+}
+
 #[test]
 fn a_queued_attached_turn_prints_neither_words_nor_image() {
     let printed = format!(

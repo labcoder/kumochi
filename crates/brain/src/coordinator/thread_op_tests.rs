@@ -13,47 +13,64 @@ use crate::store::{Interruption, RunEnd, TitleSource};
 /// `fresh`'s main thread.
 const MAIN: ThreadId = ThreadId(1);
 
-/// No build serves a local server yet, so a thread's local choice is refused before the store,
-/// and while a local default is saved so is every set or clear: a thread that inherits it stays
-/// local.
+/// A thread's local choice reaches the store only while its server is ready and serves that model;
+/// a cloud one or none always does.
 #[test]
-fn local_routes_are_refused_before_the_store() {
-    use crate::config::DefaultIntent;
-    let on = |connection| ModelChoice {
-        model: ModelSlug::new("gpt-6.1-sol").expect("valid"),
-        effort: Effort::Medium,
+fn a_local_choice_is_saved_only_while_its_server_serves_it() {
+    use crate::coordinator::{Availability, Ready};
+    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName};
+    let on = |connection, model: &str| ModelChoice {
+        model: ModelSlug::new(model).expect("valid"),
+        effort: Effort::Low,
         connection,
     };
-    for (local_default, choice) in [
-        (
-            DefaultIntent::Other,
-            Some(on(kumochi_protocol::message::ConnectionKind::LocalChat)),
-        ),
-        (
-            DefaultIntent::Local,
-            Some(on(kumochi_protocol::message::ConnectionKind::ChatGpt)),
-        ),
-        (DefaultIntent::Local, None),
-        (
-            DefaultIntent::Unknown,
-            Some(on(kumochi_protocol::message::ConnectionKind::ChatGpt)),
-        ),
+    let serving = |model: &str| {
+        Availability::Ready(Ready {
+            connection: crate::context::ConnectionTag(7),
+            models: vec![ModelInfo {
+                slug: ModelSlug::new(model).expect("valid"),
+                display_name: ModelName::new(model).expect("valid"),
+                supported_efforts: None,
+            }],
+            images: Some(Vec::new()),
+            trusted_draw: false,
+        })
+    };
+    let local = || Some(on(ConnectionKind::LocalChat, "served"));
+    for (server, choice, saved) in [
+        (None, local(), false),
+        (Some(serving("another")), local(), false),
+        (Some(serving("served")), local(), true),
+        (None, Some(on(ConnectionKind::ChatGpt, "served")), true),
+        (None, None, true),
     ] {
         let mut core = fresh();
-        core.local_default = local_default;
-        assert_eq!(
-            core.handle(Input::ThreadOp(ThreadOp::SetModel {
+        if let Some(server) = server {
+            core.handle(Input::Engines(ConnectionKind::LocalChat, server))
+                .expect("heard");
+        }
+        let effects = core
+            .handle(Input::ThreadOp(ThreadOp::SetModel {
                 request: 7,
                 thread: T,
                 choice: choice.clone(),
-            })),
-            Ok(vec![Effect::Control(ControlToShell::ThreadModelSet {
+            }))
+            .expect("handled");
+        let expected = if saved {
+            Effect::Store(StoreOp::SetModel {
+                session: core.model_session(),
                 request: 7,
                 thread: T,
-                result: kumochi_protocol::message::ChoiceRead::Failed,
-            })]),
-            "{local_default:?} {choice:?}"
-        );
+                choice: choice.clone(),
+            })
+        } else {
+            Effect::Control(ControlToShell::ThreadModelSet {
+                request: 7,
+                thread: T,
+                result: ChoiceRead::Failed,
+            })
+        };
+        assert_eq!(effects, [expected], "{choice:?}");
     }
 }
 
@@ -181,8 +198,9 @@ fn deleting_the_main_thread_answers_not_hidden_before_anything_else() {
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(kumochi_protocol::message::WorkingTask {
                     thread: MAIN,
                     run: R,
