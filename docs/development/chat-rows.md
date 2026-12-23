@@ -154,8 +154,7 @@ conversation is opened or the reader jumps to the newest.
 
 `Wants::look` spends the want only when `Threads::chat_scrolled` admits the page. So a page that
 arrives never asks for the next by itself, however the list settles, and a refused page or a
-move made while another read was in flight is still owed at the next look. The host takes that
-look again when the read ends, if the rows are the same.
+move made while another read was in flight is still owed at the next look.
 
 The greeting offers typing alone while the dock's keys aren't heard: the backend has none, or
 they were refused or lost. The same goes while the shortcut is off, because its keys refused it or

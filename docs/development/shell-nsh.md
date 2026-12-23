@@ -5105,9 +5105,8 @@ alike: the engine moves a list no nearer than that, so a notch from there moves 
 
 So a page that arrives is looked at, but asks for nothing: only the reader's next move does.
 
-A look that arrives while another read is in flight can't ask, and nothing need change when
-that read ends. The shell keeps that look and takes it again, once, when the read ends with the
-same mapping. Any new heading, a jump to the newest or leaving drops it.
+A look that arrives while another read is in flight can't ask. If that read then changes
+nothing the list shows, no new look follows it, and the page comes with the reader's next notch.
 
 The list hears every notch over it, including one the composer's own scroll still owns. At a
 clamp under the pointer that notch loads one page, and the reader's place is kept.

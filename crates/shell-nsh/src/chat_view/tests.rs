@@ -3400,7 +3400,8 @@ fn a_history_that_fits_loads_one_page_for_each_time_it_is_opened() {
 
 #[test]
 fn a_page_held_back_by_a_refresh_is_loaded_when_the_refresh_lands() {
-    // A refresh that starts and lands between two frames is never drawn, and changes no row.
+    // A refresh that starts and lands between two frames is never drawn and changes no row, so
+    // no look follows it: the page it held back comes with the reader's next notch.
     for drawn in [true, false] {
         let mut m = Mounted::new(0);
         m.core.set_viewport(Size::new(px(480.0), px(480.0)));
@@ -3428,6 +3429,10 @@ fn a_page_held_back_by_a_refresh_is_loaded_when_the_refresh_lands() {
         });
         m.change(Change::Publish);
         apply_reader_inputs(&mut m);
+        if !drawn {
+            no_page_is_asked_for(&m, "nothing the list shows changed");
+            m.notch(-1.0);
+        }
         m.chat
             .fixture_update(|threads, _| reply(threads, &older(Some(250)), 249..=249, Some(249)));
         m.change(Change::Publish);
