@@ -136,6 +136,9 @@ pub enum Failure {
     /// The server doesn't list the model now; nothing was sent.
     #[error("the local server doesn't list the model")]
     Unlisted,
+    /// The server is an Ollama too old to answer; no words were sent.
+    #[error("the local server is an old Ollama")]
+    OldOllama,
 }
 
 impl Failure {
@@ -148,6 +151,7 @@ impl Failure {
             Self::Retired => ErrorKey::LocalMoved,
             Self::Remote => ErrorKey::LocalRemote,
             Self::Unlisted => ErrorKey::LocalModelGone,
+            Self::OldOllama => ErrorKey::LocalOllamaOld,
             Self::Request => ErrorKey::RequestRefused,
             Self::Spent => ErrorKey::LiveBudgetSpent,
             Self::AuthRequired | Self::Refused { .. } | Self::Provider => ErrorKey::LocalRefused,

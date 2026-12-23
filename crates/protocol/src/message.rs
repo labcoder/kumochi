@@ -1251,6 +1251,9 @@ pub enum ScreenHolds {
         /// This offer's revision.
         revision: NoticeRevision,
     },
+    /// The user turned screen holds off, and a typed message can't show the screen now either, for
+    /// this reason. Appended.
+    TypedOff(ScreenOff),
 }
 
 /// The model a [`ScreenHolds`] offers the screen to.
@@ -1270,10 +1273,10 @@ impl ScreenHolds {
     /// The offer as a hold may use it, or why it has none.
     ///
     /// # Errors
-    /// Says why holds are voice only; [`Self::TypedOnly`] reads as turned off.
+    /// Says why holds are voice only; [`Self::TypedOnly`] and [`Self::TypedOff`] read as turned off.
     pub const fn for_hold(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
         match self {
-            Self::TypedOnly { .. } => Err(ScreenOff::TurnedOff),
+            Self::TypedOnly { .. } | Self::TypedOff(_) => Err(ScreenOff::TurnedOff),
             Self::On { .. } | Self::Off(_) => self.for_typed(),
         }
     }
@@ -1301,7 +1304,7 @@ impl ScreenHolds {
                 slug,
                 revision: *revision,
             }),
-            Self::Off(off) => Err(*off),
+            Self::Off(off) | Self::TypedOff(off) => Err(*off),
         }
     }
 }

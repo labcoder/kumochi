@@ -25,7 +25,7 @@ use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
-use super::screen_send::ScreenSend;
+use super::screen_send::{ScreenInput, ScreenSend, ScreenShown};
 use super::{Chat, Visit};
 
 /// What the box asks of the pump.
@@ -37,15 +37,15 @@ pub(crate) enum Input {
     Stop(StopFor),
     /// The model chip and its picker.
     Pick(PickInput),
-    /// The screen check ticked or unticked.
+    /// The screen button and its chip.
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "the view ticks it once typed screen is offered (OSC-1105 E)"
+            reason = "the view presses it once the box draws the button (OSC-1105)"
         )
     )]
-    ScreenCheck(bool),
+    Screen(ScreenInput),
     /// The picture button and the image's chip.
     Attach(AttachInput),
     /// The remove button of the app the new task in that draft is linked to.
@@ -60,7 +60,7 @@ impl fmt::Debug for Input {
             Self::Edited => f.write_str("Edited"),
             Self::Stop(stop) => f.debug_tuple("Stop").field(stop).finish(),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
-            Self::ScreenCheck(on) => f.debug_tuple("ScreenCheck").field(on).finish(),
+            Self::Screen(input) => f.debug_tuple("Screen").field(input).finish(),
             Self::Attach(input) => f.debug_tuple("Attach").field(input).finish(),
             Self::Unlink(slot) => f.debug_tuple("Unlink").field(slot).finish(),
             Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
@@ -148,6 +148,8 @@ pub(crate) struct Composer {
     pub(crate) image: Option<ImageShown>,
     /// The app that slot's new task is linked to.
     pub(crate) app: Option<AppName>,
+    /// The screen button and its chip; none where no typed message can include the screen.
+    pub(crate) screen: Option<ScreenShown>,
 }
 
 /// A line beside the box: the shell's own, or the brain's reason in the words of its error.
@@ -191,9 +193,12 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
-    /// The image this shows, as a press made on it carries it.
+    /// The image and the included screen this shows, as a press made on them carries them.
     pub(crate) fn seen(&self) -> Seen {
-        self.image.as_ref().map_or_default(ImageShown::seen)
+        Seen {
+            screen: (self.screen.as_ref()).and_then(|screen| screen.included),
+            ..self.image.as_ref().map_or_default(ImageShown::seen)
+        }
     }
 
     /// Stop while this chat's turn works; otherwise the keys until the box holds words or an image,
@@ -256,6 +261,7 @@ impl fmt::Debug for Composer {
             .field("drawing_notice", &self.drawing_notice)
             .field("image", &self.image)
             .field("app", &self.app)
+            .field("screen", &self.screen)
             .finish()
     }
 }
@@ -312,12 +318,20 @@ pub(super) struct Compose {
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
+    /// The conversation whose message the check was last ticked for.
+    pub(super) screen_at: Option<SlotKey>,
+    /// Conversations whose message lost its check, each until its own box ticks, unticks or sends:
+    /// the check can go while no box shows, and the person hears it once back there.
+    pub(super) screen_gone: Vec<SlotKey>,
+    /// Tests offer typed messages the screen; production reads `TYPED_SCREEN`.
+    #[cfg(test)]
+    pub(super) typed_screen: bool,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
     pub(super) pictured: Option<(u64, u32, custody::EditorId)>,
     /// What the box was last told, while a visit shows it.
-    shown: Option<Composer>,
+    pub(super) shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
     pub(super) picker: Option<(ChipTarget, Picker)>,
 }
@@ -326,6 +340,11 @@ impl Compose {
     /// No question or cover stands, so a new send may be decided.
     pub(super) fn free(&self) -> bool {
         self.asking.is_none() && self.covering.is_none()
+    }
+
+    /// The check a message includes the screen under: ticked, or its send's own while that covers.
+    pub(super) fn included(&self) -> Option<ScreenCheck> {
+        (self.screen).or_else(|| self.covering.as_ref().map(ScreenSend::check))
     }
 }
 
@@ -388,7 +407,7 @@ impl Shell {
                 }
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
-            Input::ScreenCheck(on) => self.tick_screen(on),
+            Input::Screen(input) => self.screen_input(input),
             Input::Attach(input) => self.attach_input(input),
             Input::Unlink(slot) => self.chat.0.borrow_mut().unlink(slot),
             Input::Stop(_) | Input::Box(_) => {}
@@ -681,6 +700,7 @@ impl Shell {
             escape::Escape::Dismiss
         );
         let target = self.chip_settle();
+        let offered = self.screen_offered();
         let mut m = self.chat.0.borrow_mut();
         let boxed = m.follow_box();
         let backing = self.attach_now(&m);
@@ -706,6 +726,7 @@ impl Shell {
             });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
         let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
+        let screen = slot.and_then(|_| m.screen_shown(offered));
         let drafts = &m.compose.boxes;
         let (slot, held, held_for, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),
@@ -740,6 +761,7 @@ impl Shell {
             drawing_notice,
             image,
             app,
+            screen,
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.

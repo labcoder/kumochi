@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; owned file selection; focus rings in scroll views; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells; owned file selection; focus rings in scroll views; a video's open file (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -6065,6 +6065,35 @@ fn hit_testing_a_list_row_follows_its_instant_scroll() {
         c.press_target(2, point(px(10.0), px(25.0))),
         Some((row, point(px(10.0), px(25.0))))
     );
+}
+
+#[test]
+fn scroll_to_end_measures_a_row_that_grew_while_its_cell_was_spare() {
+    let mut c = core();
+    estimated_list(&mut c);
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Count(12),
+    })
+    .unwrap();
+    c.commit();
+    render_binds(&mut c, &mut 100, &mut Vec::new(), 50.0);
+    c.commit();
+    let last = cell_showing(&c, 2, 11);
+
+    c.apply(style_op(2, &[("height", StyleValue::Number(100.0))]))
+        .unwrap();
+    c.commit();
+    c.apply(style_op(last, &[("height", StyleValue::Number(350.0))]))
+        .unwrap();
+    c.commit();
+    c.apply(Op::Command {
+        id: 2,
+        command: Command::ScrollToEnd { animated: false },
+    })
+    .unwrap();
+    let batch = c.commit().unwrap();
+    assert_eq!(scrolled(&batch, 0.0), 11.0 * 50.0 + 350.0 - 100.0);
 }
 
 #[test]
