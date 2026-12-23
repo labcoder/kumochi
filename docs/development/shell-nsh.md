@@ -797,6 +797,8 @@ states from `ui::control::Pressable`, set once there:
   even when a hotkey opened the window. Welcome's Esc doesn't need that focus: it listens on the
   app window's content root, where a key starts when nothing is focused, so it still works after
   the focused button disables. A text field still shows its focus, since it takes typing.
+  A question focuses Cancel as it mounts (`after_render`): any later and the dialog's first
+  control has the focus until then, and one in the question's text scrolls it down to itself.
   With Windows' Underline access keys on (`SPI_GETKEYBOARDCUES`, Settings > Accessibility >
   Keyboard), focus shows at all times, as Win32 then draws focus rectangles: at open, in a window
   a click opened, and after a press. Tooltips still wait for the keyboard. The Windows backend
@@ -1937,6 +1939,13 @@ of this changes a layout. `panel/large_text_tests.rs` mounts every section, the 
 both of Privacy's questions at each size, and fails on text or a control that is shortened,
 overlaps, or is cut by anything around it.
 
+Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
+its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
+in a chat row, when the sentence and its button don't fit on one line). A name is cut with "…" and
+keeps its whole self for a screen reader, and its buttons keep their size: Next and the message
+box's model chip take one line (`ui::button::cut_to_fit`), an open task's name two. The talk keys in
+an empty box are cut too, once they would leave the chip less than its smallest width (`CHIP_MIN`).
+
 **After a relaunch.** A window left open comes back where the system brings an app's windows
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open
 (`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
@@ -2089,11 +2098,12 @@ returns the viewport to the box. The footer also reveals an already focused edit
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
 the same box. The header and virtual history stay outside that viewport, and the editor's top
-focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
-automatically revealing the editor: its start comes into view on arrival and when the footers
-switch between shared and separate scrolling. The editor can sit partly out of view while that
-warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
-wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+focus-ring clearance is inside the composer's scroll clip in either layout. A local-draft reminder
+takes priority over automatically revealing the editor: its start comes into view on arrival
+and when the footers switch between shared and separate scrolling. The editor can sit partly out
+of view while that warning is up. In a shared footer the reminder is a reading stop, with arrow
+keys to scroll through wrapped copy. Send and a fresh Enter on the same editor still answer it,
+but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
@@ -2538,6 +2548,13 @@ sequenceDiagram
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
+  A redraw that lost the old drawing uses this same line and the peek's glance, only on
+  the connection and task that received the failure. When the presenter rejects saved stills
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
+  priority refusals, questions and Stop or Retry controls still take their places. Ordinary
+  reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -4919,7 +4936,12 @@ runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
-no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
+no newer command superseded it. If the current list's offset was installed but row geometry
+was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
+Only that measurement can confirm an edge and ask for an older or newer page. A stale
+mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
+measured older edge; further motion at a native clamp need not produce another sample.
+The ordinary coalesced `on_scroll` is unchanged.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three

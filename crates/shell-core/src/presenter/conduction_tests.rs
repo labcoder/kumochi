@@ -200,6 +200,7 @@ fn authenticated_narration(case: NarratedCase) {
                 Effect::Admit(job) => presenter.completed(job.run(), now),
                 Effect::Prepare(job) => presenter.completed(job.run(&mut Shaper), now),
                 Effect::Recover(job) => presenter.completed(job.run(&mut Shaper), now),
+                Effect::RecoveryRejected => panic!("the test's saved drawing must recover"),
                 Effect::ConsumptionReady { scene, index } => {
                     presenter.consumption_ready(generation, scene, index, now)
                 }
