@@ -1642,6 +1642,7 @@ impl Coordinator {
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
             Input::ShellLost => {
+                self.drawing_input(crate::drawing::Input::CancelRedraw(None), &mut effects)?;
                 self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
@@ -2519,6 +2520,10 @@ impl Coordinator {
             | RunEnd::Interrupted(Interruption::ShellLost | Interruption::ViewStalled)
             | RunEnd::Failed(_) => crate::drawing::Loss::Tell,
         };
+        if outcome != RunEnd::Done {
+            self.drawing_input(crate::drawing::Input::CancelRedraw(Some(run.id)), effects)
+                .expect("ending a redraw needs no live call");
+        }
         self.drawing_closed(run.id, loss, effects);
         run.tools.drop_round();
         if run.turn_stored

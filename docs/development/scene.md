@@ -1383,8 +1383,8 @@ then works like this:
    is sealed exactly as by a pending write, so nothing else changes a scene or the budget.
    Closing the run, a Stop, a clear or a thread deletion cancels it, and nothing is written.
 3. If the scene's charge with the new layout, plus every other scene's, fits the caps, the
-   step is written and the scene keeps the prepared layout. A new scene's replacement victims
-   aren't counted, since they leave in the same write. If it doesn't fit, the call ends with
+   step is written and the scene keeps the prepared layout. Victims of a same-write replacement
+   aren't counted, since they leave in that write. If it doesn't fit, the call ends with
    `drawing.TooMuchToPaint` and nothing is written: a refused first step writes no `begin`,
    fires no replacement and keeps the earlier drawings.
 
@@ -2825,6 +2825,22 @@ drawing as it is.
 told: the sources' start, then `ScreenRelease`. An input before the start is older than the
 picture and isn't seen. What it set off can still reach the screen after the picture (a click
 whose page lands late), with no later event to see, and the order can't close that.
+
+### Durable cloud redraw with a spare slot
+
+A cloud model's direct `draw` can replace its thread's overlays without deleting them first.
+When there is a spare slot and the painted, semantic and retained layout charges fit for both
+sets, the brain stores the successor as an ordinary scene with no clears. It pins the old
+scene IDs, revisions, cuts and authors, then clears just that set after the successor's first
+matching `StepShown`. `StepReady` does not authorize deletion. Before the clear is submitted,
+a refusal, Stop, disconnect or expired paint wait clears only the successor. After submission,
+the existing durable clear is owed; the redraw no longer rolls back the successor. If the
+process stops before the old clear commits, recovery may show both.
+
+Only one such redraw waits for first paint at a time. Four occupied slots, or a redraw that
+can fit only when its prior drawings leave, still use the existing same-write replacement
+below. It still works at full capacity, but a late failure there can lose the old drawing
+(OSC-1906). The visual hold is not a durable backup.
 
 ### Bounded visual replacement
 
