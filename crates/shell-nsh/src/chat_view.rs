@@ -9,7 +9,7 @@ use kumochi_protocol::{
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
+    Answer, AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
 };
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
@@ -569,6 +569,8 @@ struct List {
     field: ElementRef,
     element: ElementRef,
     bottom: ElementRef,
+    /// The empty height under the last row.
+    blank: Memo<f32>,
     width: Signal<Points>,
     height: Signal<Points>,
     active: Memo<bool>,
@@ -809,7 +811,11 @@ impl List {
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
-            .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
+            .footer(
+                view()
+                    .h(move || px(self.blank.get()))
+                    .element_ref(&self.bottom),
+            )
             .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
@@ -927,6 +933,14 @@ pub(crate) fn content(
         field,
         element: element_ref(),
         bottom: element_ref(),
+        blank: computed(move || {
+            // Only a settled message has Copy's empty height for Latest to lie over.
+            let kept = conversation.page.with(|p| match p.rows.last() {
+                Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
+                row => matches!(row, Some((_, Row::Mine(_)))),
+            });
+            LIST_BOTTOM + f32::from(shares_footer() && !kept) * FLOATING_HEIGHT
+        }),
         width: signal(px(0.0)),
         height: signal(px(0.0)),
         active,

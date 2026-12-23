@@ -2141,7 +2141,9 @@ keys to scroll through wrapped copy. Send and a fresh Enter on the same editor s
 but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes, except where the footer
 is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
-moves nothing. What stands over the box, such as a reminder or a kept message, is counted before
+moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
+under anything else, such as words still being written, the list adds as much itself. Further up,
+Latest lies over the words passing under it, below the three lines the conversation keeps. What stands over the box, such as a reminder or a kept message, is counted before
 the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
