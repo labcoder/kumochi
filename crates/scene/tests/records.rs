@@ -329,7 +329,7 @@ fn only_an_unknown_shape_name_on_a_new_node_falls_back() {
     assert_eq!(error(saved).code, ErrorCode::OutOfRange, "a saved record");
     for (put, expected) in [
         (
-            r#"{"node":{"id":"a","label":"A","shape":5}}"#,
+            r#"{"node":{"id":"a","label":"A","shape":"cloud"}},{"node":{"id":"b","label":"B","shape":5}}"#,
             ErrorCode::Malformed,
         ),
         (
