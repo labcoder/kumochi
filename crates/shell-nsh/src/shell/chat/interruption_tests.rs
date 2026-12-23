@@ -465,45 +465,56 @@ fn dropped(event: Happens) -> bool {
     )
 }
 
-/// No written rule says where the words go: a Stop, or for a hold a move to another chat, before
-/// the brain saved them, and then the save fails.
-fn undecided(event: Happens, kind: Kind, moment: Moment) -> bool {
+/// Whether the message belongs back in its box: the brain said it never kept it, or was lost before
+/// it said it had, which a hold hears when it is stored and a typed message once it is answered. A
+/// typed message the lost brain had stored is then in both places, which beats being in neither.
+fn comes_home(event: Happens, kind: Kind, moment: Moment) -> bool {
     use Happens as E;
-    !saved(moment)
-        && (matches!(
-            event,
-            E::StopThenRefused | E::StopThenFailed | E::StopThenLost
-        ) || kind == Kind::Spoken && matches!(event, E::LeftThenLost | E::LeftThenFailed))
+    let told = moment >= Moment::Answering || kind == Kind::Spoken && saved(moment);
+    match event {
+        _ if dropped(event) => false,
+        E::Lost | E::StopThenLost | E::LeftThenLost | E::ReplacedThenLost => !told,
+        _ => !saved(moment),
+    }
 }
 
-/// What still breaks the rule below. Fixing one takes its arm out.
+/// What still breaks the rule below. A cell listed here that passes fails the table, so a fix takes
+/// its arm out.
 fn open(place: Place, event: Happens, kind: Kind, moment: Moment) -> bool {
     use Happens as E;
     let new = place == Place::New;
-    if kind == Kind::Spoken {
-        return !saved(moment)
-            && match event {
-                // The shell isn't told that the brain never kept the message.
-                E::Failed(_) | E::HoldRefused | E::HoldChanged => true,
-                // A hold in New has no thread to give its words back to.
-                E::Lost => new,
-                _ => false,
-            };
-    }
-    match event {
-        E::Failed(None | Some(ErrorKey::ModelUnavailable | ErrorKey::ScreenUnavailable))
-        | E::ReplacedThenFailed
-        | E::ReplacedThenLost => !saved(moment),
-        E::LeftThenFailed | E::RefusedThenLeft(_) => new,
-        // Typed words outlive a clear or erase whose answer was lost.
-        E::ClearUnansweredLost | E::EraseUnansweredLost => moment < Moment::Answering,
-        // custody.md brings a typed message home though the brain may have kept it.
-        E::Failed(Some(_)) | E::Lost | E::LeftThenLost => moment == Moment::Stored,
+    match (event, kind) {
+        // Ruled 23 December: a Stop never throws the words away.
+        (E::StopThenRefused | E::StopThenFailed | E::StopThenLost, _) => {
+            comes_home(event, kind, moment)
+        }
+        // A hold's words go home to the conversation they were spoken in (ruled 23 December); for
+        // the rest, the shell isn't told that the brain never kept the message.
+        (
+            E::LeftThenLost | E::LeftThenFailed | E::Failed(_) | E::HoldRefused | E::HoldChanged,
+            Kind::Spoken,
+        )
+        | (
+            E::ReplacedThenFailed
+            | E::ReplacedThenLost
+            | E::Failed(None | Some(ErrorKey::ModelUnavailable | ErrorKey::ScreenUnavailable)),
+            Kind::Typed,
+        ) => !saved(moment),
+        (E::LeftThenFailed | E::RefusedThenLeft(_), Kind::Typed) => new,
+        // The brain is there and kept the message, but its failure brings the words home too.
+        (E::Failed(Some(_)), Kind::Typed) => moment == Moment::Stored,
+        // OSC-1929: a hold in New has no thread to give its words back to.
+        (E::Lost, Kind::Spoken) => new && !saved(moment),
+        // OSC-1930: typed words outlive a clear or erase whose answer was lost.
+        (E::ClearUnansweredLost | E::EraseUnansweredLost, Kind::Typed) => {
+            moment < Moment::Answering
+        }
         _ => false,
     }
 }
 
-/// A sent message's words are in the chat or back in its box, never in neither and never in both;
+/// A sent message's words are in the chat or back in its box, and only one of them where the shell
+/// was told which;
 /// what the user cleared never comes back; and nothing goes on saying the answer is being written.
 #[test]
 #[expect(clippy::too_many_lines, reason = "the table's events read as one list")]
@@ -567,9 +578,7 @@ fn every_interruption_leaves_a_message_in_one_place() {
                     .chain(failures.iter().map(|key| E::Failed(*key)))
                 {
                     // Only a stop, a newer turn or a delete interrupts a run whose shell is there, and each is its own event.
-                    if undecided(event, kind, moment)
-                        || open(place, event, kind, moment)
-                        || event == E::Interrupted && !saved(moment)
+                    if event == E::Interrupted && !saved(moment)
                         || event == E::ReplacedDone && !saved(moment)
                     {
                         continue;
@@ -581,7 +590,7 @@ fn every_interruption_leaves_a_message_in_one_place() {
                     cells += 1;
                     let found = cell.boxed_words(event);
                     let words = found.iter().filter(|words| *words == WORDS).count();
-                    let home = usize::from(!saved(moment) && !dropped(event));
+                    let home = usize::from(comes_home(event, kind, moment));
                     let what = match (words, home) {
                         (0, 1) => Some("LOST"),
                         (1, 0) if dropped(event) => Some("CAME BACK"),
@@ -590,7 +599,13 @@ fn every_interruption_leaves_a_message_in_one_place() {
                         _ => Some("TWICE"),
                     };
                     let covered = matches!(event, E::Erased | E::ReplacedThenFailed);
-                    if let Some(what) = what {
+                    let known = open(place, event, kind, moment);
+                    if known && what.is_none() {
+                        wrong.push(format!(
+                            "FIXED, so remove its arm in `open`: {place:?} {kind:?} | {moment:?} | {event:?}"
+                        ));
+                    }
+                    if let Some(what) = what.filter(|_| !known) {
                         wrong.push(format!(
                             "{what}: {place:?} {kind:?} | {moment:?} | {event:?}"
                         ));
