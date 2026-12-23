@@ -8,12 +8,12 @@ use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
-    control::{Pressable, clear, focus_ring},
+    control::{Pressable, RING_REACH, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
-    text::muted_on_card,
+    text::{before_buttons, body, muted_on_card},
     theme::{Size, Tone, text_input},
 };
 use crate::words::catalog;
@@ -30,7 +30,7 @@ use nsh_core::element::{
     cleanup, computed, dynamic, effect, element_ref, font_scale, px, reduce_motion,
     request_animation_frame, scroll, signal, stored, text, untracked, view, watch_scroll, when,
 };
-use nsh_core::geometry::{Length, Points};
+use nsh_core::geometry::{Length, Points, relative};
 use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
 use nsh_core::{
@@ -568,7 +568,8 @@ const FIELD_PAD: f32 = 12.0;
 const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * FIELD_PAD;
 const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
-const RING_SPACE: f32 = 4.0;
+/// What the talk keys leave the model chip at 100% text; past it their names are cut.
+const CHIP_MIN: f32 = 64.0;
 
 #[derive(Clone, Copy)]
 struct FooterScroll {
@@ -731,7 +732,7 @@ pub(crate) fn field(
         .child(
             view()
                 .flex_1()
-                .min_h(move || px(f32::from(!shares_footer.get()) * RING_SPACE))
+                .min_h(px(0.0))
                 .children(conversation.into_elements()),
         )
         .child(
@@ -746,9 +747,9 @@ pub(crate) fn field(
                 .child(refusal)
                 .child(
                     composer_plate(field, state, inset, keyed, footer.focused, events)
-                        .mt(move || px(f32::from(shares_footer.get()) * RING_SPACE)),
+                        .mt(px(RING_REACH)),
                 )
-                .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0)),
+                .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
         )
 }
 
@@ -810,7 +811,7 @@ fn composer_min() -> nsh_core::Points {
 }
 
 pub(crate) fn minimum_room() -> nsh_core::Points {
-    composer_min() + px(2.0 * RING_SPACE)
+    composer_min() + px(2.0 * RING_REACH)
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
@@ -1088,7 +1089,7 @@ fn send_row(
     let chord = computed(crate::platform::shortcut::heard_chord);
     let keys = dynamic(move || {
         let Some(chord) = chord.get() else {
-            return view().into_element();
+            return view().absolute().into_element();
         };
         let caps = view()
             .flex_row()
@@ -1096,18 +1097,30 @@ fn send_row(
             .gap(px(4.0))
             .accessible(true)
             .label(strings.with_keys(Text::MessageTalkKeys, chord))
-            .children(strings.keycaps(chord).into_iter().map(keycap));
-        end(shows(Trailing::Keys), caps).into_element()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .children(
+                strings
+                    .keycaps(chord)
+                    .into_iter()
+                    .map(|key| keycap(key).flex_shrink(1.0).min_w(px(0.0))),
+            );
+        end(shows(Trailing::Keys), caps)
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .into_element()
     });
     view()
         .relative()
+        .flex_row()
+        .justify_end()
+        .gap(px(8.0))
         .h(px(ACTION_HEIGHT))
         .mx(px(8.0))
         .child(
             view()
-                .absolute()
-                .left(px(0.0))
-                .top(px(0.0))
+                .flex_1()
+                .min_w(|| px(CHIP_MIN * font_scale()))
                 .h_full()
                 .flex_row()
                 .items_center()
@@ -1124,10 +1137,11 @@ fn send_row(
         .child(end(shows(Trailing::Stop), stop))
 }
 
-/// One of row two's ends, at its right edge; only the shown one is opaque and heard.
+/// One of row two's ends, at its right edge; only the shown one is opaque, heard and takes room
+/// from the chip.
 fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> View {
     view()
-        .absolute()
+        .flex_shrink_0()
         .h_full()
         .flex_row()
         .items_center()
@@ -1140,7 +1154,7 @@ fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> 
             }
         })
         .style_with(move |s| {
-            let s = s.right(px(0.0)).top(px(0.0));
+            let s = if shown() { s.relative() } else { s.absolute() };
             let s = if reduce_motion() {
                 s
             } else {
@@ -1285,21 +1299,14 @@ pub(crate) fn replace_question(
     confirmed: impl Fn() + 'static,
 ) -> View {
     let strings = catalog();
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            text(move || match task() {
-                Some(task) => strings.with_task(Text::TaskReplaceAsk, &task),
-                None => strings.get(Text::TaskReplaceAskUnnamed),
-            })
-            .accessibility_live_region(|| LiveRegion::Assertive)
-            .flex_1()
-            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-            .text_color(|| theme().foreground),
-        )
+    let row = || view().flex_row().flex_wrap().items_center().gap(px(8.0));
+    let asks = body(move || match task() {
+        Some(task) => strings.with_task(Text::TaskReplaceAsk, &task),
+        None => strings.get(Text::TaskReplaceAskUnnamed),
+    })
+    .accessibility_live_region(|| LiveRegion::Assertive);
+    let answers = row()
+        .max_w(relative(1.0))
         .child(
             action_button(
                 catalog().get(Text::TaskReplaceNotNow),
@@ -1316,7 +1323,8 @@ pub(crate) fn replace_question(
                 disabled,
             )
             .on_press(confirmed),
-        )
+        );
+    row().child(before_buttons(asks)).child(answers)
 }
 
 #[cfg(test)]
@@ -3192,11 +3200,20 @@ mod tests {
 
     #[test]
     fn the_tight_footer_keeps_space_for_the_composers_top_ring() {
+        assert_footer_keeps_space_for_the_composers_ring::<true>();
+    }
+
+    #[test]
+    fn the_separate_footer_keeps_the_composers_ring_outside() {
+        assert_footer_keeps_space_for_the_composers_ring::<false>();
+    }
+
+    fn assert_footer_keeps_space_for_the_composers_ring<const SHARED: bool>() {
         use nsh_core::{EventKind, EventPayload, MountItem};
 
         let mut core = Core::new(TextEngine::default(), Extent::new(px(403.0), px(84.0)));
         core.set_tokens(palette::tokens().expect("the product theme"));
-        core.mount_root(&Root::new::<Relinking<true>>(|| ()));
+        core.mount_root(&Root::new::<Relinking<SHARED>>(|| ()));
         let items = core.commit().expect("the box mounted").items;
         let input = items
             .iter()
@@ -3228,9 +3245,24 @@ mod tests {
         let end = (end - clip.frame.size.height).max(px(0.0));
         core.set_scroll_offset(footer, nsh_core::element::point(px(0.0), end), 0);
         let body = core.measure(composer).expect("the composer");
+        assert_eq!(body.page.y, px(4.0), "the box stays put at 100% text");
         assert!(
             body.page.y - clip.page.y >= px(4.0),
-            "the top ring fits inside the footer at its end"
+            "the top ring fits inside the footer at its end: box {:?}, clip {:?}",
+            body.page,
+            clip.page,
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        let focused = core.commit().expect("the focused footer");
+        assert_eq!(
+            focused.items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == composer => {
+                    Some((style.outline.width, style.outline.offset))
+                }
+                _ => None,
+            }),
+            Some((px(2.0), px(2.0))),
+            "the focus outline stays outside the composer"
         );
     }
 

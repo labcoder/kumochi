@@ -641,6 +641,65 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: it isn't
   stored, so a reloaded page shows the generic failure.
 
+### Falling back
+
+A message in Kumo's chat whose cloud model never got it, or turned it down before answering, goes on
+under the local server instead of failing (`coordinator/fallback.rs`). It keeps its run, so the
+person sees one message, one line saying why, and one answer. Two facts decide: the run's error and
+what is proven about delivery. `fallback::why` holds the whole table; a key it doesn't list never
+falls back.
+
+| The run's error | Falls back |
+|---|---|
+| Signed out, plan used up or not usable, key refused, out of credit, rate limited, unreachable, an outage, Claude Code not able to start | when the turn was `NotSent`, or `NotAccepted` by a `Whole` refusal ([responses.md](responses.md), "What a refusal proves") |
+| `ModelUnavailable` | only when the kind's models were never listed, for the reason they weren't (`set_unread`, which the runtime reports with each availability). A model that's gone is the person's to replace |
+| Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
+
+All of this must hold too: the run is in Kumo's chat and hasn't moved before; it has no answer
+text, tool call or drawing; it wasn't held and carries no screen or image; and the local server
+that was ready when the message arrived is the same one, and ready now. Otherwise the run ends as it
+does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
+
+```mermaid
+sequenceDiagram
+    participant E as cloud engine
+    participant C as coordinator
+    participant S as store
+    participant L as local server
+    E-->>C: failed, with its proof
+    C->>E: cancel
+    C->>S: FallBack
+    alt stored
+        S-->>C: FellBack { stored: true }
+        C->>S: build for the local server
+        C->>L: the message
+    else not stored
+        S-->>C: FellBack { stored: false }
+        C->>C: end with the cloud's error
+    end
+```
+
+- **The store goes first.** The run becomes the local server's in one transaction, and only then is
+  a request for it built. A move that can't be stored sends that server nothing.
+- **The cloud gets the message at most once.** The run never returns to its cloud model. If the
+  local model fails too, the run ends with that error, and a repeat to a cloud model needs the
+  person's own press for it by name.
+- **The line says only what's known.** `Unreachable` means no connection to the provider could be
+  opened. The errors that read as offline also cover replies nobody could use, so a failed model
+  list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
+  cause is certain. A saved key that can't be read or used is `SignedOut`. One that changed, or whose
+  check never ran, gives no reason, so its message doesn't move.
+- **The saved choice isn't touched.** The next message tries the chosen model first. The brain
+  keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
+  limit.
+- **Late events are stale.** The local build has a new attempt number and a fresh deadline. Stop, a
+  newer message and a lost shell end the run during the move as at any other time.
+- **Limits.** A gateway's error page or an empty 5xx isn't a `Whole` refusal, since a gateway can
+  fail after the model behind it began to answer, so that message doesn't move. Claude Code reports a
+  used-up plan and a lost connection alike, so nothing moves once its question went in. An Anthropic
+  401 retires its key without waiting for its body, so a message whose 401 came in pieces ends with
+  the key's notice, and the next one moves.
+
 ### Connection facts
 
 `ConnectionKind` is a wire and store discriminator, not an account, a vendor list or a grant.
