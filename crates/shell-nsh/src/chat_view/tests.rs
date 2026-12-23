@@ -3159,7 +3159,7 @@ fn evict_the_newest(m: &mut Mounted) {
         }
     });
     m.change(Change::Publish);
-    assert_eq!(m.window(), (1, 200));
+    assert_eq!(m.window(), (1, 200), "the newest hundred are evicted");
 }
 
 fn no_page_is_asked_for(m: &Mounted, why: &str) {
