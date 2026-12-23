@@ -91,7 +91,7 @@ edit. A composition's edits reach the draft as one, with the one range that cove
 range is checked against the text before and after the composition, not each step. Where one of
 a composition's edits gives no range and the one beside it does, the two can't join, so the
 draft takes what came before as an edit of its own, there, and the rest is counted from it. A field reports a composition's
-range when it commits; a cancelled composition reports none. The box
+range only where it can tell a commit from a cancel, which the Windows field can't. The box
 keeps a record for every source it sent from until a write lands, which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
 from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source

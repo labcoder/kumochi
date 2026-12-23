@@ -365,13 +365,14 @@ pub(crate) struct Notes {
 }
 
 /// What a run of edit messages replaced, as the selection saw it: typing, a paste, Backspace,
-/// Delete, a cut, or a composition that came and went unseen.
+/// Delete or a cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Typed {
     /// The selection before the first message and the caret after the last, each message
     /// starting at the caret the one before it left.
     Run { start: u32, end: u32, caret: u32 },
-    /// Messages that didn't follow one another: no one range covers them.
+    /// Messages that didn't follow one another, or a change no edit message made (a
+    /// composition, undo, a drop, the app's write): no range is sure.
     Apart,
 }
 
@@ -399,6 +400,27 @@ impl Typed {
             }),
             Some(_) => Some(Self::Apart),
         }
+    }
+
+    /// The range it replaced in a text of `before` UTF-16 units and how much it put there, the
+    /// text now having `after`; `None` when no range is sure or the numbers don't add up.
+    pub(crate) fn splice(self, before: u32, after: u32) -> Option<nsh_core::InputSplice> {
+        let Self::Run { start, end, caret } = self else {
+            return None;
+        };
+        let from = start.min(caret);
+        let inserted = caret - from;
+        // The text grew by what went in less what came out.
+        let out = i64::from(inserted) + i64::from(before) - i64::from(after);
+        let to = from.checked_add(u32::try_from(out).ok()?)?;
+        // The selection it began on is part of what came out. One taken to the end of the
+        // text counts the paragraph's end too, which isn't text.
+        let edits = to >= end.min(before) && to <= before && (to > from || inserted > 0);
+        edits.then_some(nsh_core::InputSplice {
+            start: from,
+            end: to,
+            inserted,
+        })
     }
 }
 
@@ -448,6 +470,9 @@ struct Host {
     /// Set synchronously while an IMM32 composition message sequence
     /// (`WM_IME_STARTCOMPOSITION` .. `WM_IME_ENDCOMPOSITION`) is active.
     ime_composing: Cell<bool>,
+    /// An edit message whose range is noted is being sent: a change made meanwhile is its own
+    /// (Modified for Kumochi).
+    tracked: Cell<bool>,
     /// The services (not counted: they hold the host), for timers and the
     /// queries notifications make. Null once they are released.
     services: Cell<*mut c_void>,
@@ -547,6 +572,7 @@ impl Editor {
             en_composing: Cell::new(false),
             active_comp_start: Cell::new(None),
             ime_composing: Cell::new(false),
+            tracked: Cell::new(false),
             services: Cell::new(std::ptr::null_mut()),
             drawing: Cell::new(false),
             visual_dirty: Cell::new(true),
@@ -823,6 +849,7 @@ impl Editor {
             || msg == WM_KEYDOWN && [VK_BACK.0, VK_DELETE.0].map(usize::from).contains(&wparam))
             && !self.is_composing();
         let before = (track_insert || deletes).then(|| self.raw_selection());
+        let outer = self.host().tracked.replace(before.is_some());
         let mut result = LRESULT(0);
         // SAFETY: the vtable's call with an out value; S_FALSE (not
         // handled) is a success the binding would hide.
@@ -835,6 +862,7 @@ impl Editor {
                 &mut result,
             )
         };
+        self.host().tracked.set(outer);
         if msg == WM_IME_ENDCOMPOSITION {
             self.host().ime_composing.set(false);
         }
@@ -856,7 +884,8 @@ impl Editor {
         (result, hr == S_OK)
     }
 
-    /// The edit messages so far were the app's write, not an edit of the user's.
+    /// The changes so far were the app's write or are reported: they say nothing of the next
+    /// edit.
     pub(crate) fn forget_typed(&self) {
         let mut notes = self.host().notes.get();
         notes.typed = None;
@@ -1934,6 +1963,10 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
     match code {
         EN_CHANGE => {
             notes.changed = true;
+            if !host.tracked.get() {
+                // No edit message made this change, so none can say what the turn replaced.
+                notes.typed = Some(Typed::Apart);
+            }
             host.visual_dirty.set(true);
             host.text_empty.set(None);
         }
@@ -1971,7 +2004,6 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
             host.en_composing.set(false);
             host.visual_dirty.set(true);
             host.text_empty.set(None);
-            let mut caret = None;
             if let Some(start) = host.active_comp_start.take() {
                 let services = host.services.get();
                 if !services.is_null() {
@@ -1990,7 +2022,6 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
                         );
                     }
                     let end = range.cpMax.max(0) as u32;
-                    caret = Some(end);
                     if end > start {
                         notes.inserted = Some(match notes.inserted {
                             Some((s, e)) => (s.min(start), e.max(end)),
@@ -2001,17 +2032,13 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
             }
             // A composition that started since the field last looked ended
             // unseen: its commit stays in the text as a plain edit.
-            match notes.composition_start.take() {
-                None => notes.composition_end = true,
-                Some((start, end, _)) => {
-                    notes.composition_ended_unseen = true;
-                    // Of the selection it started on, up to the caret it left.
-                    notes.typed = match caret {
-                        Some(caret) => Typed::after(notes.typed, (start, end), (caret, caret)),
-                        None => Some(Typed::Apart),
-                    };
-                }
+            if notes.composition_start.take().is_none() {
+                notes.composition_end = true;
+            } else {
+                notes.composition_ended_unseen = true;
             }
+            // Committed or cancelled, the field can't tell: a composition says no range.
+            notes.typed = Some(Typed::Apart);
         }
         _ => return S_OK,
     }

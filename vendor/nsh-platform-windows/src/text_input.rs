@@ -318,9 +318,6 @@ pub(crate) struct InputState {
     /// Committed UTF-16 range waiting for `set_range_lcid` until no IME
     /// composition is active (e.g. a commit coalesced with the next composition).
     pending_inserted: Cell<Option<(u32, u32)>>,
-    /// Escape cancelled the composition in progress: what it leaves is no edit of a range
-    /// (Modified for Kumochi).
-    cancelled: Cell<bool>,
     /// The placeholder, laid out, with its measured height (points).
     placeholder: RefCell<Option<(IDWriteTextLayout, f32)>>,
     /// What RichEdit drew last (in the content box's points), reused across
@@ -453,7 +450,6 @@ impl InputState {
                 font_generation: Cell::new(crate::text::font_generation()),
                 applied_lcid: Cell::new(None),
                 pending_inserted: Cell::new(None),
-                cancelled: Cell::new(false),
                 placeholder: RefCell::new(None),
                 drawn: RefCell::new(None),
                 record_retries: Cell::new(0),
@@ -2513,61 +2509,21 @@ fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
     }
 }
 
-/// How the field knows what an edit replaced (Modified for Kumochi).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Edit {
-    /// Edit messages: the selection before the first and the caret after the last.
-    Typed { start: u32, end: u32, caret: u32 },
-    /// A composition's commit: where it started and how much text followed it.
-    Composed { start: u32, tail: u32 },
-}
-
-impl Edit {
-    /// The range it replaced in a text of `before` UTF-16 units and how much it put there, the
-    /// text now having `after`; `None` for no edit, or when the numbers don't add up.
-    fn splice(self, before: u32, after: u32) -> Option<nsh_core::InputSplice> {
-        let (start, end, inserted) = match self {
-            Self::Typed { start, end, caret } => {
-                let from = start.min(caret);
-                let inserted = caret - from;
-                // The text grew by what went in less what came out.
-                let out = i64::from(inserted) + i64::from(before) - i64::from(after);
-                let to = from.checked_add(u32::try_from(out).ok()?)?;
-                // The selection it began on is part of what came out. One taken to the end of
-                // the text counts the paragraph's end too, which isn't text.
-                if to < end.min(before) {
-                    return None;
-                }
-                (from, to, inserted)
-            }
-            Self::Composed { start, tail } => (
-                start,
-                before.checked_sub(tail)?,
-                after.checked_sub(tail)?.checked_sub(start)?,
-            ),
-        };
-        let edits = start <= end && end <= before && (end > start || inserted > 0);
-        edits.then_some(nsh_core::InputSplice {
-            start,
-            end,
-            inserted,
-        })
-    }
-}
-
 /// Reports the committed text with a new edit count if it differs from what
-/// the engine has, or if `edit` replaced a range of it with the same text.
+/// the engine has, or if `typed` replaced a range of it with the same text in a field whose
+/// app follows stamps: a plain field's app hears of its text only when it changes.
 fn report_text(
     surface: &Surface,
     view: &NshView,
     input: &InputState,
-    edit: Option<Edit>,
+    typed: Option<Typed>,
 ) -> bool {
     let text = input.committed_text();
     let units = |text: &str| text.encode_utf16().count() as u32;
     let had = units(&input.reported_text.borrow());
-    let splice = edit.and_then(|edit| edit.splice(had, units(&text)));
-    if splice.is_none() && *input.reported_text.borrow() == text {
+    let splice = typed.and_then(|typed| typed.splice(had, units(&text)));
+    let stamp = input.shown_stamp.get();
+    if (splice.is_none() || stamp == 0) && *input.reported_text.borrow() == text {
         return false;
     }
     let count = input.count.get() + 1;
@@ -2575,7 +2531,6 @@ fn report_text(
     input.reported_text.replace(text.clone());
     // Always reported: the engine keeps the text for layout and for
     // dropping stale values, whether JS listens or not.
-    let stamp = input.shown_stamp.get();
     surface.event(
         view.id(),
         EventKind::ChangeText,
@@ -2604,26 +2559,12 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         };
         input.pending_inserted.set(Some(merged));
     }
-    // What the one edit of this turn replaced: a commit, or a run of edit messages, never both.
-    let ended = input.composing.get().filter(|_| notes.composition_end);
-    let mut edit = match (ended, notes.typed) {
-        (Some((start, tail)), None) => Some(Edit::Composed { start, tail }),
-        (None, Some(Typed::Run { start, end, caret })) if !notes.composition_end => {
-            Some(Edit::Typed { start, end, caret })
-        }
-        _ => None,
-    };
-    // A cancelled composition committed nothing: words it put back are no edit, and what it
-    // took with it is a change that says no range.
-    if !input.with_editor(Editor::is_composing).unwrap_or(false) && input.cancelled.take() {
-        edit = None;
-    }
     let mut changed = false;
     if notes.composition_end {
         // The commit's `onChangeText`, then the composition's end; any
         // composition started since belongs to the next span, not the commit.
         input.composing.set(started);
-        changed = report_text(surface, view, input, edit.take());
+        changed = report_text(surface, view, input, None);
         input.composing.set(None);
         report_composition(surface, view, input);
     }
@@ -2636,7 +2577,8 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         if input.composing.get().is_some() {
             report_composition(surface, view, input);
         } else {
-            changed |= report_text(surface, view, input, edit.take());
+            // What the edit messages of this turn replaced, when nothing else changed in it.
+            changed |= report_text(surface, view, input, notes.typed);
         }
     }
     if !input.is_composing() {
@@ -2685,6 +2627,8 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     }
     input.report_scroll();
     view.changed();
+    // What this turn changed since it looked is the field's own doing.
+    input.with_editor(Editor::forget_typed);
     changed
 }
 
@@ -2967,6 +2911,8 @@ fn set_value(
 ) {
     match ValueFate::of(count, input.count.get(), input.text() == text) {
         ValueFate::Shown => {
+            // An edit the field hasn't reported is part of what the app now takes as shown.
+            input.with_editor(Editor::forget_typed);
             input.reported_text.replace(text.to_owned());
             input.shown_stamp.set(stamp);
             return;
@@ -3741,7 +3687,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
         // from the field (`navigation::key_pressed`).
         _ if vk == VK_ESCAPE.0 => {
             if input.is_composing() {
-                input.cancelled.set(true);
                 notify_composition(surface, CPS_CANCEL);
                 return true;
             }
@@ -5141,11 +5086,11 @@ mod tests {
         assert_eq!(edits(&surface), [typed("acb", 1, 0, (1, 1, 1))]);
     }
 
-    /// Numbers that don't add up say no range: a selection the text didn't lose, or a
-    /// composition that began past the text. Mutation: report whatever the selection said.
+    /// Numbers that don't add up say no range: a selection the text didn't lose. Mutation:
+    /// report whatever the selection said.
     #[test]
     fn a_draft_range_that_does_not_add_up_is_not_reported() {
-        let run = |start, end, caret| Edit::Typed { start, end, caret };
+        let run = |start, end, caret| Typed::Run { start, end, caret };
         let said = |start, end, inserted| {
             Some(nsh_core::InputSplice {
                 start,
@@ -5160,11 +5105,7 @@ mod tests {
         assert_eq!(run(1, 1, 1).splice(3, 3), None);
         assert_eq!(run(0, 2, 0).splice(3, 3), None);
         assert_eq!(run(4, 4, 5).splice(3, 9), None);
-        let composed = |start, tail| Edit::Composed { start, tail };
-        assert_eq!(composed(1, 1).splice(3, 4), said(1, 2, 2));
-        assert_eq!(composed(1, 1).splice(2, 2), None);
-        assert_eq!(composed(3, 0).splice(2, 4), None);
-        assert_eq!(composed(0, 3).splice(2, 4), None);
+        assert_eq!(Typed::Apart.splice(3, 4), None);
     }
 
     #[test]
