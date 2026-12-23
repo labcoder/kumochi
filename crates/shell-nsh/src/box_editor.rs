@@ -96,8 +96,9 @@ pub(crate) struct BoxEditor {
     /// The source of the last edit that emptied the field: an erase after a clear's `if_at` and
     /// before a new draft proves that draft a rewrite, not the sent words plus an append.
     erased: Stored<Option<Source>>,
-    /// The sources the field sent from since its last write, and what its edits since made of
-    /// the words it held at each: a clear names the one its press was made at.
+    /// The sources the field sent from, and what its edits since made of the words it held at
+    /// each: a clear names the one its press was made at. A write keeps only those whose words
+    /// were gone before it.
     posted: Stored<Vec<(Source, Sent)>>,
     /// The slot and pane the current editor entered with.
     entered: Stored<Option<(SlotKey, Pane)>>,
@@ -675,8 +676,9 @@ impl BoxEditor {
     fn answer(self, write: &Write, answer: Answer, anchor: Option<(u64, String, String)>) {
         if let Answer::Applied(source) = answer {
             self.took.replace(write.words.as_str().to_owned());
-            // A write changes the words under every range.
-            self.posted.with(Vec::clear);
+            // A write changes the words under every range; that the sent ones were gone stays so.
+            self.posted
+                .with(|posted| posted.retain(|(_, sent)| *sent == Sent::Replaced));
             self.anchor.replace(anchor);
             self.left.replace(None);
             self.reminder.set(None);
