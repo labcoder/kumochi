@@ -889,6 +889,8 @@ pub(super) fn license(
                 strings.get(Text::VoiceLicenseCancel),
                 strings.voice_license_agree(bytes.unwrap_or_default()),
             ),
+            // Nobody agrees to terms they can't open.
+            move || !screen.with(|s| s.about.offers(Document::Supertonic)),
             move || asked.set(None),
             move || {
                 // Taken before anything re-renders, so a second press finds nothing to send.

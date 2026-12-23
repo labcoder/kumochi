@@ -1184,10 +1184,10 @@ thread_local! {
 }
 
 /// The shared Settings content on Voice, where the other languages' voice isn't installed,
-/// recording what it asks for.
-struct OfferedVoice;
+/// recording what it asks for. `PACKAGED` is whether the voice's license is there to open.
+struct OfferedVoice<const PACKAGED: bool>;
 
-impl Component for OfferedVoice {
+impl<const PACKAGED: bool> Component for OfferedVoice<PACKAGED> {
     type Props = ();
     type Event = NoEvent;
 
@@ -1200,7 +1200,7 @@ impl Component for OfferedVoice {
                 kumochi_protocol::message::PartState::NotInstalled,
             ))),
             about: AboutDisplay {
-                shipped: [true; 3],
+                shipped: [true, true, PACKAGED],
                 failed: false,
             },
             ..Screen::default()
@@ -1233,8 +1233,11 @@ impl Component for OfferedVoice {
 }
 
 /// The license question over the Voice page, opened by the other languages' Install.
-fn license_question(scale: f32, height: f32) -> (Core<TextEngine>, Vec<MountItem>, Vec<MountItem>) {
-    let (mut core, mut items) = mount_desktop_question::<OfferedVoice>(scale, height);
+fn license_question<const PACKAGED: bool>(
+    scale: f32,
+    height: f32,
+) -> (Core<TextEngine>, Vec<MountItem>, Vec<MountItem>) {
+    let (mut core, mut items) = mount_desktop_question::<OfferedVoice<PACKAGED>>(scale, height);
     items.extend(turn(&mut core));
     VOICE_PRESSES.take();
     let row = items_text(&items, "Talking back in other languages");
@@ -1281,7 +1284,7 @@ fn the_other_voice_downloads_only_after_its_license_is_agreed_to() {
     use kumochi_shell_core::settings::{VoiceAction, VoiceIntent};
 
     let agree = "Agree and download 145 MB";
-    let (mut core, items, asked) = license_question(1.0, 689.0);
+    let (mut core, items, asked) = license_question::<true>(1.0, 689.0);
     let _title = items_text(&asked, "Agree to this voice's license");
     assert!(voice_asks().is_empty(), "Install alone asks for nothing");
     let cancel = question_button(&asked, "Cancel");
@@ -1306,7 +1309,7 @@ fn the_other_voice_downloads_only_after_its_license_is_agreed_to() {
     assert!(voice_asks().is_empty(), "Cancel changes nothing");
     drop(items);
 
-    let (mut core, _, asked) = license_question(1.0, 689.0);
+    let (mut core, _, asked) = license_question::<true>(1.0, 689.0);
     let answer = question_button(&asked, agree);
     activate_tab(&mut core, answer);
     activate_tab(&mut core, answer);
@@ -1321,12 +1324,32 @@ fn the_other_voice_downloads_only_after_its_license_is_agreed_to() {
     );
 }
 
+/// Without the packaged license to read, the question can only be cancelled.
+#[test]
+fn a_license_that_cant_be_opened_cant_be_agreed_to() {
+    let (_core, _, asked) = license_question::<false>(1.0, 689.0);
+    for (label, held) in [
+        ("Read the full license", true),
+        ("Agree and download 145 MB", true),
+        ("Cancel", false),
+    ] {
+        let button = question_button(&asked, label);
+        let disabled = asked.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == button => {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        });
+        assert_eq!(disabled, Some(held), "{label}");
+    }
+}
+
 /// A question whose Install went away, such as on a lost connection, closes for good.
 #[test]
 fn the_license_question_closes_when_its_button_goes_and_stays_closed() {
     use kumochi_protocol::message::PartState;
 
-    let (mut core, _, _) = license_question(1.0, 689.0);
+    let (mut core, _, _) = license_question::<true>(1.0, 689.0);
     let show = |core: &mut Core<TextEngine>, state| {
         VOICE_STATES.with_borrow(|states| {
             let states = states.as_ref().expect("mounted");
@@ -1348,7 +1371,7 @@ fn the_license_question_closes_when_its_button_goes_and_stays_closed() {
 /// At the largest text the summary scrolls, by keyboard too, with both answers in reach.
 #[test]
 fn the_license_question_reads_to_its_end_at_the_largest_text() {
-    let (mut core, items, _) = license_question(2.25, 600.0);
+    let (mut core, items, _) = license_question::<true>(2.25, 600.0);
     let end = items_text(&items, "Read the full license");
     assert_readable_question(&mut core, &items, end);
 }

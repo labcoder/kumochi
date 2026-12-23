@@ -40,10 +40,11 @@ pub(crate) fn agreement(
     title: String,
     body: impl IntoElement,
     answers: (String, String),
+    held: impl Fn() -> bool + Clone + 'static,
     close: impl Fn() + Clone + 'static,
     agree: impl Fn() + 'static,
 ) -> impl IntoElement {
-    asking(Kind::Primary, title, body, answers, || false, close, agree)
+    asking(Kind::Primary, title, body, answers, held, close, agree)
 }
 
 fn asking(

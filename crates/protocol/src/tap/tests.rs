@@ -720,25 +720,36 @@ fn quit_warning_changes_do_not_add_a_settings_payload_to_the_tap() {
 fn headers_must_be_this_version() {
     use super::DumpError;
 
-    read_header(&mut &b"KTAP\x03"[..]).expect("version 3");
+    read_header(&mut &b"KTAP\x04"[..]).expect("version 4");
     assert!(matches!(
         read_header(&mut &b"KTA"[..]),
         Err(FrameError::Truncated)
     ));
-    for bad in [*b"XXXX\x02", [0, 0, 0, 0, 0]] {
+    for bad in [*b"XXXX\x02", *b"KTAP\x03", [0, 0, 0, 0, 0]] {
         assert!(
             matches!(read_header(&mut &bad[..]), Err(FrameError::Malformed(_))),
             "{bad:?}"
         );
     }
     let mut out = Vec::new();
+    for old in [2, 3] {
+        let file = [b'K', b'T', b'A', b'P', old, 0xFF, 0xFF];
+        let refused = dump(&mut &file[..], &mut out).expect_err("an older version");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "this recording is format version {old}, but this build reads version 4; dump it with the build that made it"
+            )
+        );
+    }
     assert!(matches!(
-        dump(&mut &b"KTAP\x02"[..], &mut out),
+        dump(&mut &b"XXXX\x04"[..], &mut out),
         Err(DumpError::Record {
             seq: 0,
             source: FrameError::Malformed(_)
         })
     ));
+    assert!(out.is_empty(), "nothing of a refused recording is printed");
 }
 
 #[test]

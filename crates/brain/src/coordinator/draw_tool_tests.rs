@@ -768,6 +768,7 @@ fn spoken_with_a_tail(sources: Vec<ThreadId>) -> Coordinator {
     let mut core = offered(sources);
     core.current.live_mut().expect("run").reply = Some(crate::voice::reply::Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         kumochi_protocol::message::OutputGeneration(1),
         crate::voice::reply::ReportMode::Legacy,

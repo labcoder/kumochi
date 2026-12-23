@@ -695,7 +695,8 @@ first (`settings_view::voice::license`, over `ui::question::agreement`). Cancel 
 sends nothing, **Read the full license** opens the packaged copy, and only the last button sends the
 install. `VoiceIntent::needs_license` is the one rule: the shell refuses such an intent as an
 ordinary press and takes it only as `VoicePress::Agreed`. A Retry always asks, because it checks the
-files and downloads any that are damaged. Nothing records the answer.
+files and downloads any that are damaged. Nothing records the answer. Without the packaged copy to
+open, the last button is disabled and the shell refuses the install.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at

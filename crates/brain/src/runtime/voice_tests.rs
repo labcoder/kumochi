@@ -936,6 +936,55 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
     }
 }
 
+/// A reply keeps the language it started in: a change before its first words neither silences it
+/// nor moves it to a voice that isn't there.
+#[tokio::test]
+async fn a_language_changed_before_a_replys_first_words_waits_for_the_next_reply() {
+    let scratch = Scratch::new("voice-language-admitted");
+    seed_voice_settings(
+        &scratch,
+        "talk_back = true\ninstalled = [\"spoken-replies\"]",
+    );
+    let mut brain = test_support::brain(&scratch, "400 text Hello there.");
+    let (release, _) = attach_tts(&mut brain, None, held_fetch().0);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opening(&mut shell).await;
+        release.send(()).expect("the load waits");
+        assert!(matches!(
+            shell.control().await,
+            Some(ControlToShell::Voice(_))
+        ));
+        shell.submit("go").await;
+        shell.state().await;
+        let french = SettingsOp::SetSpokenLanguage(SpokenLanguage::French);
+        shell.send(&ControlToBrain::Settings(french)).await;
+        while !matches!(
+            shell.next_control().await.expect("readable"),
+            Some(ControlToShell::Settings { answer: true, .. })
+        ) {}
+        let mut samples = 0;
+        loop {
+            if let DataToShell::SpeechPcm(pcm) = shell.data().await {
+                samples += pcm.samples.len();
+                if pcm.last.is_some() {
+                    break;
+                }
+            }
+        }
+        assert_eq!(samples, 240, "the English voice says all of it");
+        drop(shell);
+    };
+    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("voice session completes in time");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
 /// A loaded voice isn't spoken with until its install is recorded, and Play waits for the voice of
 /// the language it speaks, however ready the English one is.
 #[tokio::test]
@@ -1002,8 +1051,9 @@ async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
         .voice_event(Event::Report(part, LoadReport { ask, event }), None)
         .expect("reported");
     assert!(ready(&brain));
+    let line = "Hola, así sueno cuando hablo.".to_owned();
     let play = brain.preview_sentence();
-    assert_eq!(play.as_deref(), Some("Hola, así sueno cuando hablo."));
+    assert_eq!(play, Some((line, SpokenLanguage::Spanish)));
 }
 
 #[tokio::test]

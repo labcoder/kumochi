@@ -75,7 +75,9 @@ fn enable_spoken(brain: &mut Brain) {
     .expect("the owner thread starts");
     tts.load("models".into(), 1);
     brain.pump = Some(Pump::new(tts));
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     brain.offline(Input::AudioOutput {
         rate: 24_000,
         generation: OutputGeneration(1),

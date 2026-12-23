@@ -2207,6 +2207,12 @@ fn the_other_voice_installs_only_from_its_license_step() {
     let install = install.expect("install the voice");
     assert_eq!(press(&mut shell, VoicePress::Model(install)), []);
     assert_eq!(press(&mut shell, VoicePress::Agreed(speech_input)), []);
+    let agreed = VoicePress::Agreed(install);
+    assert_eq!(press(&mut shell, agreed), [], "its license can't be opened");
+    shell.native(
+        super::NativeEvent::Documents([true, true, true]),
+        Instant::now(),
+    );
     assert_eq!(
         press(&mut shell, VoicePress::Agreed(install)),
         [ControlToBrain::Settings(SettingsOp::InstallVoice(
