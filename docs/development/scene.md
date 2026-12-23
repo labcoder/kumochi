@@ -2869,9 +2869,10 @@ told: the sources' start, then `ScreenRelease`. An input before the start is old
 picture and isn't seen. What it set off can still reach the screen after the picture (a click
 whose page lands late), with no later event to see, and the order can't close that.
 
-### Durable cloud redraw with a spare slot
+### Durable redraw with a spare slot
 
-A cloud model's direct `draw` can replace its thread's overlays without deleting them first.
+A cloud model's direct `draw` or Claude Code's authorized MCP `draw` can replace its thread's
+overlays without deleting them first.
 When the successor has something to paint, there is a spare slot, and the painted, semantic
 and retained layout charges fit for both sets, the brain stores it with no clears. It pins the old
 scene IDs, revisions, cuts and authors. The first matching `StepShown` for any kept step of
@@ -2901,12 +2902,12 @@ Limits that remain:
 - A spare-slot disconnect before first paint keeps both drawings but loses the association.
   They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
   evict another task's oldest drawing.
-- For Claude Code and local-model redraws, even a free slot doesn't protect the old drawing.
+- For local-model redraws, even a free slot doesn't protect the old drawing.
   They use the existing same-write path. After that write, Stop or a refusal before the first
   paint can remove the replacement too, leaving neither drawing.
 
-A redraw with another step already queued (including from a companion call) and a cloud redraw
-replacing a local drawing also use the same-write path. These paths preserve the visual handoff
+A redraw with another step already queued (including a multi-step Claude Code call) or one
+replacing a local drawing also uses the same-write path. These paths preserve the visual handoff
 and speech ordering, not the old drawing on refusal.
 
 On the spare-slot path both drawings can overlap at the swap for as long as the successor's
