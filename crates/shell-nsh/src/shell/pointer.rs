@@ -743,6 +743,41 @@ mod tests {
         }
     }
 
+    /// Mutations: end a pull off an app's window as the dock closes or moves; go on in pixels of
+    /// another scale, or with no dock; keep a pull off a peek that closed.
+    #[test]
+    fn only_a_pull_off_the_peek_ends_as_the_dock_changes() {
+        use crate::platform::shell::seat::Perched;
+        use kumochi_shell_core::presence::geometry::Position;
+        use kumochi_shell_core::presence::kumo::Body;
+
+        let dock = |position, scale, visibility| {
+            DockGeometry::new(position, [0, 0, 1440, 900], scale, Some(visibility))
+        };
+        let open = dock(Position::TopCenter, 1.0, Visibility::Open);
+        let shut = dock(Position::TopCenter, 1.0, Visibility::Rest);
+        let moved = dock(Position::BottomCenter, 1.0, Visibility::Open);
+        let scaled = dock(Position::TopCenter, 1.5, Visibility::Open);
+        let body = Body {
+            floor: [300.0, 200.0],
+            width: 32.0,
+        };
+        let app = Origin::App(Perched { revision: 1, body });
+        for (origin, keeps) in [
+            (Origin::Dock, [true, false, false, false, false]),
+            (app, [true, true, true, false, false]),
+        ] {
+            for granted in [false, true] {
+                let pointer = PeekPointer::default();
+                drop(pointer.ask_kumo(7, origin, [3, 4]));
+                assert!(!granted || pointer.hold_kumo(7).is_some());
+                let kept =
+                    [open, shut, moved, scaled, None].map(|new| pointer.keeps_pull(open, new));
+                assert_eq!(kept, keeps, "{origin:?}, granted: {granted}");
+            }
+        }
+    }
+
     /// Mutations: drop the moves made while waiting; let a right button's release drop.
     #[test]
     fn a_granted_pull_catches_up_steps_and_ends_once() {

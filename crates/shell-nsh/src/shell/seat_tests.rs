@@ -434,4 +434,20 @@ fn a_press_can_take_him_only_as_he_sits_still_where_he_is() {
         "put back: {own:?}"
     );
     assert!(grip(&rig).is_some());
+
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.buried.set(true);
+    let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, 50))));
+    assert!(matches!(told[..], [Told::Seat(Some(seat))] if seat.body == body(550.0)));
+    let again = [
+        Own::Place(sheet().frame(body(550.0))),
+        Own::Stand(Some(HOST)),
+    ];
+    assert_eq!(
+        rig.windows.own.take(),
+        [again, again].concat(),
+        "looked at again"
+    );
+    assert!(grip(&rig).is_some());
 }
