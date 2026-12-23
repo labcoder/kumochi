@@ -137,12 +137,22 @@ const UNPROVEN: [ErrorKey; 4] = [
     ErrorKey::LocalUnreadable,
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
-/// named for New was never made.
+/// named for New was never made. A box's claimed turn goes by `TurnKept` instead, whatever the error;
+/// the GPUI shell, which goes at cut-over (OSC-874), has only these.
 const UNKEPT: [ErrorKey; 3] = [
     ErrorKey::ConfigUnreadable,
     ErrorKey::LocalOff,
     ErrorKey::LocalUnsent,
 ];
+
+/// A turn the brain never kept, or a hold it refused: its words exist only in the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unkept {
+    /// Its run's thread, or the one a refused hold was for; none for New.
+    pub thread: Option<ThreadId>,
+    /// The brain's own, if it gave one.
+    pub reason: Option<ErrorKey>,
+}
 
 /// The words an unanswered clear or erase covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,6 +343,8 @@ pub struct Applied {
     /// The text of a turn that failed before answering, given back once for an empty
     /// composer.
     pub restore: Option<Content>,
+    /// The brain said it never kept the turn of this failed run, whose feedback may show.
+    pub unkept: Option<Unkept>,
 }
 
 impl fmt::Debug for Applied {
@@ -345,6 +357,7 @@ impl fmt::Debug for Applied {
             .field("hold", &self.hold)
             .field("visible", &self.visible)
             .field("restore_len", &self.restore.as_ref().map(|text| text.len()))
+            .field("unkept", &self.unkept)
             .finish()
     }
 }
@@ -451,6 +464,8 @@ pub struct Runs {
     /// The newest named run's submission, until that run's first terminal `RunState`.
     named: Option<(RunId, Submitted)>,
     recovery: Option<(RunId, Submitted)>,
+    /// The run whose turn the brain said it never kept, just before that run's failure.
+    unkept: Option<RunId>,
     /// How many of the oldest submitted turns Esc cancelled.
     cancelled: usize,
     /// Data frames, with their size, for runs not named yet. Their credit is withheld, so the
@@ -494,6 +509,7 @@ impl fmt::Debug for Runs {
             .field("submitted", &self.submitted)
             .field("named", &self.named)
             .field("recovery", &self.recovery)
+            .field("unkept", &self.unkept)
             .field("cancelled", &self.cancelled)
             .field("held", &self.held.len())
             .field("target", &self.target)
@@ -933,7 +949,7 @@ impl Runs {
     }
 
     /// The target that addresses `thread`.
-    fn addressed(&self, thread: ThreadId) -> Target {
+    pub fn addressed(&self, thread: ThreadId) -> Target {
         if Some(thread) == self.main {
             Target::Kumo
         } else {
@@ -1653,11 +1669,17 @@ impl Runs {
         self.submitted.clear();
         self.named = None;
         self.recovery = None;
+        self.unkept = None;
         self.repeating = None;
         self.cancelled = 0;
         self.held.clear();
         self.gone.clear();
         self.drawing.disconnected();
+    }
+
+    /// The brain never kept `run`'s turn; its failure comes next.
+    pub fn turn_unkept(&mut self, run: RunId) {
+        self.unkept = Some(run);
     }
 
     /// A `RunState`. A run newer than any before answers only its matching typed turn once,
@@ -1811,6 +1833,7 @@ impl Runs {
             shown.thread = Some(thread);
             shown.done = true;
         }
+        let unkept = phase == Phase::Failed && self.unkept == Some(run);
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
             self.end(run, |live| live.state_ended = true);
             if let Some(old) = self.superseded.as_mut().filter(|old| old.run == run) {
@@ -1829,11 +1852,12 @@ impl Runs {
                 && self.thread() == Some(thread)
             {
                 if !submitted.answering
-                    && error.is_some_and(|error| {
-                        [&UNKEPT[..], &RECONNECT, &UNPROVEN]
-                            .iter()
-                            .any(|keys| keys.contains(&error.key()))
-                    })
+                    && (unkept
+                        || error.is_some_and(|error| {
+                            [&UNKEPT[..], &RECONNECT, &UNPROVEN]
+                                .iter()
+                                .any(|keys| keys.contains(&error.key()))
+                        }))
                 {
                     applied.restore = submitted.text.filter(|_| !submitted.claimed);
                 } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
@@ -1848,7 +1872,7 @@ impl Runs {
                 .chain(self.named.as_ref().map(|(_, submitted)| submitted))
                 .any(|submitted| submitted.thread == Some(thread));
             if phase == Phase::Failed
-                && error.is_some_and(|error| UNKEPT.contains(&error.key()))
+                && (unkept || error.is_some_and(|error| UNKEPT.contains(&error.key())))
                 && !self.durable
                 && self.target == Target::Task(thread)
                 && !owed
@@ -1885,6 +1909,10 @@ impl Runs {
             }
         }
         applied.visible = run > self.fence && !stopped;
+        applied.unkept = (unkept && applied.visible).then(|| Unkept {
+            thread: Some(thread),
+            reason: error.map(UserError::key),
+        });
         applied
     }
 

@@ -1145,6 +1145,16 @@ pub enum ControlToShell {
     /// The saved model server on this computer and where it stands, on connect when one is saved
     /// and on every change; `None` once it's removed. Appended.
     LocalServer(Option<LocalServerView>),
+    /// The store's word on `run`'s turn, once, even when the run already ended. Until it comes the
+    /// shell keeps the words. A turn that wasn't kept exists only in the shell: that goes just
+    /// before the run's [`Phase::Failed`], which says why when there is something to tell. A kept
+    /// hold is told by [`DataToShell::HoldStored`] instead. Appended.
+    TurnKept {
+        /// The run, named by its first `RunState`.
+        run: RunId,
+        /// Whether the turn is in the chat now.
+        kept: bool,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a

@@ -32,14 +32,11 @@ pub enum Back {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Done,
-    /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
+    /// Failed, and the brain never kept the turn (`TurnKept`): a New thread was never made.
     Unkept,
-    /// A sign-in failure, a local server never reached, or an attached image lost before any send,
-    /// before answering (`RECONNECT`); the turn may already be stored.
-    Unsent,
-    /// A local server failure before answering (`UNPROVEN`); the server may already have the turn.
-    Unproven,
-    /// Any other end: the run, or its Retry, owns what follows.
+    /// The same, for a turn of the model server on this computer.
+    UnkeptLocal,
+    /// Any other end: the brain's word on the turn, before or after it, says where the words are.
     Other,
 }
 
@@ -55,6 +52,8 @@ pub(super) struct Claim {
     pub(super) kind: Kind,
     pub(super) field: Field,
     pub(super) run: Option<RunId>,
+    /// Esc or Stop ended it, so it holds nothing up; its words wait only for the brain's word.
+    pub(super) stopped: bool,
     pub(super) sent: Draft,
 }
 
@@ -77,6 +76,7 @@ impl fmt::Debug for Claim {
             .field("kind", &self.kind)
             .field("field", &self.field)
             .field("run", &self.run)
+            .field("stopped", &self.stopped)
             .field("local", &self.sent.local)
             .field("len", &self.sent.words.len())
             .finish()
@@ -132,6 +132,8 @@ struct Out {
     carried: Content,
     /// `words` hold some that were for the model on this computer, which the draft then holds too.
     local: bool,
+    /// What brought back a fill's words.
+    back: Back,
 }
 
 impl Out {
@@ -262,6 +264,7 @@ impl Slot {
             prior: Content::default(),
             carried: Content::default(),
             local: false,
+            back: Back::Hold,
         });
         Write {
             id,
@@ -319,12 +322,13 @@ impl Slot {
     }
 
     /// The brain turned down the words that just came home: they are the item, also while a write
-    /// carries it into the field, or else the draft.
+    /// carries it into the field, a fill on its way there, or else the draft.
     pub(super) fn turned_down(&mut self, reason: Option<ErrorKey>) {
         let back = Back::Turn(reason);
-        match &mut self.unsent {
-            Some(item) => item.back = Some(back),
-            None => self.given_back = Some((self.generation, back)),
+        match (&mut self.unsent, &mut self.out) {
+            (Some(item), _) => item.back = Some(back),
+            (None, Some(out)) if out.purpose == Purpose::Fill => out.back = back,
+            (None, _) => self.given_back = Some((self.generation, back)),
         }
     }
 
@@ -391,7 +395,7 @@ impl Slot {
                             out.prior,
                         ));
                     }
-                    Purpose::Fill => self.given_back = Some((self.generation, Back::Hold)),
+                    Purpose::Fill => self.given_back = Some((self.generation, out.back)),
                     // What was sent left the field, so whose it was went with it.
                     Purpose::Clear => self.unmark_local(),
                     Purpose::Resync if out.words.is_empty() => self.unmark_local(),
@@ -404,18 +408,18 @@ impl Slot {
                     self.out = Some(out);
                     return None;
                 }
-                if out.purpose == Purpose::Fill
-                    || matches!(answer, Answer::Conflict(_))
-                        && matches!(out.purpose, Purpose::Late | Purpose::Followed)
-                        && source.basis == self.generation
+                let purpose = out.purpose;
+                if purpose == Purpose::Fill {
+                    self.keep_fill(out);
+                } else if matches!(answer, Answer::Conflict(_))
+                    && matches!(purpose, Purpose::Late | Purpose::Followed)
+                    && source.basis == self.generation
                 {
-                    let local = out.local;
-                    let words = out.words.clone();
-                    self.keep(Why::NotSent, Draft { words, local });
+                    self.keep(Why::NotSent, out.home());
                 }
                 if source.basis == self.generation {
                     self.seen = self.seen.max(source.edits);
-                    if out.purpose == Purpose::Clear {
+                    if purpose == Purpose::Clear {
                         // shortcut: this blocks only an immediate resend; the field still shows the
                         // sent words, so a resend after an edit repeats them, and a field emptied
                         // before it declined still counts as holding them until one more key. The
@@ -472,7 +476,7 @@ impl Slot {
                     && source.basis != out.generation
                     && !(source == out.cond && words.is_empty()) =>
             {
-                self.keep(Why::NotSent, out.home());
+                self.keep_fill(out);
                 own = true;
                 words
             }
@@ -489,7 +493,7 @@ impl Slot {
                     self.spent_carry(&out);
                 }
                 if out.purpose == Purpose::Fill {
-                    self.given_back = Some((out.generation, Back::Hold));
+                    self.given_back = Some((out.generation, out.back));
                 }
                 if out.local {
                     self.mark_local();
@@ -787,6 +791,7 @@ impl Slot {
             prior,
             carried,
             local,
+            back: Back::Hold,
         });
         write
     }
@@ -904,6 +909,15 @@ impl Slot {
                 self.keep(Why::NotSent, draft);
                 None
             }
+        }
+    }
+
+    /// A fill's words, which the field didn't take, join the unsent item with what brought them back.
+    fn keep_fill(&mut self, out: Out) {
+        let back = out.back;
+        self.keep(Why::NotSent, out.home());
+        if let (Back::Turn(_), Some(item)) = (back, &mut self.unsent) {
+            item.back.get_or_insert(back);
         }
     }
 

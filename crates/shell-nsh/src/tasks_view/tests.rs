@@ -1747,7 +1747,7 @@ mod detail {
                 tasks,
                 move || state.owns(writer).then_some(chat::Host::Panel(1)),
                 natives,
-                state.fence(),
+                state.presses(),
             );
             header.admitted.set(true);
             effect(move || {
