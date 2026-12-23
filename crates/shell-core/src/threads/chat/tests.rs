@@ -2160,6 +2160,7 @@ fn a_model_change_and_a_left_out_line_are_their_own_notices_between_messages() {
             Notice::ModelChanged,
         ),
         (PageEventKind::TurnsLeftOut, Notice::TurnsLeftOut),
+        (PageEventKind::OlderLeftOut, Notice::OlderLeftOut),
     ] {
         let mut threads = open();
         let mut chat = ChatRows::default();
