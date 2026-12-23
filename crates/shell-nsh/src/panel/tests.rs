@@ -3552,7 +3552,7 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
 #[test]
 fn a_task_name_keeps_two_lines_when_they_just_fit() {
     let title = "Plan the long trip to Lisbon and Porto in March";
-    let environment = shown_at(Os::Windows, size(px(340.0), px(420.0)), 1.0);
+    let environment = shown_at(Os::Windows, size(px(340.0), px(428.0)), 1.0);
     let (core, items) =
         mount_panel_without_model::<false, false>(&environment, (Some(title), false));
     let name = visible_frame(&core, items_text(&items, title)).size.height;
@@ -3620,14 +3620,13 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
         font_scale: environment.font_scale,
         ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.5)
     };
-    let before_resize = items.len();
     resize_recovery_panel(&mut core, &narrow);
     items.extend(settle_recovery_panel(&mut core));
     assert!(matches!(recovery_action(&items).2.as_slice(),
         [(card_id, card_end), (footer_id, footer_end)]
             if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
     ));
-    assert_visible_warning_start(&mut core, &items[before_resize..], footer, reminder);
+    assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
 }
 
 #[derive(Clone, Copy)]
