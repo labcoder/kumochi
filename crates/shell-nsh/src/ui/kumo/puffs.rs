@@ -35,18 +35,19 @@ const FLOOR_BELOW: f32 = 0.295;
 
 type Puffs = [Option<Puff>; 3];
 
-/// A display the sheet covers, and the pixels in one of its points.
+/// A display, and the pixels in one of its points.
 type Display = (PhysicalRect, f32);
 
+/// The display `point` is on, as his places on the desktop have it.
 #[cfg(not(test))]
-fn display_at(point: PhysicalPoint) -> Option<Display> {
+pub(crate) fn display_at(point: PhysicalPoint) -> Option<Display> {
     use crate::platform::Watch as _;
     // shortcut: the Mac names only its primary display, so a pull onto another has no trail.
     Os::display_at(point)
 }
 
 #[cfg(test)]
-use tests::display_at;
+pub(crate) use tests::display_at;
 
 /// What the sheet's content draws from.
 #[derive(Clone, Copy)]
@@ -408,4 +409,4 @@ fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> V
 
 #[cfg(test)]
 #[path = "puffs_tests.rs"]
-mod tests;
+pub(super) mod tests;

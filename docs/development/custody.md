@@ -88,15 +88,16 @@ What an edit showed stays shown: a later edit with no range never turns replaced
 words back to unknown. The box checks an edit's range against the two texts and ignores one
 that isn't the edit between them. An edit that puts the same words over a range counts as an
 edit. A composition's edits reach the draft as one, with the one range that covers them; that
-range is checked against the text before and after the composition, not each step. When one of
-a composition's edits gives no range the rest can't join it, so what each range showed until
-then is recorded at once, checked against its own two texts. A field reports a composition's
-range when it commits; a cancelled composition reports none. The box
+range is checked against the text before and after the composition, not each step. Where one of
+a composition's edits gives no range and the one beside it does, the two can't join, so the
+draft takes what came before as an edit of its own, there, and the rest is counted from it. Neither desktop's field
+reports a range for a composition, committed or cancelled. The box
 keeps a record for every source it sent from until a write lands, which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
 from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
-of the last edit that emptied the field, which a write doesn't end. Neither desktop's field
-says its ranges yet (OSC-1852), so every edit is unknown today.
+of the last edit that emptied the field, which a write doesn't end. Both desktops' fields say
+the ranges they are sure of (shell-nsh.md, "The NativeShell pin"); an edit that says none is
+unknown.
 
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
@@ -393,16 +394,25 @@ home find the field moved on and wait behind Restore.
 
 A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-app-a-task-is-linked-to)).
 `Boxes` (`shell-nsh/src/shell/chat/boxed.rs`) keeps the link beside custody, keyed by the draft's
-`SlotKey`. Nothing sets one yet.
+`SlotKey`. A double tap while Kumo sits on an app sets it ([kumo](kumo.md#the-seat)), which waits behind
+`PULL_ENABLED`.
 
 - **The box shows what will go.** "Linked to Notes" and **Remove link** sit over the box while its next
   words would carry the link. Only a New draft has one, and a second app replaces the first.
 - **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
   if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
   task or after an erase, so neither does the link.
+- **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
+  counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
+  if its words come home after.
 - **Setting one takes a waiting send back**, since it was pressed before the box showed the link. Removing
   one doesn't: the send goes on without it.
+- **One set after the words went is for the next new task.** Until a run is named, New still shows the
+  draft they left. When that draft becomes the task, the link moves to a New draft of its own, ahead of any
+  that waits. If those words come home after all, they come without the link they went with.
 - A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
+- **A sent link stays in memory** until its draft sends again, an erase or quitting, also once its task is
+  deleted: one app name for each linked task, never logged or stored by the shell.
 
 ### An attached image
 

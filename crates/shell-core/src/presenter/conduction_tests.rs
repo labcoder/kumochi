@@ -1032,6 +1032,39 @@ fn a_speech_promise_waits_for_ui_registration_before_binding_once() {
     assert_eq!(p.conductor_view(now).unwrap().view, View::Eligible);
 }
 
+/// Mutation: start a kept drawing's words while its ink waits for the older one's steps.
+#[test]
+fn a_kept_drawings_words_wait_with_its_first_ink() {
+    let next = SceneId(LIVE.0 + 1);
+    let (mut p, now) = fixture([assignment(next, 0)]);
+    begin(&mut p, LIVE, now);
+    for index in 0..2 {
+        let silent = step(&format!(
+            r#"{{"step":{{"id":"s{index}","put":[{{"shape":{{"id":"r{index}","kind":"rect","box":[0,0,10,10]}}}}]}}}}"#
+        ));
+        let job = only_job(commit_as(&mut p, RUN, LIVE, index, silent, now).expect("commit"));
+        if index == 0 {
+            prepared(&mut p, job, now);
+        }
+    }
+    let mut header = super::header();
+    header.begin.scene = "next".to_owned().try_into().expect("scene name");
+    header.begin.others = kumochi_scene::record::Others::Keep;
+    data(
+        &mut p,
+        DataToShell::SceneBegin {
+            scene: next,
+            header,
+        },
+        now,
+    )
+    .expect("begin");
+    let job = only_job(commit_as(&mut p, RUN, next, 0, drawing(), now).expect("commit"));
+    prepared(&mut p, job, now);
+    assert!(p.conductor_view(now).is_none());
+    assert_eq!(p.conductor_view(ms(now, 250)).unwrap().view, View::Eligible);
+}
+
 #[test]
 fn onset_installs_once_and_only_accepted_paint_reports_shown() {
     let key = assignment(LIVE, 0);

@@ -11,13 +11,14 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, Memo, ParentElement, SharedString,
-    Signal, Stored, Styled, View, canvas, computed, effect, element_ref, px, reduce_motion,
-    request_animation_frame, stored, text, view, when,
+    Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement, Memo, Painter,
+    ParentElement, SharedString, Signal, Stored, Styled, View, canvas, computed, effect,
+    element_ref, px, reduce_motion, request_animation_frame, stored, text, view, when,
 };
 use nsh_core::geometry::Bounds;
 use nsh_core::{EllipsizeMode, LiveRegion, Points};
 
+use crate::platform::screen_view;
 use crate::platform::shell::chat::attach::{AttachInput, Chip, ImageShown};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
@@ -32,20 +33,20 @@ use crate::ui::text::{body, note};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
-const GLYPH: f32 = 14.0;
+pub(crate) const GLYPH: f32 = 14.0;
 
-/// One host's image controls.
+/// One host's picture controls: an image's, and the screen's.
 #[derive(Clone)]
 pub(crate) struct Attaching {
-    composer: Signal<Composer>,
-    admitted: Signal<bool>,
+    pub(crate) composer: Signal<Composer>,
+    pub(crate) admitted: Signal<bool>,
     /// The host's window, which the file window opens over.
     window: WindowRef,
     /// Where a press leaves it for the pump's answer.
     presses: Stored<Presses>,
-    field: ElementRef,
+    pub(crate) field: ElementRef,
     height: Signal<Points>,
-    compose: Rc<dyn Fn(compose::Input)>,
+    pub(crate) compose: Rc<dyn Fn(compose::Input)>,
 }
 
 impl Attaching {
@@ -126,42 +127,57 @@ pub(crate) fn picture_button(attaching: Attaching) -> impl IntoElement {
     when(offered, move || {
         let name = move || SharedString::from(composer.with(button_name));
         let attaching = attaching.clone();
-        view().tooltip(note(name)).child(
-            button()
-                .accessibility_label(move || Some(name()))
-                .disabled(off)
-                .size(px(28.0))
-                .rounded(|| px(length(Size::RadiusSm, 6.0)))
-                .items_center()
-                .justify_center()
-                .pressable(
-                    move || {
-                        if picking.get() {
-                            theme().accent
-                        } else {
-                            clear()
-                        }
-                    },
-                    || theme().foreground,
-                )
-                .on_press(move || attaching.choose())
-                .child(
-                    canvas(move || {
-                        let t = theme();
-                        glyph::picture(if off() && !picking.get() {
-                            t.muted_foreground.opacity(0.5)
-                        } else {
-                            t.foreground
-                        })
-                    })
-                    .size(px(GLYPH)),
-                ),
+        glyph_button(
+            name,
+            glyph::picture,
+            move || picking.get(),
+            off,
+            move || {
+                attaching.choose();
+            },
         )
     })
 }
 
-/// The image's row above the words: the chip, or why there's no image and the two ways on. It is
-/// always the field's sibling, empty without an image, so the field keeps its node.
+/// A button of row two that shows only `glyph`: `name` is what a screen reader hears and what its
+/// note reads, and `held` keeps it lit.
+pub(crate) fn glyph_button(
+    name: impl Fn() -> SharedString + Clone + 'static,
+    glyph: fn(AdaptiveColor) -> Painter,
+    held: impl Fn() -> bool + Copy + 'static,
+    off: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    view().tooltip(note(name.clone())).child(
+        button()
+            .accessibility_label(move || Some(name()))
+            .disabled(off)
+            .size(px(28.0))
+            .rounded(|| px(length(Size::RadiusSm, 6.0)))
+            .items_center()
+            .justify_center()
+            .pressable(
+                move || if held() { theme().accent } else { clear() },
+                || theme().foreground,
+            )
+            .on_press(press)
+            .child(
+                canvas(move || {
+                    let t = theme();
+                    glyph(if off() && !held() {
+                        t.muted_foreground.opacity(0.5)
+                    } else {
+                        t.foreground
+                    })
+                })
+                .size(px(GLYPH)),
+            ),
+    )
+}
+
+/// The picture's row above the words: the image's chip, or why there's no image and the two ways on,
+/// and the screen's. It is always the field's sibling, empty without either, so the field keeps its
+/// node.
 pub(crate) fn image_row(attaching: &Attaching) -> View {
     let composer = attaching.composer;
     let chip =
@@ -183,7 +199,8 @@ pub(crate) fn image_row(attaching: &Attaching) -> View {
             } else {
                 s.transition_opacity().duration(LIGHT_MS).ease_out()
             };
-            s.opacity(if chip.with(Option::is_some) { 1.0 } else { 0.0 })
+            let shows = chip.with(Option::is_some) || composer.with(screen_view::fills_row);
+            s.opacity(if shows { 1.0 } else { 0.0 })
         })
         .child(when(held, move || {
             image_chip(&holds, chip).element_ref(&chip_part)
@@ -191,6 +208,7 @@ pub(crate) fn image_row(attaching: &Attaching) -> View {
         .child(when(blocked, move || {
             blocked_line(&refuses, chip).element_ref(&blocked_part)
         }))
+        .children(screen_view::screen_row(attaching))
 }
 
 fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> View {
@@ -215,37 +233,60 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
         Some((_, Chip::Blocked(_))) | None => String::new(),
     };
     let remove = attaching.clone();
+    let mark = view()
+        .relative()
+        .size(px(GLYPH))
+        .flex_shrink_0()
+        .child(layer(
+            move || !preparing(),
+            canvas(|| glyph::picture(theme().secondary_foreground)).size(px(GLYPH)),
+        ))
+        .child(layer(
+            preparing,
+            view().size(px(GLYPH)).child(when(preparing, spinner)),
+        ));
+    let remove_name = move || {
+        if preparing() {
+            Text::AttachStop
+        } else {
+            Text::AttachRemove
+        }
+    };
+    let pill = chip_pill(mark, words, said, remove_name, move || {
+        if let Some((id, _)) = chip.get_untracked() {
+            remove.remove(id);
+        }
+    });
+    view().flex_row().mx(px(8.0)).mt(px(8.0)).child(pill)
+}
+
+/// What the message carries: `mark`, its `words`, which a screen reader hears as `said`, and the
+/// button that takes it off.
+pub(crate) fn chip_pill(
+    mark: impl IntoElement,
+    words: impl Fn() -> SharedString + 'static,
+    said: impl Fn() -> String + 'static,
+    remove_name: impl Fn() -> Text + 'static,
+    remove: impl Fn() + 'static,
+) -> View {
     let foreground = || theme().secondary_foreground;
-    let pill = view()
+    view()
         .flex_row()
         .items_center()
         .flex_shrink(1.0)
         .min_w(px(0.0))
-        .h(px(28.0))
+        .min_h(px(28.0))
         .pl(px(8.0))
         .pr(px(2.0))
         .gap(px(6.0))
         .rounded(|| px(length(Size::RadiusSm, 6.0)))
         .bg(|| theme().secondary)
-        .child(
-            view()
-                .relative()
-                .size(px(GLYPH))
-                .flex_shrink_0()
-                .child(layer(
-                    move || !preparing(),
-                    canvas(move || glyph::picture(foreground())).size(px(GLYPH)),
-                ))
-                .child(layer(
-                    preparing,
-                    view().size(px(GLYPH)).child(when(preparing, spinner)),
-                )),
-        )
+        .child(mark)
         .child(
             text(words)
                 .label(move || SharedString::from(said()))
                 .accessibility_live_region(|| LiveRegion::Polite)
-                // One line that loses its middle, so the extension stays.
+                // One line that loses its middle, so a file's extension stays.
                 .truncate()
                 .text_overflow(EllipsizeMode::Middle)
                 .flex_shrink(1.0)
@@ -255,28 +296,16 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
         )
         .child(
             button()
-                .accessibility_label(move || {
-                    let name = if preparing() {
-                        Text::AttachStop
-                    } else {
-                        Text::AttachRemove
-                    };
-                    Some(catalog().get(name).into())
-                })
+                .accessibility_label(move || Some(catalog().get(remove_name()).into()))
                 .size(px(24.0))
                 .flex_shrink_0()
                 .rounded(|| px(length(Size::RadiusSm, 6.0)))
                 .items_center()
                 .justify_center()
                 .pressable(clear, foreground)
-                .on_press(move || {
-                    if let Some((id, _)) = chip.get_untracked() {
-                        remove.remove(id);
-                    }
-                })
+                .on_press(remove)
                 .child(canvas(move || glyph::cross(foreground())).size(px(GLYPH))),
-        );
-    view().flex_row().mx(px(8.0)).mt(px(8.0)).child(pill)
+        )
 }
 
 /// One of the two pictures the chip's glyph cross-fades between, in place.
@@ -429,4 +458,4 @@ pub(crate) fn send_off(c: &Composer, draft: &str) -> Option<Text> {
 
 #[cfg(test)]
 #[path = "attach_view_tests.rs"]
-mod tests;
+pub(in crate::platform) mod tests;

@@ -7,6 +7,7 @@
 //! newer ask is freed here and reported `Discarded`, and `unload` only touches its own ask.
 
 mod gpu;
+pub(crate) use gpu::OPENING;
 mod phonon;
 mod supertonic;
 #[cfg(test)]
@@ -16,6 +17,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TrySendError};
@@ -91,6 +93,9 @@ pub(crate) struct Speak {
     pub language: SpokenLanguage,
     pub out: mpsc::Sender<TtsEvent>,
     pub gpu: Option<Arc<gpu_voice::Resident>>,
+    /// While nothing of the reply was heard: how long `gpu` has to make its first [`OPENING`] of
+    /// audio, all of it held until then, before the Speak fails with nothing sent.
+    pub opening: Option<Duration>,
     /// The voice for what Phonon can't speak, or `None` while it isn't ready.
     pub supertonic: Option<Arc<cpu_voice::Resident>>,
 }

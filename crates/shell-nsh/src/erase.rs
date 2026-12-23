@@ -9,7 +9,7 @@ use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, NotSent, Refusal};
-use kumochi_shell_core::settings::AppearanceFields;
+use kumochi_shell_core::settings::{AppearanceFields, LocalSection};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{checkbox, theme};
 use nsh_core::LiveRegion;
@@ -74,6 +74,8 @@ pub(crate) struct Screen {
     pub(crate) general: Arc<GeneralDisplay>,
     /// Settings › Models' chip and its picker.
     pub(crate) models: Arc<ChipShown>,
+    /// Its model server on this computer, where this build has local models.
+    pub(crate) local: Option<Arc<LocalSection>>,
     pub(crate) privacy: Arc<PrivacyDisplay>,
     /// The permission rows, for every page that shows them.
     pub(crate) grants: Arc<GrantsDisplay>,
@@ -99,6 +101,7 @@ impl Default for Screen {
             voice: None,
             general: Arc::default(),
             models: Arc::default(),
+            local: None,
             privacy: Arc::default(),
             grants: Arc::default(),
             about: AboutDisplay::default(),

@@ -23,8 +23,8 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points};
 
-use super::super::Conversation;
 use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
+use super::super::{Conversation, List};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::control::focus_ring;
@@ -176,10 +176,18 @@ pub(super) fn card(
         });
     });
     let words = Rc::clone(strings);
+    let (list, height, under) = (use_context::<List>(), stored(Points(0.0)), element_ref());
     view()
         .w_full()
         .element_ref(&frame)
-        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            width.set(bounds.size.width);
+            if height.replace(bounds.size.height) != bounds.size.height
+                && let Some((list, at)) = list.zip(at.get_untracked())
+            {
+                list.keep_in_view(at, under);
+            }
+        })
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
@@ -193,20 +201,27 @@ pub(super) fn card(
                     let sized = grows.get() || large.get().is_some();
                     sized && face.with(Option::is_some)
                 };
-                buttons(&words, pictures, at, reads, large, computed(sized))
+                let pressed = move |at| {
+                    if let Some(list) = list {
+                        list.pressed(at, row.key, frame);
+                    }
+                };
+                let buttons = buttons(&words, pictures, at, reads, large, computed(sized), pressed);
+                view().element_ref(&under).child(buttons)
             },
         ))
 }
 
 /// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
-fn buttons(
+fn buttons<P: Fn(Place) + Copy + 'static>(
     words: &Rc<Strings>,
     pictures: Pictures,
     at: Memo<Option<Place>>,
     reads: Memo<bool>,
     large: Memo<Option<Place>>,
     sized: Memo<bool>,
-) -> impl IntoElement + use<> {
+    pressed: P,
+) -> impl IntoElement + use<P> {
     let word = {
         let words = Rc::clone(words);
         move |text| words.get(text)
@@ -214,6 +229,7 @@ fn buttons(
     let press = move |act: fn(Pictures, Place)| {
         move || {
             if let Some(at) = at.get_untracked() {
+                pressed(at);
                 act(pictures, at);
             }
         }

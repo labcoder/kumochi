@@ -91,6 +91,7 @@ fn voice_input_off_takes_no_inhibit(cx: &mut TestAppContext) {
                         kumochi_protocol::message::VoiceView {
                             speech_input: PartState::NotInstalled,
                             spoken_replies: PartState::Ready,
+                            multilingual: None,
                         },
                     );
                 });

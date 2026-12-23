@@ -714,6 +714,7 @@ fn rejected_speech_states_preserve_typing_recovery_and_local_notices(cx: &mut Te
                         kumochi_protocol::message::VoiceView {
                             speech_input: state,
                             spoken_replies: PartState::Ready,
+                            multilingual: None,
                         },
                     );
                 }

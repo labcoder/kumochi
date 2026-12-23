@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToShell, Deleted, MAX_PENDING_DELETES, Phase, RunId, SceneId, ThreadId, WorkingTask,
+    ControlToShell, DataToShell, Deleted, MAX_PENDING_DELETES, Phase, RunId, SceneId, ThreadId,
+    WorkingTask,
 };
 use kumochi_scene::Handle;
 
@@ -129,6 +130,7 @@ fn an_ask_starts_a_run_in_the_scenes_thread_with_the_parts_text_and_the_shell_fo
                 app: None,
                 run: ASKED,
                 text: text.into(),
+                written: false,
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
@@ -300,11 +302,16 @@ fn stale_asks_retire_fences_so_deletes_past_the_shells_limit_never_break() {
         core.handle(delete(thread, read + 1)).expect("accepted");
         assert_eq!(
             core.handle(answer(thread, Deleted::Removed)),
-            Ok(vec![Effect::Control(ControlToShell::ThreadDeleted {
-                thread,
-                outcome: Deleted::Removed,
-                last_run: None,
-            })])
+            Ok(vec![
+                Effect::Control(ControlToShell::ThreadDeleted {
+                    thread,
+                    outcome: Deleted::Removed,
+                    last_run: None,
+                }),
+                Effect::Data(DataToShell::EventsChanged {
+                    thread: ThreadId(1),
+                }),
+            ])
         );
         assert_eq!(core.handle(ask(scene, handle(2))), Ok(refused()));
         assert_eq!(core.fenced.len(), 0);

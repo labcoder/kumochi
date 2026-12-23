@@ -583,7 +583,7 @@ keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every othe
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
-are `Unavailable`, `DOCUMENTS` is false (so About looks for neither document) and the panels and the quit
+are `Unavailable`, `DOCUMENTS` is false (so About looks for no document) and the panels and the quit
 question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
@@ -683,16 +683,19 @@ write the same value. The settings picker is its own `Picker`, kept beside the a
 opened it (`Shell::settings_picker`), and is dropped once that settings host is no longer
 admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
-its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
-moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
-code open their web addresses from the constants file, and License and Third-party notices open
-two packaged files (`constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
-in the system's viewer. A press names a `Document`, never a path. The package puts those files
+its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
+hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
+code open their web addresses from the constants file. Under them, Licenses and notices
+(`ui::disclosure`, the activity row's line too) opens a list of the packaged files in
+`constants::DOCUMENTS`: Kumochi's license, the generated `third-party.txt`, and the license of each
+speech model people can install. It mounts again on each Settings visit, so it is always closed
+first. A model that becomes installable gets an entry here. Each link opens its file in the
+system's viewer. A press names a `Document`, never a path. The package puts those files
 beside the executable on Windows and under `Contents/Resources` in the Mac shell bundle.
-When the backend's `DOCUMENTS` says the package carries them, the root looks for both once at
+When the backend's `DOCUMENTS` says the package carries them, the root looks for them once at
 start on the blocking pool. A press opens the named file with NativeShell's `open_path`, off the
-UI thread. Missing documents aren't offered, so a loose build with no packaged documents shows
-neither; a failed open says so until the next press or visit. What's new, the update
+UI thread. Missing documents aren't offered, so a loose build with no packaged documents has no
+such list; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
@@ -2347,8 +2350,9 @@ anything reads the focus.
 
 #### Diagram pictures
 
-Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
-Mermaid alike, show as pictures; everything else stays code. They count as written, across all the
+While `DIAGRAM_PICTURES` is on, a settled answer's first two finished diagrams, SVG and Mermaid
+alike, show as pictures on Windows; everything else stays code. macOS has no contained worker yet,
+so every diagram stays code there. They count as written, across all the
 rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
 nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
@@ -2414,10 +2418,21 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
+- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
+  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+  its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
+  when they already show, after another press, when the reader or the rows have moved since, or while
+  it follows its end. Show picture on code lists taller than its picture takes the card off
+  screen before it has a layout, so its row is scrolled to first.
 
 #### Issue cards
 
-A saved issue's event is a `Row::Issue(draft)`. Each history member's `pump_requests` reads the
+A saved issue's event is a `Row::Issue(draft)`. While its run goes on, a card or note stored after
+some of the live answer waits for the saved one, since the live answer can't be split to place it.
+An answer that was stopped or broke off is never handed over, so what waited follows it instead. A
+finished one whose conversation is opened again is: the model tells the reopened history that the
+answer ended before it asks for its page (`Model::refresh`), so that page proves the saved one.
+Each history member's `pump_requests` reads the
 cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
 `IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
 too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
@@ -2492,7 +2507,8 @@ sequenceDiagram
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
+growing to six, then scrolling inside), then a row 28 points tall, or its labels' line at larger
+text (`button::compact_height`, which its buttons share), that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
@@ -2569,6 +2585,22 @@ image never makes the field again. Nothing shows while the pump offers no image.
 | Preparing to ready | the spinner and the picture cross-fade in place, `LIGHT_MS` | at once |
 | The spinner | turns only while an image is prepared | still |
 
+#### The box's screen
+
+`screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
+pill: the screen button right of the picture button, and in the same row above the words the chip while
+the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
+screen, which is always so while `TYPED_SCREEN` is off.
+
+- **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
+  included, even if nothing could be offered now. It takes no picture, and gives the field the focus.
+  A change to what a press asks remakes the button, so a press queued before it reaches a button
+  that's gone: a late "take it off" can't include the screen under a new offer.
+- **Off always says why**: the button's name and note are the pump's reason (`ScreenWhy::text`).
+- **The chip says what goes where.** Its note and what a screen reader hears name the model the
+  screenshot goes to, and that Send takes it.
+- It moves as the image's row does, in the table above.
+
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
   way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
@@ -2624,10 +2656,12 @@ image never makes the field again. Nothing shows while the pump offers no image.
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
-  A redraw that lost the old drawing uses this same line and the peek's glance, only on
-  the connection and task that received the failure. When the presenter rejects saved stills
+  When a completed turn tried to draw but returned nothing new, this line and the peek's glance
+  say “No drawing came back.” even if an older drawing is still visible. Chat announces it once.
+  A redraw that lost the old drawing uses the same slot and takes precedence for that turn.
+  Both stay on the connection and conversation that received the notice. When the presenter rejects saved stills
   in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
-  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  typed, spoken, or repeated turn clears the turn's notice for its own conversation and
   the saved-drawing line in any conversation; a refused turn does not clear either. Higher
   priority refusals, questions and Stop or Retry controls still take their places. Ordinary
   reconnect, eviction, dismissal and erase do not report a drawing failure.
@@ -3213,7 +3247,7 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   and the header's note are polite live regions, and the card's accessible name carries them.
 - **Focus.** The confirm takes away the control that asked (the header, or Try again), so the
   focus moves to the Tasks tab on the next frame.
-- **Focus when a part goes.** `ui::focus::keep_focus` is the one place that hands the focus on
+- **Focus when a part goes.** `ui::focus::keep_focus` hands the focus on
   when a part is removed with it inside, and only then: a Needs you card's reply (sent, or its
   card leaving), the list or the board, the sidebar and the head's All tasks bar as the window
   crosses 720 points (to the Tasks tab, `focus::Home`, which each host provides where it mounts
@@ -3227,7 +3261,9 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   when the part goes, such as Search or the message box, never moves. The reply's part belongs to the
   overview, not its card: a page that drops the card drops the card's watch with it, so the
   overview watches the one open reply, and `TasksState::show` closes a reply whose card left
-  Needs you, so it doesn't reopen and take the focus if the card comes back.
+  Needs you, so it doesn't reopen and take the focus if the card comes back. The message box's
+  screen button and chip use `hand_on_focus` instead: the field is always mounted, so it takes the
+  focus in the same update, through `if_focus_unclaimed`, and never from a control that took it first.
 - **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
   Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
@@ -3409,6 +3445,16 @@ A secondary press on the shell's own notification icon is not a departure from C
 can take foreground before it requests the context menu, so the adapter distinguishes that press
 from a switch to another app. When Chat owns the menu, Escape dismisses the menu and leaves
 the field in front. A click into another app still closes the panel.
+
+Nor is a front Windows gives away itself. When the file window downloads an online-only file, Windows
+shows the download in a window of Kumochi's process that nothing owns, and puts another app in front as
+that window goes. On Windows Server 2025 that was about a second after a finished download's answer,
+and with the file window still open after a stopped or failed one. So the Windows adapter remembers
+Kumochi's window in front while a dialog blocks the panel (`Continuity::dialog`). If it has gone when
+the watch first sees another app in front, the panel, or the dialog still open over it, tries once to
+take the front back; a refusal is a departure. While that window shows, another app in front is the
+user's switch and closes the panel, so a download that never ends can't hold it. Known limit: a switch
+in the 80 ms between two looks in which that window also goes reads as Windows' own.
 
 `presence::wanted::Surfaces` issues one opening ticket and distinguishes a request, a confirmed
 show and a confirmed activation. The native panel starts no work until a dock is placed.
@@ -4346,16 +4392,20 @@ flowchart LR
     F["an open File"] --> V["VideoFile::mp4: starts with an ftyp box?"]
     V --> E["video_file(..)"]
     E --> W["Windows: a stream only the MP4 reader can read"] --> MF["Media Foundation's media engine"]
-    E --> M["Mac: a resource loader for a made-up address"] --> AV["AVFoundation's player"]
+    E --> M["Mac: the number of the open file"] --> AV["AVFoundation's player"]
 ```
 
-- **One file.** The player gets the open handle's bytes and no path, so there is no file or folder
-  to grant. `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it
-  is the local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go
-  of the file too, though its last frame may still show for a removal animation; a system thread
-  that is mid-read keeps it until that read ends.
-- **Its first length.** Each read names its own place in the file and stops at the length the file
-  had when it was opened. A file cut short while it plays ends early on Windows and fails on the Mac.
+- **One file.** The player gets the open handle and no path, so there is no file or folder to grant.
+  On the Mac that is `/dev/fd/N`: opening it gives another descriptor of the same open file. The
+  asset keeps the number taken for as long as it lives, so the number can't become another file's.
+  `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it is the
+  local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go of the
+  file too, though its last frame may still show for a removal animation; on the Mac the asset holds
+  the file until AVFoundation lets go of it, and on Windows a system thread that is mid-read keeps
+  it until that read ends.
+- **Its first length, on Windows.** Each read names its own place in the file and stops at the length
+  the file had when it was opened. A file cut short while it plays ends early. On the Mac
+  AVFoundation does its own reading.
 - **Only the MP4 reader, on Windows.** `VideoFile::mp4` refuses a file that doesn't start with an
   `ftyp` box that fits in it, but anything may follow that box. Media Foundation's engine offers a
   file its MP4 reader refuses to every other reader on the machine, and nothing here checks what
@@ -4368,8 +4418,12 @@ flowchart LR
   that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
   crafted files and watches both the address and the file they name, after controls that show each
   would be seen, and that a clip with the same box beside its own pictures plays. On the Mac the
-  asset forbids every such reference, and isn't used unless AVFoundation confirms it. `cargo test
-  -p nsh-platform-macos --lib native::open_file` loads an open file that way without a window.
+  asset forbids every such reference, and isn't used unless AVFoundation confirms it. That
+  confirmation isn't enough by itself: on macOS 26.5, bytes given through a resource loader followed
+  a reference movie to an address and a plain path to another file, with the restriction set and
+  read back. It holds for a `file:` address, which is why the Mac plays the open file's number.
+  `cargo test -p nsh-platform-macos --lib native::open_file` plays the same crafted files there,
+  without a window.
 - **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
   videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
   else. `media` stays banned.
@@ -4391,11 +4445,11 @@ flowchart LR
   (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
   `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
   `ClipPath`'s `Debug` leaves the path out.
-- **A model's words in the person's turn.** One stored user turn isn't the person's own: an
-  [ask about a drawing's part](runs.md#asking-about-a-part) quotes the part's label, its description
-  and the drawing's text, all written by the model. A path in one of those would get a card. This
-  shell doesn't send that ask, and the card is off. Before it is switched on, a stored turn has to say
-  whether the person wrote it.
+- **A model's words in the person's turn.** An
+  [ask about a drawing's part](runs.md#asking-about-a-part) is stored as a user turn but quotes the
+  part's label, its description and the drawing's text, all written by the model. So only a turn the
+  store marks as typed or spoken (`PageEvent::written`) shows a card. A turn stored before that mark
+  existed shows none.
 - **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
 - **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
   down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
@@ -4665,6 +4719,11 @@ while it waits. Quitting doesn't wait for the thread. The picked file isn't adde
 only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
+
+In the runs on Windows Server 2025 and with OneDrive on Windows 11, the file window fetched an
+online-only file itself and answered once it was on the device; in the former a stopped or failed
+download gave no path. That isn't promised for every provider, so `picked::open` still refuses a file
+whose content isn't here.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
@@ -5075,9 +5134,24 @@ both types prints the length, the stamp and an edit's range, never the text, as 
 `splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
 (custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
 input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
-that covers both. No backend reports a range yet. The core's tests, `stamp` in its library tests, run in
-the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
-input step.
+that covers both. The Windows backend reports a range only when it is sure of it: for typing, a
+paste, Backspace, Delete, a cut and a value set through UI Automation. RichEdit's selection
+before the edit message, its caret after and the text's change in length say it
+(`richedit::Typed`), so a letter typed over itself is reported though the text is the same, to
+a field bound with a stamped value; a plain field hears of its text only when it changes. A
+composition says `None`, since the field can't tell a commit from a cancel, and one that puts
+the words back reports nothing. So do undo, redo, a drop, any other change no edit message made,
+and edits that didn't follow one another before the field looked. Each look at the notes and each
+app write drops what was noted, so nothing carries to the next edit. The app's own write is no
+edit and reports nothing; one that matches the text already there drops an edit the field hadn't
+reported before it takes the new stamp. The macOS backend keeps the same rule with the range its
+editor is asked to replace (`shouldChangeTextInRange`): one edit of plain text since its last
+report says it, a letter typed over itself included. A composition, committed or cancelled, an
+undo, a redo, a second edit before a report, an edit the backend makes itself (one cut to
+`maxLength`, `insert_text`) and a change that reached the text another way say `None`; the app's
+own write is no edit, reports nothing and drops a range no edit followed. The core's tests, `stamp` in its library tests, run in
+the pinned source tree with the patches applied, as above; the Windows backend's run in CI's
+Windows text input step, the macOS one's in its `ime` target on a Mac.
 
 For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
 If the input is offscreen and has no native view yet, its first mount carries the pending
@@ -5241,6 +5315,12 @@ The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the view
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
+
+Tab can reach a mounted cell beyond the virtual list's render window. When an earlier
+row grows or shrinks (for example, when Copy code shows or clears its confirmation),
+`nsh-core` updates the offscreen cell's position if it still shows the same item.
+Both desktop backends reveal the button from that frame. A stale frame would aim the
+scroll at its old position and could hide the focused cell as the window passes it.
 
 Finishing a reply replaces its own live controls. If one held focus, Chat asks
 `nsh-core` to return focus to the list with the cursor on the replacement message,

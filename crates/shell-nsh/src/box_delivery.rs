@@ -130,23 +130,19 @@ impl BoxEditor {
             let Some(last) = self.delivery.with(|d| d.last.replace(edit.clone())) else {
                 return false;
             };
-            let splice = match (last.splice, edit.splice) {
-                (Some(a), Some(b)) => a.then(b),
-                (None, None) => None,
-                // One said nothing, so the two don't join: what each showed is kept now.
-                (known, next) => {
-                    self.draft
-                        .with_untracked(|draft| self.replaced(draft, &last.text, known));
-                    self.replaced(&last.text, &edit.text, next);
-                    None
-                }
+            let (splice, changed) = match (last.splice, edit.splice) {
+                (Some(a), Some(b)) => (a.then(b), false),
+                (None, None) => (None, false),
+                // One said nothing, so the two don't join: the draft takes what came before
+                // as an edit of its own, and the rest is counted from there.
+                (known, next) => (next, self.edited_by(&last.text, last.stamp, known)),
             };
             self.delivery.with(|d| {
                 if let Some(last) = &mut d.last {
                     last.splice = splice;
                 }
             });
-            return false;
+            return changed;
         }
         self.edited_by(&edit.text, edit.stamp, edit.splice)
     }

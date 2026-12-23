@@ -316,8 +316,18 @@ impl Boxes {
 struct Link {
     slot: SlotKey,
     app: AppName,
+    at: LinkAt,
+}
+
+/// Where a link is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkAt {
+    /// With the draft: its next words take it.
+    Draft,
+    /// Told to the brain with this hold's release: the draft's again if the hold ends unnamed.
+    Hold(GestureId),
     /// It went with the draft's words, so only their coming home brings it back.
-    sent: bool,
+    Sent,
 }
 
 /// A permit held past one call. Its only way out is [`OwedPermit::take`]; one dropped instead goes
@@ -386,8 +396,14 @@ impl Boxes {
 
     /// The app the next words from `slot` link their new task to.
     pub(super) fn app(&self, slot: SlotKey) -> Option<&AppName> {
+        let held = self.custody.holding().map(|(gesture, _)| gesture);
         (self.links.iter())
-            .find(|link| link.slot == slot && !link.sent)
+            .find(|link| link.slot == slot)
+            .filter(|link| match link.at {
+                LinkAt::Draft => true,
+                LinkAt::Hold(gesture) => held != Some(gesture),
+                LinkAt::Sent => false,
+            })
             .map(|link| &link.app)
     }
 
@@ -398,8 +414,16 @@ impl Boxes {
 
     /// Words went from `slot`, with its link if it had one left. One that went before is forgotten.
     fn link_went(&mut self, slot: SlotKey) {
-        self.links
-            .retain_mut(|link| link.slot != slot || !std::mem::replace(&mut link.sent, true));
+        self.links.retain_mut(|link| {
+            link.slot != slot || std::mem::replace(&mut link.at, LinkAt::Sent) != LinkAt::Sent
+        });
+    }
+
+    /// Words came home to `slot`, and the link that went with them.
+    fn link_home(&mut self, slot: SlotKey) {
+        if let Some(link) = self.links.iter_mut().find(|link| link.slot == slot) {
+            link.at = LinkAt::Draft;
+        }
     }
 
     fn unlink(&mut self, slot: SlotKey) {
@@ -412,7 +436,14 @@ impl Boxes {
         self.queued.retain(|key| *key != from);
         match (from, to) {
             (SlotKey::New(_), SlotKey::Task(_)) if self.new == Some(from) => {
-                self.new = (!self.queued.is_empty()).then(|| self.queued.remove(0));
+                let late = |link: &&mut Link| link.slot == from && link.at == LinkAt::Draft;
+                self.new = if let Some(link) = self.links.iter_mut().find(late) {
+                    // Set after the words went, so it's for the next new task, ahead of any that waits.
+                    link.slot = self.custody.new_draft();
+                    Some(link.slot)
+                } else {
+                    (!self.queued.is_empty()).then(|| self.queued.remove(0))
+                };
             }
             (SlotKey::Task(_), SlotKey::New(_)) => {
                 let empty = |new| {
@@ -525,10 +556,6 @@ impl super::Chat {
 
     /// Links the New draft to `app`, in place of any other. A send of it that waits is taken back:
     /// it was pressed before the box showed the link.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the seat's double tap links it (OSC-184)")
-    )]
     pub(in crate::platform::shell) fn link_new(&self, app: AppName) {
         let mut m = self.0.borrow_mut();
         let boxes = &mut m.compose.boxes;
@@ -537,9 +564,16 @@ impl super::Chat {
         boxes.links.push(Link {
             slot,
             app,
-            sent: false,
+            at: LinkAt::Draft,
         });
         m.attach_changed(slot);
+    }
+
+    /// Takes any link off the New draft.
+    pub(in crate::platform::shell) fn unlink_new(&self) {
+        let boxes = &mut self.0.borrow_mut().compose.boxes;
+        let slot = boxes.new_slot();
+        boxes.unlink(slot);
     }
 
     /// Custody follows the box before a hold is admitted for it.
@@ -566,9 +600,24 @@ impl super::Chat {
         retired.take_if(|r| gesture.is_none_or(|gesture| r.gesture() == Some(gesture)))
     }
 
+    /// The app the live hold `gesture`'s words link their new task to, which goes with its release.
+    pub(in crate::platform::shell) fn hold_app(&self, gesture: GestureId) -> Option<AppName> {
+        let boxes = &mut self.0.borrow_mut().compose.boxes;
+        let slot = boxes.custody.hold_slot(gesture)?;
+        let app = boxes.app(slot)?.clone();
+        let link = boxes.links.iter_mut().find(|link| link.slot == slot)?;
+        link.at = LinkAt::Hold(gesture);
+        Some(app)
+    }
+
     /// A spoken run named its hold: a New box becomes the run's task.
     pub(in crate::platform::shell) fn adopted(&self, gesture: GestureId, pair: u64, run: RunTail) {
         let mut m = self.0.borrow_mut();
+        for link in &mut m.compose.boxes.links {
+            if link.at == LinkAt::Hold(gesture) {
+                link.at = LinkAt::Sent;
+            }
+        }
         let told = m.compose.boxes.custody.adopted(gesture, pair, run);
         m.box_told(told);
         m.follow_sent(Some(run.thread));
@@ -635,6 +684,9 @@ impl Model {
                     write,
                     pictured,
                 } => {
+                    // shortcut: words typed here after the hold was stopped may have taken the link, so
+                    // it shows again and can be removed; tie it to its hold's claim if that misleads.
+                    self.compose.boxes.link_home(slot);
                     let says = spoken_says(pictured);
                     // The loss told the peek itself, before the pair went.
                     let shown = self.compose.boxes.custody.box_slot() == Some(slot);
@@ -654,10 +706,7 @@ impl Model {
                     kind,
                 } => {
                     self.box_write(write);
-                    let links = &mut self.compose.boxes.links;
-                    if let Some(link) = links.iter_mut().find(|link| link.slot == slot) {
-                        link.sent = false;
-                    }
+                    self.compose.boxes.link_home(slot);
                     if kind == Kind::Attached {
                         self.compose.attached.came_back(slot);
                     }

@@ -18,6 +18,7 @@ use nsh_core::image::ImageData;
 use kumochi_shell_core::platform::host::HostId;
 
 use crate::platform::shell::NativeEvent;
+use crate::platform::shell::seat::Perched;
 use crate::platform::shell::tray::{Reply, Ticket};
 use crate::platform::tray_menu::{Labels, picked};
 
@@ -249,8 +250,16 @@ impl crate::platform::Dock for super::Mac {
         super::binding::hide_kumo();
     }
 
+    fn grip_kumo(grip: Option<(HostId, Perched)>) -> bool {
+        super::handle::grip(grip)
+    }
+
     fn tell(event: NativeEvent) {
         super::binding::tell(event);
+    }
+
+    fn natives() -> Option<Sender<NativeEvent>> {
+        super::binding::natives()
     }
 
     fn offer(id: Option<u64>) -> Option<bool> {

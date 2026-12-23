@@ -22,13 +22,6 @@ use super::{Model, Visit};
 
 /// What the box asks about including the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the view presses it once the box draws the button (OSC-1105)"
-    )
-)]
 pub(crate) enum ScreenInput {
     /// The screen button, under the offer it was drawn for.
     Include(ScreenCheck),
@@ -51,10 +44,6 @@ pub(crate) enum ScreenWhy {
 }
 
 impl ScreenWhy {
-    #[expect(
-        dead_code,
-        reason = "the view words the button with it once it draws one (OSC-1105)"
-    )]
     pub(crate) fn text(self) -> Text {
         match self {
             Self::Model => Text::TypedScreenModel,

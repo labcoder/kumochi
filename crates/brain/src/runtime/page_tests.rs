@@ -198,6 +198,7 @@ fn outer_page_carriers_never_print_search_or_page_content() {
             kind: kumochi_protocol::message::PageEventKind::User,
             text: marker.into(),
             cut: false,
+            written: false,
         }],
         next: None,
     };
@@ -249,6 +250,7 @@ async fn session_eof_cancels_a_page_still_waiting_at_the_store_barrier() {
         app: None,
         run: RunId(1),
         text: "text".into(),
+        written: true,
         screen: None,
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1257,6 +1259,7 @@ async fn a_page_read_after_the_sent_marker_waits_for_the_mark_and_shows_the_acti
         app: None,
         run: RunId(1),
         text: "text".into(),
+        written: true,
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),

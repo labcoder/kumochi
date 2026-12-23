@@ -1,5 +1,8 @@
 //! Host geometry changes re-place existing views without restarting their clocks or preparing.
-use std::ops::Bound::{Excluded, Unbounded};
+use std::{
+    cell::Cell,
+    ops::Bound::{self, Excluded, Included, Unbounded},
+};
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
@@ -12,7 +15,26 @@ use kumochi_scene::{
 
 use super::{Frames, Presenter, paint::Slot, preview::restage_preview};
 
-type Obstacle = (CardRect, CardBand);
+pub(super) type Obstacle = (CardRect, CardBand);
+
+/// An older drawing as a kept one looks for room: the card it reserves, then the card round what
+/// it shows, or the reserved one again while it is still being drawn.
+pub(super) type Occupied = [Obstacle; 2];
+
+pub(super) fn finished(view: &SceneView) -> Option<Occupied> {
+    let shown = view.card()?;
+    Some([view.card_geometry()?, (shown, shown.0.into())])
+}
+
+/// The place that holds both, exact when the first holds the second.
+pub(super) fn joined(all: Obstacle, next: Obstacle) -> Obstacle {
+    let both = all.0.0.union(next.0.0);
+    if both == all.0.0 {
+        all
+    } else {
+        (CardRect(both), both.into())
+    }
+}
 
 /// A drawing's backing: the card round what it shows, and its colors, in stage logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,17 +93,77 @@ fn occupies_band(id: SceneId, slot: &Slot, previously_selected: &[Option<SceneId
     slot.draws_ink() || (previously_selected.contains(&Some(id)) && slot.retains_ink())
 }
 
-/// The stage box for a kept drawing whose card misses every older card at its normal scale,
-/// or the whole stage when none does.
+/// The stage box for a kept drawing. One already `placed` on screen stays while what it shows
+/// misses what the older ones show, or while no other place is better. Any other goes where its
+/// whole canvas misses their reserved cards at its normal scale, or else what they show, or else
+/// at the bottom of the stage if only its empty canvas covers what they show there: a drawing
+/// mostly fills its canvas from the top, so it grows away from them. One with no size yet can
+/// be made smaller instead. Any other keeps `most`, its scale limit.
 fn kept_stage(
     stage: Rect,
-    older: impl Iterator<Item = Obstacle> + Clone,
+    older: impl Iterator<Item = Occupied> + Clone,
     view: &SceneView,
+    placed: Option<CardBand>,
+    most: Option<f32>,
 ) -> CardBand {
-    let whole = stage.into();
+    let mut whole = CardBand::from(stage);
+    whole.most = most.unwrap_or(whole.most);
     if view.card().is_none() {
         return whole;
     }
+    let shown = older.clone().map(|[_, shown]| shown);
+    let card_in = |band| view.layout().card_in_band(stage, band);
+    let misses = |band: &CardBand| {
+        let mut shown = shown.clone();
+        card_in(*band).is_some_and(|card| shown.all(|(older, _)| !card.0.intersects(older.0)))
+    };
+    if let Some(placed) = placed.filter(misses) {
+        return placed;
+    }
+    clear_stage(stage, whole, older.map(|[reserved, _]| reserved), view)
+        .or_else(|| {
+            let (_, canvas) = view.card_geometry().filter(|_| placed != Some(whole))?;
+            clear_stage(stage, whole, shown.clone(), view)
+                .or_else(|| Some(whole.bottom(canvas)).filter(misses))
+        })
+        .or(placed.filter(|&band| card_in(band).is_some()))
+        .or_else(|| smaller(stage, whole, shown.clone(), view).filter(|_| most.is_none()))
+        .unwrap_or(whole)
+}
+
+/// The least a drawing is shrunk to, as a share of its usual size.
+const LEAST_SIZE: f32 = 0.6;
+/// The least its words are shrunk to, in logical pixels.
+const LEAST_WORDS: f32 = 12.0;
+
+/// The clear region that keeps a drawing largest, at the size that fits it there, unless that is
+/// too small.
+fn smaller(
+    stage: Rect,
+    whole: CardBand,
+    older: impl Iterator<Item = Obstacle> + Clone,
+    view: &SceneView,
+) -> Option<CardBand> {
+    let layout = view.layout();
+    let best = Cell::new(None::<CardBand>);
+    free_region(whole, older, &|region| {
+        let better = |region: &CardBand| best.get().is_none_or(|best| region.most > best.most);
+        if let Some(region) = layout.fitted(stage, region).filter(better) {
+            best.set(Some(region));
+        }
+        false
+    });
+    let usual = layout.place_in_band(stage, whole)?.transform.0[0];
+    let least = (usual * LEAST_SIZE).max(LEAST_WORDS / layout.smallest_words());
+    best.get().filter(|best| best.most >= least)
+}
+
+fn clear_stage(
+    stage: Rect,
+    whole: CardBand,
+    older: impl Iterator<Item = Obstacle> + Clone,
+    view: &SceneView,
+) -> Option<CardBand> {
     let obstacles = older.clone();
     let clear = |card: CardRect| {
         obstacles
@@ -93,13 +175,16 @@ fn kept_stage(
             .place_in_band(stage, region)
             .is_some_and(|placed| clear(placed.card))
     };
-    if let Some(current_stage) = view.band().filter(|&band| fits(band)) {
-        return current_stage;
+    if let Some(mut current_stage) = view.band() {
+        current_stage.most = whole.most;
+        if fits(current_stage) {
+            return Some(current_stage);
+        }
     }
     if fits(whole) {
-        return whole;
+        return Some(whole);
     }
-    free_region(whole, older, &fits).unwrap_or(whole)
+    free_region(whole, older, &fits)
 }
 
 // At most three older cards: search their bands in order without building a list of regions.
@@ -122,25 +207,48 @@ impl Presenter {
     fn card_slots<'a>(
         &'a self,
         frames: &'a Frames,
-    ) -> impl Iterator<Item = (SceneId, &'a Slot, Obstacle, bool)> {
+    ) -> impl Iterator<Item = (SceneId, &'a Slot, Occupied, bool)> {
         frames.selected_slots().filter_map(|(peer, slot, picture)| {
             let card = match picture {
-                Some(picture) => picture.card_geometry()?,
-                None => self.scenes.get(&peer)?.view.card_geometry()?,
+                Some(picture) => picture.occupied()?,
+                None => self.scenes.get(&peer)?.occupied()?,
             };
             Some((peer, slot, card, picture.is_some()))
         })
     }
 
+    /// Whether the run that began drawing `id` drew `older` too, which its first step there means is
+    /// written, and still works on it: a stopped or failed one lets its work go.
+    fn siblings(&self, id: SceneId, older: &super::scene::Scene) -> bool {
+        let first = self.scenes.get(&id).and_then(|scene| scene.first);
+        first.is_some_and(|(run, _)| older.worked_by(run))
+    }
+
+    /// Until when a kept drawing's first ink waits to learn how far an older one of its run
+    /// reaches, if it does.
+    pub(super) fn waits_for_older(&self, id: SceneId) -> Option<std::time::Instant> {
+        let scene = self.scenes.get(&id)?;
+        let (_, until) = scene.first?;
+        let frames = self.frames.borrow();
+        let hidden = frames.handing_off().map(|retirement| retirement.successor);
+        let waits = self.scenes.range(..id).any(|(peer, older)| {
+            (older.unprepared() || hidden == Some(*peer)) && self.siblings(id, older)
+        });
+        (waits && keeps_others(scene.state.view().header())).then_some(until)
+    }
+
+    /// Where a kept drawing goes, given the drawings already on `screen`.
     pub(super) fn stage_for(
         &self,
         id: SceneId,
         begin: &Begin,
         view: &SceneView,
+        screen: &[Option<SceneId>],
     ) -> Option<(Rect, CardBand)> {
         let stage = self.drawing_stage.filter(|_| keeps_others(begin))?;
         let frames = self.frames.borrow();
         let successor = frames.handing_off().map(|r| r.successor);
+        let shown = screen.contains(&Some(id));
         let obstacles = self
             .card_slots(&frames)
             .filter(|(peer, slot, _, frozen)| {
@@ -149,6 +257,7 @@ impl Presenter {
                         Some(id) != successor && slot.draws_ink()
                     } else {
                         occupies_band(*peer, slot, &self.selected_cards)
+                            || !shown && self.siblings(id, &self.scenes[peer])
                     }
             })
             .map(|(peer, _, card, _)| (peer, card));
@@ -158,7 +267,10 @@ impl Presenter {
         }
         cards.sort_unstable_by_key(|slot| slot.map(|(peer, _)| peer));
         let older = cards.into_iter().flatten().map(|(_, card)| card);
-        Some((stage, kept_stage(stage, older, view)))
+        let placed = view.band().filter(|_| shown);
+        let sized = self.scenes.get(&id).and_then(|scene| scene.most);
+        let most = placed.map(|band| band.most).or(sized);
+        Some((stage, kept_stage(stage, older, view, placed, most)))
     }
 
     pub(super) fn recovery_stage_for(
@@ -171,35 +283,25 @@ impl Presenter {
         let older = self
             .scenes
             .range(..id)
-            .filter_map(|(_, scene)| scene.view.card_geometry());
-        Some((stage, kept_stage(stage, older, view)))
+            .filter_map(|(_, scene)| scene.occupied());
+        Some((stage, kept_stage(stage, older, view, None, None)))
     }
 
-    pub(super) fn refresh_kept_after(
-        &mut self,
-        id: SceneId,
-        before: Option<Obstacle>,
-        after: Option<Obstacle>,
-    ) {
-        let lost_ink = self
+    pub(super) fn refresh_kept_after(&mut self, id: SceneId) {
+        let scene = self.scenes.get(&id);
+        let shows = scene.is_some_and(|scene| scene.view.card().is_some());
+        if let Some(selected) = self
             .selected_cards
             .iter_mut()
             .find(|slot| **slot == Some(id))
-            .is_some_and(|selected| {
-                let still_selected = after.is_some()
-                    && self
-                        .frames
-                        .borrow()
-                        .selected_slots()
-                        .any(|(peer, slot, _)| peer == id && slot.retains_ink());
-                if !still_selected {
-                    *selected = None;
-                }
-                !still_selected
-            });
-        if lost_ink || before != after {
-            self.reflow_after(id);
+        {
+            let frames = self.frames.borrow();
+            let mut kept = frames.selected_slots().filter(|_| shows);
+            if !kept.any(|(peer, slot, _)| peer == id && slot.retains_ink()) {
+                *selected = None;
+            }
         }
+        self.reflow(Excluded(id), self.selected_cards);
     }
 
     pub(super) fn reflow_selection(&mut self) {
@@ -222,29 +324,30 @@ impl Presenter {
             .flatten()
             .min();
         if let Some(&id) = earliest {
-            self.reflow_after(id);
+            self.reflow(Included(id), before);
         }
     }
 
-    fn reflow_after(&mut self, id: SceneId) {
-        let mut last = id;
+    /// Finds room again for each kept drawing `from` one on; those in `screen` are already shown.
+    /// One about to show for the first time counts, as the older ones can have finished since it
+    /// was placed.
+    fn reflow(&mut self, mut from: Bound<SceneId>, screen: [Option<SceneId>; MAX_VISIBLE_SCENES]) {
         while let Some((&peer, scene)) = self
             .scenes
-            .range((Excluded(last), Unbounded))
+            .range((from, Unbounded))
             .find(|(_, scene)| scene.view.card().is_some())
         {
-            last = peer;
-            let Some((stage, band)) =
-                self.stage_for(peer, scene.state.view().header(), &scene.view)
-            else {
+            from = Excluded(peer);
+            let begin = scene.state.view().header();
+            let Some((stage, band)) = self.stage_for(peer, begin, &scene.view, &screen) else {
                 continue;
             };
             let theme = std::sync::Arc::clone(&scene.theme);
-            let view = &mut self
-                .scenes
-                .get_mut(&peer)
-                .expect("the peer was just read")
-                .view;
+            let scene = self.scenes.get_mut(&peer).expect("the peer was just read");
+            if self.selected_cards.contains(&Some(peer)) {
+                scene.most = Some(band.most);
+            }
+            let view = &mut scene.view;
             if view.set_band(stage, band) {
                 self.frames
                     .borrow_mut()
@@ -298,26 +401,15 @@ impl Presenter {
         // A frozen picture keeps its pose on the old stage: it goes rather than show displaced.
         frames.discard_retirement();
         restage_preview(self.preview.as_mut(), stage, &mut frames);
-        let mut older = [None; MAX_VISIBLE_SCENES];
-        for (index, (id, scene)) in self.scenes.iter_mut().enumerate() {
-            let begin = scene.state.view().header();
-            if begin.surface != Surface::Overlay {
-                continue;
+        for (id, scene) in &mut self.scenes {
+            if scene.state.view().header().surface == Surface::Overlay {
+                scene.most = None;
+                scene.view.set_stage(stage);
+                frames.reposition(*id, &scene.view, &scene.theme, None);
             }
-            scene.view.set_stage(stage);
-            if keeps_others(begin) {
-                let cards = older[..index].iter().flatten().copied();
-                scene
-                    .view
-                    .set_band(stage, kept_stage(stage, cards, &scene.view));
-            }
-            if frames.selected_slots().any(|(peer, slot, _)| {
-                peer == *id && occupies_band(peer, slot, &self.selected_cards)
-            }) {
-                older[index] = scene.view.card_geometry();
-            }
-            frames.reposition(*id, &scene.view, &scene.theme, None);
         }
+        drop(frames);
+        self.reflow(Unbounded, [None; MAX_VISIBLE_SCENES]);
         true
     }
 }

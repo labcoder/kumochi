@@ -143,7 +143,8 @@ impl Coordinator {
             return;
         }
         if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
-            self.turn(turn, thread, (text, audience), effects);
+            let words = super::Words::Typed(text);
+            self.turn(turn, thread, (words, audience), effects);
         } else {
             let refused = ControlToShell::TurnRefused {
                 turn,
@@ -667,6 +668,10 @@ impl Coordinator {
             thread,
             outcome,
             last_run,
+        }));
+        // Kumo's chat now says a task was deleted.
+        effects.push(Effect::Data(DataToShell::EventsChanged {
+            thread: self.main_thread,
         }));
         Self::revoke_thread_scenes(removed, effects);
         self.ending.retain(|run| {

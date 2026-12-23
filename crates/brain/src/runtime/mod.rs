@@ -2452,6 +2452,7 @@ impl Brain {
                 segment,
                 rate,
                 text,
+                language,
             } => {
                 if let Some(pump) = &mut self.pump {
                     pump.set_output(self.coordinator.output_mode());
@@ -2459,7 +2460,6 @@ impl Brain {
                     let gpu = voice.and_then(voice::Voice::gpu_ready);
                     let supertonic = voice.and_then(voice::Voice::supertonic_ready);
                     pump.set_supertonic(supertonic.as_ref());
-                    let language = self.config.spoken_language();
                     pump.speak(run, segment, rate, text.into_string(), language, gpu);
                 } else {
                     let made = Synthesized::Failed { run: true };

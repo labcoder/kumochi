@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -156,7 +156,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::{
     input::{KeyEvent, KeyOrigin, Modifiers, PointerKind},
     render::{DrawCx, rect_f},
-    richedit::{self, Editor, Props},
+    richedit::{self, Editor, Props, Typed},
     surface::Surface,
     view::{Hosted, ItemPointer, NshView, WeakView},
 };
@@ -2510,10 +2510,20 @@ fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
 }
 
 /// Reports the committed text with a new edit count if it differs from what
-/// the engine has.
-fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+/// the engine has, or if `typed` replaced a range of it with the same text in a field whose
+/// app follows stamps: a plain field's app hears of its text only when it changes.
+fn report_text(
+    surface: &Surface,
+    view: &NshView,
+    input: &InputState,
+    typed: Option<Typed>,
+) -> bool {
     let text = input.committed_text();
-    if *input.reported_text.borrow() == text {
+    let units = |text: &str| text.encode_utf16().count() as u32;
+    let had = units(&input.reported_text.borrow());
+    let splice = typed.and_then(|typed| typed.splice(had, units(&text)));
+    let stamp = input.shown_stamp.get();
+    if (splice.is_none() || stamp == 0) && *input.reported_text.borrow() == text {
         return false;
     }
     let count = input.count.get() + 1;
@@ -2521,11 +2531,10 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     input.reported_text.replace(text.clone());
     // Always reported: the engine keeps the text for layout and for
     // dropping stale values, whether JS listens or not.
-    let stamp = input.shown_stamp.get();
     surface.event(
         view.id(),
         EventKind::ChangeText,
-        EventPayload::Text { text, count, stamp, splice: None },
+        EventPayload::Text { text, count, stamp, splice },
     );
     true
 }
@@ -2555,18 +2564,21 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         // The commit's `onChangeText`, then the composition's end; any
         // composition started since belongs to the next span, not the commit.
         input.composing.set(started);
-        changed = report_text(surface, view, input);
+        changed = report_text(surface, view, input, None);
         input.composing.set(None);
         report_composition(surface, view, input);
     }
     if started.is_some() {
         input.composing.set(started);
     }
-    if (notes.changed || started.is_some()) && !input.programmatic.get() {
+    if (notes.changed || notes.typed.is_some() || started.is_some())
+        && !input.programmatic.get()
+    {
         if input.composing.get().is_some() {
             report_composition(surface, view, input);
         } else {
-            changed |= report_text(surface, view, input);
+            // What the edit messages of this turn replaced, when nothing else changed in it.
+            changed |= report_text(surface, view, input, notes.typed);
         }
     }
     if !input.is_composing() {
@@ -2615,6 +2627,8 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     }
     input.report_scroll();
     view.changed();
+    // What this turn changed since it looked is the field's own doing.
+    input.with_editor(Editor::forget_typed);
     changed
 }
 
@@ -2897,6 +2911,8 @@ fn set_value(
 ) {
     match ValueFate::of(count, input.count.get(), input.text() == text) {
         ValueFate::Shown => {
+            // An edit the field hasn't reported is part of what the app now takes as shown.
+            input.with_editor(Editor::forget_typed);
             input.reported_text.replace(text.to_owned());
             input.shown_stamp.set(stamp);
             return;
@@ -2932,6 +2948,7 @@ fn set_value(
     } else {
         input.send(EM_SETSEL, usize::MAX >> 1, -1);
     }
+    input.with_editor(Editor::forget_typed);
     input.programmatic.set(false);
     input.shown_stamp.set(stamp);
     input.reported_text.replace(input.text());
@@ -4765,12 +4782,28 @@ mod tests {
             .collect()
     }
 
-    fn typed(text: &str, count: u32, stamp: u64) -> EventPayload {
+    /// An edit that said no range.
+    fn unsaid(text: &str, count: u32, stamp: u64) -> EventPayload {
         EventPayload::Text {
             text: text.into(),
             count,
             stamp,
             splice: None,
+        }
+    }
+
+    /// An edit that replaced `start..end` of the text before it with `inserted` units.
+    fn typed(text: &str, count: u32, stamp: u64, replaced: (u32, u32, u32)) -> EventPayload {
+        let (start, end, inserted) = replaced;
+        EventPayload::Text {
+            text: text.into(),
+            count,
+            stamp,
+            splice: Some(nsh_core::InputSplice {
+                start,
+                end,
+                inserted,
+            }),
         }
     }
 
@@ -4791,7 +4824,7 @@ mod tests {
         input.send(EM_SETSEL, 2, 2);
         replace_selection(&input, "c");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("abc", 1, 3)]);
+        assert_eq!(edits(&surface), [typed("abc", 1, 3, (2, 2, 1))]);
 
         assert!(value(&view, "xy", 0, 4), "made before the edit");
         assert_eq!(input.text(), "abc");
@@ -4800,20 +4833,279 @@ mod tests {
         input.send(EM_SETSEL, 3, 3);
         replace_selection(&input, "d");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("abcd", 2, 3)]);
+        assert_eq!(edits(&surface), [typed("abcd", 2, 3, (3, 3, 1))]);
 
         assert!(!value(&view, "xy", 2, 5));
         assert_eq!(input.text(), "xy");
         input.send(EM_SETSEL, 2, 2);
         replace_selection(&input, "z");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("xyz", 3, 5)]);
+        assert_eq!(edits(&surface), [typed("xyz", 3, 5, (2, 2, 1))]);
 
         assert!(value(&view, "xyz", 0, 6), "stale, and already shown");
         input.send(EM_SETSEL, 3, 3);
         replace_selection(&input, "!");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("xyz!", 4, 6)]);
+        assert_eq!(edits(&surface), [typed("xyz!", 4, 6, (3, 3, 1))]);
+    }
+
+    /// Each edit says the range of the text before it that it replaced, in UTF-16 units, and
+    /// how much it put there (OSC-1852): letters typed together, a letter typed over itself,
+    /// which leaves the text the same and is an edit still, a paste over part of the words, an
+    /// emoji and the Backspace that takes it, Delete, and a value set through UI Automation.
+    /// Undo, and two edits apart before the field looks, change the text and say no range.
+    /// Mutations: report an edit only when the text differs, count characters, take the caret
+    /// for the range, or join edits that didn't follow one another.
+    #[test]
+    fn a_draft_edit_says_the_range_it_replaced() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "a", 0, 1));
+        edits(&surface);
+        let key = |letter: char| {
+            for unit in letter.encode_utf16(&mut [0; 2]) {
+                input.send(WM_CHAR, *unit as usize, 1);
+            }
+        };
+        let select = |start: usize, end: isize| {
+            input.send(EM_SETSEL, start, end);
+        };
+        let reported = || {
+            process(&surface, &view, &input);
+            edits(&surface)
+        };
+
+        "pple".chars().for_each(key);
+        assert_eq!(reported(), [typed("apple", 1, 1, (1, 1, 4))]);
+        select(0, 1);
+        key('a');
+        assert_eq!(reported(), [typed("apple", 2, 1, (0, 1, 1))]);
+        select(3, 5);
+        replace_selection(&input, "le pie");
+        assert_eq!(reported(), [typed("apple pie", 3, 1, (3, 5, 6))]);
+        select(9, 9);
+        key('\u{1F600}');
+        assert_eq!(
+            reported(),
+            [typed("apple pie\u{1F600}", 4, 1, (9, 9, 2))]
+        );
+        send_key(&input, VK_BACK.0, Modifiers::default());
+        assert_eq!(reported(), [typed("apple pie", 5, 1, (9, 11, 0))]);
+        select(0, 0);
+        send_key(&input, VK_DELETE.0, Modifiers::default());
+        assert_eq!(reported(), [typed("pple pie", 6, 1, (0, 1, 0))]);
+        assert!(set_accessible_value(&surface, &view, "new"));
+        assert_eq!(edits(&surface), [typed("new", 7, 1, (0, 8, 3))]);
+
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(reported(), [unsaid("pple pie", 8, 1)]);
+        select(0, 0);
+        key('x');
+        select(9, 9);
+        key('y');
+        assert_eq!(reported(), [unsaid("xpple piey", 9, 1)]);
+    }
+
+    /// A composition says no range: the field can't tell one that committed from one that was
+    /// cancelled, so it reports the text when it changed and nothing of what was replaced,
+    /// whether the field saw it start or it came and went between two looks. The app's own
+    /// write is no edit: it reports nothing, and the edit after it says only its own range.
+    /// Mutations: say the range a composition began on, or count a staged write's replacement
+    /// as the user's.
+    #[test]
+    fn a_draft_composition_says_no_range() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "ab", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "a");
+        process(&surface, &view, &input);
+        input.send(EM_SETSEL, 0, 1);
+        replace_selection(&input, "xy");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("xy", 1, 1)]);
+
+        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
+            start: 0,
+            end: 1,
+            inserted: 0,
+        }));
+        staged(&surface, &view, "y", 1, 2, &stage);
+        assert_eq!(input.text(), "y");
+        assert_eq!(edits(&surface), []);
+        input.send(EM_SETSEL, 1, 1);
+        replace_selection(&input, "c");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("yc", 2, 2, (1, 1, 1))]);
+
+        // Started and ended before the field looked.
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "!");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("yc!", 3, 2)]);
+    }
+
+    /// A composition that ends on the words it began over, as one cancelled over a selection
+    /// does, is no edit: it reports nothing, the count stays, and the app's value that waited
+    /// for it is shown. Mutation: report a composition's end as a range of the same text.
+    #[test]
+    fn a_draft_composition_that_puts_the_words_back_reports_nothing() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "ab", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 1);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "x");
+        process(&surface, &view, &input);
+        assert!(!value(&view, "new", 0, 2), "held while composing");
+        input.send(EM_SETSEL, 0, 1);
+        replace_selection(&input, "a");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.count.get(), 0);
+        assert_eq!(input.text(), "new", "the held value is shown");
+        assert_eq!(input.shown_stamp.get(), 2);
+    }
+
+    /// A composition that ends as the next begins over a selection says no range: the text
+    /// reported then lacks the words the new one took, so where the first began no longer says
+    /// what it replaced. Mutation: say the range the first composition began on.
+    #[test]
+    fn a_draft_composition_that_ends_as_the_next_begins_says_no_range() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "abc", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 1, 1);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "XY");
+        process(&surface, &view, &input);
+        input.with_editor(Editor::end_composition);
+        input.send(EM_SETSEL, 4, 5);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "Z");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("aXYb", 1, 1)]);
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("aXYbZ", 2, 1)]);
+    }
+
+    /// A letter typed and undone before the field looks leaves the text as it was: the field
+    /// reports nothing, where the letter's range alone would say the words were typed over.
+    /// Mutation: keep what an edit message replaced though another change followed it.
+    #[test]
+    fn a_draft_edit_undone_before_the_field_looks_reports_nothing() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "aa", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 0);
+        input.send(WM_CHAR, 'a' as usize, 1);
+        assert_eq!(input.text(), "aaa");
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(input.text(), "aa");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.count.get(), 0);
+    }
+
+    /// An app value that matches what the field shows, an edit it hasn't reported included, is
+    /// taken as shown: that edit is dropped with what it replaced, not reported under the new
+    /// stamp, and the next edit says only its own range. Mutation: move the stamp and keep the
+    /// range of the edit the value overtook.
+    #[test]
+    fn a_draft_value_already_shown_drops_the_edit_it_overtook() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "a", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 1, 1);
+        input.send(WM_CHAR, 'a' as usize, 1);
+        assert!(!value(&view, "aa", 0, 2));
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.shown_stamp.get(), 2);
+        input.send(WM_CHAR, 'b' as usize, 1);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("aab", 1, 2, (2, 2, 1))]);
+    }
+
+    /// Only a field whose app follows stamps hears of the same text typed over itself: a plain
+    /// field, like a search, reports nothing when its text didn't change. Mutation: report a
+    /// same-text edit to every field.
+    #[test]
+    fn a_draft_edit_that_leaves_a_plain_field_the_same_reports_nothing() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "ab", 0, 0));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 1);
+        input.send(WM_CHAR, 'a' as usize, 1);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.count.get(), 0);
+        input.send(WM_CHAR, 'c' as usize, 1);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("acb", 1, 0, (1, 1, 1))]);
+    }
+
+    /// Numbers that don't add up say no range: a selection the text didn't lose. Mutation:
+    /// report whatever the selection said.
+    #[test]
+    fn a_draft_range_that_does_not_add_up_is_not_reported() {
+        let run = |start, end, caret| Typed::Run { start, end, caret };
+        let said = |start, end, inserted| {
+            Some(nsh_core::InputSplice {
+                start,
+                end,
+                inserted,
+            })
+        };
+        // Everything selected, the paragraph's end with it, and typed over.
+        assert_eq!(run(0, 3, 1).splice(2, 1), said(0, 2, 1));
+        // A letter typed over the next one, and a key that did nothing.
+        assert_eq!(run(1, 1, 2).splice(3, 3), said(1, 2, 1));
+        assert_eq!(run(1, 1, 1).splice(3, 3), None);
+        assert_eq!(run(0, 2, 0).splice(3, 3), None);
+        assert_eq!(run(4, 4, 5).splice(3, 9), None);
+        assert_eq!(Typed::Apart.splice(3, 4), None);
     }
 
     #[test]
@@ -4893,7 +5185,7 @@ mod tests {
         assert_eq!(
             events,
             [
-                (7, EventKind::ChangeText, typed("a日本", 1, 2)),
+                (7, EventKind::ChangeText, unsaid("a日本", 1, 2)),
                 (
                     7,
                     EventKind::InputWrite,
@@ -4954,12 +5246,12 @@ mod tests {
         replace_selection(&input, "\u{4f60}");
         input.with_editor(Editor::end_composition);
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("ab\u{4f60}", 1, 2)]);
+        assert_eq!(edits(&surface), [unsaid("ab\u{4f60}", 1, 2)]);
         assert_eq!(input.text(), "ab\u{4f60}", "the held value is dropped");
         input.send(EM_SETSEL, 3, 3);
         replace_selection(&input, "!");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2)]);
+        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2, (3, 3, 1))]);
     }
 
     #[test]

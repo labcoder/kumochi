@@ -123,6 +123,25 @@ fn a_late_done_never_finishes_a_stopped_answer() {
 }
 
 #[test]
+fn stop_fences_a_late_no_drawing_notice() {
+    let mut chat = chat_open();
+    let _ = chat.send("Draw it.");
+    chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let stop = chat.stop_press();
+    chat.ask(stop);
+    chat.step();
+    assert_eq!(controls_of(&chat.controls), [plain_stop(5)]);
+    chat.shell.apply(LinkEvent::DrawingNotice {
+        generation: 1,
+        key: ErrorKey::DrawingNotReturned,
+        thread: ThreadId(1),
+        run: RunId(5),
+    });
+    assert_eq!(chat.step().0, None);
+    assert_eq!(chat.shell.peek_drawing_notice(), None);
+}
+
+#[test]
 fn a_task_stays_stopped_when_both_endings_arrive_before_the_next_pump_settle() {
     let mut chat = chat_open();
     let task = ThreadId(9);

@@ -11,6 +11,7 @@ use kumochi_shell_core::presence::wanted::{
     Ask, Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
     PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
+use kumochi_shell_core::settings::Save;
 
 use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
@@ -53,6 +54,16 @@ fn typing_ask(
             position,
             tab: ask.tab,
         }
+    } else if ask.from == Asker::Seated {
+        let shortcut = match lease {
+            Some(shortcut) => Some(super::PairedLease(shortcut, session?.clone())),
+            None => None,
+        };
+        TypingAsk::NewTask {
+            opening,
+            position,
+            shortcut,
+        }
     } else if let Some(shortcut) = lease {
         TypingAsk::OpenShortcut {
             opening,
@@ -77,7 +88,11 @@ fn moves_host(event: Event) -> bool {
 fn asks_for_chat(event: Event) -> bool {
     matches!(
         event,
-        Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
+        Event::PeekClicked
+            | Event::DoubleTap
+            | Event::SeatedDoubleTap
+            | Event::TrayClicked
+            | Event::TrayOpen
     )
 }
 
@@ -571,12 +586,21 @@ impl Shell {
         }
     }
 
+    /// A double tap while Kumo sits where he was dropped asks for a new task from there.
+    fn seated_or_not(&self, event: Event) -> Event {
+        match event {
+            Event::DoubleTap if self.pulls.dropped() => Event::SeatedDoubleTap,
+            event => event,
+        }
+    }
+
     pub(super) fn surface_from_shortcut(
         &mut self,
         event: Event,
         now: Instant,
         lease: Option<super::ShortcutLease>,
     ) {
+        let event = self.seated_or_not(event);
         let asks_for_chat = asks_for_chat(event);
         // A stopped link arms only Retry and Quit: any open shows the failure's line again.
         if self.link_stopped() && (asks_for_chat || matches!(event, Event::OpenWindow(_))) {
@@ -614,6 +638,7 @@ impl Shell {
         {
             self.owed.push(Owed::Next(Next::Present(want)));
         }
+        let starts_task = event == Event::SeatedDoubleTap && native.is_some();
         let mut panel_open = None;
         let mut cancel_wait = false;
         for effect in [native, waited].into_iter().flatten() {
@@ -673,6 +698,9 @@ impl Shell {
         }
         if let Some((ask, at)) = panel_open {
             self.place_panel_before_open(ask, at, now);
+        }
+        if starts_task {
+            self.start_linked();
         }
     }
 
@@ -766,6 +794,17 @@ impl Shell {
                 let admission = super::voice_settings::Admission { host, generation };
                 if self.settings_admitted(admission) {
                     self.pick(super::chat::pick::PickAt::Settings(admission), input);
+                }
+            }
+            SettingsPress::Local { generation, press } => {
+                let admission = super::voice_settings::Admission { host, generation };
+                if self.local_chat && self.settings_admitted(admission) {
+                    let pair = self
+                        .session
+                        .as_ref()
+                        .filter(|session| session.open() && session.generation() == generation)
+                        .map(|session| (&self.link, session));
+                    self.prefs.apply_save(Save::Local(press), pair);
                 }
             }
             SettingsPress::OpenDocument {

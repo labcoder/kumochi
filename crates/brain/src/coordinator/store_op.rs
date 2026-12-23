@@ -422,6 +422,8 @@ pub enum StoreOp {
         run: RunId,
         /// The user's text.
         text: Content,
+        /// The person typed or spoke `text`; false for words Kumochi composed.
+        written: bool,
         /// What a screen hold carried into the turn; `None` for every other turn.
         screen: Option<HeldScreen>,
         /// What a thread with no choice of its own follows; the runtime fills it in as the write

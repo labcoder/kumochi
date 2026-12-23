@@ -1862,6 +1862,88 @@ async fn held_words_go_out_up_to_their_bound_and_are_never_cut() {
     }
 }
 
+/// A hold's new task keeps the last app named for that hold, and never one named for another.
+/// Mutations: take any gesture's name; keep the first; drop it at the hand-over.
+#[tokio::test]
+async fn a_held_new_task_keeps_the_app_named_for_its_own_hold() {
+    let other = GestureId(G.0 + 1);
+    for (names, stored) in [
+        (vec![(G, "Mail"), (G, "Notes")], Some("Notes")),
+        (vec![(other, "Notes")], None),
+    ] {
+        let scratch = Scratch::new("hold-app");
+        let (mut brain, release, mut decoded, _) =
+            input(&scratch, vec![108, -17], "linked words").await;
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            opened(&mut shell).await;
+            recognize(&mut shell).await;
+            packet(&mut shell, 16_000, 0, true, vec![108, -17]).await;
+            for (gesture, name) in names {
+                let app = kumochi_protocol::message::AppName::new(name).expect("a name");
+                shell.send(&ControlToBrain::HoldApp { gesture, app }).await;
+            }
+            release_source(&mut shell, 1).await;
+            status(&mut shell, HoldStatus::Transcribing).await;
+            assert_eq!(decoded.recv().await, Some(()));
+            release.send(()).unwrap();
+            let (run, _) = shell.state().await;
+            shell.held(G, "linked words").await;
+            let task = shell.thread.expect("the new task").0;
+            assert_eq!(super::linked_app(&scratch, task).as_deref(), stored);
+            shell.read_to_end(run).await;
+            drop(shell);
+        };
+        let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+    }
+}
+
+/// A name that comes while the hold's thread is still being read goes with its words too. Mutation:
+/// take a name only once that read is back.
+#[tokio::test]
+async fn a_held_new_task_keeps_an_app_named_before_the_hold_was_ready() {
+    let scratch = Scratch::new("hold-app-early");
+    let (mut brain, release, mut decoded, _) =
+        input(&scratch, vec![108, -17], "linked words").await;
+    let read = brain.hold_store(|op| matches!(op, crate::coordinator::StoreOp::ReadHold(_)));
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opened(&mut shell).await;
+        recognize_for(&mut shell, G).await;
+        let app = kumochi_protocol::message::AppName::new("Notes").expect("a name");
+        shell
+            .send(&ControlToBrain::HoldApp { gesture: G, app })
+            .await;
+        // Its answer says the brain has taken the name.
+        shell.send(&ControlToBrain::ScreenOfferFor(None)).await;
+        while !matches!(
+            shell.control().await,
+            Some(ControlToShell::ScreenOfferAnswered(_))
+        ) {}
+        read.send(()).unwrap();
+        status(&mut shell, HoldStatus::Admitted).await;
+        packet(&mut shell, 16_000, 0, true, vec![108, -17]).await;
+        release_source(&mut shell, 1).await;
+        status(&mut shell, HoldStatus::Transcribing).await;
+        assert_eq!(decoded.recv().await, Some(()));
+        release.send(()).unwrap();
+        let (run, _) = shell.state().await;
+        shell.held(G, "linked words").await;
+        let task = shell.thread.expect("the new task").0;
+        let stored = super::linked_app(&scratch, task);
+        assert_eq!(stored.as_deref(), Some("Notes"));
+        shell.read_to_end(run).await;
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
 #[tokio::test]
 async fn a_held_receipt_waits_for_the_commit_and_never_reaches_a_later_connection() {
     use kumochi_protocol::message::Phase;

@@ -298,6 +298,7 @@ fn receive_history(
                         format!("Row {id} with text that wraps at a narrow width.")
                     },
                     cut: false,
+                    written: false,
                 })
                 .collect(),
             next: next.map(EventId),
@@ -1675,6 +1676,7 @@ fn a_history_reply_keeps_its_drawn_name_while_a_live_reply_is_paced() {
                     kind: PageEventKind::AssistantText,
                     text: "**Old.**".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -2100,6 +2102,7 @@ fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
                     kind: PageEventKind::SceneStep,
                     text: "Diagram".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -2549,6 +2552,7 @@ fn a_held_chat_thumb_survives_the_live_answer_becoming_stored() {
             kind: PageEventKind::AssistantText,
             text: "Stored words.".into(),
             cut: false,
+            written: false,
         }];
         events.extend(threads.events.iter().take(49).cloned());
         let next = events.last().map(|e| e.id);
@@ -2797,6 +2801,10 @@ fn page_keys_move_the_list_by_its_own_viewport_inside_a_tall_message() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gesture from the live answer to its stored row"
+)]
 fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_place_on_close() {
     let mut m = Mounted::new(0);
     let run = RunId(7);
@@ -2816,6 +2824,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
                     kind: PageEventKind::AssistantText,
                     text: format!("{first}{growth}Stored ending."),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -3149,6 +3158,7 @@ fn reply_unseen(
                     kind: PageEventKind::Note,
                     text: String::new(),
                     cut: false,
+                    written: false,
                 })
                 .collect(),
             next: next.map(EventId),
@@ -3855,6 +3865,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
                     kind: PageEventKind::SceneStep,
                     text: "Diagram".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: Some(EventId(id)),
             },
@@ -4003,6 +4014,7 @@ fn store_answer(m: &mut Mounted, run: RunId, id: u64, text: &str) {
             kind: PageEventKind::AssistantText,
             text: text.into(),
             cut: false,
+            written: false,
         }];
         events.extend(threads.events.iter().cloned());
         threads.receive(
@@ -4125,6 +4137,7 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
                     kind: PageEventKind::AssistantText,
                     text: "Stored words".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -4298,6 +4311,7 @@ fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
             kind: PageEventKind::AssistantText,
             text: "Later answer".into(),
             cut: false,
+            written: false,
         }];
         events.extend(threads.events.iter().take(49).cloned());
         let next = events.last().map(|e| e.id);
@@ -4396,6 +4410,7 @@ fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() 
             kind,
             text: text.into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {
@@ -4450,6 +4465,7 @@ fn background_stored(run: RunId, first: u64, note: &str) -> Vec<PageEvent> {
         kind,
         text: text.into(),
         cut: false,
+        written: false,
     };
     let call = |call, outcome| PageEventKind::ToolCall {
         call,
@@ -4577,6 +4593,7 @@ fn a_row_of_drawing_steps_alone_is_a_line_not_a_button() {
         kind,
         text: text.into(),
         cut: false,
+        written: false,
     };
     let mut m = Mounted::new(0);
     m.chat.fixture_update(|threads, _| {
@@ -4660,6 +4677,7 @@ fn a_turn_stopped_on_its_work_keeps_that_row_open_through_the_handoff() {
             kind,
             text: text.into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {
@@ -4720,6 +4738,7 @@ fn a_settled_answer_reads_its_markdown_once_for_its_view_and_its_name() {
                     kind: PageEventKind::AssistantText,
                     text: text.clone(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -4755,6 +4774,7 @@ fn page(threads: &mut Threads, events: &[(PageEventKind, &str)]) {
             kind: kind.clone(),
             text: (*text).into(),
             cut: false,
+            written: false,
         })
         .collect();
     page.reverse();
@@ -5922,6 +5942,7 @@ fn a_multipart_answers_card_shows_only_under_the_part_that_linked_it() {
         kind: PageEventKind::AssistantText,
         text: text.to_owned(),
         cut: false,
+        written: false,
     };
     let mut m = Mounted::new(0);
     m.chat.fixture_update(|threads, _| {
@@ -6047,6 +6068,7 @@ fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its
         kind: PageEventKind::AssistantText,
         text: format!("Read [the guide]({LINK}) today."),
         cut: false,
+        written: false,
     };
     let page_with_link = |threads: &mut Threads| {
         let request = request(threads, &older(None));
