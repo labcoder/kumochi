@@ -1876,6 +1876,8 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
     }
 }
 
+#[path = "interruption_tests.rs"]
+mod interruptions;
 #[path = "screen_sent_tests.rs"]
 mod sent;
 

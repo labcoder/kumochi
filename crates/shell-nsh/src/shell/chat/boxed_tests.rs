@@ -10,6 +10,9 @@ use super::*;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 
+#[path = "interruption_tests.rs"]
+mod interruptions;
+
 const MARK: &str = "kumochi-box-sentinel";
 
 impl Opened {

@@ -22,6 +22,7 @@ use crate::config::tuning::DrawingTuning;
 use crate::coordinator::{Effect, Stale, StoreOp};
 use crate::engines::CallId;
 
+mod interruptions;
 mod names;
 mod paint;
 mod reaccount;
