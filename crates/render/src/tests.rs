@@ -693,7 +693,7 @@ fn a_cache_retired_after_its_copy_leaves_nothing_on_the_stage_side() {
     // dropper another test may have started; holding the dropper fixes the counts until it drains.
     let release = hold_dropper();
     let view = fixture::view("s", &labelled("go"), &mut GlobalBudget::default());
-    let (_, _, prims, _) = view.shared_sources().next().expect("an object");
+    let (_, _, prims, _, _) = view.shared_sources().next().expect("an object");
     let held = Arc::clone(prims);
     let alone = Arc::strong_count(&held);
     let boxed = Stager::new().stage(&view);
@@ -776,6 +776,94 @@ fn records_follow_paint_items_range_for_range() {
             mesh.range(record).is_some(),
             "every record names primitives of its mesh"
         );
+    }
+}
+
+#[test]
+fn a_group_title_plate_keeps_its_colour_through_animated_ink() {
+    assert_animated_late_label_plate(
+        r#"[{"diagram":{"id":"g","title":"Group","enter":"none"}},
+             {"node":{"id":"a","in":"g","label":"A","enter":"none"}}]"#,
+        "g",
+    );
+}
+
+#[test]
+fn an_arrow_label_plate_keeps_its_colour_through_animated_ink() {
+    assert_animated_late_label_plate(
+        r#"[{"diagram":{"id":"g","enter":"none"}},
+             {"node":{"id":"a","in":"g","label":"A","enter":"none"}},
+             {"node":{"id":"b","in":"g","label":"B","enter":"none"}},
+             {"edge":{"id":"e","in":"g","from":"a","to":"b","label":"arrow","enter":"none"}}]"#,
+        "e",
+    );
+}
+
+fn assert_animated_late_label_plate(objects: &str, target: &str) {
+    let view = fixture::view(
+        "s",
+        &[format!(
+            r##"{{"id":"placed","put":[{},
+                {{"anim":{{"target":"{target}","track":"color","keys":[[0,"#0000ff"],[200,"#ff0000"],[400,"#00ff00"]]}}}},
+                {{"anim":{{"target":"{target}","track":"opacity","keys":[[0,1],[200,0.5],[400,1]]}}}}]}}"##,
+            objects.trim_matches(['[', ']']),
+        )],
+        &mut GlobalBudget::default(),
+    );
+    let mut cache = Stager::new().stage(&view);
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
+    build(&mut input, &mut mesh, render(&*cache)).expect("the scene fits");
+    let mut frame = kumochi_scene::Frame::new();
+    for (time, opacity, override_color) in [
+        (
+            200,
+            0.5_f32,
+            Color {
+                rgb: 0x00ff_0000,
+                opacity: 1.0,
+            },
+        ),
+        (
+            fixture::SETTLED,
+            1.0_f32,
+            Color {
+                rgb: 0x0000_ff00,
+                opacity: 1.0,
+            },
+        ),
+    ] {
+        view.frame(time, &mut frame).expect("fresh frame");
+        let mut buf = FrameBuf::new();
+        record(&mut buf, SceneId(1), None, None, None, &frame, &mut *cache).expect("it records");
+        let records = buf.records(&buf.pictures()[0]);
+        let [ink, label] = records
+            .iter()
+            .filter(|record| record.color == Some(override_color))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("the outline and the label both follow the same colour and alpha track");
+        };
+        assert_eq!(ink.first, 0);
+        assert!(
+            label.first > 0,
+            "the plate and text paint in the label pass"
+        );
+        assert_eq!(label.count, 2);
+        assert_eq!(ink.opacity.to_bits(), opacity.to_bits());
+        assert_eq!(label.opacity.to_bits(), opacity.to_bits());
+        let range = mesh.range(label).expect("the plate has geometry");
+        let index = usize::try_from(range.start).expect("plate index fits");
+        let vertex = usize::try_from(mesh.indices()[index]).expect("plate vertex fits");
+        let piece = usize::try_from(mesh.vertices()[vertex].piece).expect("plate piece fits");
+        let plate = mesh.pieces()[piece];
+        assert_eq!(
+            plate.color,
+            Color {
+                rgb: kumochi_scene::theme::Theme::default().surface.get(),
+                opacity: 1.0,
+            }
+        );
+        assert_eq!(plate.layer, Layer::Plate);
     }
 }
 
@@ -1541,10 +1629,13 @@ fn a_split_objects_ink_ranges_leave_out_each_parts_halo() {
         rect: [x, 0.0, 8.0, 8.0],
         radius: 0.0,
         segments: 0,
-        fill: Some(Color {
-            rgb: 0x33_66_99,
-            opacity: 1.0,
-        }),
+        fill: Some((
+            Color {
+                rgb: 0x33_66_99,
+                opacity: 1.0,
+            },
+            Layer::Ink,
+        )),
         border: Some((
             Color {
                 rgb: 0x99_33_66,
