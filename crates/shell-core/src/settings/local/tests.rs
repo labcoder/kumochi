@@ -557,7 +557,8 @@ fn a_pick_moves_no_suggestion() {
 }
 
 /// A listed model keeps its place even when it can't be picked: a saved one that isn't listed takes
-/// no suggestion from it, and leaves nothing to fill when another is picked.
+/// no suggestion from it, and leaves nothing to fill when another is picked. Of two that are listed,
+/// the one that runs here is suggested.
 #[test]
 fn a_pick_moves_no_model_that_runs_elsewhere() {
     let mut host = Host::new();
@@ -567,7 +568,7 @@ fn a_pick_moves_no_model_that_runs_elsewhere() {
     far.memory = Graphics(11 * GIB);
     (far.rows[0].tier, far.rows[0].remote) = (Some(Balanced), true);
     far.rows[1].tier = Some(Light);
-    host.reads(far);
+    host.reads(far.clone());
     let remote = Some((BALANCED.to_owned(), false));
     let light = |chosen| (Light, false, Some((LIGHT.to_owned(), chosen)));
     assert_eq!(
@@ -581,6 +582,15 @@ fn a_pick_moves_no_model_that_runs_elsewhere() {
     host.told(server(LIGHT, false), ready);
     assert_eq!(host.suggested(), [(Balanced, true, remote), light(true)]);
     assert_eq!(host.rows(), []);
+
+    let here = "unsloth/gemma-4-12b-it-GGUF:Q4_K_M";
+    far.rows.push(LocalModelRow {
+        tier: Some(Balanced),
+        ..listed(here)
+    });
+    host.reads(far);
+    let here = (Balanced, true, Some((here.to_owned(), false)));
+    assert_eq!(host.suggested()[0], here, "one that can be picked");
 }
 
 /// A suggestion says when its model never ran on a computer like this one.
