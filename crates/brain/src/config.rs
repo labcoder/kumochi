@@ -327,12 +327,9 @@ impl Config {
         &self.view
     }
 
-    /// Whether installing `part` turns talk-back on: a CPU voice does until the user has chosen.
+    /// Whether installing `part` turns talk-back on now, which only a user who never chose gets.
     pub(crate) fn turns_on_talk_back(&self, part: VoicePart) -> bool {
-        matches!(
-            part,
-            VoicePart::SpokenReplies | VoicePart::SpokenRepliesMultilingual
-        ) && self.implicit_talk_back()
+        part.turns_on_talk_back() && self.implicit_talk_back()
     }
 
     fn implicit_talk_back(&self) -> bool {

@@ -34,7 +34,7 @@ impl Worker for SpeechWorker {
     const NAME: &'static str = "supertonic";
 
     fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> io::Result<Self> {
-        let natives = exe.parent().map(PathBuf::from).unwrap_or_default();
+        let natives = exe.parent().map_or_else(PathBuf::new, PathBuf::from);
         Ok(Self {
             speech: SpeechSupervisor::start_owned(exe, jobs, limit)?,
             natives,

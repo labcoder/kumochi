@@ -45,6 +45,11 @@ impl VoicePart {
         }
     }
 
+    /// Whether installing the part turns talk-back on for a user who never chose: a CPU voice does.
+    pub const fn turns_on_talk_back(self) -> bool {
+        matches!(self, Self::SpokenReplies | Self::SpokenRepliesMultilingual)
+    }
+
     /// The part's folder under [`MODELS_DIR`].
     pub const fn dir(self) -> &'static str {
         match self {
