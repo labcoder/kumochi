@@ -1165,6 +1165,55 @@ fn a_segment_starts_only_when_its_presentation_comes_due() {
 }
 
 #[test]
+fn a_segment_that_completes_without_presentation_is_unspoken() {
+    let (mut engine, generation) = observation_engine();
+    assert_eq!(
+        engine.observe(presented(generation, 0, 0, 480, 5)),
+        Observation::Accepted
+    );
+    assert_eq!(engine.tick(ms(5)), Ok(None));
+    assert_eq!(
+        engine.queue.unspoken,
+        [0; crate::speaker::SEGMENT_WORDS],
+        "a presented segment is spoken"
+    );
+    assert!(matches!(
+        engine.offer(segment(1, 0), ms(6)),
+        Ok(Admission::Return(_))
+    ));
+    assert_eq!(
+        engine.queue.unspoken[0] & 0b10,
+        0b10,
+        "a zero-sample segment completes with no audio"
+    );
+}
+
+#[test]
+fn a_discarded_segment_is_unspoken() {
+    let (mut engine, _) = observation_engine();
+    engine.discard(SegmentId(0), ms(0));
+    assert_eq!(engine.queue.completed, 1);
+    assert_eq!(engine.queue.unspoken[0] & 1, 1);
+}
+
+#[test]
+fn a_partly_presented_segment_is_not_unspoken() {
+    let (mut engine, generation) = observation_engine();
+    assert_eq!(
+        engine.observe(presented(generation, 0, 0, 240, 5)),
+        Observation::Accepted
+    );
+    assert_eq!(engine.tick(ms(5)), Ok(None));
+    assert!(engine.lost(generation, 480, ms(6)));
+    assert_eq!(engine.queue.completed, 1);
+    assert_eq!(
+        engine.queue.unspoken,
+        [0; crate::speaker::SEGMENT_WORDS],
+        "part of it was presented, so it was spoken"
+    );
+}
+
+#[test]
 fn the_frontier_wakes_the_shell_only_when_it_moves_and_silence_stays() {
     use crate::speaker::Frontier;
 
@@ -1176,6 +1225,7 @@ fn the_frontier_wakes_the_shell_only_when_it_moves_and_silence_stays() {
         finished: finished.map(SegmentId),
         silent,
         heard: false,
+        unspoken: [0; crate::speaker::SEGMENT_WORDS],
     };
     assert_eq!(speech.frontier(RUN), level(None, None, false));
     speech.reached(level(Some(0), None, false));
@@ -1199,6 +1249,39 @@ fn the_frontier_wakes_the_shell_only_when_it_moves_and_silence_stays() {
         speech.frontier(RUN),
         heard(true),
         "heard packs beside the last ids"
+    );
+}
+
+#[test]
+fn unspoken_bits_ride_the_frontier_and_wake_on_their_own() {
+    use crate::speaker::Frontier;
+
+    let (wake, woken) = async_channel::bounded(1);
+    let speech = super::Speech::new(wake, crate::voice::level::VoiceLevel::default());
+    let mut level = Frontier {
+        run: RUN,
+        started: Some(SegmentId(0)),
+        ..Frontier::default()
+    };
+    speech.reached(level);
+    assert_eq!(woken.try_recv(), Ok(()));
+    speech.reached(level);
+    assert!(
+        woken.try_recv().is_err(),
+        "an unchanged level wakes nothing"
+    );
+    level.unspoken[0] = 0b10;
+    speech.reached(level);
+    assert_eq!(woken.try_recv(), Ok(()), "a bits-only change wakes");
+    assert_eq!(speech.frontier(RUN).unspoken, level.unspoken);
+    let mut later = level;
+    later.unspoken[0] = 0b100;
+    speech.reached(later);
+    assert_eq!(woken.try_recv(), Ok(()));
+    assert_eq!(
+        speech.frontier(RUN).unspoken[0],
+        0b110,
+        "the bits accumulate"
     );
 }
 

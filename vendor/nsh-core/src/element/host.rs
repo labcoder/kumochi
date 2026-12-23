@@ -772,6 +772,15 @@ impl Input {
         self.bind_prop(value, Prop::StampedValue)
     }
 
+    /// The field showed or rejected a staged value.
+    pub fn on_input_write<M>(self, listener: impl IntoListener<crate::InputWrite, M>) -> Self {
+        self.listen(
+            EventKind::InputWrite,
+            listener.into_listener(),
+            events::input_write,
+        )
+    }
+
     /// The first text, when the input keeps its own.
     pub fn default_value(self, text: impl IntoReactive<String>) -> Self {
         self.bind_prop(text, |text: String| Prop::DefaultValue(text))

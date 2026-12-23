@@ -713,8 +713,8 @@ impl crate::platform::Dock for super::Windows {
         }
     }
 
-    fn place_kumo(frame: [i32; 4], _scale: f32) {
-        binding::place_kumo(frame);
+    fn place_kumo(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_kumo(frame)
     }
 
     fn tell(event: NativeEvent) {

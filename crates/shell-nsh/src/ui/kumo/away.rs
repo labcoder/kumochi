@@ -217,17 +217,40 @@ fn content(
         let own = own.clone();
         computed(move || own.state().is_some())
     };
+    // The system reports the window before it shows it.
+    let on_screen = {
+        let own = own.clone();
+        computed(move || {
+            own.state()
+                .is_some_and(|state| state.visible && !state.minimized)
+        })
+    };
     let ready = signal(false);
-    // It opens where he was, so nothing shows until it is moved to where he is.
-    effect(move || live.set(adopted.get() && ready.get()));
-    let placed = Cell::new(None);
+    // It opens where he was, so nothing shows until a move has taken it to where he is.
+    let placed = signal(false);
+    effect(move || live.set(on_screen.get() && ready.get() && placed.get()));
+    // This opening's own answers: one for a window since closed is told to nobody.
+    let (tell, answers) = async_channel::unbounded();
+    spawn(async move {
+        while let Ok(there) = answers.recv().await {
+            if there {
+                placed.set(true);
+                return;
+            }
+        }
+    });
+    let sent = Cell::new(None);
     effect(move || {
         let frame = sheet.frame(off.get().body);
         // Moved after this commit's views are mounted, the marker's pin among them.
-        if adopted.get() && placed.replace(Some(frame)) != Some(frame) {
-            #[cfg(test)]
-            tests::PLACED.with_borrow_mut(|placed| placed.push(frame));
-            drop(run_on_main_thread(move || Os::place_kumo(frame, scale)));
+        if adopted.get() && sent.replace(Some(frame)) != Some(frame) {
+            let tell = tell.clone();
+            drop(run_on_main_thread(move || {
+                let there = Os::place_kumo(frame, scale);
+                #[cfg(test)]
+                let there = tests::placed(frame) || there;
+                tell.try_send(there).ok();
+            }));
         }
     });
     let (perch, drawn) = (picture.perch, picture.drawn);

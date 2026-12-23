@@ -360,8 +360,10 @@ pub(crate) trait Dock {
     fn cancel_pull() {}
 
     /// Puts Kumo's own window at `frame`, in physical pixels where `scale` make a point of the
-    /// dock's display, neither raising it nor taking the keyboard. On the UI thread.
-    fn place_kumo(_frame: [i32; 4], _scale: f32) {}
+    /// dock's display, neither raising it nor taking the keyboard. On the UI thread. Whether it is there now.
+    fn place_kumo(_frame: [i32; 4], _scale: f32) -> bool {
+        false
+    }
 
     /// Tells the pump `event` from the UI thread.
     fn tell(_event: NativeEvent) {}

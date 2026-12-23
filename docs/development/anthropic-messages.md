@@ -116,8 +116,9 @@ or a connection opens. A refusal before any poll was admitted ends the send as `
 nothing written, and the round as `ReceiptOrdered`, so the unsent receipt decides what follows
 and the stream's end can't read as a truncation. A refusal after an admitted poll ends it as
 `Withheld` and settles it as written, and the coordinator ends the run by why the grant first
-closed; a connection that fails on its own stays `Transport`. The reservation orders writes only:
-it doesn't check who receives the bytes, and it can't recall bytes an admitted poll already handed
+closed; a connection that fails on its own after a write was attempted stays `Transport`. One
+that never opens in time, or closes before any write, ends as `Unreachable`: nothing was sent.
+The reservation orders writes only: it doesn't check who receives the bytes, and it can't recall bytes an admitted poll already handed
 to TLS or the kernel.
 
 Headers and body reads have a 60-second byte-idle deadline; pings reset it. A separate
@@ -126,7 +127,10 @@ approved live gap measurements. Each downstream-capacity wait has its own 60-sec
 unread pings cannot extend it. If content-idle expires during a capacity wait, the failure
 remains Transport rather than BackpressureTimeout. Receiver closure stops the attempt, and dropping the attempt
 cancels all its owned I/O without a producer task. Refusal bodies are bounded to 1 MiB and
-10 seconds. Closed errors expose no provider text or request/key material.
+10 seconds. A 401 is the key's refusal from its status alone and retires the key at its head, so
+its body is never waited for: only one that arrived with the head can prove anything. Only a whole
+Messages error object, with nothing but its `request_id` beside it, in a response that began after
+the flush is `RejectionOrigin::Whole` ([responses.md](responses.md), "What a refusal proves"). Closed errors expose no provider text or request/key material.
 
 Request/error fixtures are explicitly synthetic public-reference shapes, not provider
 recordings. Bounds, redaction, invalid envelopes and narrow credit recognition are tested

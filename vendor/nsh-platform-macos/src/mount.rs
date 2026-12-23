@@ -834,11 +834,17 @@ impl Mounter {
                 text,
                 count,
                 stamp,
+                stage,
             } => {
-                let stale = self
-                    .get(*id)
-                    .is_some_and(|view| crate::text_input::value(view, text, *count, *stamp));
-                if stale {
+                let Some(view) = self.get(*id) else {
+                    if let Some(stage) = stage {
+                        surface.event(*id, nsh_core::EventKind::InputWrite, stage.rejected(*stamp));
+                    }
+                    return;
+                };
+                if let Some(stage) = stage {
+                    crate::text_input::staged(surface, view, text, *count, *stamp, stage);
+                } else if crate::text_input::value(view, text, *count, *stamp) {
                     self.stale_values.push(*id);
                 }
             }
