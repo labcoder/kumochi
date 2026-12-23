@@ -270,7 +270,32 @@ texts! {
     AttachRemovedChanged => "attach-removed-changed",
     AttachRemovedReconnected => "attach-removed-reconnected",
     AttachRemovedCameBack => "attach-removed-came-back",
+    AttachOpen => "attach-open",
+    AttachReplace => "attach-replace",
+    AttachOffOffline => "attach-off-offline",
+    AttachOffModelUnknown => "attach-off-model-unknown",
+    AttachOffNoModel => "attach-off-no-model",
+    AttachOffTextOnly => "attach-off-text-only",
+    AttachOffPreparing => "attach-off-preparing",
+    AttachOffPicking => "attach-off-picking",
+    AttachOffScreen => "attach-off-screen",
+    AttachWindowTitle => "attach-window-title",
+    AttachWindowTypes => "attach-window-types",
+    AttachPreparing => "attach-preparing",
+    AttachRemove => "attach-remove",
+    AttachStop => "attach-stop",
+    AttachChooseAgain => "attach-choose-again",
+    AttachContinue => "attach-continue",
+    AttachHint => "attach-hint",
+    AttachReady => "attach-ready",
+    AttachReadyUnsure => "attach-ready-unsure",
     MessageSend => "message-send",
+    MessageSendAsking => "message-send-asking",
+    MessageSendPicking => "message-send-picking",
+    MessageSendPreparing => "message-send-preparing",
+    MessageSendChoose => "message-send-choose",
+    MessageSendModelUnknown => "message-send-model-unknown",
+    MessageSendNoWords => "message-send-no-words",
     MessageSendOffline => "message-send-offline",
     MessageStop => "message-stop",
     MessageOffline => "message-offline",
@@ -358,6 +383,7 @@ texts! {
     TasksOpen => "tasks-open",
     TasksOverview => "tasks-overview",
     TasksDelete => "tasks-delete",
+    TasksLinked => "tasks-linked",
     TasksNewAsk => "tasks-new-ask",
     TasksNewLine => "tasks-new-line",
     MessageHintTask => "message-hint-task",
@@ -1419,6 +1445,13 @@ impl Strings {
         self.format("kumo-state-task", Some(&args))
     }
 
+    /// An open task's line for the app it was started from.
+    pub fn linked_app(&self, app: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("app", app);
+        self.format(Text::TasksLinked.id(), Some(&args))
+    }
+
     /// A line that names a task by its title.
     pub fn with_task(&self, text: Text, task: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1473,6 +1506,20 @@ impl Strings {
     pub fn with_model(&self, text: Text, model: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("model", model);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// What the chip of the attached image `file` says: which model takes it, once that's known.
+    pub fn attached(&self, file: &str, model: Option<&str>) -> String {
+        let mut args = FluentArgs::new();
+        args.set("file", file);
+        let text = match model {
+            Some(model) => {
+                args.set("model", model);
+                Text::AttachReady
+            }
+            None => Text::AttachReadyUnsure,
+        };
         self.format(text.id(), Some(&args))
     }
 

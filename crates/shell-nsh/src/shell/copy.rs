@@ -774,6 +774,7 @@ mod tests {
                     state,
                 }),
                 last_line: String::new(),
+                app: None,
             })
         };
         shell.apply(LinkEvent::TaskAttention {

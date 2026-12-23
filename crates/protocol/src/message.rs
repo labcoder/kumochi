@@ -1145,6 +1145,16 @@ pub enum ControlToShell {
     /// The saved model server on this computer and where it stands, on connect when one is saved
     /// and on every change; `None` once it's removed. Appended.
     LocalServer(Option<LocalServerView>),
+    /// The store's word on `run`'s turn, once, even when the run already ended. Until it comes the
+    /// shell keeps the words. A turn that wasn't kept exists only in the shell: that goes just
+    /// before the run's [`Phase::Failed`], which says why when there is something to tell. A kept
+    /// hold is told by [`DataToShell::HoldStored`] instead. Appended.
+    TurnKept {
+        /// The run, named by its first `RunState`.
+        run: RunId,
+        /// Whether the turn is in the chat now.
+        kept: bool,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -2386,6 +2396,7 @@ mod tests {
                 state: super::TaskState::Sleeping,
             }),
             last_line: "🌥".repeat(MAX_LAST_LINE_BYTES / 4),
+            app: None,
         };
         let list = DataToShell::ThreadList {
             request: u32::MAX,
@@ -2398,9 +2409,10 @@ mod tests {
         };
         // Per row: id, a 2-byte length and 320 bytes of title, time, kind, Some, a 1-byte length
         // and 64 bytes of slug, effort, connection, the task, then a 2-byte length and 200 bytes
-        // of last line.
+        // of last line, and no app. A page of long app names too ends early, as one of long titles
+        // from an older build does.
         let task_len = 1 + 1 + 10 + 1 + 10 + 1;
-        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200;
+        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200 + 1;
         let bytes = frame::encode(&list, Pipe::Data).unwrap();
         assert_eq!(MAX_PAGE_ROWS, 50);
         assert_eq!(MAX_PAGE_BYTES, 32 * 1024);
