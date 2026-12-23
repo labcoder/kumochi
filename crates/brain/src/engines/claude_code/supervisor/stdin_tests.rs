@@ -221,9 +221,9 @@ fn pictured_stdin_distinguishes_no_write_from_a_partial_first_chunk() {
     }
 }
 
-/// A text send settles as written once the pump admits any of it, and as unsent when the launch was
-/// revoked first. One with a grant of its own isn't marked by text. Mutations: never mark text; mark
-/// it before it's admitted.
+/// A text send with words sent on says so as the pump admits the first of it, while the process still
+/// runs, and settles as written; one whose launch was revoked first settles as unsent. One with a
+/// grant of its own isn't marked by text. Mutations: never mark text; mark it before it's admitted.
 #[test]
 fn a_text_send_says_whether_any_of_it_was_admitted() {
     for (revoked, granted, written) in [
@@ -243,7 +243,9 @@ fn a_text_send_says_whether_any_of_it_was_admitted() {
         };
         launch
             .hold_send(
-                SendLease::new(id, inputs).with_picture(granted.then(PictureGrant::open_for_tests)),
+                SendLease::new(id, inputs)
+                    .with_picture(granted.then(PictureGrant::open_for_tests))
+                    .with_words(true),
             )
             .expect("held");
         start
@@ -258,6 +260,8 @@ fn a_text_send_says_whether_any_of_it_was_admitted() {
         let mut pipe = Vec::new();
         write_input(&mut pipe, stdin, &control, Stdin::default());
         assert_eq!(pipe.is_empty(), revoked);
+        let wrote = CoordinatorInput::SendWrote { lease: id };
+        assert_eq!(settled.try_recv().ok(), written.then_some(wrote));
         drop(control.seal_send());
         let expected = if written {
             CoordinatorInput::SendSettled { lease: id }

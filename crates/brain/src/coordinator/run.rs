@@ -87,10 +87,6 @@ impl Coordinator {
             return self.compact_event(run, event, effects);
         }
         current.progress.answered = true;
-        if current.sent_on.is_some() && event.answers() {
-            self.words_reached(run, effects);
-        }
-        let current = self.current(run)?;
         if matches!(event, TurnEvent::Finished(Finish::Completed)) && current.tools.all_ready() {
             self.provider_finished(run, effects)?;
             if !self

@@ -1116,9 +1116,53 @@ fn stored_for(scratch: &Scratch, run: RunId) -> (bool, Option<String>, String) {
         .expect("the turn")
 }
 
-/// Words sent on to one cloud model stay the local model's until its first request is granted.
+/// Words sent on are stored as the cloud's as soon as their request goes out, while its reply is still
+/// to come. Mutation: don't tell the send that it carries them.
+#[tokio::test]
+async fn words_sent_on_are_the_clouds_as_they_go_out() {
+    let scratch = Scratch::new("local-sent-on-going-out");
+    let named = model(ConnectionKind::AnthropicKey, NAMED);
+    let vault = seed_key(&scratch);
+    drop(before_sending_on(&scratch));
+    follow(&scratch, &named);
+    let peer = answering_peer();
+    let mut brain = replay_brain(&scratch, vault, peer.clone(), 1);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        connected(&mut shell).await;
+        let (reader, silent) = tokio::io::duplex(64);
+        peer.0.lock().expect("peer").reader = Some(Box::new(reader));
+        let words = DataToBrain::LocalText {
+            turn: 1,
+            thread: Some(MAIN),
+            working: None,
+            sent_on: Some(recipient(&named)),
+            text: KEPT.into(),
+        };
+        submit(&mut shell, words).await;
+        let uploaded = || {
+            let script = peer.0.lock().expect("peer");
+            let request = script.requests.get(1);
+            request.is_some_and(|request| request.ends_with(b"}"))
+        };
+        while !uploaded() || !stored_for(&scratch, SENT).0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop((silent, shell));
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("marked with no reply");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
+/// Words sent on to one cloud model stay the local model's until its first request goes out.
 /// However the run ends before that, in Kumo's chat, a task or a new one, the next model's
-/// request, and any job's, leaves them out, while they stay in the chat. Once granted, they are
+/// request, and any job's, leaves them out, while they stay in the chat. Once it has, they are
 /// history like any other. Mutations: store the turn as the cloud's; let any cloud model read a
 /// turn sent on; mark it when its engine starts.
 #[tokio::test]

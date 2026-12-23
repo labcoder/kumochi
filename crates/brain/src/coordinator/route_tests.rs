@@ -1879,11 +1879,12 @@ fn a_turn_sent_on_is_never_the_clouds_without_a_grant() {
     }
 }
 
-/// Words sent on to a cloud model by name are the cloud's once that model has them, or may: a send
-/// that carries them may have written, or the model began to answer. That's written once. A send that
-/// wrote nothing leaves them the user's, whichever comes first, its receipt or the round's end, however
-/// that ended. Mutations: write it at the grant; write it for a send that wrote nothing, for a
-/// round's end or for its usage; forget the model after a send that wrote nothing.
+/// Words sent on to a cloud model by name are the cloud's once a send that carries them may have
+/// written, which is stored once, as the send says so or as it settles. Nothing the round says counts:
+/// a child process can speak and stop before anything is written to it. A send that wrote nothing
+/// leaves them the user's, whichever comes first, its receipt or the round's end. Mutations: write it
+/// at the grant; write it for a send that wrote nothing or for anything the round says; forget the
+/// model after a send that wrote nothing.
 #[test]
 fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
     use crate::connections::anthropic::error::Failure as Anthropic;
@@ -1922,8 +1923,11 @@ fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
         assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
 
         let (mut core, lease) = sent_on_granted();
-        let began = core.handle(says()).expect("current");
-        assert!(began.contains(&marked), "{began:?}");
+        assert!(core.carries_words(lease));
+        let wrote = core.handle(Input::SendWrote { lease }).expect("its lease");
+        assert!(wrote.contains(&marked), "{wrote:?}");
+        assert!(!core.carries_words(lease));
+        assert_eq!(reached(&core.handle(says()).expect("current")), 0);
         assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
         let late = core
             .handle(Input::SendSettled { lease })
@@ -1937,13 +1941,20 @@ fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
             .expect("its lease");
         assert_eq!(reached(&late), 1, "it may have gone before the run ended");
 
+        let (mut core, lease) = sent_on_granted();
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+        let late = core.handle(Input::SendWrote { lease }).expect("its lease");
+        assert_eq!(reached(&late), 1, "it's still going out");
+
         for receipt_first in [false, true] {
             let (mut core, lease) = sent_on_granted();
             let used = event(TurnEvent::Usage(Usage {
                 whole: Tokens::default(),
                 first_request: None,
             }));
-            assert_eq!(reached(&core.handle(used).expect("current")), 0);
+            for said in [says(), used] {
+                assert_eq!(reached(&core.handle(said).expect("current")), 0);
+            }
             let mut inputs = [Input::SendUnsent { lease }, ends()];
             if !receipt_first {
                 inputs.reverse();

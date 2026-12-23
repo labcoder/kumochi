@@ -425,6 +425,11 @@ pub enum Input {
         /// The account generation.
         generation: u64,
     },
+    /// A granted send that carries words sent on to its model is about to write.
+    SendWrote {
+        /// Its lease.
+        lease: LeaseId,
+    },
     /// A granted send stopped: it finished, failed, or was dropped.
     SendSettled {
         /// Its lease.
@@ -1680,6 +1685,7 @@ impl Coordinator {
             } => self.inline_written(key, &mut effects)?,
             Input::SignedIn { generation } => self.signed_in(generation, &mut effects)?,
             Input::SignedOut { generation } => self.signed_out(generation, &mut effects)?,
+            Input::SendWrote { lease } => self.send_wrote(lease, &mut effects)?,
             Input::SendSettled { lease } => self.send_settled(lease, false, &mut effects)?,
             Input::SendUnsent { lease } => self.send_settled(lease, true, &mut effects)?,
             Input::SendDeadline { lease } => self.send_deadline(lease, &mut effects)?,

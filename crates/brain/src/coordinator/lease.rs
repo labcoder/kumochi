@@ -210,6 +210,13 @@ impl Coordinator {
             .clone()
     }
 
+    /// Whether `lease`'s send carries words the user sent on to its model.
+    pub(crate) fn carries_words(&self, lease: LeaseId) -> bool {
+        self.leases
+            .iter()
+            .any(|held| held.id == lease && held.words.is_some())
+    }
+
     pub(crate) fn code_picture_grants(&self, run: RunId) -> impl Iterator<Item = &PictureGrant> {
         let on_code = self.route_kind(run) == Some(ConnectionKind::ClaudeCode);
         self.leases
@@ -740,16 +747,28 @@ impl Coordinator {
         }
     }
 
-    /// The cloud model the user sent `run`'s words on to has them: it began to answer, or a send
-    /// carrying them may have written some. From here they're ordinary cloud history.
-    pub(super) fn words_reached(&mut self, run: RunId, effects: &mut Vec<Effect>) {
-        let carried = self
+    /// `lease`'s send is about to write words the user sent on to its model.
+    pub(super) fn send_wrote(
+        &mut self,
+        lease: LeaseId,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        let at = self
             .leases
-            .iter_mut()
-            .filter(|lease| matches!(lease.id.key, SendKey::Build(key) if key.run == run))
-            .filter_map(|lease| lease.words.take())
-            .last();
-        let Some(to) = carried else {
+            .iter()
+            .position(|held| held.id == lease)
+            .ok_or(Stale)?;
+        self.words_reached(at, effects);
+        Ok(())
+    }
+
+    /// The cloud model the user sent a run's words on to may have them, since the send at `at` that
+    /// carries them may have written some. From here they're ordinary cloud history.
+    fn words_reached(&mut self, at: usize, effects: &mut Vec<Effect>) {
+        let SendKey::Build(BuildKey { run, .. }) = self.leases[at].id.key else {
+            return;
+        };
+        let Some(to) = self.leases[at].words.take() else {
             return;
         };
         if let Some(current) = self.current.live_mut().filter(|current| current.id == run) {
@@ -877,8 +896,8 @@ impl Coordinator {
         if let Some(carried) = self.leases[at].screen.take() {
             self.screen_settled(carried, unsent, effects);
         }
-        if !unsent && let SendKey::Build(key) = lease.key {
-            self.words_reached(key.run, effects);
+        if !unsent {
+            self.words_reached(at, effects);
         }
         let revoked = unsent
             && self.leases[at]
