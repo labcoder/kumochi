@@ -527,7 +527,9 @@ impl Coordinator {
             if let Some(reply) = &mut run.reply {
                 reply.unspoken_text(line.len());
             }
+            let start = run.progress.delivered_bytes;
             Self::carry_reply_text(run, &line, effects);
+            speech::unsegmented_hint(run, start, effects);
         }
         self.drawing_output(output, effects);
         drop(self.drawing_reply.take_if(|held| held.serial == serial));

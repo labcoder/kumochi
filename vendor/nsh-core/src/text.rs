@@ -514,6 +514,8 @@ impl TextAttachment {
 #[non_exhaustive]
 pub struct AttachmentAlignments {
     values: Vec<(u32, VerticalAlign)>,
+    pub(crate) spacers: Vec<u32>,
+    breaks: Vec<(bool, bool)>,
     /// How far below its top an attachment's own baseline is, where it
     /// has one (the first baseline of the text in it): the bits of the points, so the table
     /// compares and hashes.
@@ -521,6 +523,48 @@ pub struct AttachmentAlignments {
 }
 
 impl AttachmentAlignments {
+    pub(crate) fn pad(&mut self, index: u32, opening: bool) {
+        self.spacers.push(index);
+        self.breaks.push((opening, !opening));
+    }
+
+    pub(crate) fn resolve_padding(&mut self, text: &str) {
+        if self.spacers.is_empty() {
+            return;
+        }
+        let mut plain = String::with_capacity(text.len());
+        let (mut byte, mut at) = (0, 0);
+        for &index in &self.spacers {
+            let (end, _) = seek(text, byte, at, index);
+            plain.push_str(&text[byte..end]);
+            byte = end + ATTACHMENT_CHAR.len_utf8();
+            at = index + 1;
+        }
+        plain.push_str(&text[byte..]);
+
+        let mut boundaries = unicode_linebreak::linebreaks(&plain).peekable();
+        (byte, at) = (0, 0);
+        for (i, &index) in self.spacers.iter().enumerate() {
+            (byte, at) = seek(&plain, byte, at, index - i as u32);
+            while boundaries.next_if(|&(end, _)| end < byte).is_some() {}
+            if !matches!(boundaries.peek(), Some(&(end, _)) if end == byte) {
+                self.breaks[i] = (false, false);
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn span_padding(&self) -> &[u32] {
+        &self.spacers
+    }
+
+    #[doc(hidden)]
+    pub fn padding_breaks(&self, index: u32) -> (bool, bool) {
+        self.spacers
+            .binary_search(&index)
+            .map_or((true, true), |i| self.breaks[i])
+    }
+
     /// The alignment at `index`; unspecified attachments stand on the baseline.
     pub fn get(&self, index: u32) -> VerticalAlign {
         self.values
@@ -609,7 +653,7 @@ impl AttachmentAlignments {
 
     /// The text's layout hash including attachment alignment.
     pub fn layout_hash(&self, text: &AttributedText) -> u64 {
-        if self.is_empty() {
+        if self.is_empty() && self.spacers.is_empty() {
             return text.layout_hash();
         }
         use std::hash::{Hash, Hasher};
@@ -2576,6 +2620,23 @@ fn font_name(font: &skrifa::FontRef<'_>, id: skrifa::raw::types::NameId) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padding_keeps_only_outer_breaks_and_counts_real_objects() {
+        let mut alignments = AttachmentAlignments::default();
+        let text = "😀\u{fffc}a\u{fffc}b\u{fffc}\u{fffc}c\u{fffc}、\u{fffc}d\u{fffc}右";
+        for (open, close) in [(4, 6), (7, 9), (11, 13)] {
+            alignments.pad(open, true);
+            alignments.pad(close, false);
+        }
+        alignments.resolve_padding(text);
+        assert_eq!(alignments.padding_breaks(2), (true, true));
+        for index in [4, 6, 7, 9] {
+            assert_eq!(alignments.padding_breaks(index), (false, false));
+        }
+        assert_eq!(alignments.padding_breaks(11), (true, false));
+        assert_eq!(alignments.padding_breaks(13), (false, true));
+    }
 
     #[test]
     fn push_merges_and_counts_utf16() {

@@ -143,6 +143,15 @@ fn stage_packet(
 }
 
 #[test]
+fn the_worker_frontier_keeps_unspoken_segments() {
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    let (mut worker, input, port, requests, replies) = fake();
+    let (_playback, _) = stage_receipts(&mut worker, &input, &port, &requests, &replies, &OCCUPIED);
+    worker.engine.discard(SegmentId(0), Duration::ZERO);
+    assert_eq!(worker.frontier(&port).unspoken, [1, 0, 0, 0]);
+}
+
+#[test]
 fn speech_lease_starts_at_due_nonzero_pcm_and_silence_does_not_extend_it() {
     static OCCUPIED: AtomicBool = AtomicBool::new(false);
     let (mut worker, input, port, requests, replies) = fake();
