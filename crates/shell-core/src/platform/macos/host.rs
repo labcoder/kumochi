@@ -47,13 +47,9 @@ type Entry = CFDictionary<CFString, CFType>;
 pub(crate) fn host_at(point: [i32; 2]) -> Option<HostFacts> {
     let mtm = MainThreadMarker::new()?;
     let desktop = Desktop::map(&screens().ok()?).ok()?;
-    let list = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        0,
-    )?;
     let own = i32::try_from(std::process::id()).ok()?;
     seen(
-        &under(&listed(list), own, points(&desktop, point))?,
+        &under(&on_screen(), own, points(&desktop, point))?,
         &desktop,
         mtm,
     )
@@ -250,31 +246,37 @@ fn app_name(process: i32) -> Label {
 /// while it's on screen. One read of the on-screen list answers both; off screen, the window is
 /// read alone.
 pub(super) fn looked(id: HostId) -> Option<(Listed, Option<u32>)> {
-    let number = u32::try_from(id.window).ok()?;
-    let owner = i32::try_from(id.process).ok()?;
     let own = i32::try_from(std::process::id()).ok()?;
-    let list = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        0,
-    )
-    .map_or_default(listed);
-    match list
-        .iter()
-        .find(|window| window.number == number && window.owner == owner && window.layer == 0)
-    {
-        Some(window) => Some((*window, ours_above(&list, number, own))),
+    let list = on_screen();
+    match entry(&list, id) {
+        Some(window) => Some((window, ours_above(&list, window.number, own))),
         None => one(id).map(|window| (window, None)),
     }
 }
 
-/// Window `id`'s entry, while it's listed, ordinary and still its process's.
-fn one(id: HostId) -> Option<Listed> {
+/// Window `id`'s entry in `list`, while it's ordinary and still its process's.
+pub(super) fn entry(list: &[Listed], id: HostId) -> Option<Listed> {
     let number = u32::try_from(id.window).ok()?;
     let owner = i32::try_from(id.process).ok()?;
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, number)?;
-    listed(list)
-        .into_iter()
+    list.iter()
+        .copied()
         .find(|window| window.number == number && window.owner == owner && window.layer == 0)
+}
+
+/// The windows on screen now, front to back.
+pub(super) fn on_screen() -> Vec<Listed> {
+    CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )
+    .map_or_default(listed)
+}
+
+/// Window `id`'s entry, on screen or not.
+fn one(id: HostId) -> Option<Listed> {
+    let number = u32::try_from(id.window).ok()?;
+    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, number)?;
+    entry(&listed(list), id)
 }
 
 /// The list's windows in its order, front to back. An entry missing a field is skipped.
