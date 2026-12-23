@@ -16,6 +16,7 @@ use super::{binding, dock, keys};
 use crate::platform::app::holds_peek;
 use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
 use crate::platform::shell::pull::{Origin, PULL_ENABLED};
+use crate::platform::shell::seat;
 use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
@@ -164,6 +165,8 @@ struct Pointer {
     action: Weak<kumochi_shell_core::presence::geometry::peek::Action>,
     escape: Rc<EscapeLease>,
     held: Option<DragEscape>,
+    /// What to tell once the pointer is let go, in order: a pull's release reads other windows.
+    told: Vec<NativeEvent>,
 }
 
 impl Default for Pointer {
@@ -181,12 +184,25 @@ impl Default for Pointer {
                 lease
             },
             held: None,
+            told: Vec::new(),
         }
     }
 }
 
 thread_local! {
     static POINTER: RefCell<Pointer> = RefCell::default();
+}
+
+/// Runs `step` on the pointer, then tells what it left to tell with the pointer let go.
+fn with_pointer<R>(step: impl FnOnce(&mut Pointer) -> R) -> R {
+    let (answer, told) = POINTER.with_borrow_mut(|pointer| {
+        let answer = step(pointer);
+        (answer, std::mem::take(&mut pointer.told))
+    });
+    for event in told {
+        seat::tell(event);
+    }
+    answer
 }
 
 fn visibility(g: &DockGeometry) -> Visibility {
@@ -439,13 +455,13 @@ impl Pointer {
         self.rules.drop_press();
         if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
             self.give_back();
-            binding::tell(if native::escape_trusted() {
+            self.told.push(if native::escape_trusted() {
                 ended
             } else {
                 NativeEvent::Pull(stamp, PullInput::Lost)
             });
         } else {
-            binding::tell(ended);
+            self.told.push(ended);
             self.give_back();
         }
         true
@@ -485,7 +501,7 @@ impl Pointer {
         };
         let inside = self.regions.hovers(at, self.target(at));
         if let Some(event) = self.rules.hover(inside, holds_peek) {
-            binding::tell(event);
+            self.told.push(event);
         }
     }
 
@@ -554,22 +570,20 @@ pub(super) fn place(
 ) -> Option<(DockGeometry, Option<NativeEvent>)> {
     let (regions, at) = native::show(Some(g))?;
     let g = g.confirmed_after(before);
-    let hover = POINTER.with_borrow_mut(|pointer| {
-        pointer.set(Some(g), regions, at, crate::platform::app::holds_peek)
-    });
+    let hover =
+        with_pointer(|pointer| pointer.set(Some(g), regions, at, crate::platform::app::holds_peek));
     Some((g, hover))
 }
 
 pub(super) fn hide() -> Option<NativeEvent> {
     let (regions, at) = native::show(None).unwrap_or_default();
-    POINTER
-        .with_borrow_mut(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
+    with_pointer(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
 }
 
 /// Does what `heard` asks: a release the pump can't hear is never replayed, so its preview ends.
 fn act(heard: Heard) {
     match heard {
-        Heard::Told(event) => binding::tell(event),
+        Heard::Told(event) => seat::tell(event),
         Heard::Drag(Dragged::Still | Dragged::Clicked(None)) => {}
         Heard::Drag(Dragged::Previewed | Dragged::Lost) => dock::moved(),
         Heard::Drag(Dragged::Clicked(Some(click))) => binding::tell(click),
@@ -588,7 +602,7 @@ pub(super) fn preview() -> Option<Position> {
 
 /// Ends the bar's drag, Kumo's pull and any press; whether a preview ended.
 pub(super) fn cancel() -> bool {
-    POINTER.with_borrow_mut(|pointer| {
+    with_pointer(|pointer| {
         pointer.stop_pull(Event::SourceClosed, holds_peek);
         let moved = pointer.rules.cancel();
         pointer.give_back();
@@ -598,7 +612,7 @@ pub(super) fn cancel() -> bool {
 
 /// Ends a press on Kumo, granted or not.
 pub(super) fn cancel_pull() {
-    POINTER.with_borrow_mut(|pointer| pointer.stop_pull(Event::SourceClosed, holds_peek));
+    with_pointer(|pointer| pointer.stop_pull(Event::SourceClosed, holds_peek));
 }
 
 /// The pump admitted the press `stamp` on Kumo: takes plain Esc and holds him if the press still
@@ -617,14 +631,14 @@ pub(super) fn grant_pull(stamp: u64) {
     let escape = ready().then(|| lease.drag(())).flatten();
     // Read again: the press may have ended while the system took Esc.
     let escape = escape.filter(|_| ready());
-    POINTER.with_borrow_mut(|pointer| {
+    with_pointer(|pointer| {
         let caught_up = escape.and_then(|escape| {
             let caught_up = pointer.rules.hold_kumo(stamp)?;
             pointer.held = Some(escape);
             Some(caught_up)
         });
         match caught_up {
-            Some(moved) => binding::tell(moved),
+            Some(moved) => pointer.told.push(moved),
             None if pointer.rules.asked(stamp) => {
                 pointer.stop_pull(Event::SourceClosed, holds_peek);
             }
@@ -647,8 +661,11 @@ enum Watch {
 /// Checks the held bar against the `left` button now, and ends a drag whose release never came,
 /// with its Esc; whether to check again.
 fn watched(left: Left) -> bool {
-    match POINTER.with_borrow_mut(|pointer| pointer.watch(left)) {
-        Watch::Again => true,
+    match with_pointer(|pointer| pointer.watch(left)) {
+        Watch::Again => {
+            seat::still();
+            true
+        }
         Watch::Stop => false,
         Watch::Lost(moved) => {
             if moved {
@@ -669,7 +686,7 @@ fn escape_pressed() {
         // Before the ending is told, and with the pointer let go: it can end a talk hold.
         keys::pull_escape();
     }
-    POINTER.with_borrow_mut(|pointer| pointer.stop_pull(Event::Escape, holds_peek));
+    with_pointer(|pointer| pointer.stop_pull(Event::Escape, holds_peek));
     if pulled {
         return;
     }
@@ -679,8 +696,7 @@ fn escape_pressed() {
         binding::tell(NativeEvent::DismissEscape(serial));
         return;
     }
-    let (dragged, moved) =
-        POINTER.with_borrow_mut(|pointer| (pointer.held.is_some(), pointer.interrupt()));
+    let (dragged, moved) = with_pointer(|pointer| (pointer.held.is_some(), pointer.interrupt()));
     if moved {
         dock::moved();
     }
@@ -735,7 +751,7 @@ pub(super) fn let_go(at: [i32; 2]) {
 
 #[cfg(test)]
 fn hear(contact: Contact) {
-    let heard = POINTER.with_borrow_mut(|pointer| pointer.on(contact, || false));
+    let heard = with_pointer(|pointer| pointer.on(contact, || false));
     if let Some(heard) = heard {
         act(heard);
     }
@@ -785,7 +801,7 @@ mod native {
     use super::super::dock;
     use super::{
         Contact, DockGeometry, Left, POINTER, PanelInput, Regions, act, confirmed, escape_pressed,
-        physical, watched,
+        physical, watched, with_pointer,
     };
 
     mod alpha;
@@ -1049,7 +1065,7 @@ mod native {
         };
         let primary = PRIMARY.get();
         let at: NSPoint = window.convertPointToScreen(event.locationInWindow());
-        let heard = POINTER.with_borrow_mut(|pointer| {
+        let heard = with_pointer(|pointer| {
             let g = pointer.geometry?;
             let contact = physical(at, g.scale, primary).map_or(Contact::Left, contact);
             pointer.on(contact, crate::platform::app::holds_peek)

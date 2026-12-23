@@ -98,9 +98,13 @@ Esc during a custom tap or hold cancels the same way, and the chord's later rele
 finish it as a tap, hold or double-tap. Only a newer generation's neutral observation rearms
 the reducer.
 
-A custom chord never registers an Escape of its own. Any Esc the keys see cancels its tap or
-hold, but that Esc also reaches the app in front: with left Ctrl+F6 held, Esc makes Windows'
-Ctrl+Esc, which opens Start. The default's Escape lease and release behavior are unchanged.
+A custom hold takes the talk Esc with its own chord's modifiers, from recognition to its end
+(`ChordKeys::take_talk`). Any Esc the keys see still cancels it, so a refused one doesn't stop it
+talking, where the default's refusal does: that press then also reaches the app in front. Two
+refusals are the system's own and depend only on the chord (`platform::SYSTEM_ESCAPE`): Windows
+keeps Ctrl+Esc, which opens Start, and macOS keeps Option+Command+Esc, which opens Force Quit. The
+Shortcut section says so for such a chord as soon as it is recorded. A chord with Ctrl and Shift
+can't be saved, so none asks for Task Manager's Ctrl+Shift+Esc.
 
 `Capture` takes one scoped press, validates the full candidate on its first proven break, and
 offers it only after the last participant releases. It never saves on a valid prefix. `Practice`
@@ -427,7 +431,8 @@ through each system's decoder and expects the same decisions.
   shell reads). On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
   unregisters it inside that delivery, so a press queued before then is stale by its serial. A
   give-back Carbon refuses marks the talk Esc untrusted for the process, and an untrusted
-  give-back makes no later end continuous.
+  give-back makes no later end continuous. A custom hold's Esc is the same `MacEscape` with that
+  chord's modifiers.
 
 ### The Mac's focused listener
 
@@ -669,6 +674,10 @@ other key going down cancels the hold, and the chord is never held outside a hol
   The plain Esc lease is separate, and keeps one ID for its keys' life: a plain press queued
   behind its give-back is still a press, unless a give-back failed. Then only a press while plain
   Esc is held counts, since Windows may still send the one it couldn't give back.
+- A saved custom chord's Esc is a third lease, with that chord's modifiers. Only its hold's end
+  gives it back, because the edges that retire the default's would drop it early: a held function
+  key repeats as another key going down. Its press resets the keys as the default's does, and an
+  uncertain give-back distrusts both.
 - A second ignored fixture, `cargo test -p kumochi-shell -- --ignored talk_keys_escape`,
   registers the chord beside plain Esc on a hidden window, sees a second registration refused,
   and sees dropping the chord free it and leave plain Esc held. Run it only in an approved

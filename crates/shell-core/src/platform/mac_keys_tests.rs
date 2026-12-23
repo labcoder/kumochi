@@ -585,6 +585,23 @@ fn a_chord_takes_its_two_keys_from_the_sided_table() {
     }
 }
 
+/// Every saved chord has its keys' Carbon modifiers, once each whichever side. Mutations: read left
+/// keys alone; stop at two keys.
+#[test]
+fn any_chord_has_its_carbon_modifiers_whichever_side() {
+    for (modifiers, function, expected) in [
+        (1, Some(6), 0x1000),
+        (2, Some(6), 0x1000),
+        (1 | 2, Some(6), 0x1000),
+        (4 | 128, None, 0x0900),
+        (32 | 64, Some(6), 0x0300),
+        (1 | 4 | 64, Some(6), 0x1900),
+    ] {
+        let chord = ShortcutChord::new(modifiers, function).expect("a valid chord");
+        assert_eq!(carbon(chord), expected, "{modifiers}");
+    }
+}
+
 /// Left Control and left Command are the gesture's chord as left Control and left Option are, and
 /// left Option is then another key. Mutations: keep left Option's bit in the chord; tick or
 /// re-arm on it.
