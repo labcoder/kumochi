@@ -3520,6 +3520,7 @@ async fn a_repeat_that_admits_cancels_a_pending_hold_with_the_run_unchanged() {
             event: EventId(1),
             how: RepeatHow::TryAgain,
             working: None,
+            sent_on: None,
         },
         owner,
         &mut link,

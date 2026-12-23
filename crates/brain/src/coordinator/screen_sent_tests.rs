@@ -501,3 +501,134 @@ fn an_attached_image_s_withheld_send_ends_with_its_own_warning() {
         "{ended:?}"
     );
 }
+
+/// How many times `effects` make a turn the cloud's.
+fn reached(effects: &[Effect]) -> usize {
+    let written = |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. }));
+    effects.iter().filter(written).count()
+}
+
+fn captured() -> kumochi_protocol::message::ScreenRecipient {
+    kumochi_protocol::message::ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("captured").unwrap(),
+    }
+}
+
+/// A turn whose words for a local model were sent on to `captured` with a `picked` picture.
+fn sent_on_with(picked: crate::coordinator::Picked) -> Coordinator {
+    use crate::coordinator::{Audience, Picked};
+    let mut core = ready_for("captured");
+    let mut picture = typed_picture(&core, Some(T));
+    picture.sent_on = Some(captured());
+    if picked == Picked::File {
+        picture.screen = attached_image();
+    }
+    picture.picked = picked;
+    let begun = core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+    assert!(
+        begun.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::BeginTurn { audience: Audience::SentOn(only), .. })
+                if *only == captured()
+        )),
+        "{begun:?}"
+    );
+    assert_eq!(reached(&begun), 0);
+    core
+}
+
+/// Words for a local model sent on to a cloud model with a picture, the screen's or a file's, are
+/// written as only that model's, and are the cloud's only once a request carrying them is granted.
+/// Asking the store for that grant isn't it, and nor is a picture lost, a stop, another turn or a
+/// lost shell before it. Mutations: write either picture's words as anyone's; mark them when the
+/// store is asked.
+#[test]
+fn a_picture_s_words_sent_on_are_the_clouds_only_from_its_grant() {
+    use crate::coordinator::Picked;
+
+    type Cut = (&'static str, fn() -> Input);
+
+    let cuts: [Cut; 4] = [
+        ("blind", || {
+            let Input::Engines(kind, Availability::Ready(mut blind)) =
+                held_catalog("captured", Effort::Low)
+            else {
+                unreachable!()
+            };
+            blind.images = Some(Vec::new());
+            Input::Engines(kind, Availability::Ready(blind))
+        }),
+        ("stopped", || Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        }),
+        ("replaced", || Input::Turn {
+            turn: 4,
+            thread: Some(T),
+            text: "now".into(),
+        }),
+        ("shell lost", || Input::ShellLost),
+    ];
+    for picked in [Picked::File, Picked::Screen] {
+        for (name, cut) in cuts {
+            for at in 0..4 {
+                let mut core = sent_on_with(picked);
+                let mut effects = Vec::new();
+                let mut lease = None;
+                if at > 0 {
+                    effects.extend(core.handle(Input::TurnStored { run: R }).unwrap());
+                }
+                let first = (at > 0).then(|| engine_key(&core, R));
+                if at > 1 {
+                    effects.extend(core.handle(typed_build(&core)).unwrap());
+                }
+                if at > 2 {
+                    let asked = core.handle(ask(&core)).unwrap();
+                    lease = asked.iter().find_map(|effect| match effect {
+                        Effect::Store(StoreOp::GrantScreen { lease }) => Some(*lease),
+                        _ => None,
+                    });
+                    assert!(lease.is_some(), "{asked:?}");
+                    effects.extend(asked);
+                }
+                effects.extend(core.handle(cut()).unwrap());
+                if let Some(first) = first {
+                    let key = SendKey::Build(first);
+                    let late = Input::SendReady { key, hold: None };
+                    effects.extend(core.handle(late).unwrap_or_default());
+                }
+                if let Some(lease) = lease {
+                    let result = Ok(());
+                    let stored = Input::ScreenGrantStored { lease, result };
+                    effects.extend(core.handle(stored).unwrap_or_default());
+                }
+                assert_eq!(reached(&effects), 0, "{picked:?} {name} at {at}");
+                assert!(
+                    !(effects.iter()).any(|effect| matches!(effect, Effect::Grant(_))),
+                    "{picked:?} {name} at {at}"
+                );
+            }
+        }
+
+        let mut core = sent_on_with(picked);
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        core.handle(typed_build(&core)).unwrap();
+        let asked = core.handle(ask(&core)).unwrap();
+        assert_eq!(reached(&asked), 0, "{picked:?}: only asked");
+        let Some(Effect::Store(StoreOp::GrantScreen { lease })) = asked.first() else {
+            panic!("no grant asked: {asked:?}")
+        };
+        let (lease, result) = (*lease, Ok(()));
+        let granted = core
+            .handle(Input::ScreenGrantStored { lease, result })
+            .unwrap();
+        lease_of(&granted);
+        let marked = StoreOp::ReachedCloud {
+            run: R,
+            to: captured(),
+        };
+        assert!(granted.contains(&Effect::Store(marked)), "{granted:?}");
+        assert_eq!(reached(&granted), 1);
+    }
+}

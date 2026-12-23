@@ -13,10 +13,10 @@ use crate::platform::{SessionLock, SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
-    AccountView, AppearanceSettings, AssistantName, DEFAULT_WARN_ON_WORKING_QUIT, DockPosition,
-    ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, OnboardingStep, RepoName, RunId,
-    SettingsOp, SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId,
-    UserName,
+    AccountView, AppearanceSettings, AssistantName, ConnectionKind, DEFAULT_WARN_ON_WORKING_QUIT,
+    DockPosition, ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, ModelChoice,
+    OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
+    ShortcutView, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -123,16 +123,38 @@ enum Refusal {
     Unreadable,
 }
 
-/// Whether the saved default names the local server.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The default a turn is sent under. Its thread may have no model of its own, so this decides who
+/// reads its words, however long its write waits and whatever the default is by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefaultIntent {
-    /// It names another connection or none, or there's no settings folder.
-    #[default]
-    Other,
-    /// It names the local server, however malformed the rest of it is.
-    Local,
-    /// The file exists but couldn't be read, so it may name the local server.
+    /// It names another connection's model or none, or there's no settings folder.
+    Other(Option<ModelChoice>),
+    /// It's this choice of a model on this computer.
+    Local(ModelChoice),
+    /// It may name the local server but can't be used: the file couldn't be read, or the rest of
+    /// a local default is malformed.
     Unknown,
+}
+
+impl DefaultIntent {
+    /// The model it names, if it's one that can be used.
+    pub(crate) fn choice(&self) -> Option<&ModelChoice> {
+        match self {
+            Self::Other(choice) => choice.as_ref(),
+            Self::Local(choice) => Some(choice),
+            Self::Unknown => None,
+        }
+    }
+}
+
+impl From<ModelChoice> for DefaultIntent {
+    fn from(choice: ModelChoice) -> Self {
+        if choice.connection == ConnectionKind::LocalChat {
+            Self::Local(choice)
+        } else {
+            Self::Other(Some(choice))
+        }
+    }
 }
 
 /// A change staged for writing. [`Pending::write_for`] blocks, so it runs off the core loop.
@@ -364,9 +386,21 @@ impl Config {
             .map_or(StoredChoice::Invalid, default_choice_of)
     }
 
-    /// What the saved default says about the local server. A file that couldn't be read may
-    /// name it, so it's [`DefaultIntent::Unknown`], never a guess.
-    pub(crate) fn local_intent(&self) -> DefaultIntent {
+    /// What `choice`, the default a run takes now, names. A file that couldn't be read may name the
+    /// local server, so it's [`DefaultIntent::Unknown`], never a guess.
+    pub(crate) fn local_intent(&self, choice: StoredChoice) -> DefaultIntent {
+        if let StoredChoice::Valid {
+            connection: connection @ ConnectionKind::LocalChat,
+            model,
+            effort: Some(effort),
+        } = choice
+        {
+            return DefaultIntent::Local(ModelChoice {
+                model,
+                effort,
+                connection,
+            });
+        }
         match &self.table {
             Err(Refusal::Unreadable) => DefaultIntent::Unknown,
             Ok(table)
@@ -376,9 +410,9 @@ impl Config {
                     .and_then(Value::as_str)
                     == Some("LocalChat") =>
             {
-                DefaultIntent::Local
+                DefaultIntent::Unknown
             }
-            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other,
+            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other(choice.default_model()),
         }
     }
 

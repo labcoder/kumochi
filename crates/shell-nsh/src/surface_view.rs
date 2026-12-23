@@ -141,8 +141,12 @@ impl ViewState {
     /// Custody's tells for one editor: a box's or a card's reply field.
     pub(super) fn told(self, told: Told) {
         let Told::Box(told) = told;
-        // An accepted send takes the last refusal with it, as an edit does.
-        let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
+        // An accepted send takes the last refusal with it, as an edit does, and so does the line
+        // that says whose the words were.
+        let sent = matches!(
+            told,
+            chat::boxed::BoxTold::Clear { .. } | chat::boxed::BoxTold::Remind { .. }
+        );
         if self.tasks.editors.field(&told) == Field::Card {
             return self.tasks.told(told);
         }
@@ -677,12 +681,18 @@ fn host_controls(
         let pressed = Rc::clone(&pressed);
         compact(label.clone(), Kind::Secondary, off).on_press(move || pressed())
     });
-    let as_icon = when(shows(EndShows::BothIcons), move || {
-        let pressed = Rc::clone(&press);
-        view().ms(px(ICON_GAP)).child(
-            compact_icon(name.clone(), AS_WINDOW, Kind::Secondary, off).on_press(move || pressed()),
-        )
-    });
+    let as_icon = when(
+        move || matches!(end.shows.get(), EndShows::BothIcons | EndShows::WindowIcon),
+        move || {
+            let pressed = Rc::clone(&press);
+            view()
+                .style_when(shows(EndShows::BothIcons), |s| s.ms(px(ICON_GAP)))
+                .child(
+                    compact_icon(name.clone(), AS_WINDOW, Kind::Secondary, off)
+                        .on_press(move || pressed()),
+                )
+        },
+    );
     (
         view().size(px(40.0)).children(kumo.map(|(kumo, settings)| {
             when(

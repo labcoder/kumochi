@@ -6,7 +6,7 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -324,6 +324,25 @@ CREATE TABLE local_tags (
     endpoint TEXT NOT NULL,
     model TEXT NOT NULL
 ) STRICT;
+";
+
+/// Who each run's turn was stored for: `cloud`, or the local server its `local_tag` names, or the
+/// cloud model `sent_on` names while words written for a local one haven't gone to it. A run with
+/// none is unknown, and no request reads it, so a writer that forgets to say keeps its words here.
+/// Until now only a task saved on the local route could hold a local turn.
+const V21: &str = "
+ALTER TABLE runs ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1));
+ALTER TABLE runs ADD COLUMN local_tag BLOB CHECK (local_tag IS NULL
+    OR (cloud = 0 AND length(local_tag) = 8 AND local_tag != zeroblob(8)));
+ALTER TABLE runs ADD COLUMN sent_on TEXT CHECK (sent_on IS NULL
+    OR (cloud = 0 AND local_tag IS NULL));
+UPDATE runs SET cloud = 1
+    WHERE thread IN (SELECT id FROM threads WHERE connection IS NOT 'local_chat');
+UPDATE runs SET local_tag = (SELECT local_tag FROM threads WHERE threads.id = runs.thread)
+    WHERE cloud = 0;
+CREATE INDEX runs_not_cloud ON runs (thread) WHERE cloud = 0;
+CREATE INDEX events_no_run ON events (thread)
+    WHERE run IS NULL AND kind IN ('user', 'assistant_text');
 ";
 
 /// Brings the schema up to date.

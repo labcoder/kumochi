@@ -194,7 +194,7 @@ impl Picker {
     ) -> Self {
         let (current, inherits) = match saved {
             SavedChoice::Inherit => (default, true),
-            SavedChoice::Chosen(own) => (Some(own.clone()), false),
+            SavedChoice::Chosen(own) | SavedChoice::Kept(own) => (Some(own.clone()), false),
             SavedChoice::Unavailable => (None, false),
         };
         Self::opened(settings, current, Some(inherits))
