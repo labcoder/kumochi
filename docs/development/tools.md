@@ -200,9 +200,10 @@ at the same position.
 Links with no matching box names start a new drawing. Additions are only to a diagram whose first
 step was committed by this answer. A lone new box can join its only eligible diagram. Exact box
 names must still fit a single same-thread diagram from the same local server; an earlier match
-that cannot be resolved within this answer is refused before any write. Ambiguity within this
-answer names the box labels that need clarification. Admission still checks the target set and
-revisions captured by the build; stale targets are refused.
+that cannot be resolved within this answer is refused before any write. A separate diagram can
+use different names, or reuse names after the user dismisses the conflicting drawing. Ambiguity
+within this answer names the box labels that need clarification. Admission still checks the
+target set and revisions captured by the build; stale targets are refused.
 New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
 New overlays require room without evicting another drawing. Shapes create a separate overlay.
 Compact writes do not release an earlier cloud redraw's original before its successor paints.

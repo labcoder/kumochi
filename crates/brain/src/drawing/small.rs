@@ -39,7 +39,7 @@ pub enum SmallError {
     #[error("These box names do not identify one diagram.")]
     AmbiguousTarget(Vec<Text>),
     #[error(
-        "Drawings from earlier answers cannot be changed. Tell the user and offer a new drawing."
+        "A box name matches an earlier drawing that cannot be changed. Offer a new drawing with different names, or reuse the names after the user dismisses the earlier drawing."
     )]
     EarlierDrawing,
     #[error("The diagram changed while this request was running.")]
@@ -526,14 +526,11 @@ fn diagram_for<'a>(
         .collect();
 
     if known.is_empty() {
-        return if let [only] = diagrams
-            && only.started_here
-            && matches!(links, [link] if link.to.is_none())
-        {
-            Ok(Some(only.state))
-        } else {
-            Ok(None)
-        };
+        let mut eligible = diagrams.iter().filter(|diagram| diagram.started_here);
+        return Ok(match (eligible.next(), eligible.next(), links) {
+            (Some(only), None, [link]) if link.to.is_none() => Some(only.state),
+            _ => None,
+        });
     }
     let mut matches = diagrams.iter().zip(&names).filter(|(diagram, boxes)| {
         diagram.started_here && known.keys().all(|name| boxes.contains(name))

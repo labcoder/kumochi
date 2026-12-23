@@ -513,7 +513,7 @@ fn a_later_answer_cannot_append_an_arrow_by_matching_earlier_box_names() {
     assert_eq!(append.calls[0].scene, None);
     assert_eq!(
         append.calls[0].tool_text(),
-        "drawn: []; stopped: Drawings from earlier answers cannot be changed. Tell the user and offer a new drawing.; This tool cannot remove existing boxes or arrows."
+        "drawn: []; stopped: A box name matches an earlier drawing that cannot be changed. Offer a new drawing with different names, or reuse the names after the user dismisses the earlier drawing.; This tool cannot remove existing boxes or arrows."
     );
     assert_eq!(store.visible(), original);
     assert_eq!(store.cleared, []);
@@ -527,6 +527,25 @@ fn a_later_answer_cannot_append_an_arrow_by_matching_earlier_box_names() {
     let addition = store.run(&mut drawing, local(2, "fuel", targets, addition));
     assert_eq!(trace(&addition), ["write step 2", "step 2#1", "end 2 true"]);
     assert_eq!(addition.calls[0].scene, Some(SceneId(2)));
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let box_only = r#"{"alt":"Add a cup","links":[{"from":"Cup"}]}"#;
+    let box_only = store.run(&mut drawing, local(2, "cup", targets, box_only));
+    assert_eq!(trace(&box_only), ["write step 3", "step 2#2", "end 2 true"]);
+    assert_eq!(box_only.calls[0].scene, Some(SceneId(2)));
     assert_eq!(store.visible()[0], original[0]);
     assert_eq!(store.cleared, []);
+
+    store.run(&mut drawing, closed(2));
+    store.run(
+        &mut drawing,
+        Input::Clear {
+            scenes: vec![SceneId(1)],
+        },
+    );
+    assert_eq!(store.cleared, [SceneId(1)]);
+    drawing.local_author(RunId(3), LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let reuse = store.run(&mut drawing, local(3, "reuse", targets, APPEND));
+    assert_eq!(reuse.calls[0].scene, Some(SceneId(3)));
+    assert_eq!(store.cleared, [SceneId(1)]);
 }
