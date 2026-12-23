@@ -15,8 +15,9 @@
 //! content, not its viewport: a view scrolled partly out of sight shows its
 //! ring again once scrolled back, while a ring past the content's edge
 //! never shows. What is around a scroll view clips only what shows in it, so
-//! a view scrolled out of sight is measured where the viewport ends.
-//! When the ring does not fit, the mounted style draws it
+//! an ancestor that holds the whole viewport cuts no ring in it, wherever it
+//! is scrolled. One that cuts the viewport is measured against the unscrolled
+//! ring. When the ring does not fit, the mounted style draws it
 //! inside the view's border box instead (the outline's offset becomes
 //! minus its width, ring shadows become inset), so every platform shows it
 //! whole.
@@ -101,6 +102,9 @@ impl<M: TextEngine> Core<M> {
             f.origin.x.0 + f.size.width.0 + reach,
             f.origin.y.0 + f.size.height.0 + reach,
         );
+        // What shows of it: the ring, then the viewport it scrolls in.
+        let (mut left, mut top, mut right, mut bottom) = (x0, y0, x1, y1);
+        let fits = |from: f32, to: f32, end: f32| from >= -TOLERANCE && to <= end + TOLERANCE;
         let mut at = node.parent;
         while at != NO_KEY {
             let a = &self.nodes[at as usize];
@@ -122,16 +126,13 @@ impl<M: TextEngine> Core<M> {
                 _ => None,
             };
             if let Some((cw, ch)) = clip
-                && (x0 < -TOLERANCE
-                    || y0 < -TOLERANCE
-                    || x1 > cw + TOLERANCE
-                    || y1 > ch + TOLERANCE)
+                && !((fits(x0, x1, cw) || fits(left, right, cw))
+                    && (fits(y0, y1, ch) || fits(top, bottom, ch)))
             {
                 return true;
             }
             if matches!(a.kind, Kind::Scroll | Kind::List) {
-                (x0, x1) = (x0.clamp(0.0, w), x1.clamp(0.0, w));
-                (y0, y1) = (y0.clamp(0.0, h), y1.clamp(0.0, h));
+                (left, top, right, bottom) = (0.0, 0.0, w, h);
             }
             // Laid out on its own (a screen, an overlay, a popup): what
             // is around it does not place it.
@@ -140,6 +141,7 @@ impl<M: TextEngine> Core<M> {
             }
             let (dx, dy) = (af.origin.x.0, af.origin.y.0);
             (x0, y0, x1, y1) = (x0 + dx, y0 + dy, x1 + dx, y1 + dy);
+            (left, top, right, bottom) = (left + dx, top + dy, right + dx, bottom + dy);
             at = a.parent;
         }
         false

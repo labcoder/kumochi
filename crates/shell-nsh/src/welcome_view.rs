@@ -9,9 +9,10 @@ use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{SelectEvent, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Input, Interactive,
-    IntoElement, ParentElement, Scroll, ScrollEvent, Scrollable, Signal, Stored, Styled, computed,
-    dynamic, element_ref, font_scale, pixel_ratio, px, reduce_motion, scroll, signal, stored, view,
+    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, FluentBuilder, Input,
+    Interactive, IntoElement, ParentElement, Scroll, ScrollEvent, Scrollable, Signal, Stored,
+    Styled, computed, dynamic, element_ref, font_scale, pixel_ratio, px, reduce_motion, scroll,
+    signal, stored, view,
 };
 use nsh_core::geometry::{Bounds, Length, Points, point};
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
@@ -175,6 +176,8 @@ fn welcome_layout(
 ) -> nsh_core::element::View {
     let group_gap = || px(length(Size::GapGroup, 20.0));
     let spacer = || view().h(group_gap).flex_shrink(1.0);
+    // A name page ends in help, not in a control, and its editor keeps its own room.
+    let has_name = step.field().is_some();
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -192,12 +195,12 @@ fn welcome_layout(
         .child(
             scroller
                 .mx(|| -focus_gutter())
-                .mb(|| -focus_gutter())
+                .when(!has_name, |scroller| scroller.mb(|| -focus_gutter()))
                 .child(
                     view()
                         .gap(group_gap)
                         .px(focus_gutter)
-                        .pb(focus_gutter)
+                        .when(!has_name, |page| page.pb(focus_gutter))
                         .child(title(step, settings.screen, Rc::clone(strings)))
                         .child(content),
                 ),
@@ -594,7 +597,7 @@ impl NameEditorReveal {
                         heading_line()
                     },
                 );
-                (self.padded_height.get() + margin - gutter).max(minimum) + gutter
+                (self.padded_height.get() + margin - gutter).max(minimum)
             })
             .on_layout(move |bounds: &Bounds<Points>| {
                 let previous = height.replace(bounds.size.height);

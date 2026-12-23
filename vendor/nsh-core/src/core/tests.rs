@@ -70870,6 +70870,65 @@ fn a_focus_ring_below_the_fold_of_a_clipping_panel_stays_outside() {
     }
 }
 
+/// A panel that cuts the viewport itself cuts a ring scrolled to that edge, so the ring of a view
+/// past the panel goes inside.
+#[test]
+fn a_focus_ring_in_a_viewport_its_panel_cuts_goes_inside_past_the_panel() {
+    use crate::tailwind::state::FOCUSED;
+    let mut c = core();
+    let panel = [
+        ("width", StyleValue::Number(200.0)),
+        ("height", StyleValue::Number(100.0)),
+        ("overflow", StyleValue::Str("hidden")),
+    ];
+    add(&mut c, 2, Tag::View, ROOT_ID, &panel);
+    let scroll = [
+        ("width", StyleValue::Number(200.0)),
+        ("height", StyleValue::Number(100.0)),
+        ("marginTop", StyleValue::Number(-20.0)),
+    ];
+    add(&mut c, 3, Tag::Scroll, 2, &scroll);
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 4,
+                tag: Tag::View,
+            },
+            class_op(4, "h-60 w-full"),
+            Op::Insert {
+                parent: 3,
+                child: 4,
+                before: None,
+            },
+        ],
+    );
+    for (id, class) in [
+        (5, "absolute top-10 left-2 w-20 h-5 focus:outline-2"),
+        (6, "absolute top-35 left-2 w-20 h-5 focus:outline-2"),
+    ] {
+        apply(
+            &mut c,
+            vec![
+                Op::Create { id, tag: Tag::View },
+                class_op(id, class),
+                Op::Insert {
+                    parent: 4,
+                    child: id,
+                    before: None,
+                },
+            ],
+        );
+    }
+    c.commit().unwrap();
+    c.set_scroll_offset(3, point(px(0.0), px(120.0)), u32::MAX);
+    for (id, offset) in [(5, 0.0), (6, -2.0)] {
+        c.set_states(id, FOCUSED);
+        let style = view_style_of(&c.commit().unwrap(), id).unwrap();
+        assert_eq!(style.outline.offset, px(offset), "{id}");
+    }
+}
+
 /// A bubble sized by its content in a 200pt column, holding wrapping text
 /// above a horizontal scroll (or a plain view) of `wide` points: the frames
 /// of the bubble and of the text (#4182).

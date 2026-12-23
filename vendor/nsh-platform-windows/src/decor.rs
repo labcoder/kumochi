@@ -1021,7 +1021,7 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
     }
 }
 
-/// The color an outline set to `color` draws in: a contrast theme's own win over the app's.
+/// The color an outline set to `color` draws in: a contrast theme's own, where it is as strong.
 fn outline_color(color: Color) -> Color {
     if !crate::system::high_contrast() {
         return color;
@@ -1036,15 +1036,22 @@ fn outline_color(color: Color) -> Color {
     )
 }
 
-/// The one of a contrast theme's window colors on `color`'s side, light or dark. The app's
-/// surfaces keep their look under the theme, so that is the one that stands out on them.
-fn contrast_color(color: Color, [text, window]: [Color; 2]) -> Color {
+/// The first of a contrast theme's window colors at least as dark as a dark `color`, or as light
+/// as a light one, with `color`'s alpha. The app's surfaces keep their look under the theme, so a
+/// weaker one could vanish on them: with neither, `color` stays.
+fn contrast_color(color: Color, theme: [Color; 2]) -> Color {
     let light = |c: Color| Hsla::from(c).luminance();
-    if (light(color) > MIDDLE) == (light(text) > light(window)) {
-        text
-    } else {
-        window
-    }
+    let own = light(color);
+    theme
+        .into_iter()
+        .find(|&c| {
+            if own > MIDDLE {
+                light(c) >= own
+            } else {
+                light(c) <= own
+            }
+        })
+        .map_or(color, |c| Color(c.0 & !0xff | color.0 & 0xff))
 }
 
 /// The luminance that black and white contrast with alike.
@@ -1406,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn an_outline_takes_the_contrast_themes_color_on_its_own_side() {
+    fn an_outline_takes_the_contrast_themes_color_where_it_is_as_strong() {
         let (black, white) = (Color::rgba(0, 0, 0, 255), Color::rgba(255, 255, 255, 255));
         let (indigo, lavender) = (
             Color::rgba(0x4F, 0x48, 0xC9, 255),
@@ -1416,6 +1423,13 @@ mod tests {
             assert_eq!(contrast_color(indigo, pair), black);
             assert_eq!(contrast_color(lavender, pair), white);
         }
+        let light_only = [white, Color::rgba(0xFC, 0xFC, 0xFF, 255)];
+        assert_eq!(contrast_color(indigo, light_only), indigo);
+        assert_eq!(contrast_color(lavender, light_only), white);
+        assert_eq!(
+            contrast_color(Color(indigo.0 & !0xff | 0x80), [black, white]),
+            Color::rgba(0, 0, 0, 0x80)
+        );
         crate::system::simulate_high_contrast(false);
         assert_eq!(outline_color(indigo), indigo);
     }

@@ -4303,13 +4303,14 @@ control, so the surface shows between them and the ring reads whatever the contr
 message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
 when an ancestor would clip it, and there a fill of the ring's own colour hides it. It used to
 measure a control below the fold against the panel around the scroll view as if nothing scrolled,
-so a filled control there lost its ring. The patch measures only what the scroll view shows. The
-content's own edges still clip for good, so a scrolling form leaves `RING_REACH` around its
-controls. Mounted tests focus the controls in Settings, its questions, Welcome, the drawing
-dismissal choices and Tasks' two text fields, and fail on a ring that isn't outside. While a
-contrast theme is on, the Windows patch draws every outline in the theme's window text or window
-colour, whichever is on the same side, light or dark, as the app's own: the app's surfaces keep
-their look under the theme, so that one stands out on them.
+so a filled control there lost its ring. With the patch, a panel that holds the scroll view's whole
+viewport cuts no ring in it; one that cuts the viewport still measures as before. The content's own
+edges still clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted
+tests focus the controls in Settings, its questions, Welcome, the drawing dismissal choices and
+Tasks' two text fields, and fail on a ring that isn't outside. While a contrast theme is on, the
+Windows patch draws an outline in the theme's window text or window colour, whichever is at least as
+dark as the app's own dark ring or as light as its light one. The app's surfaces keep their look
+under the theme, so a weaker colour could vanish on them: with neither, the ring keeps its own.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
