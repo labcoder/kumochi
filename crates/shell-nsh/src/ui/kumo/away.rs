@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use kumochi_shell_core::platform::host::{Label, PhysicalRect};
-use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH};
+use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH, SWING};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::JsonValue;
@@ -43,17 +43,18 @@ const HEAD: f64 = 0.68;
 const NOWHERE: f32 = -1e3;
 
 /// The window in physical pixels: its size, where in it the centre of his floor stands, and the
-/// box his picture draws in: its left and size.
+/// box his picture draws in: its left, top and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sheet {
     size: [i32; 2],
     foot: [f64; 2],
-    cloud: [i32; 3],
+    cloud: [i32; 4],
 }
 
 impl Sheet {
     /// Room for him as he rests at `home` on the dock's display, `scale` of whose pixels make a
-    /// point, and for him in the hand and his label on any display up to `largest` pixels a point.
+    /// point, and for him in the hand and his label, under him or over his head, on any display up
+    /// to `largest` pixels a point.
     /// Its corner at `home` is on a whole point, the only place the Mac puts a window, so he lands
     /// on the pixels his perch draws him at.
     #[expect(
@@ -64,21 +65,25 @@ impl Sheet {
     pub(crate) fn new(home: Body, scale: f32, largest: f32) -> Self {
         let largest = f64::from(largest.max(scale));
         let [across, rise, drop] = BOX.map(f64::from);
-        let unit = home.width.max(HELD_WIDTH * largest) / f64::from(BODY);
+        let widest = home.width.max(HELD_WIDTH * largest * SWING);
+        let unit = widest / f64::from(BODY);
         let step = f64::from(scale).ceil();
         let whole = |part: f64| ((part / step).ceil() * step + step) as i32;
         let [label, high, gap] = LABEL.map(|part| part * largest);
         let half = (across * unit).max(label / 2.0);
-        let reach = [half, rise * unit];
-        let left = ((half - across * unit) / step).floor() * step;
+        let over = (rise * unit).max(HEAD * widest + gap + high);
+        let reach = [half, over];
+        let [left, top] =
+            [half - across * unit, over - rise * unit].map(|side| (side / step).floor() * step);
         let below = (drop * unit).max(gap + high);
         Self {
-            size: [whole(2.0 * half), whole(rise * unit + below)],
+            size: [whole(2.0 * half), whole(over + below)],
             foot: [0, 1].map(|i| reach[i] + (home.floor[i] - reach[i]).rem_euclid(step)),
             cloud: [
                 left as i32,
+                top as i32,
                 whole(2.0 * across * unit + step),
-                whole((rise + drop) * unit),
+                whole((rise + drop) * unit + step),
             ],
         }
     }
@@ -103,13 +108,13 @@ impl Sheet {
         reason = "a few hundred points"
     )]
     fn place(self, body: Body, surface: f32, scale: f64) -> Place {
-        let [left, width, height] = self.cloud.map(|side| (f64::from(side) / scale) as f32);
+        let [left, top, width, height] = self.cloud.map(|side| (f64::from(side) / scale) as f32);
         let [x, y] = self.foot.map(|side| (side / scale) as f32);
         let unit = (body.width / scale) as f32 / BODY;
         Place {
-            frame: [left, 0.0, width, height],
-            k: [x - left, y, unit, surface],
-            reach: y / unit,
+            frame: [left, top, width, height],
+            k: [x - left, y - top, unit, surface],
+            reach: (y - top) / unit,
             peek_share: 1.0,
             ..Place::default()
         }
@@ -369,8 +374,9 @@ fn fall(body: Body, seat: Body) -> f32 {
 }
 
 /// Where the label is in his window around `body`: its left, top and size in points of that window,
-/// `here` pixels each. `scale` pixels make a point where the window it names is. It hangs under him, or over his head where `area` ends too soon below, and is cut to `area` at the
-/// sides, so it can always be read there.
+/// `here` pixels each. `scale` pixels make a point where the window it names is. It hangs under him,
+/// or over his head where `area` ends too soon below, and is cut to `area` at the sides, so it can
+/// always be read there.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::as_conversions,

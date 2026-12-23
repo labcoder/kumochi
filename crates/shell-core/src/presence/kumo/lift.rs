@@ -16,6 +16,8 @@ pub const PERCH_WIDTH: f64 = 32.0;
 /// Kumo's spring: how long it takes to respond, in seconds, and its damping.
 const RESPONSE: f64 = 0.30;
 const DAMPING: f64 = 0.50;
+/// The widest the spring takes him on the way to a wider width, in those widths.
+pub const SWING: f64 = 1.17;
 /// What is left of a move, in physical pixels, once it no longer shows.
 const REST: f64 = 0.25;
 
@@ -226,6 +228,18 @@ mod tests {
         let later = after(start, 1000);
         assert!(!lift.settled(start) && lift.settled(later));
         assert!((lift.body(later).width - 48.0).abs() < 0.25);
+    }
+
+    /// Mutation: damp the spring less.
+    #[test]
+    fn he_never_swings_wider_than_a_window_leaves_room_for() {
+        let start = Instant::now();
+        let speck = Body { width: 1.0, ..HOME };
+        let lift = Lift::grab(speck, [720, 60], 48.0, start);
+        let widest = (0..1000)
+            .map(|ms| lift.body(after(start, ms)).width)
+            .fold(0.0, f64::max);
+        assert!(widest > 48.0 * 1.15 && widest <= 48.0 * SWING, "{widest}");
     }
 
     /// Mutations: start the return from the pointer's pose at full width; from home.

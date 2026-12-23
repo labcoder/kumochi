@@ -57,10 +57,17 @@ fn floor(place: Place, frame: [i32; 4], scale: f64) -> [f64; 2] {
 /// width in pixels.
 #[test]
 fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() {
-    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+    let scales = [1.0_f32, 1.25, 1.5, 2.0];
+    for (scale, largest) in scales
+        .iter()
+        .flat_map(|scale| [(*scale, *scale), (*scale, 3.5)])
+    {
         let g = peek(Position::MiddleLeft, scale);
         let home = pull_body(g).expect("open");
-        let sheet = Sheet::new(home, scale, scale);
+        let sheet = Sheet::new(home, scale, largest);
+        let [left, top, ..] = sheet.cloud.map(f64::from);
+        let step = f64::from(scale).ceil();
+        assert!(left % step == 0.0 && top % step == 0.0, "on whole points");
         let wide = f64::from(scale);
         let [label, high, gap] = LABEL.map(|part| part * wide);
         let ([x, y], [width, height]) = (sheet.foot, sheet.size.map(f64::from));
@@ -608,8 +615,9 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
             let [across, rise, drop] = BOX.map(|part| f64::from(part) * unit);
             assert!(x >= across && x + across <= wide, "{opened} to {largest}");
             assert!(y >= rise && y + drop <= high, "{opened} to {largest}");
-            let [left, width, height] = sheet.cloud.map(f64::from);
-            assert!(left <= x - across && left + width >= x + across && height >= y + drop);
+            let [left, top, width, height] = sheet.cloud.map(f64::from);
+            assert!(left <= x - across && left + width >= x + across);
+            assert!(top <= y - rise && top + height >= y + drop);
             let body = Body {
                 width: 48.0 * there,
                 ..body
@@ -636,17 +644,31 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
     }
 }
 
-/// Mutations: hang it under him whatever is there; let a side of the screen cut it.
+/// Mutations: hang it under him whatever is there; let a side of the screen cut it; leave room over
+/// him for his picture alone, or for his width at rest.
 #[test]
 fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
-    for scale in [1.0_f32, 1.5, 2.0] {
-        let wide = f64::from(scale);
+    // The dock's display, the largest and the one he is over; at rest and at the spring's widest.
+    let displays = [
+        [1.0_f32, 1.0, 1.0],
+        [1.5, 1.5, 1.5],
+        [2.0, 2.0, 2.0],
+        [1.0, 2.0, 2.0],
+        [1.0, 3.5, 1.0],
+        [1.5, 3.5, 3.5],
+        [2.0, 2.0, 1.0],
+    ];
+    for ([opened, largest, there], swing) in displays
+        .into_iter()
+        .flat_map(|display| [(display, 1.0), (display, 1.163)])
+    {
+        let wide = f64::from(there);
         let sheet = Sheet::new(
-            pull_body(peek(Position::TopCenter, scale)).expect("open"),
-            scale,
-            scale,
+            pull_body(peek(Position::TopCenter, opened)).expect("open"),
+            opened,
+            largest,
         );
-        let width = 48.0 * wide;
+        let width = 48.0 * wide * swing;
         // A second display, down and right of the main one, with no taskbar.
         let area = PhysicalRect {
             left: 1920,
@@ -668,7 +690,7 @@ fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
                 let [x, y, ..] = sheet.frame(body).map(f64::from);
                 let [left, top, across, down] = hung(sheet, body, area, [wide, 1.0]).map(f64::from);
                 let near = |a: f64, b: f64| (a - b).abs() < 0.51;
-                let at = format!("{scale} {pointer:?} {grip:?}");
+                let at = format!("{opened} {largest} {there} {swing} {pointer:?} {grip:?}");
                 assert!(near(down, 32.0 * wide), "{at}");
                 assert!(across >= 130.0 * wide, "room to read it: {at}");
                 assert!(x + left > low[0] - 0.51 && y + top > low[1] - 0.51, "{at}");
