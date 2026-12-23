@@ -16,6 +16,9 @@ pub const PERCH_WIDTH: f64 = 32.0;
 /// Kumo's spring: how long it takes to respond, in seconds, and its damping.
 const RESPONSE: f64 = 0.30;
 const DAMPING: f64 = 0.50;
+/// How far past a new width he goes on the way to it at most: this many times a wider one, and a
+/// narrower one over this.
+pub const SWING: f64 = 1.17;
 /// What is left of a move, in physical pixels, once it no longer shows.
 const REST: f64 = 0.25;
 
@@ -77,6 +80,22 @@ impl Lift {
         lift
     }
 
+    /// Eases to `width` around the grabbed point, as on a display of another scale; nothing once let go
+    /// or when no change would show.
+    pub fn carry(&mut self, width: f64, now: Instant) {
+        if let Aim::Hand {
+            at,
+            grip,
+            width: was,
+        } = self.aim
+            && (was - width).abs() >= REST
+        {
+            let motion = self.motion;
+            *self = Self::toward(Aim::Hand { at, grip, width }, self.body(now), now);
+            self.set_motion(motion);
+        }
+    }
+
     /// Moves the grabbed point to `to`; nothing once let go.
     pub fn follow(&mut self, to: [i32; 2]) {
         if let Aim::Hand { at, .. } = &mut self.aim {
@@ -110,12 +129,21 @@ impl Lift {
     pub fn body(&self, now: Instant) -> Body {
         let part = spring(self.elapsed(now));
         let [x, y, wider] = self.left.map(|left| left * part);
+        // The spring goes past by a part of the change, which can be more than all of a small width.
+        let eased = |width: f64| {
+            let least = if self.left[2] > 0.0 {
+                width / SWING
+            } else {
+                0.0
+            };
+            (width + wider).max(least)
+        };
         let (floor, width) = match self.aim {
             Aim::Hand { at, grip, width } => {
-                let width = width + wider;
+                let width = eased(width);
                 ([0, 1].map(|i| at[i] - grip[i] * width), width)
             }
-            Aim::Home(home) => (home.floor, home.width + wider),
+            Aim::Home(home) => (home.floor, eased(home.width)),
         };
         Body {
             floor: [floor[0] + x, floor[1] + y],
@@ -212,6 +240,37 @@ mod tests {
         assert!((lift.body(later).width - 48.0).abs() < 0.25);
     }
 
+    /// From the hand on a display of 350% to the closed bar on one of 100%, and back. Mutations: damp
+    /// the spring less; let him go past a small width by a part of the change; hold him to it from
+    /// the start as he grows.
+    #[test]
+    fn he_goes_past_a_new_width_by_a_part_of_that_width_at_most() {
+        let start = Instant::now();
+        let bar = Body {
+            width: 22.4,
+            ..HOME
+        };
+        let held = Body {
+            floor: [900.0, 400.0],
+            width: 168.0,
+        };
+        let widths = |lift: Lift| (0..1000).map(move |ms| lift.body(after(start, ms)).width);
+
+        let narrowest = widths(Lift::leave(held, bar, start)).fold(f64::MAX, f64::min);
+        assert!(
+            (22.4 / SWING..22.4 * 0.9).contains(&narrowest),
+            "{narrowest}"
+        );
+        let mut lift = Lift::grab(held, [900, 390], 48.0, start);
+        lift.carry(22.4, start);
+        assert!(widths(lift).all(|width| width >= 22.4 / SWING));
+
+        let lift = Lift::grab(bar, [720, 60], 168.0, start);
+        assert!(near(lift.body(start), bar), "a grab moves nothing");
+        let widest = widths(lift).fold(0.0, f64::max);
+        assert!(widest > 168.0 * 1.1 && widest <= 168.0 * SWING, "{widest}");
+    }
+
     /// Mutations: start the return from the pointer's pose at full width; from home.
     #[test]
     fn a_body_let_go_starts_from_its_own_pose_and_comes_to_rest_at_home() {
@@ -231,6 +290,39 @@ mod tests {
         assert!(lift.settled(rest));
         let body = lift.body(rest);
         assert!((body.floor[0] - 720.0).abs() < 0.25 && (body.floor[1] - 70.0).abs() < 0.25);
+    }
+
+    /// Mutations: jump to the new width; let the grabbed point slip as he grows; spring him where
+    /// motion is reduced; start over for a width he has; grow him on the way home.
+    #[test]
+    fn a_new_carried_width_eases_in_around_the_grabbed_point() {
+        let start = Instant::now();
+        let mut lift = Lift::grab(HOME, [736, 54], 48.0, start);
+        lift.follow([900, 300]);
+        let crossed = after(start, 60);
+        let shown = lift.body(crossed);
+        lift.carry(96.0, crossed);
+        assert!(near(lift.body(crossed), shown), "no jump");
+        let once = lift;
+        for ms in [100, 200, 1060] {
+            lift.carry(96.0, after(start, ms));
+            let body = lift.body(after(start, ms));
+            assert!(near(body, once.body(after(start, ms))), "{ms} ms");
+            let held = [
+                body.floor[0] + body.width / 4.0,
+                body.floor[1] - body.width / 4.0,
+            ];
+            assert!((held[0] - 900.0).abs() < 1e-9 && (held[1] - 300.0).abs() < 1e-9);
+        }
+        assert!((lift.body(after(start, 1060)).width - 96.0).abs() < 0.25);
+
+        lift.set_motion(Motion::Reduced);
+        lift.carry(48.0, crossed);
+        assert!((lift.body(crossed).width - 48.0).abs() < 1e-9 && lift.settled(crossed));
+
+        lift.return_to(HOME, crossed);
+        lift.carry(96.0, crossed);
+        assert_eq!(lift.home(), Some(HOME));
     }
 
     /// Mutation: hold him by where the point is on his perch.

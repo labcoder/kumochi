@@ -42,8 +42,8 @@ use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
-    AboutDisplay, GeneralDisplay, LoginBusy, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
-    TaskbarDisplay, TaskbarSaveNotice, VoiceDisplay,
+    AboutDisplay, Document, GeneralDisplay, LoginBusy, LoginDisplay, NameDisplay, Preference,
+    PrivacyDisplay, TaskbarDisplay, TaskbarSaveNotice, VoiceDisplay,
 };
 use crate::platform::shell::chat::compose::{Asking, Composer};
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickerShown};
@@ -73,7 +73,7 @@ const SECTIONS: [(Section, &str); 8] = [
 
 thread_local! {
     /// The section shown, and whether it takes its other form: the key's own entry, the model
-    /// picker open, no voice models.
+    /// picker open, no voice models, the licenses open.
     static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
     /// Whether the next Settings mounted has a stored key, whose row offers Disconnect.
     static KEYED: Cell<bool> = const { Cell::new(false) };
@@ -188,7 +188,7 @@ fn settings() -> Settings {
             ..PrivacyDisplay::default()
         }),
         about: AboutDisplay {
-            shipped: [true; 2],
+            shipped: [true; Document::ALL.len()],
             failed: false,
         },
         grants: Arc::new(GrantsDisplay {
@@ -292,7 +292,11 @@ impl Page {
     )]
     fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
         SHOWN.set(shown);
-        Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl)
+        let mut page = Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl);
+        if shown == (Section::About, true) {
+            page.press("Licenses and notices");
+        }
+        page
     }
 
     #[expect(

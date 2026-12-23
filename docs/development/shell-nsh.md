@@ -583,7 +583,7 @@ keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every othe
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
-are `Unavailable`, `DOCUMENTS` is false (so About looks for neither document) and the panels and the quit
+are `Unavailable`, `DOCUMENTS` is false (so About looks for no document) and the panels and the quit
 question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
@@ -685,14 +685,17 @@ admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
 its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
 hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
-code open their web addresses from the constants file, and License and Third-party notices open
-two packaged files (the first two of `constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
-in the system's viewer. A press names a `Document`, never a path. The package puts those files
+code open their web addresses from the constants file. Under them, Licenses and notices
+(`ui::disclosure`, the activity row's line too) opens a list of the packaged files in
+`constants::DOCUMENTS`: Kumochi's license, the generated `third-party.txt`, and the license of each
+speech model people can install. It mounts again on each Settings visit, so it is always closed
+first. A model that becomes installable gets an entry here. Each link opens its file in the
+system's viewer. A press names a `Document`, never a path. The package puts those files
 beside the executable on Windows and under `Contents/Resources` in the Mac shell bundle.
-When the backend's `DOCUMENTS` says the package carries them, the root looks for both once at
+When the backend's `DOCUMENTS` says the package carries them, the root looks for them once at
 start on the blocking pool. A press opens the named file with NativeShell's `open_path`, off the
-UI thread. Missing documents aren't offered, so a loose build with no packaged documents shows
-neither; a failed open says so until the next press or visit. What's new, the update
+UI thread. Missing documents aren't offered, so a loose build with no packaged documents has no
+such list; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
@@ -3430,6 +3433,16 @@ can take foreground before it requests the context menu, so the adapter distingu
 from a switch to another app. When Chat owns the menu, Escape dismisses the menu and leaves
 the field in front. A click into another app still closes the panel.
 
+Nor is a front Windows gives away itself. When the file window downloads an online-only file, Windows
+shows the download in a window of Kumochi's process that nothing owns, and puts another app in front as
+that window goes. On Windows Server 2025 that was about a second after a finished download's answer,
+and with the file window still open after a stopped or failed one. So the Windows adapter remembers
+Kumochi's window in front while a dialog blocks the panel (`Continuity::dialog`). If it has gone when
+the watch first sees another app in front, the panel, or the dialog still open over it, tries once to
+take the front back; a refusal is a departure. While that window shows, another app in front is the
+user's switch and closes the panel, so a download that never ends can't hold it. Known limit: a switch
+in the 80 ms between two looks in which that window also goes reads as Windows' own.
+
 `presence::wanted::Surfaces` issues one opening ticket and distinguishes a request, a confirmed
 show and a confirmed activation. The native panel starts no work until a dock is placed.
 Native requests and their replies carry that ticket. Callbacks from the mounted field belong
@@ -4701,6 +4714,11 @@ while it waits. Quitting doesn't wait for the thread. The picked file isn't adde
 only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
+
+In the runs on Windows Server 2025 and with OneDrive on Windows 11, the file window fetched an
+online-only file itself and answered once it was on the device; in the former a stopped or failed
+download gave no path. That isn't promised for every provider, so `picked::open` still refuses a file
+whose content isn't here.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
