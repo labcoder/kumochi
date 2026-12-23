@@ -311,10 +311,6 @@ impl PeekPointer {
     }
 
     /// Whether a press on him off another app's window still waits for its grant.
-    #[cfg_attr(
-        all(target_os = "macos", not(test)),
-        expect(dead_code, reason = "no input takes him off another app's window yet")
-    )]
     pub(crate) fn asked_off_a_seat(&self) -> bool {
         let pull = self.pull.borrow();
         matches!(

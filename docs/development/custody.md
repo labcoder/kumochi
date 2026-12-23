@@ -90,14 +90,14 @@ that isn't the edit between them. An edit that puts the same words over a range 
 edit. A composition's edits reach the draft as one, with the one range that covers them; that
 range is checked against the text before and after the composition, not each step. Where one of
 a composition's edits gives no range and the one beside it does, the two can't join, so the
-draft takes what came before as an edit of its own, there, and the rest is counted from it. A field reports a composition's
-range only where it can tell a commit from a cancel, which the Windows field can't. The box
+draft takes what came before as an edit of its own, there, and the rest is counted from it. Neither desktop's field
+reports a range for a composition, committed or cancelled. The box
 keeps a record for every source it sent from until a write lands, which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
 from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
-of the last edit that emptied the field, which a write doesn't end. The Windows field says
-its ranges (shell-nsh.md, "The NativeShell pin"); the Mac's doesn't yet (OSC-1852), so every
-edit there is unknown.
+of the last edit that emptied the field, which a write doesn't end. Both desktops' fields say
+the ranges they are sure of (shell-nsh.md, "The NativeShell pin"); an edit that says none is
+unknown.
 
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
@@ -394,7 +394,8 @@ home find the field moved on and wait behind Restore.
 
 A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-app-a-task-is-linked-to)).
 `Boxes` (`shell-nsh/src/shell/chat/boxed.rs`) keeps the link beside custody, keyed by the draft's
-`SlotKey`. Nothing sets one yet.
+`SlotKey`. A double tap while Kumo sits on an app sets it ([kumo](kumo.md#the-seat)), which waits behind
+`PULL_ENABLED`.
 
 - **The box shows what will go.** "Linked to Notes" and **Remove link** sit over the box while its next
   words would carry the link. Only a New draft has one, and a second app replaces the first.

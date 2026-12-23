@@ -62,6 +62,47 @@ fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
     assert_eq!((admitted, late), (true, false));
 }
 
+/// Mutation: open either ask as one that has no lease.
+#[test]
+fn an_ask_whose_lease_ended_before_it_arrived_starts_no_opening() {
+    use crate::platform::shortcut::Lease;
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let ended = || {
+        let lease = Lease {
+            serial: 7,
+            epoch: 0,
+        };
+        PairedLease(lease, Session::detached(3, Incarnation(1)))
+    };
+    let position = Position::Center;
+    for ask in [
+        TypingAsk::OpenShortcut {
+            opening: 1,
+            position,
+            shortcut: ended(),
+        },
+        TypingAsk::NewTask {
+            opening: 1,
+            position,
+            shortcut: Some(ended()),
+        },
+    ] {
+        panel.ask(ask);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Unstarted(1)))
+        ));
+        assert_eq!(panel.opening.get(), None);
+    }
+}
+
 #[test]
 fn ending_the_panel_revokes_connections_before_the_window_fades() {
     use crate::platform::shell::connections::Visit;
@@ -268,6 +309,53 @@ impl Component for StartingPanel {
                 }),
         )
     }
+}
+
+/// A panel that lands on New, which the pump shows by then.
+struct LandingPanel;
+
+impl Component for LandingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        state.show_tasks(Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            open: Opened::New,
+            ..Cards::default()
+        });
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin_with_lease(1, now, None, Some(Landing::NewTask));
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+/// Mutation: land as a press on the Tasks tab does, which leaves the keyboard on the tabs.
+#[test]
+fn a_panel_that_lands_on_a_new_task_gives_its_box_the_focus() {
+    let (mut core, mut items) = mount::<LandingPanel>();
+    items.extend(turn(&mut core));
+    items.extend(next_frame(&mut core));
+    let focused: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [labelled(&items, "Start a task")]);
 }
 
 #[test]
@@ -2534,7 +2622,8 @@ fn redock_steps(
                             .is_some()
                     );
                     opening += 1;
-                    (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
+                    (_, _stopped) =
+                        panel.begin_with_lease(opening, now, None, tab.map(Landing::Tab));
                 }
                 Redock::Admit => panel.finish(opening, TypingEvent::Activated(opening), now),
                 Redock::ShowRecovery => {

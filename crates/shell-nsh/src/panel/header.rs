@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
-use kumochi_shell_core::presence::wanted::Tab;
+use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use nsh_core::KeyEvent;
 use nsh_core::element::{ElementRef, IntoElement, effect, untracked};
 use nsh_core::keymap::Modifiers;
@@ -17,7 +17,7 @@ use crate::platform::surface_view::{Mount, ViewPress};
 
 impl Panel {
     fn landing(&self) -> Tab {
-        self.back_tab.get().unwrap_or(Tab::Chat)
+        self.landing.get().map_or(Tab::Chat, Landing::tab)
     }
 
     fn landing_navigation(&self) -> Navigation {
