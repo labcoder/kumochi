@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_HOTKEY, WM_INPUT};
@@ -161,6 +161,40 @@ fn raw_escape_dispatch_passes_through_only_when_the_picker_does_not_own_it() {
         }));
         assert_eq!(seen.get(), expected);
     }
+}
+
+/// Mutations: arm what the ordinary delivery would; leave the shortcut's epoch.
+#[test]
+fn a_claimed_plain_escape_retires_the_deadline_without_ordinary_delivery() {
+    let window = TestWindow::new();
+    let keys = Keys::default();
+    let ordinary = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&ordinary);
+    assert!(
+        keys.deliver
+            .set(Box::new(move |event, _| {
+                heard.borrow_mut().push(event);
+                None
+            }))
+            .is_ok()
+    );
+    let now = Instant::now();
+    let due = now + Duration::from_secs(60);
+    keys.arm(window.0, Some(due), now);
+    assert_eq!(keys.deadline.get(), Some(due));
+    let cancelled = Cell::new(0);
+
+    keys.on_claimed_plain_escape(window.0, |_| cancelled.set(cancelled.get() + 1));
+
+    assert_eq!(cancelled.get(), 1);
+    assert_eq!(keys.deadline.get(), None);
+    assert_eq!(keys.shortcut_epoch(), 1);
+    assert!(ordinary.borrow().is_empty());
+
+    keys.escapes.plain_id.set(7);
+    assert!(keys.on_message(window.0, WM_HOTKEY, WPARAM(7), LPARAM(0)));
+    assert_eq!(keys.shortcut_epoch(), 2);
+    assert_eq!(*ordinary.borrow(), [Event::Escape]);
 }
 
 #[test]

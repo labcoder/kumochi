@@ -2171,7 +2171,7 @@ impl LinkHandle {
         let queued_turn = match &message {
             // It goes only with its image, through [`Self::send_attached`].
             DataToBrain::TextSubmit {
-                screen: ScreenChoice::Attached(_),
+                screen: ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_),
                 ..
             } => return Err(SendDenied::Busy),
             DataToBrain::TextSubmit {
@@ -2180,11 +2180,13 @@ impl LinkHandle {
                 ..
             }
             | DataToBrain::ReplaceTask { turn, .. }
+            | DataToBrain::LocalText { turn, .. }
             | DataToBrain::Repeat { turn, .. }
+            | DataToBrain::RepeatSentOn { turn, .. }
             | DataToBrain::AskAbout { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Screen(_),
+                screen: ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..),
                 ..
             } if TYPED_SCREEN => Some(*turn),
             DataToBrain::TextSubmit { .. } if session.io.queued => {
@@ -2259,7 +2261,9 @@ impl LinkHandle {
                             | DataOut::Submit(
                                 DataToBrain::TextSubmit { .. }
                                     | DataToBrain::ReplaceTask { .. }
+                                    | DataToBrain::LocalText { .. }
                                     | DataToBrain::Repeat { .. }
+                                    | DataToBrain::RepeatSentOn { .. }
                                     | DataToBrain::AskAbout { .. }
                             )
                     )
@@ -4358,7 +4362,9 @@ fn write_data<const SCOPED: bool>(
                         #[cfg(any(test, feature = "test-support"))]
                         if matches!(
                             message,
-                            DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
+                            DataToBrain::TextSubmit { .. }
+                                | DataToBrain::ReplaceTask { .. }
+                                | DataToBrain::LocalText { .. }
                         ) && shared.hold_text_writer.load(Ordering::Acquire) != 0
                         {
                             shared.hold_text_writer.store(2, Ordering::Release);

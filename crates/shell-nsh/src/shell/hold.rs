@@ -14,7 +14,7 @@ use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
     RunOrigin, ScreenHolds,
 };
-use kumochi_shell_core::custody::{Enqueued, Follow, Retirement};
+use kumochi_shell_core::custody::{Enqueued, Follow, Reader, Retirement};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::{
@@ -621,7 +621,8 @@ impl Shell {
             })
         });
         if let Some(words) = kept {
-            self.chat.hold_home(target, words);
+            let to = Reader::of(&self.chat.runs(), &self.prefs);
+            self.chat.hold_home(target, words, &to);
         }
         self.apply_hold(steps, Instant::now());
     }

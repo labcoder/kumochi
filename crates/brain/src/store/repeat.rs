@@ -7,8 +7,7 @@ use kumochi_protocol::message::{
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
-use super::threads::LocalClaim;
-
+use super::threads::Claim;
 use super::{Store, StoreError, insert_turn, now_ms, sql_id};
 
 /// What [`Store::begin_repeat`] did.
@@ -24,6 +23,18 @@ pub(crate) enum Begun {
     LocalUnlisted,
     /// The local task wouldn't take the turn under that server; nothing was written.
     LocalRefused,
+    /// Its words were written for a model on this computer and never reached a cloud one, and the
+    /// user hasn't sent them on to the one that would answer; nothing was written.
+    Unasked,
+}
+
+/// Whether a repeat's new reader may have the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Readable {
+    Yes,
+    /// Once the user, told whose they were, sends them on again.
+    IfAsked,
+    No,
 }
 
 /// How a failed turn may be repeated, from the failure its page shows: one that never left is
@@ -54,9 +65,11 @@ pub(super) fn how(column: &str) -> Option<RepeatHow> {
 
 impl Store {
     /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
-    /// transaction, bound to the local server `local` names when there is one. `event` must be
-    /// the live thread's newest user turn and its run failed, or was replaced unsent, in a way that
-    /// [`offered`] `how`. A repeat's own turn is newer, so an event is repeated once.
+    /// transaction, for whom `claim` names. `event` must be the live thread's newest user turn and
+    /// its run failed, or was replaced unsent, in a way that [`offered`] `how`, and one its new
+    /// route may read: words said to a model on this computer go nowhere else, and ones sent on to
+    /// a cloud model that never got them go to a cloud model only when sent on to it by name again.
+    /// A repeat's own turn is newer, so an event is repeated once.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
@@ -66,7 +79,7 @@ impl Store {
         run: RunId,
         event: EventId,
         how: RepeatHow,
-        local: Option<LocalClaim<'_>>,
+        claim: Claim<'_>,
         replaced: Option<WorkingTask>,
     ) -> Result<Begun, StoreError> {
         let (thread, run, event) = (
@@ -77,10 +90,10 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(text) = repeatable(&tx, thread, event, how)? else {
+        let Some((text, readable)) = repeatable(&tx, thread, event, how, claim)? else {
             return Ok(Begun::Unrepeatable);
         };
-        if let Some(local) = local {
+        if let Some(local) = claim.local() {
             match super::threads::bind_local(&tx, thread, local)? {
                 super::threads::LocalBind::Bound => {}
                 super::threads::LocalBind::Moved => return Ok(Begun::LocalMoved),
@@ -88,7 +101,18 @@ impl Store {
                 super::threads::LocalBind::Refused => return Ok(Begun::LocalRefused),
             }
         }
-        insert_turn(&tx, (thread, run, replaced), &text, None, now_ms())?;
+        match readable {
+            Readable::Yes => {}
+            Readable::IfAsked if matches!(claim, Claim::SentOn(_)) => {}
+            Readable::IfAsked => return Ok(Begun::Unasked),
+            Readable::No => return Ok(Begun::Unrepeatable),
+        }
+        // Words the cloud already has stay the cloud's, however they are sent again.
+        let claim = match claim {
+            Claim::SentOn(_) if readable == Readable::Yes => Claim::Cloud,
+            claim => claim,
+        };
+        insert_turn(&tx, (thread, run, replaced), claim, &text, None, now_ms())?;
         tx.execute(
             "UPDATE runs SET repeats = ?2, repeat = ?3 WHERE id = ?1",
             params![run, event, column(how)],
@@ -98,26 +122,29 @@ impl Store {
     }
 }
 
-/// `event`'s words when it may be repeated as `how`.
+/// `event`'s words when it may be repeated as `how`, and whether a turn for `claim` may have them.
 fn repeatable(
     conn: &Connection,
     thread: i64,
     event: i64,
     how: RepeatHow,
-) -> Result<Option<String>, StoreError> {
+    claim: Claim<'_>,
+) -> Result<Option<(String, Readable)>, StoreError> {
+    let tag = (claim.local()).and_then(|local| super::threads::local_tag(local.tag));
     let row = conn
         .query_row(
             concat!(
                 "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed', ",
                 super::history_failure::shown_reason!(),
-                "
+                ", r.cloud = 1 OR (?3 IS NOT NULL AND (r.local_tag IS ?3 OR r.sent_on IS NOT NULL)),
+                r.sent_on IS NOT NULL
              FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              JOIN runs r ON r.id = e.run AND r.thread = e.thread
              WHERE e.id = ?2
              AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')"
             ),
-            params![thread, event],
+            params![thread, event, tag],
             |row| {
                 let reason = row.get_ref(4)?.as_bytes_or_null()?;
                 let failed = row.get::<_, bool>(3)? || reason.is_some();
@@ -126,7 +153,13 @@ fn repeatable(
                     row.get(2)?,
                     reason,
                 );
-                Ok((failed && offered(failure) == Some(how)).then_some(row.get::<_, String>(0)?))
+                let readable = match (row.get(5)?, row.get(6)?) {
+                    (true, _) => Readable::Yes,
+                    (false, true) => Readable::IfAsked,
+                    (false, false) => Readable::No,
+                };
+                Ok((failed && offered(failure) == Some(how))
+                    .then_some((row.get::<_, String>(0)?, readable)))
             },
         )
         .optional()?;

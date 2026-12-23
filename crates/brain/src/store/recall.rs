@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 use super::context::Snapshot;
+use super::threads::LOCAL_THREAD;
 use super::{StoreError, row_id};
 use crate::context::{Origin, REMOVED, UNAVAILABLE};
 use crate::recall::{
@@ -104,14 +105,14 @@ impl Snapshot<'_> {
         origin: Origin,
         limit: usize,
     ) -> Result<Vec<Event>, Error> {
-        let mut statement = sql(self.0.prepare(
+        let mut statement = sql(self.0.prepare(&format!(
             "SELECT e.id, e.kind, e.text FROM events e JOIN threads t ON t.id=e.thread
              WHERE e.thread=?1 AND e.id BETWEEN ?2 AND ?3
              AND (?4 IS NULL OR e.thread=?4) AND t.state='live' AND t.kind='thread'
-             AND t.connection IS NOT 'local_chat'
+             AND NOT {LOCAL_THREAD}
              AND e.kind IN ('user','assistant_text') AND e.text IS NOT NULL
              ORDER BY e.id LIMIT ?5",
-        ))?;
+        )))?;
         let rows = sql(statement.query_map(
             params![
                 key(task)?,
@@ -140,14 +141,17 @@ impl Snapshot<'_> {
                 {
                     return Err(Error::NoTask);
                 }
-                let mut statement = sql(self.0.prepare(
+                // shortcut: bm25 weighs a word by how often every indexed row has it, local rows
+                // too, so they can shift the order of cloud hits though none is ever one; give
+                // cloud rows an index of their own if that order comes to matter.
+                let mut statement = sql(self.0.prepare(&format!(
                     "SELECT e.thread,e.id FROM events_fts JOIN events e ON e.id=events_fts.rowid
                      JOIN threads t ON t.id=e.thread WHERE events_fts MATCH ?1
                      AND (?2 IS NULL OR e.thread=?2) AND (?3 IS NULL OR e.thread=?3)
-                     AND t.state='live' AND t.kind='thread' AND t.connection IS NOT 'local_chat'
+                     AND t.state='live' AND t.kind='thread' AND NOT {LOCAL_THREAD}
                      AND e.kind IN ('user','assistant_text')
                      ORDER BY bm25(events_fts),e.id DESC LIMIT ?4",
-                ))?;
+                )))?;
                 let rows = sql(statement.query_map(
                     params![
                         words(query)?,
@@ -225,11 +229,11 @@ impl Snapshot<'_> {
         if origin != Origin::Kumo {
             return Err(Error::NotHere);
         }
-        let mut statement = sql(self.0.prepare(
-            "SELECT id FROM threads
-             WHERE kind='thread' AND state='live' AND connection IS NOT 'local_chat'
-             ORDER BY updated_ms DESC,id DESC LIMIT ?1",
-        ))?;
+        let mut statement = sql(self.0.prepare(&format!(
+            "SELECT t.id FROM threads t
+             WHERE t.kind='thread' AND t.state='live' AND NOT {LOCAL_THREAD}
+             ORDER BY t.updated_ms DESC,t.id DESC LIMIT ?1",
+        )))?;
         let rows = sql(statement.query_map(
             params![i64::try_from(TASKS + 1).map_err(|_| Error::Invalid)?],
             |row| row.get::<_, i64>(0).map(row_id),
