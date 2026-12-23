@@ -5,17 +5,24 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, Effort, GitHubView,
-    KeyView,
+    AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
+    DataToShell, DeliveryProof, Effort, EventId, GitHubView, HistoryFailure, HistoryFailureCause,
+    KeyView, PageEvent, PageEventKind, PageOf, ThreadId,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
+use kumochi_shell_core::custody::{Custody, SlotKey};
 use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
+use kumochi_shell_core::presence::navigation::{
+    Focus, Intent, Navigation, Section, SettingsTarget,
+};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::TaskbarChoice;
 use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::tasks::{Group, List, Pending};
+use nsh_core::element::AnyElement;
+
 use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOptions};
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
 use nsh_core::{
@@ -25,6 +32,7 @@ use nsh_core::{
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
 use super::*;
+use crate::platform::chat_view::Conversation;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::quit_question::QuitQuestion;
@@ -32,8 +40,13 @@ use crate::platform::settings_view::{
     AboutDisplay, GeneralDisplay, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
     TaskbarDisplay, VoiceDisplay,
 };
-use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
+use crate::platform::shell::chat::compose::{Asking, Composer};
+use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickerShown};
+use crate::platform::shell::chat::tasks::{Card, CardQuestion, Cards, Opened};
+use crate::platform::shell::chat::{Chat, Input};
 use crate::platform::shell::connections::{Inline, Projection};
+use crate::platform::tasks_view::{self, TasksState};
+
 use crate::platform::shell::tray::{Ask, Ticket};
 use crate::platform::{DockGeometry, TextEngine};
 use crate::ui::control::RING_REACH;
@@ -68,24 +81,7 @@ impl Component for FullSettings {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (section, _) = SHOWN.get();
-        let (send, _reports) = async_channel::unbounded();
-        let panel = Panel::make(
-            send,
-            Owner::current(),
-            None,
-            None,
-            Some(settings()),
-            ViewState::new(),
-        );
-        panel.window_life.set(Some(1));
-        let field = element_ref();
-        panel.field.set(Some(field));
-        let now = Instant::now();
-        let (_arrival, _stopped) = panel.begin(1, now);
-        let bodies = panel.bodies(1, field);
-        panel.finish(1, TypingEvent::Activated(1), now);
-        let header = panel.header.get().expect("the mounted header");
-        header.navigate(None, panel.view, |n| {
+        let bodies = opened(ViewState::new(), move |n| {
             n.settings(Some(SettingsTarget::Section(section)))
         });
         // The panel's own clip, as `Panel::content` puts it around them.
@@ -101,6 +97,22 @@ impl Component for FullSettings {
             bodies,
         )
     }
+}
+
+/// The bodies of a panel opened on `state` where `to` goes.
+fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl IntoElement {
+    let (send, _reports) = async_channel::unbounded();
+    let panel = Panel::make(send, Owner::current(), None, None, Some(settings()), state);
+    panel.window_life.set(Some(1));
+    let field = element_ref();
+    panel.field.set(Some(field));
+    let now = Instant::now();
+    let (_arrival, _stopped) = panel.begin(1, now);
+    let bodies = panel.bodies(1, field);
+    panel.finish(1, TypingEvent::Activated(1), now);
+    let header = panel.header.get().expect("the mounted header");
+    header.navigate(None, panel.view, to);
+    bodies
 }
 
 fn settings() -> Settings {
@@ -709,6 +721,141 @@ fn no_question_settings_asks_is_cut_at_any_text_size() {
     );
 }
 
+type Made = Box<dyn FnOnce() -> AnyElement>;
+
+thread_local! {
+    static SCENE: Cell<Option<Made>> = const { Cell::new(None) };
+}
+
+/// What [`SCENE`] makes.
+struct Scene;
+
+impl Component for Scene {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        SCENE.take().expect("a scene")()
+    }
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the layout's direction, as the platform gives it"
+)]
+fn scene(
+    panel: Size<Points>,
+    scale: f32,
+    rtl: bool,
+    made: impl FnOnce() -> AnyElement + 'static,
+) -> Page {
+    SCENE.set(Some(Box::new(made)));
+    let mut page = Page::of::<Scene>(panel, scale, rtl);
+    page.settle();
+    page
+}
+
+/// The panel open on `tab` of `state`.
+fn on(tab: Tab, state: ViewState) -> AnyElement {
+    opened(state, move |n| n.choose(tab, Intent::Activated)).into_element()
+}
+
+/// A panel on a chat whose one message is of `kind`.
+fn chat(kind: PageEventKind) -> ViewState {
+    const MAIN: ThreadId = ThreadId(2);
+    let chat = Chat::default();
+    chat.fixture_update(|threads, runs| {
+        runs.settings(MAIN);
+        threads.connected();
+        threads.show_for(Some(MAIN));
+    });
+    chat.fixture_input(&Input::Enter);
+    chat.fixture_update(|threads, _| {
+        let request = threads
+            .requests()
+            .into_iter()
+            .find_map(|message| match message {
+                DataToBrain::PageRequest {
+                    request,
+                    page: PageOf::Events { thread: MAIN, .. },
+                } => Some(request),
+                _ => None,
+            })
+            .expect("the first Chat page was requested");
+        let event = PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind,
+            text: "What changed?".into(),
+            cut: false,
+        };
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![event],
+                next: None,
+            },
+            1,
+        );
+    });
+    ViewState::with_chat(Conversation::new(chat), None)
+}
+
+#[test]
+fn a_failed_messages_reason_and_its_button_stay_in_the_panel_at_any_text_size() {
+    let failed = |cause| PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotAccepted,
+        },
+        screen: None,
+    };
+    let mut found = Vec::new();
+    for (kind, sentence, button) in [
+        (
+            failed(HistoryFailureCause::AnthropicRetention),
+            "Anthropic runs this model only when 30-day data retention is on, and it's off for this key. Pick another model.",
+            "Pick another model",
+        ),
+        (
+            failed(HistoryFailureCause::ClaudeCodeSignedOut),
+            "I’ve been signed out of Claude Code.",
+            "Sign in again",
+        ),
+        (
+            PageEventKind::FailedUser,
+            "Something went wrong. Kumo may already have started on this.",
+            "Ask again",
+        ),
+    ] {
+        for width in [520.0, 720.0] {
+            for scale in [1.0, 1.5, 2.25] {
+                for rtl in [false, true] {
+                    let kind = kind.clone();
+                    let panel = size(px(width), px(600.0));
+                    let page = scene(panel, scale, rtl, move || on(Tab::Chat, chat(kind)));
+                    let texts = page.texts();
+                    let at = |words| texts.iter().find(|(.., text)| text == words);
+                    let (_, sentence, _) = at(sentence).expect("the reason shows");
+                    let (_, button, _) = at(button).expect("the button shows");
+                    let window = Bounds::new(nsh_core::Point::default(), panel);
+                    if !beside(*sentence, window)
+                        || !beside(*button, window)
+                        || overlap(*sentence, *button)
+                    {
+                        found.push(format!(
+                            "in {width} at {scale}×, rtl={rtl}: {sentence:?}, its button {button:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 /// The dock's height on a display 1280 by 720 pixels at 200%, whose work area is 640 by 312 points.
 const SHORT_DOCK: f32 = 264.0;
 
@@ -925,4 +1072,258 @@ fn every_settings_control_shows_its_focus_ring_outside_it() {
         found.len(),
         found.join("\n")
     );
+}
+
+const LONG_NAME: &str = "Plan the spring trip to Lisbon with Grandma and the cousins";
+const LONG_MODEL: &str = "Claude Opus 5.6 with extended thinking";
+
+fn online(slot: SlotKey) -> Composer {
+    Composer {
+        online: true,
+        chip: ChipShown {
+            model: ModelShown::Model {
+                name: LONG_MODEL.into(),
+                effort: Some(Effort::XHigh),
+            },
+            ..ChipShown::default()
+        },
+        slot: Some((slot, Custody::default().pane())),
+        ..Composer::default()
+    }
+}
+
+/// A task that needs you, one whose delete `pending` says, and `open`.
+fn tasks(pending: Pending, open: Opened) -> Cards {
+    let card = |id, title: &str, pending| Card {
+        id: ThreadId(id),
+        title: title.into(),
+        line: None,
+        moved_ms: 0,
+        pending,
+    };
+    Cards {
+        groups: vec![
+            (Group::NeedsYou, vec![card(3, LONG_NAME, Pending::None)]),
+            (Group::Done, vec![card(4, "Clouds deck", pending)]),
+        ],
+        list: List::Ready,
+        open,
+        ..Cards::default()
+    }
+}
+
+/// Every way `page` loses part of `sentence` or `buttons`, or squeezes the sentence.
+fn lost(page: &Page, sentence: &str, buttons: &[&str], scale: f32) -> Vec<String> {
+    let texts = page.texts();
+    let of = |words: &str| {
+        texts
+            .iter()
+            .find(|(.., text)| text == words)
+            .map(|(_, at, _)| *at)
+    };
+    let Some(said) = of(sentence) else {
+        return vec![format!("{sentence:?} takes no room")];
+    };
+    let window = Bounds::new(nsh_core::Point::default(), page.extent);
+    let mut found = Vec::new();
+    // "Sending", the longest word of these, takes seven letters.
+    if !beside(said, window) || said.size.width < px(7.0 * 9.0 * scale) {
+        found.push(format!("{sentence:?} at {said:?}"));
+    }
+    for words in buttons {
+        let at = of(words).expect("the button shows");
+        if !beside(at, window) || overlap(at, said) {
+            found.push(format!("{words:?} at {at:?}, the sentence at {said:?}"));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_sentence_and_its_buttons_stay_whole_at_any_text_size() {
+    type Case = (
+        &'static str,
+        &'static [&'static str],
+        f32,
+        fn() -> AnyElement,
+    );
+    const REFUSED: &str = "Couldn't delete the task. It's still here; try again.";
+    const ANSWERS: [&str; 2] = ["Not now", "Send and stop it"];
+    let from_a_card = || {
+        let state = ViewState::new();
+        state.show_tasks(Cards {
+            asking: Some(CardQuestion {
+                thread: ThreadId(3),
+                working: Some("Pricing notes".into()),
+            }),
+            ..tasks(Pending::None, Opened::Overview)
+        });
+        spawn(async move { state.tasks().answering.set(Some(ThreadId(3))) });
+        on(Tab::Tasks, state)
+    };
+    let from_the_box = || {
+        let state = chat(PageEventKind::User);
+        state.composer(Composer {
+            asking: Some(Asking {
+                task: Some("Pricing notes".into()),
+                offer: None,
+            }),
+            ..online(SlotKey::Kumo)
+        });
+        on(Tab::Chat, state)
+    };
+    let refused_on_the_board = || {
+        let state = TasksState::fixture();
+        state.show(tasks(Pending::DeleteFailed, Opened::Overview));
+        tasks_view::content(state, || true, |_| ()).into_element()
+    };
+    let asks = "Pricing notes is working. Sending this stops it.";
+    let cases: [Case; 3] = [
+        (asks, &ANSWERS, 520.0, from_the_box),
+        (asks, &ANSWERS, 520.0, from_a_card),
+        (REFUSED, &["Try again"], 720.0, refused_on_the_board),
+    ];
+    let mut found = Vec::new();
+    for (case, (sentence, buttons, width, made)) in cases.into_iter().enumerate() {
+        for scale in [1.0, 1.5, 2.25] {
+            for rtl in [false, true] {
+                let page = scene(size(px(width), px(600.0)), scale, rtl, made);
+                let lost = lost(&page, sentence, buttons, scale);
+                found.extend(
+                    lost.iter()
+                        .map(|what| format!("{case} at {scale}×, rtl={rtl}: {what}")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_long_name_is_cut_beside_its_buttons_at_any_text_size() {
+    let chip = format!("{LONG_MODEL} · Extra high");
+    let next = format!("Next: {LONG_NAME} ›");
+    let mut found = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        for rtl in [false, true] {
+            let panel = size(px(520.0), px(600.0));
+            let page = scene(panel, scale, rtl, || {
+                let state = chat(PageEventKind::User);
+                state.composer(Composer {
+                    working: true,
+                    ..online(SlotKey::Task(ThreadId(4)))
+                });
+                let open = Opened::Task {
+                    id: ThreadId(4),
+                    title: LONG_NAME.into(),
+                    group: Some(Group::Done),
+                    stopped: None,
+                };
+                state.show_tasks(tasks(Pending::None, open));
+                on(Tab::Tasks, state)
+            });
+            let texts = page.texts();
+            let of = |words: &str| {
+                let shown = texts.iter().find(|(.., text)| text == words);
+                shown.map(|(_, at, _)| *at).expect("it shows")
+            };
+            let window = Bounds::new(nsh_core::Point::default(), panel);
+            for (name, button) in [
+                (chip.as_str(), "Stop"),
+                (next.as_str(), "All tasks"),
+                (LONG_NAME, "Rename"),
+            ] {
+                let (at, beside_it) = (of(name), of(button));
+                if !beside(at, window) || overlap(at, beside_it) {
+                    found.push(format!(
+                        "at {scale}×, rtl={rtl}: {name:?} at {at:?}, {button} at {beside_it:?}"
+                    ));
+                }
+            }
+            for name in [&chip, &next] {
+                let heard = page.items.iter().any(|item| {
+                    matches!(item, MountItem::ViewProps { props, .. }
+                        if props.accessibility.label.as_deref() == Some(name.as_str()))
+                });
+                if !heard {
+                    found.push(format!("a screen reader isn't told all of {name:?}"));
+                }
+            }
+            let name = of(LONG_NAME);
+            if name.size.height > px(2.0 * 26.0 * scale) {
+                found.push(format!(
+                    "at {scale}×, rtl={rtl}: {name:?} is over two lines"
+                ));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The dock on a small display, where an empty box shows its talk keys beside the model chip: the
+/// default chord, then a long one.
+#[test]
+fn the_talk_keys_stay_clear_of_the_model_chip_at_any_text_size() {
+    use crate::platform::shortcut::{lose_keys_later, save_chord_now};
+    use kumochi_protocol::message::ShortcutChord;
+    use kumochi_shell_core::input::shortcut::DEFAULT;
+
+    let long = ShortcutChord::new(0b1011_0100, None).expect("an allowed chord");
+    let strings = catalog();
+    let mut found = Vec::new();
+    for chord in [DEFAULT, long] {
+        let (caps, said) = (
+            strings.keycaps(chord),
+            strings.with_keys(Text::MessageTalkKeys, chord),
+        );
+        for scale in [1.0, 1.5, 2.25] {
+            for rtl in [false, true] {
+                let mut page = scene(size(px(403.0), px(184.0)), scale, rtl, || {
+                    lose_keys_later();
+                    let state = chat(PageEventKind::User);
+                    state.composer(Composer {
+                        chip: ChipShown::default(),
+                        ..online(SlotKey::Kumo)
+                    });
+                    on(Tab::Chat, state)
+                });
+                save_chord_now(chord);
+                page.settle();
+                let at = format!("{caps:?} at {scale}×, rtl={rtl}");
+                let texts = page.texts();
+                let window = Bounds::new(nsh_core::Point::default(), page.extent);
+                let chip = texts
+                    .iter()
+                    .find(|(.., text)| *text == strings.get(Text::ModelChoose))
+                    .map(|(_, at, _)| *at);
+                let keys: Vec<_> = texts
+                    .iter()
+                    .filter(|(.., text)| caps.contains(text))
+                    .map(|(_, at, _)| *at)
+                    .collect();
+                if chip.is_none_or(|chip| chip.size.width < px(36.0 * scale)) {
+                    found.push(format!("{at}: the chip's words at {chip:?}"));
+                }
+                if keys.len() != caps.len()
+                    || keys.iter().any(|key| {
+                        !beside(*key, window) || chip.is_some_and(|chip| overlap(*key, chip))
+                    })
+                {
+                    found.push(format!(
+                        "{at}: keys at {keys:?}, the chip's words at {chip:?}"
+                    ));
+                }
+                let heard = page.items.iter().any(|item| {
+                    matches!(item, MountItem::ViewProps { props, .. }
+                        if props.accessibility.label.as_deref() == Some(said.as_str()))
+                        || matches!(item, MountItem::AccessibilityLabel { label, .. }
+                            if label.as_deref() == Some(said.as_str()))
+                });
+                if !heard {
+                    found.push(format!("{at}: a screen reader isn't told {said:?}"));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
