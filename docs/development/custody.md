@@ -389,6 +389,21 @@ answering…". Once it is named or stopped, a newer send from the same slot goes
 claim keeps its words until the brain's word on it, so a slot can have several claims. Words that then come
 home find the field moved on and wait behind Restore.
 
+### A new task's link
+
+A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-app-a-task-is-linked-to)).
+`Boxes` (`shell-nsh/src/shell/chat/boxed.rs`) keeps the link beside custody, keyed by the draft's
+`SlotKey`. Nothing sets one yet.
+
+- **The box shows what will go.** "Linked to Notes" and **Remove link** sit over the box while its next
+  words would carry the link. Only a New draft has one, and a second app replaces the first.
+- **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
+  if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
+  task or after an erase, so neither does the link.
+- **Setting one takes a waiting send back**, since it was pressed before the box showed the link. Removing
+  one doesn't: the send goes on without it.
+- A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
+
 ### An attached image
 
 The image that will go with a conversation's next typed message is `attach::Attachments`

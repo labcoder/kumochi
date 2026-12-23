@@ -1091,12 +1091,14 @@ U+200D are allowed. It's checked on both sides, and its `Debug` prints only a le
   pair's end drops it, so a refused turn's name waits in memory until then and links nothing.
 - The shell writes it directly before the turn's submit frame, after any upload, in one step. An
   upload can be cancelled and its turn's number used again, so a name sent before the upload could
-  reach a later turn that has no link.
+  reach a later turn that has no link. `Outgoing` holds a message and its app, and `send_data` and
+  `send_attached` queue them as one item. If only the name is written, the pair ends.
 - A second name before that turn replaces the first. It's never answered, and takes no place in the
   turn queue.
 - It permits nothing: no capture, control or microphone.
 
-No shell sends it yet.
+Kumochi's shell sends it for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
+links one yet.
 
 ### Repeating a message
 

@@ -473,8 +473,10 @@ tasks-all = All tasks
 tasks-next = Next: { $task } ›
 # Beside the open task's name and Rename; it asks first.
 tasks-delete = Delete…
-# Under an open task's state: the app it was started from.
+# Under an open task's state: the app it was started from. Over a new task's box: the app it will be
+# linked to, beside the button that removes the link.
 tasks-linked = Linked to { $app }
+tasks-unlink = Remove link
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # In a wide window: a card's cue that it opens its task, the sidebar's way back, and a count
