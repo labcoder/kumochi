@@ -549,10 +549,6 @@ impl super::Chat {
 
     /// Links the New draft to `app`, in place of any other. A send of it that waits is taken back:
     /// it was pressed before the box showed the link.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the seat's double tap links it (OSC-184)")
-    )]
     pub(in crate::platform::shell) fn link_new(&self, app: AppName) {
         let mut m = self.0.borrow_mut();
         let boxes = &mut m.compose.boxes;
@@ -564,6 +560,13 @@ impl super::Chat {
             at: LinkAt::Draft,
         });
         m.attach_changed(slot);
+    }
+
+    /// Takes any link off the New draft.
+    pub(in crate::platform::shell) fn unlink_new(&self) {
+        let boxes = &mut self.0.borrow_mut().compose.boxes;
+        let slot = boxes.new_slot();
+        boxes.unlink(slot);
     }
 
     /// Custody follows the box before a hold is admitted for it.

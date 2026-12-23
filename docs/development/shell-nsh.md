@@ -2498,7 +2498,8 @@ sequenceDiagram
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
+growing to six, then scrolling inside), then a row 28 points tall, or its labels' line at larger
+text (`button::compact_height`, which its buttons share), that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
@@ -2646,10 +2647,12 @@ screen, which is always so while `TYPED_SCREEN` is off.
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
-  A redraw that lost the old drawing uses this same line and the peek's glance, only on
-  the connection and task that received the failure. When the presenter rejects saved stills
+  When a completed turn tried to draw but returned nothing new, this line and the peek's glance
+  say “No drawing came back.” even if an older drawing is still visible. Chat announces it once.
+  A redraw that lost the old drawing uses the same slot and takes precedence for that turn.
+  Both stay on the connection and conversation that received the notice. When the presenter rejects saved stills
   in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
-  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  typed, spoken, or repeated turn clears the turn's notice for its own conversation and
   the saved-drawing line in any conversation; a refused turn does not clear either. Higher
   priority refusals, questions and Stop or Retry controls still take their places. Ordinary
   reconnect, eviction, dismissal and erase do not report a drawing failure.
