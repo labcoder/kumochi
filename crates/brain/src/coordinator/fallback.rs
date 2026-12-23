@@ -66,10 +66,11 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
         }
         ErrorKey::AnthropicKeyRejected => FallbackReason::KeyRefused,
         ErrorKey::AnthropicCredit => FallbackReason::OutOfCredit,
-        ErrorKey::AnthropicRateLimited => FallbackReason::Outage,
         ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
-        // Both also name a reply nobody could use, so only the proof says which it was.
-        ErrorKey::AccountOffline | ErrorKey::AnthropicUnreachable => match proof {
+        // Each also names a failure before the message went, so only the proof says which it was.
+        ErrorKey::AccountOffline
+        | ErrorKey::AnthropicUnreachable
+        | ErrorKey::AnthropicRateLimited => match proof {
             Proof::Unsent => FallbackReason::Unavailable,
             Proof::Unreachable => FallbackReason::Unreachable,
             Proof::Refused => FallbackReason::Outage,
@@ -184,9 +185,16 @@ impl Coordinator {
         self.fail(run, failure, effects)
     }
 
-    /// The store recorded a move: the run builds on the local server with a fresh deadline.
+    /// The store recorded a move, so the chat's lines changed even if the run has ended since. One
+    /// that hasn't builds on the local server with a fresh deadline.
     pub(super) fn fell_back(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
-        let current = self.current(run)?;
+        // Only Kumo's chat holds a move.
+        effects.push(Effect::Data(DataToShell::EventsChanged {
+            thread: self.main_thread,
+        }));
+        let Ok(current) = self.current(run) else {
+            return Ok(());
+        };
         current.settle_move()?;
         let local = current.arrived.local().expect("a run moves to its arrival");
         let snapshot = current
@@ -202,9 +210,6 @@ impl Coordinator {
         current.key_granted = false;
         current.key_digest = None;
         current.picture_recipient = None;
-        effects.push(Effect::Data(DataToShell::EventsChanged {
-            thread: current.thread,
-        }));
         self.rearm(run, Duration::ZERO, effects);
         self.build(run, 1, effects);
         Ok(())
