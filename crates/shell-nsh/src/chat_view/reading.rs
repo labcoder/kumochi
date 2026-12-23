@@ -8,6 +8,9 @@ use nsh_core::element::{ElementRef, ReaderScrollEvent, px, request_animation_fra
 use nsh_core::geometry::{Points, Size, percentage};
 use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
+use crate::ui::control::RING_REACH;
+
+use super::pictures::{Place, Pressed};
 use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
 };
@@ -281,10 +284,11 @@ impl List {
             && !event.modifiers.shift
             && y.abs() > x.abs()
         {
+            self.press(None);
             self.send(Input::Heading(ScrollIntent::for_motion(px(y)).edge()));
-            let serial = self.serial.get();
+            let (serial, ..) = self.serial.get();
             request_animation_frame(move |_| {
-                if self.accepts(visit) && self.serial.get() == serial {
+                if self.accepts(visit) && self.serial.get().0 == serial {
                     self.look();
                 }
             });
@@ -307,8 +311,8 @@ impl List {
 
     pub(super) fn invalidate(self) -> u64 {
         self.serial.with(|s| {
-            *s = s.wrapping_add(1);
-            *s
+            *s = (s.0.wrapping_add(1), s.1, None);
+            s.0
         })
     }
 
@@ -505,7 +509,7 @@ impl List {
         let visit = self.visit.get_untracked();
         let width = self.width.get_untracked();
         let height = self.height.get_untracked();
-        let serial = self.serial.get();
+        let (serial, ..) = self.serial.get();
         let measured = self.element.measure_scroll_position();
         let must = toward == HistoryEdge::Newer;
         let end = (must || c.page.with_untracked(|p| p.older || p.newer))
@@ -533,7 +537,7 @@ impl List {
             }
             if self.active.get_untracked()
                 && self.visit.get_untracked() == visit
-                && self.serial.get() == serial
+                && self.serial.get().0 == serial
                 && self.width.get_untracked() == width
                 && self.height.get_untracked() == height
                 && c.life.get_untracked() == life
@@ -581,6 +585,7 @@ impl List {
     }
 
     fn page_by(self, intent: ScrollIntent) {
+        self.press(None);
         let down = intent.edge() == HistoryEdge::Newer;
         let check = if down && self.following_newest() {
             HistoryEdge::Newer
@@ -606,6 +611,55 @@ impl List {
                     list.scroll_to_offset(px(0.0), false);
                 }
             });
+        });
+    }
+
+    /// Notes a press that changes the height of the diagram's card at `place`.
+    pub(super) fn pressed(self, place: Place) {
+        let rows = self.conversation.page.with_untracked(|p| p.mapping);
+        self.press(Some((place, rows)));
+    }
+
+    /// Drops what an earlier press still had to scroll, at once: a page key measures first, and a
+    /// notch at the clamp moves nothing.
+    fn press(self, on: Option<Pressed>) {
+        self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
+    }
+
+    /// Scrolls just far enough to show `buttons` and a focus ring around them, once the card at
+    /// `place` has the height its press gave it. Another press, a move by the reader or new rows
+    /// drop that, and a list following its end keeps what is above it in place already.
+    pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
+        let (serial, count, pressed) = self.serial.get();
+        let Some((_, rows)) = pressed.filter(|(pressed, _)| *pressed == place) else {
+            return;
+        };
+        self.serial.with(|s| s.2 = None);
+        let position = self.element.measure_scroll_position();
+        let (buttons, list) = (buttons.measure(), self.element.measure());
+        spawn(async move {
+            let (Some(at), Some(buttons), Some(list)) = (position.await, buttons.await, list.await)
+            else {
+                return;
+            };
+            let same =
+                self.serial.get() == (serial, count, None) && self.current_mapping() == Some(rows);
+            if !same || !self.active.get_untracked() || self.following_newest() {
+                return;
+            }
+            let top = buttons.page.y - list.page.y - px(LIST_TOP + RING_REACH);
+            let below = buttons.page.y + buttons.frame.size.height + px(RING_REACH)
+                - (list.page.y + list.frame.size.height);
+            let distance = if below.0 > 0.0 {
+                below
+            } else {
+                top.min(px(0.0))
+            };
+            if distance.0 != 0.0 {
+                self.keyboard_scroll(ScrollIntent::for_motion(distance), move |list| {
+                    list.scroll_to_index(at.index, percentage(0.0), -at.offset - distance, false);
+                });
+            }
         });
     }
 

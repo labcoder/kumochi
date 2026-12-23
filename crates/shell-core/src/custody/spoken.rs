@@ -162,6 +162,11 @@ impl Custody {
         self.hold.map(|hold| (hold.gesture, hold.pair))
     }
 
+    /// The conversation the live hold `gesture` is for.
+    pub fn hold_slot(&self, gesture: GestureId) -> Option<SlotKey> {
+        (self.hold.filter(|hold| hold.gesture == gesture)).map(|hold| hold.slot)
+    }
+
     /// The recognition was enqueued.
     pub fn opened(&mut self, gesture: GestureId, pair: u64) {
         self.step(gesture, pair, Stage::Staged, Stage::Open);

@@ -2414,6 +2414,12 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
+- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
+  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+  its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
+  when they already show, after another press, when the reader or the rows have moved since, or while
+  it follows its end. Known limit: Show picture on code more than about two list heights taller than
+  its picture unmounts the card before it can be measured, so the reader has to scroll back up.
 
 #### Issue cards
 
@@ -5062,14 +5068,23 @@ both types prints the length, the stamp and an edit's range, never the text, as 
 `splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
 (custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
 input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
-that covers both. The macOS backend reports the range its editor is asked to replace
-(`shouldChangeTextInRange`) for one edit of plain text since its last report, so a letter typed
-over itself is reported though the text is the same. A composition, committed or cancelled, an
-undo, a redo and a change that reached the text another way say `None`; the app's own write is
-no edit, reports nothing and drops a range no edit followed. The Windows
-backend reports none yet. The core's tests, `stamp` in its library tests, run in
-the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
-input step.
+that covers both. The Windows backend reports a range only when it is sure of it: for typing, a
+paste, Backspace, Delete, a cut and a value set through UI Automation. RichEdit's selection
+before the edit message, its caret after and the text's change in length say it
+(`richedit::Typed`), so a letter typed over itself is reported though the text is the same, to
+a field bound with a stamped value; a plain field hears of its text only when it changes. A
+composition says `None`, since the field can't tell a commit from a cancel, and one that puts
+the words back reports nothing. So do undo, redo, a drop, any other change no edit message made,
+and edits that didn't follow one another before the field looked. Each look at the notes and each
+app write drops what was noted, so nothing carries to the next edit. The app's own write is no
+edit and reports nothing; one that matches the text already there drops an edit the field hadn't
+reported before it takes the new stamp. The macOS backend keeps the same rule with the range its
+editor is asked to replace (`shouldChangeTextInRange`): one edit of plain text since its last
+report says it, a letter typed over itself included. A composition, committed or cancelled, an
+undo, a redo, a second edit before a report and a change that reached the text another way say
+`None`; the app's own write is no edit, reports nothing and drops a range no edit followed. The core's tests, `stamp` in its library tests, run in
+the pinned source tree with the patches applied, as above; the Windows backend's run in CI's
+Windows text input step, the macOS one's in its `ime` target on a Mac.
 
 For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
 If the input is offscreen and has no native view yet, its first mount carries the pending

@@ -303,7 +303,8 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::ExclusionLapsed { .. }
         | ControlToBrain::ScreenHoldRecognized { .. }
         | ControlToBrain::ScreenRelease { .. }
-        | ControlToBrain::ScreenReleaseVisible { .. }) => {
+        | ControlToBrain::ScreenReleaseVisible { .. }
+        | ControlToBrain::HoldApp { .. }) => {
             tracing::debug!(op = message.op(), "hold control ignored");
             None
         }
