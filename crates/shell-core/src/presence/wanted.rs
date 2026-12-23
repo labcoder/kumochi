@@ -142,6 +142,8 @@ pub enum Tab {
 pub enum Landing {
     Tab(Tab),
     Settings(SettingsTarget),
+    /// The Tasks tab on its New task box, ready to type in.
+    NewTask,
 }
 
 impl Landing {
@@ -150,13 +152,14 @@ impl Landing {
         match self {
             Self::Tab(tab) => tab,
             Self::Settings(_) => Tab::Settings,
+            Self::NewTask => Tab::Tasks,
         }
     }
 
     #[must_use]
     pub fn target(self) -> Option<SettingsTarget> {
         match self {
-            Self::Tab(_) => None,
+            Self::Tab(_) | Self::NewTask => None,
             Self::Settings(target) => Some(target),
         }
     }
@@ -167,6 +170,8 @@ impl Landing {
 pub enum Asker {
     Peek,
     DoubleTap,
+    /// The double tap while Kumo sits on an app, for a new task linked to it.
+    Seated,
     /// The tray's icon or its Open command.
     Tray,
     /// The window's "Back to the dock".
@@ -176,7 +181,7 @@ pub enum Asker {
 impl Asker {
     /// Only an explicit field opener can give the keyboard back on Esc.
     fn restores(self) -> bool {
-        matches!(self, Self::Peek | Self::DoubleTap)
+        matches!(self, Self::Peek | Self::DoubleTap | Self::Seated)
     }
 }
 
@@ -269,6 +274,8 @@ pub enum Event {
     PeekClicked,
     /// The shortcut's double tap: a request to type.
     DoubleTap,
+    /// The same while Kumo sits on an app: a request to type a new task.
+    SeatedDoubleTap,
     /// The tray's icon: a request to type, or the panel's toggle.
     TrayClicked,
     /// The tray menu's Open command: a request to type, never a toggle.
@@ -456,7 +463,10 @@ impl Surfaces {
             Event::DoubleTap if !self.fullscreen && self.dock != DockState::Dragging => {
                 self.ask(Tab::Chat, Asker::DoubleTap)
             }
-            Event::PeekClicked | Event::DoubleTap | Event::Tick => None,
+            Event::SeatedDoubleTap if !self.fullscreen && self.dock != DockState::Dragging => {
+                self.ask(Tab::Tasks, Asker::Seated)
+            }
+            Event::PeekClicked | Event::DoubleTap | Event::SeatedDoubleTap | Event::Tick => None,
             Event::TrayClicked => self.tray(now),
             Event::TrayOpen => {
                 self.departed = None;
@@ -582,7 +592,10 @@ impl Surfaces {
             }
             Open::Window(window) if window.shown => Some(Effect::ShowWindow {
                 generation: window.generation,
-                landing: Landing::Tab(tab),
+                landing: match from {
+                    Asker::Seated => Landing::NewTask,
+                    _ => Landing::Tab(tab),
+                },
             }),
             Open::Window(_) | Open::Panel(_) | Open::PopOut(..) | Open::BackToDock(..) => None,
         }

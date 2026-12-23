@@ -479,7 +479,11 @@ impl<'a> Key<'a> {
                 },
                 drawing_notice: matches!(
                     self.second,
-                    Some(Text::DrawingReplacementFailed | Text::SavedDrawingRejected)
+                    Some(
+                        Text::DrawingReplacementFailed
+                            | Text::DrawingNotReturned
+                            | Text::SavedDrawingRejected
+                    )
                 ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: if local {
