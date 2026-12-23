@@ -206,7 +206,7 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   window outlives a peek that closes, and he then flies into the bar. The label for the window under
   him hangs below his floor in the same window.
 - **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
-  the peek or his window is still open (`KumoPull::away`), and refuses a pull while a capture may
+  the peek, or his window or the puffs' sheet is still open (`KumoPull::away`), and refuses a pull while a capture may
   still take a frame or its windows aren't restored.
 - shortcut: he and his label keep the size in pixels that the dock's display gave them, he can't be
   picked up from another app's window yet, and captures are refused for as long as he sits
@@ -414,8 +414,8 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 
 `Trail`, in `crates/shell-core/src/presence/kumo/trail.rs`, is the puffs a pulled Kumo leaves
 behind him in NativeShell: at most three small clouds with no face, in place of a stretched
-line. It owns the travel that earns them and their expiry, and nothing of the drag. No view uses
-it yet.
+line. It owns the travel that earns them and their expiry, and nothing of the drag. NativeShell
+draws them behind a pulled Kumo (`ui/kumo/puffs.rs`), with the pull's switch off.
 
 - **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
   it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space
@@ -434,6 +434,27 @@ it yet.
 
 The numbers are the approved study's. The tests compare against what its own motion code gave.
 `sample` returns a fixed array and allocates nothing.
+
+### The puffs' sheet
+
+His own window moves with him, so it can't hold what he leaves behind. The puffs show on a second
+transparent window, the size of the display he is on, which passes every click through, never takes
+focus and sits directly under his (`Dock::place_puffs`).
+
+- **When it is there.** It opens with the pull and stays while he is held, since a window takes
+  longer to show than a puff lives. Once he is let go it closes with the last puff, and at once as
+  he lands on another app's window, since his own drops to that app's level, or as the dock's scale
+  changes. While it is
+  open no capture runs, because nothing leaves it out of one.
+- **When it draws.** Nothing shows until the window is on screen and the system took the latest move, under his window once that shows.
+  Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
+  costs no shading. With nothing left to fade, no frame is asked for and nothing redraws.
+- **Another display.** The sheet moves there with a fresh trail, since what was out was left in the
+  other display's points. Once he is let go the sheet stays where it is, so what is out fades there
+  while he flies home.
+- With reduced motion, or with no shader, no sheet opens. If it can't open, he is pulled with no
+  trail.
+- shortcut: the Mac names only its primary display, so a pull onto another has no trail.
 
 ## Expressions
 

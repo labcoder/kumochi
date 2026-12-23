@@ -46,7 +46,9 @@ impl Coordinator {
             .expect("the resolved run is current");
         let allocating = matches!(
             draw,
-            dispatch::DrawAction::Complete(_) | dispatch::DrawAction::Start
+            dispatch::DrawAction::Complete(_)
+                | dispatch::DrawAction::Small(_)
+                | dispatch::DrawAction::Start
         );
         if allocating
             && current.draw_calls.len()
@@ -103,6 +105,12 @@ impl Coordinator {
                 call,
                 error,
             },
+            dispatch::DrawAction::Small(args) => {
+                let Some(input) = current.small_input(call, args) else {
+                    return ended;
+                };
+                input
+            }
             dispatch::DrawAction::Start => return Dispatch::Committing,
             dispatch::DrawAction::Record { index, bytes } => crate::drawing::Input::Record {
                 thread,
@@ -311,6 +319,7 @@ impl Coordinator {
         match &input {
             Input::Call { thread, run, .. }
             | Input::CheckedCall { thread, run, .. }
+            | Input::SmallCall { thread, run, .. }
             | Input::Rejected { thread, run, .. }
             | Input::Record { thread, run, .. }
             | Input::CallFinished { thread, run, .. } => {
@@ -689,6 +698,22 @@ impl Coordinator {
             },
             effects,
         );
+    }
+}
+
+impl super::Run {
+    fn small_input(&self, call: crate::engines::CallId, args: Vec<u8>) -> Option<Input> {
+        let route = self
+            .route
+            .filter(|route| route.kind == ConnectionKind::LocalChat)?;
+        let targets = self.build.as_ref()?.drawings.small_targets_on(route.tag);
+        Some(Input::SmallCall {
+            thread: self.thread,
+            run: self.id,
+            call,
+            targets: targets.to_vec(),
+            args,
+        })
     }
 }
 
