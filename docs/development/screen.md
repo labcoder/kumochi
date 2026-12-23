@@ -202,6 +202,10 @@ the words in the box. Custody holds the words from press to frame, as for any bo
 ([custody.md](custody.md)). A ticked send that would stop a working task is refused locally. Only tests
 tick the check until typed screen is switched on (OSC-1105).
 
+The brain captures only once it has read the turn's thread and found it on the offered model. Words sent
+on from the local model must also have been sent on to that same model and connection. It checks both
+again before it hands the picture over.
+
 The picture is carried for the whole run, as a hold's is, on every route. ChatGPT re-adds it to
 every build after re-checking the recipient. On the Anthropic key and Claude Code it stays in that
 conversation's later requests: a key continuation resends the first request verbatim, and Claude
