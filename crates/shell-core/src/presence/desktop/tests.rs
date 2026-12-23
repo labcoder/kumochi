@@ -81,8 +81,9 @@ fn a_display_left_of_the_primary_keeps_its_negative_origin() {
     );
 }
 
-/// A primary that doesn't map leaves nothing to place onto, even beside a display that does.
-/// Mutation: take the first display that maps for the primary.
+/// A primary that doesn't map leaves nothing to place onto, even beside a display that does or
+/// under a mirror's copy that does. Mutations: take the first display that maps for the primary;
+/// take any display that maps at the origin for it.
 #[test]
 fn a_desktop_whose_primary_does_not_map_is_refused() {
     let fractional = screen(1, [0.0, 0.0], [1800.0, 1169.0], [3456, 2234]);
@@ -92,6 +93,16 @@ fn a_desktop_whose_primary_does_not_map_is_refused() {
     let no_primary = screen(2, [1728.0, 0.0], [1280.0, 720.0], [2560, 1440]);
     let zero = screen(1, [0.0, 0.0], [0.0, 1117.0], [0, 2234]);
     let beside = screen(2, [1800.0, 0.0], [1280.0, 720.0], [2560, 1440]);
+    // A mirror set mid-change: the primary's mode can't be read, and its copy's can.
+    let unread = Screen {
+        mirrored: true,
+        ..screen(1, [0.0, 0.0], [1920.0, 1080.0], [0, 0])
+    };
+    let copy = Screen {
+        mirrored: true,
+        ..screen(2, [0.0, 0.0], [1920.0, 1080.0], [1920, 1080])
+    };
+    assert_eq!(Desktop::map(&[copy, unread]).unwrap().primary().id, 2);
     for screens in [
         &[][..],
         &[fractional][..],
@@ -101,6 +112,7 @@ fn a_desktop_whose_primary_does_not_map_is_refused() {
         &[no_primary][..],
         &[zero][..],
         &[fractional, beside][..],
+        &[unread, copy][..],
     ] {
         assert_eq!(Desktop::map(screens), Err(UnsupportedLayout), "{screens:?}");
     }

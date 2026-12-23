@@ -12,15 +12,15 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
 use super::geometry::peek::DisplayTop;
 
-/// Nothing to place onto: no display at the Quartz origin maps onto physical pixels exactly.
-/// There is no display, or the primary has a fractional scale or a fractional or overflowing
-/// rectangle.
+/// Nothing to place onto: the primary doesn't map onto physical pixels exactly. There is no
+/// display at the Quartz origin, or the first one there has a mode that can't be read, a
+/// fractional scale or a fractional or overflowing rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("no display at the desktop's origin maps onto physical pixels exactly")]
+#[error("the primary display doesn't map onto physical pixels exactly")]
 pub struct UnsupportedLayout;
 
-/// Every display that maps, each at its own scale, and the primary (the display at the Quartz
-/// origin).
+/// Every display that maps, each at its own scale, and the primary (the first display Quartz
+/// lists at its origin).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Desktop {
     displays: Vec<Display>,
@@ -29,13 +29,19 @@ pub struct Desktop {
 
 impl Desktop {
     /// # Errors
-    /// [`UnsupportedLayout`] when no display that maps is at the Quartz origin. Another display
-    /// is never taken for the primary.
+    /// [`UnsupportedLayout`] when the primary, the first display Quartz lists at its origin,
+    /// doesn't map. Another display is never taken for it, not even a mirror's copy over the
+    /// same points.
     pub fn map(screens: &[Screen]) -> Result<Self, UnsupportedLayout> {
+        let primary = screens
+            .iter()
+            .find(|screen| screen.origin.map(quartz::whole) == [Some(0), Some(0)])
+            .ok_or(UnsupportedLayout)?
+            .id;
         let displays = quartz::displays(screens);
         let primary = displays
             .iter()
-            .position(|display| display.origin == [0, 0])
+            .position(|display| display.id == primary && display.origin == [0, 0])
             .ok_or(UnsupportedLayout)?;
         Ok(Self { displays, primary })
     }
