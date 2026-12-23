@@ -16,6 +16,7 @@ use super::fallback::Proof;
 use super::{Coordinator, Effect, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
 use crate::connections::model::error::{Failure as Stream, RejectionOrigin};
+use crate::context::window::Window;
 use crate::context::{ConnectionTag, Route};
 use crate::engines::{EngineFailure, Finish};
 use crate::store::Failure;
@@ -181,7 +182,7 @@ pub struct RefusedKey(
 pub(crate) struct Arrived(
     PerKind<Option<ConnectionTag>>,
     bool,
-    Option<super::store_op::LocalArrival>,
+    Option<Box<super::store_op::LocalArrival>>,
 );
 
 impl Arrived {
@@ -202,7 +203,20 @@ impl Arrived {
 
     /// The local server this turn arrived under, its identity frozen then.
     pub(super) fn local(&self) -> Option<super::store_op::LocalArrival> {
-        self.2.clone()
+        self.2.as_deref().cloned()
+    }
+
+    /// The context size of the local server it arrived under; none while that isn't known yet.
+    pub(crate) fn window(&self) -> Option<Window> {
+        let local = self.2.as_ref();
+        local.map_or(Some(Window::of(None)), |local| local.window)
+    }
+
+    /// Takes what the server it arrived under said its context size is, if it said.
+    pub(super) fn sized(&mut self, size: Option<u32>) {
+        if let Some(local) = &mut self.2 {
+            local.window = Some(Window::of(size));
+        }
     }
 
     /// The tag `choice`'s kind had at arrival, which the run's stored rounds carry; `ChatGPT`'s
@@ -214,9 +228,9 @@ impl Arrived {
 
     /// Replaces the local arrival, so a run built later reads the tag and identity its stored
     /// turn was written with.
-    pub(super) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
+    pub(crate) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
         self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
-        self.2 = local;
+        self.2 = local.map(Box::new);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -419,7 +433,7 @@ impl Coordinator {
             }
         }
         arrived.1 = self.chatgpt_fenced;
-        arrived.2.clone_from(&self.local_arrival);
+        arrived.2 = self.local_arrival.clone().map(Box::new);
         arrived
     }
 
@@ -427,6 +441,11 @@ impl Coordinator {
     /// with the identity it has at that moment.
     pub(crate) fn set_local_arrival(&mut self, local: Option<super::store_op::LocalArrival>) {
         self.local_arrival = local;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn local_arrival(&self) -> Option<&super::store_op::LocalArrival> {
+        self.local_arrival.as_ref()
     }
 
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn that arrives now: one

@@ -215,6 +215,7 @@ fn built(run: RunId, attempt: u64, sources: &[ThreadId]) -> Input {
         },
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: request(),
             sources: sources.to_vec(),
         }),

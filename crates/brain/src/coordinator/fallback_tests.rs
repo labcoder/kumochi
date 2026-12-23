@@ -11,6 +11,7 @@ use super::{Coordinator, Effect, Input, R, SendKey, StoreOp, engine_key};
 use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
 use crate::connections::local::{Failure as Local, endpoint::LoopbackEndpoint, named};
 use crate::connections::model::error::RejectionOrigin;
+use crate::context::window::Window;
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, RunSnapshot};
 use crate::coordinator::{
     Availability, CompactBuilt, ContextBuilt, JobAsk, LocalArrival, Ready, Unbuilt,
@@ -129,6 +130,7 @@ fn arrival(model: &str) -> LocalArrival {
         endpoint,
         model,
         screen: false,
+        window: Some(Window::of(Some(32_768))),
     }
 }
 
@@ -206,6 +208,7 @@ fn build(core: &Coordinator, result: Result<(), Unbuilt>) -> Input {
             help_instructions: None,
         }),
         result: result.map(|()| Built {
+            left_out: false,
             request: request(),
             sources: vec![MAIN],
         }),
@@ -621,6 +624,7 @@ fn a_message_waiting_on_a_summary_the_cloud_cant_write_still_moves() {
                 JobAsk {
                     generation: Generation(5),
                     built: Built {
+                        left_out: false,
                         request: request(),
                         sources: vec![MAIN],
                     },

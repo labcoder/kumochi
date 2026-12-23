@@ -156,7 +156,7 @@ impl Coordinator {
             .ok_or(Stale)?;
         let (ask, allowance) = match result {
             Ok(Some(found)) => found,
-            Err(Unbuilt::Failed) => {
+            Err(Unbuilt::Unsized | Unbuilt::Failed) => {
                 return self.fail(key.run, Failure::Store, effects);
             }
             Ok(None) | Err(Unbuilt::TooLarge { .. }) => {

@@ -758,6 +758,12 @@ the panel and pop-out and reads the confirmed [working quit warning](settings.md
 Changing it never quits the app or cancels a question already waiting for capture retirement.
 A fresh Quit uses the latest confirmed setting.
 
+The working-task quit question holds what `ui::question` does (`question::content`) in a window of
+its own. It opens at 380 by 272 points times the text size. On Windows, NativeShell keeps an opening
+window inside its display's work area; it doesn't on macOS, where the text size is always 100%.
+Where there is too little room, or the text grows while it is open, its body scrolls and its title
+and buttons stay in view.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -2075,7 +2081,20 @@ state and its press both read the current Connections projection, so a press bef
 bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
-Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
+It scrolls above the pinned message box when there's room for its action and the box's minimum
+height. Below that, the card and the same mounted editor scroll in one viewport. The space below
+the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the viewport to the box. The footer also reveals an already focused editor when the dock
+admits it or the shared scroll range changes, including when the recovery card returns after the
+editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
+the same box. The header and virtual history stay outside that viewport, and the editor's top
+focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
+automatically revealing the editor: its start comes into view on arrival and when the footers
+switch between shared and separate scrolling. The editor can sit partly out of view while that
+warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
+wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -2680,7 +2699,8 @@ sequenceDiagram
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
-  centred caption before the turn it's about: `chat-turns-left-out`.
+  centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
+  the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3258,7 +3278,7 @@ sequenceDiagram
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
-Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
+Disconnect requires a Cancel-first confirmation, asked through `ui::question`. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
 Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
 asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
@@ -4746,6 +4766,11 @@ On Windows, changing text size need not change display scale. RichEdit keeps exp
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
 to the draft after any composition ends. A one-line draft then fits again when text shrinks.
+After reflow, the field restores the scroll offset. If the insertion point was in view, the
+field scrolls just enough to reveal its line. This uses the character's position because
+RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The Windows `a_draft_` tests type into a focused field and check existing text after a theme
+switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`

@@ -103,6 +103,39 @@ impl Store {
         Ok(thread.map(|thread| ThreadId(row_id(thread))))
     }
 
+    /// Says in a live `thread` that its older turns no longer fit the context of the local model
+    /// `run` answers on, once until its model changes, and never after a change made since that
+    /// run's turn. Whether it was said now.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn note_older_left_out(
+        &mut self,
+        thread: ThreadId,
+        run: RunId,
+    ) -> Result<bool, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let noted = tx.execute(
+            "INSERT INTO events (thread, run, kind, created_ms)
+             SELECT id, NULL, 'older_left_out', ?2 FROM threads
+             WHERE id = ?1 AND state = 'live'
+             AND (SELECT kind FROM events WHERE thread = ?1
+                  AND kind IN ('older_left_out', 'model_changed')
+                  ORDER BY id DESC LIMIT 1) IS NOT 'older_left_out'
+             AND NOT EXISTS(SELECT 1 FROM events WHERE thread = ?1 AND kind = 'model_changed'
+                 AND id > (SELECT max(id) FROM events WHERE run = ?3 AND kind = 'user'))",
+            params![
+                sql_id(thread.0, StoreError::NoThread)?,
+                now_ms(),
+                sql_id(run.0, StoreError::NoRun)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(noted == 1)
+    }
+
     /// Stores a live thread's model and effort, or clears them with `None` so each later run
     /// uses the global default, and advances its revision in the same transaction. Kumo's main
     /// chat takes this write like any task, and a change leaves a line in it. Answers what was
@@ -204,6 +237,20 @@ impl Store {
             .optional()?
             .flatten();
         Ok(saved.as_deref().and_then(facts::stored))
+    }
+
+    /// Whether `thread` is a stored task no local server is tied to yet, which a local turn ties.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn untied(&self, thread: ThreadId) -> Result<bool, StoreError> {
+        let thread = sql_id(thread.0, StoreError::NoThread)?;
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads
+             WHERE id = ?1 AND kind = 'thread' AND local_tag IS NULL)",
+            params![thread],
+            |row| row.get(0),
+        )?)
     }
 
     /// Whether `thread` runs on `to`: its own saved choice, else `default`. One that can't be used

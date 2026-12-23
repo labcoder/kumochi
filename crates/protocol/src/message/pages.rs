@@ -400,6 +400,9 @@ pub enum PageEventKind {
         /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
         failure: Option<HistoryFailure>,
     },
+    /// Older turns no longer fit the context of the model on this computer that answers here.
+    /// Appended.
+    OlderLeftOut,
     /// The cloud model provably never got the turn before it, or refused it before any answer, so
     /// the model on this computer took it. Appended.
     FellBack {
@@ -792,10 +795,14 @@ mod tests {
     }
 
     #[test]
-    fn a_left_out_line_appends_its_tag() {
-        let line = PageEventKind::TurnsLeftOut;
-        assert_eq!(postcard::to_allocvec(&line).expect("line"), [15]);
-        assert_eq!(postcard::from_bytes::<PageEventKind>(&[15]), Ok(line));
+    fn each_left_out_line_appends_its_tag() {
+        for (line, tag) in [
+            (PageEventKind::TurnsLeftOut, 15),
+            (PageEventKind::OlderLeftOut, 17),
+        ] {
+            assert_eq!(postcard::to_allocvec(&line).expect("line"), [tag]);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(&[tag]), Ok(line));
+        }
     }
 
     #[test]
@@ -835,7 +842,7 @@ mod tests {
                 model: ModelName::new("Qwen").expect("a name"),
             };
             let bytes = [
-                17,
+                18,
                 u8::try_from(tag).expect("small"),
                 0,
                 4,
@@ -885,7 +892,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[18][..], &[18, 0xac, 0x02, 7]] {
+        for bytes in [&[19][..], &[19, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)
