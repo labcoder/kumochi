@@ -156,6 +156,14 @@ Code's MCP list offers the same schema and prompt. Responses sends
 `strict: false` specifically for this tool: optional scene fields remain optional.
 Fenced Mermaid text is not a tool call; diagrams use the Mermaid scene operation.
 
+Sonnet 5.6 on an Anthropic key gets a smaller `draw`: `crates/brain/prompts/draw-short.md` and the
+schema in `draw-short.json`, about 10,600 tokens less on every request. `dispatch::fit_draw` swaps
+it in as the request is built. It is offered only to the model it was tested with, matched exactly;
+every other model keeps the full one. Both take the same records through the same parser. A test
+fails when the full schema gains a field or a choice that the smaller one lacks, but not when only
+one wording changes, so each prompt's first line names the other. `dispatch::sent` drops that line,
+and no model sees it.
+
 The serialized parameter schema was 30,704 UTF-8 bytes in the accepted live gate
 at `bc2dfaa` (2026-11-06). A test holds export growth below 32 KiB; exceeding it
 requires reviewing the request overhead. That is a review budget, not a provider

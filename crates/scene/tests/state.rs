@@ -47,6 +47,40 @@ fn cut(activated: u32, revealed: Vec<Handle>) -> StopCut {
 fn text(name: &str, object: &str) -> String {
     format!(r#"{{"id":"{name}","put":[{{"text":{{"id":"{object}","text":"","at":[0,0]}}}}]}}"#)
 }
+
+#[test]
+fn a_cut_unpainted_speech_step_still_has_a_live_delivery_boundary() {
+    let mut state = scene();
+    let mut global = GlobalBudget::default();
+    commit(&mut state, &mut global, &text("first", "kept"));
+    state.retire(0, &mut global).expect("first step painted");
+    let [kept] = state
+        .objects()
+        .map(|(_, handle, _)| handle)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one painted text object");
+    };
+    commit(
+        &mut state,
+        &mut global,
+        r#"{"id":"speech","start":"speech","say":"Continued.","put":[{"text":{"id":"next","text":"","at":[10,0]}}]}"#,
+    );
+    assert!(state.has_unshown_speech_start());
+    assert_eq!(
+        state.stop(&cut(1, vec![kept]), &mut global).expect("cut"),
+        StopOutcome::Kept
+    );
+    assert_eq!(state.step(1), None);
+    assert!(state.has_unshown_speech_start());
+
+    let replayed = SceneState::replay(header(), state.recovery_log()).expect("valid recovery");
+    assert!(!replayed.has_unshown_speech_start());
+    commit(&mut state, &mut global, &text("later", "more"));
+    state.retire(2, &mut global).expect("later step painted");
+    assert!(!state.has_unshown_speech_start());
+}
+
 fn rejected(state: &SceneState, global: &GlobalBudget, json: &str, code: ErrorCode, path: &str) {
     let before = (
         state.revision(),

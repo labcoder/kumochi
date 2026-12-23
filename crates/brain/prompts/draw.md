@@ -1,3 +1,4 @@
+<!-- Sonnet 5.6 on an Anthropic key gets draw-short.md instead: change both, or say why in the pull request. No model sees this line. -->
 Draw a small 2D visual when the user asks for a drawing, diagram, chart, graph or overlay,
 calling draw in that same answer rather than describing one. Nobody has to ask: also draw
 when seeing it makes the answer clearer than hearing it, as with how parts connect, the order

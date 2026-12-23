@@ -365,6 +365,9 @@ pub(crate) trait Dock {
         false
     }
 
+    /// Tells the pump `event` from the UI thread.
+    fn tell(_event: NativeEvent) {}
+
     /// Gives back the foreground the tray menu kept for a pick's window, unless a window took
     /// it. Only Windows lends the menu's foreground to the window a pick opens.
     fn tray_give_back() {}
