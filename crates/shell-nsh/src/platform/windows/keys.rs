@@ -41,9 +41,16 @@ struct Chord {
 impl ChordKeys for Chord {
     type Talk = EscapeHotkey;
 
-    fn take_talk(&self, talk: &mut TalkEscape<EscapeHotkey>) -> bool {
+    fn take_talk(
+        &self,
+        talk: &mut TalkEscape<EscapeHotkey>,
+        custom: Option<ShortcutChord>,
+    ) -> bool {
         self.keys.upgrade().is_some_and(|keys| {
-            let register = || EscapeHotkey::register_with_talk_keys(self.proxy, &keys);
+            let register = || match custom {
+                Some(chord) => EscapeHotkey::register_with_chord(self.proxy, &keys, chord),
+                None => EscapeHotkey::register_with_talk_keys(self.proxy, &keys),
+            };
             talk.acquire(register).is_ok()
         })
     }
@@ -544,6 +551,18 @@ pub(super) mod tests {
             ],
             "the owner retired the first hold's gate, so the second arms"
         );
+    }
+
+    /// A custom hold's Esc is its own lease, so the default's is still free. Mutation: register the
+    /// default's for it.
+    #[test]
+    fn a_custom_chord_s_escape_is_not_the_default_s() {
+        let _told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let mut talk = TalkEscape::default();
+        let custom = ShortcutChord::new(4, Some(6)).ok();
+        assert!(keys.chord(HWND::default()).take_talk(&mut talk, custom));
+        assert!(EscapeHotkey::register_with_talk_keys(HWND::default(), &keys.keys).is_ok());
     }
 
     /// What the pump heard of each recognized hold's generation, and the keys' effects.
