@@ -73,8 +73,10 @@ struct State {
     moved: Cell<bool>,
     /// The last sample asked for another frame, which will read what changed since.
     framing: Cell<bool>,
-    /// How many windows the view has open for him: his own and his puffs' sheet.
-    windows: Cell<u8>,
+    /// The view has a window of his own open for him.
+    window: Cell<bool>,
+    /// The view has his puffs' sheet open.
+    sheet: Cell<bool>,
     /// The dock's scale as he was grabbed, which his own window keeps.
     scale: Cell<f32>,
     view: RefCell<Weak<dyn Fn()>>,
@@ -109,7 +111,8 @@ impl KumoPull {
             offer: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
-            windows: Cell::new(0),
+            window: Cell::new(false),
+            sheet: Cell::new(false),
             scale: Cell::new(1.0),
             view: RefCell::new(Weak::<fn()>::new()),
             away: RefCell::new(Weak::<fn(bool)>::new()),
@@ -236,19 +239,42 @@ impl KumoPull {
         }
     }
 
-    /// Whether he is off the peek or still has a window open, which no capture leaves out.
-    pub(crate) fn away(&self) -> bool {
-        self.0.live.get().is_some() || self.0.seat.get().is_some() || self.0.windows.get() > 0
+    /// Whether a capture must wait for him. One leaves his own window out, but only while he sits
+    /// still in it, and never his puffs' sheet: only a pull opens either, and a capture admitted
+    /// first refuses the pull.
+    pub(crate) fn blocks_capture(&self) -> bool {
+        self.0.live.get().is_some()
+            || self.0.sheet.get()
+            || self.0.seat.get().is_some() != self.0.window.get()
     }
 
-    /// The view opened a window for him, which it says it closed once.
+    /// Whether he is off the peek or still has his own window or his puffs' sheet open.
+    pub(crate) fn away(&self) -> bool {
+        self.0.live.get().is_some()
+            || self.0.seat.get().is_some()
+            || self.0.window.get()
+            || self.0.sheet.get()
+    }
+
+    /// The view opened a window of his own.
     pub(crate) fn window_opened(&self) {
-        self.0.windows.set(self.0.windows.get() + 1);
+        self.0.window.set(true);
         self.tell_away();
     }
 
     pub(crate) fn window_closed(&self) {
-        self.0.windows.set(self.0.windows.get().saturating_sub(1));
+        self.0.window.set(false);
+        self.tell_away();
+    }
+
+    /// The view opened his puffs' sheet.
+    pub(crate) fn sheet_opened(&self) {
+        self.0.sheet.set(true);
+        self.tell_away();
+    }
+
+    pub(crate) fn sheet_closed(&self) {
+        self.0.sheet.set(false);
         self.tell_away();
     }
 

@@ -6,9 +6,9 @@ use kumochi_shell_core::onboarding::Welcome;
 use nsh_core::access::Access;
 use nsh_core::animation::Animator;
 use nsh_core::element::{
-    Component, NoEvent, ParentElement, Root, Scope, image, video, view, web_view,
+    Component, NoEvent, ParentElement, Root, Scope, image, video, video_file, view, web_view,
 };
-use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
+use nsh_core::{Core, MountItem, NativeProps, Points, Size, VideoFile, WebSource};
 
 use super::*;
 
@@ -528,6 +528,57 @@ fn a_root_that_declares_nothing_would_load_every_remote_source() {
             Some(REMOTE.to_owned())
         ]
     );
+}
+
+thread_local! {
+    static OPENED: RefCell<Option<VideoFile>> = const { RefCell::new(None) };
+}
+
+struct OpenVideo;
+
+impl Component for OpenVideo {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        view()
+            .child(video_file(OPENED.take().expect("an open file")))
+            .child(video("/clips/other.mp4".to_owned()))
+            .child(video("file:///clips/other.mp4".to_owned()))
+    }
+}
+
+#[test]
+fn a_video_plays_the_open_file_it_is_given_and_no_path() {
+    let path = std::env::temp_dir().join(format!("kumochi-open-video-{}", std::process::id()));
+    std::fs::write(&path, b"\0\0\0\x08ftyp").expect("a scratch file");
+    let file = std::fs::File::open(&path).expect("the scratch file");
+    let file = VideoFile::mp4(file).expect("readable").expect("an MP4");
+    std::fs::remove_file(&path).ok();
+
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Size::new(Points(440.0), Points(500.0)),
+    );
+    core.set_access(Arc::new(Access {
+        declared: app_capabilities(),
+        granted: None,
+    }));
+    OPENED.set(Some(file.clone()));
+    core.mount_root(&Root::new::<OpenVideo>(|| ()));
+    let batch = core.commit().expect("mounted");
+    let videos: Vec<_> = batch
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::NativeProps {
+                props: NativeProps::Video(props),
+                ..
+            } => Some((props.source.as_deref(), props.file.as_ref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(videos, [(None, Some(&file)), (None, None), (None, None)]);
 }
 
 struct WelcomeConnect;

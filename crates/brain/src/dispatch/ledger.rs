@@ -247,6 +247,13 @@ impl Ledger {
         }
     }
 
+    pub(crate) fn withdraw_draw(&mut self, key: &LedgerKey) {
+        let id = (key.route, key.call.clone());
+        if matches!(self.entries.get(&id), Some((_, Entry::Drawing { .. }))) {
+            self.entries.remove(&id);
+        }
+    }
+
     pub(super) fn reading(&mut self, name: ToolName, call: &ReadCall, caller: Caller) {
         self.insert(
             &call.key,

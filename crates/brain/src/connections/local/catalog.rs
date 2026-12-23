@@ -1,8 +1,10 @@
 //! The local server's model list: one bounded `GET /v1/models` to the loopback endpoint, read
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
-//! how large its context is. For a server whose list gives no size, also Ollama's `GET /api/ps`,
-//! which says it for a loaded model. No credential is sent, and no id, byte or status text is
-//! logged or kept. See docs/development/engines.md, "The local server's check".
+//! how large its context is. Before each run also Ollama's `GET /api/tags`, which says whether a model
+//! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
+//! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. No
+//! credential or word of the user's is sent, and no id, byte or status text is logged or kept.
+//! See docs/development/engines.md, "The local server's check".
 
 use std::fmt;
 use std::future::poll_fn;
@@ -64,33 +66,122 @@ pub(crate) async fn lists(
     )
 }
 
-/// The context size the server at `endpoint` runs `model` with, for a server whose list gives none:
-/// what Ollama's `/api/ps` says while the model is loaded. `None` when it isn't loaded, or from a
-/// server that doesn't know `/api/ps` or gives no size there. A busy server has as long to answer as
-/// it has for the turn itself, [`FIRST_OUTPUT`].
+/// The name a run asks the server at `endpoint` for `model` by, and the context size it runs it with,
+/// asked before the run sends it anything.
+///
+/// Ollama can be told to pass a model on to its own servers at any time, so there the name is one it
+/// refuses to pass on, [`local_only`]; any other server gets the model's id. The size is the one its
+/// list gave, `listed`, or what Ollama's `/api/ps` says of the loaded model, once an empty chat has
+/// loaded one that wasn't. The turn would load it anyway, with the same options, so with the same size.
+/// `None` when no size is given. All of it, the load included, has as long as a server has to start the
+/// turn itself, [`FIRST_OUTPUT`].
+///
+/// `/api/tags` goes first and every time: a name loaded here can since have been given to a remote
+/// model, and `/api/ps` still lists it then.
 ///
 /// # Errors
-/// As [`lists`], when the server wasn't reached or didn't finish its answer.
+/// [`Failure::Remote`] for a model that runs on Ollama's servers. On a server that answers either path,
+/// so is taken for Ollama, [`Failure::Unlisted`] for one `/api/tags` doesn't list and
+/// [`Failure::Protocol`] when that can't be read. Otherwise as [`lists`], when the server wasn't
+/// reached, didn't finish an answer, or refused to load the model.
 pub(crate) async fn sized(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     model: &LocalModelId,
-) -> Result<Option<u32>, Failure> {
+    listed: Option<u32>,
+) -> Result<(LocalModelId, Option<u32>), Failure> {
     let by = Instant::now() + FIRST_OUTPUT;
-    let running: Running = match asked(endpoint, fence, budget, by, "/api/ps").await {
-        Err(Failure::Refused { .. } | Failure::Protocol) => return Ok(None),
-        answered => answered?,
-    };
-    if running.models.len() > MAX_LISTED {
-        return Ok(None);
+    let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
+    let remote = known(tags)?.map(|tags| tags.remote(model));
+    if remote == Some(Some(true)) {
+        return Err(Failure::Remote);
     }
-    Ok(running
-        .models
-        .iter()
+    let running = known(loaded(endpoint, fence, budget, by, model).await)?;
+    match remote {
+        None if running.is_none() => return Ok((model.clone(), listed)),
+        None => return Err(Failure::Protocol),
+        Some(None) => return Err(Failure::Unlisted),
+        Some(_) if cloud_named(model) => return Err(Failure::Remote),
+        Some(_) => {}
+    }
+    let name = local_only(model)?;
+    let mut size = listed.or(running.flatten());
+    if size.is_none() && running.is_some() {
+        let empty = serde_json::json!({ "model": name.as_str(), "messages": [] }).to_string();
+        let load = Ask::Post("/api/chat", empty);
+        match asked::<IgnoredAny>(endpoint, fence, budget, by, load).await {
+            Ok(_) | Err(Failure::Protocol) => {}
+            Err(failure) => return Err(failure),
+        }
+        size = known(loaded(endpoint, fence, budget, by, model).await)?.flatten();
+    }
+    Ok((name, size.filter(|&size| size > 0)))
+}
+
+/// The name Ollama runs `model` by only on this computer: it looks the model up again for each request,
+/// and answers 404 to this name when the model has become a remote one. Ollama before 0.18 refuses any
+/// such name as invalid.
+fn local_only(model: &LocalModelId) -> Result<LocalModelId, Failure> {
+    LocalModelId::new(&format!("{}:local", model.as_str())).map_err(|_| Failure::Request)
+}
+
+/// The answer of a server that knows the path it was asked for; `None` from one that doesn't, which
+/// refuses it or answers something else.
+fn known<T>(answer: Result<T, Failure>) -> Result<Option<T>, Failure> {
+    match answer {
+        Err(Failure::Refused { status: 400..500 } | Failure::Protocol) => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
+/// Ollama's `/api/tags`: `{ "models": [ { "model": …, "remote_host": …, "remote_model": … }, … ] }`,
+/// the last two only for a model that runs on Ollama's servers.
+#[derive(Deserialize)]
+struct Tags {
+    models: Vec<Tag>,
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    model: String,
+    remote_host: Option<String>,
+    remote_model: Option<String>,
+}
+
+impl Tags {
+    /// Whether any entry with `model`'s exact id says it runs elsewhere; `None` when it isn't listed.
+    fn remote(&self, model: &LocalModelId) -> Option<bool> {
+        let named = |at: &Option<String>| at.as_deref().is_some_and(|at| !at.is_empty());
+        let entries = self.models.iter().filter(|tag| tag.model == model.as_str());
+        entries
+            .map(|tag| named(&tag.remote_host) || named(&tag.remote_model))
+            .reduce(|one, other| one || other)
+    }
+}
+
+/// Whether Ollama sends `model` to its own servers by its name alone: a tag that is `cloud` or ends
+/// in `-cloud`.
+fn cloud_named(model: &LocalModelId) -> bool {
+    let tag = model.as_str().rsplit_once(':').map(|(_, tag)| tag.trim());
+    let tag = tag.unwrap_or_default().to_ascii_lowercase();
+    tag == "cloud" || tag.ends_with("-cloud") && !tag.contains('/')
+}
+
+/// The context size `model` is loaded with, zero when none is given; `None` when it isn't loaded.
+async fn loaded(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    by: Instant,
+    model: &LocalModelId,
+) -> Result<Option<u32>, Failure> {
+    let running: Running = asked(endpoint, fence, budget, by, Ask::Get("/api/ps")).await?;
+    let models = running.models.iter();
+    let sizes = models
         .filter(|loaded| loaded.model == model.as_str())
-        .filter_map(|loaded| loaded.context_length)
-        .min())
+        .map(|loaded| loaded.context_length);
+    Ok(sizes.min_by_key(|&size| (size == 0, size)))
 }
 
 /// `{ "models": [ { "model": …, "context_length": … }, … ] }`, every other member ignored.
@@ -102,7 +193,8 @@ struct Running {
 #[derive(Deserialize)]
 struct Loaded {
     model: String,
-    context_length: Option<u32>,
+    #[serde(default)]
+    context_length: u32,
 }
 
 /// The entries the server lists, in its order, each id once.
@@ -113,23 +205,51 @@ async fn listed(
     deadline: Duration,
 ) -> Result<Vec<Entry>, Failure> {
     let by = Instant::now() + deadline;
-    let listing: Listing = asked(endpoint, fence, budget, by, "/v1/models").await?;
+    let listing: Listing = asked(endpoint, fence, budget, by, Ask::Get("/v1/models")).await?;
     Ok(listing.data.0)
 }
 
-/// The server's answer to `GET path`, read as `T` before `by` and while `fence` stays open.
+/// A request to the server: a path, and the JSON posted there.
+enum Ask {
+    Get(&'static str),
+    Post(&'static str, String),
+}
+
+impl Ask {
+    /// The whole request to `endpoint`.
+    fn bytes(self, endpoint: LoopbackEndpoint) -> Vec<u8> {
+        let (method, path, body) = match self {
+            Self::Get(path) => ("GET", path, None),
+            Self::Post(path, json) => ("POST", path, Some(json)),
+        };
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
+             Accept-Encoding: identity\r\nConnection: close\r\n",
+            endpoint.authority()
+        );
+        let rest = body.map_or("\r\n".to_owned(), |json| {
+            format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}",
+                json.len()
+            )
+        });
+        [head, rest].concat().into_bytes()
+    }
+}
+
+/// The server's answer to `ask`, read as `T` before `by` and while `fence` stays open.
 async fn asked<T: DeserializeOwned>(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     by: Instant,
-    path: &str,
+    ask: Ask,
 ) -> Result<T, Failure> {
     let read = fence.while_open(async {
         if !budget.reserve() {
             return Err(Failure::Spent);
         }
-        let bytes = read(endpoint, fence, by, path).await?;
+        let bytes = read(endpoint, fence, by, ask).await?;
         serde_json::from_slice(&bytes).map_err(|_| Failure::Protocol)
     });
     // The deadline is polled first, so nothing ready after it passes can still count.
@@ -149,13 +269,9 @@ async fn read(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     by: Instant,
-    path: &str,
+    ask: Ask,
 ) -> Result<Vec<u8>, Failure> {
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
-         Accept-Encoding: identity\r\nConnection: close\r\n\r\n",
-        endpoint.authority()
-    );
+    let request = ask.bytes(endpoint);
     let idle = ModelTuning::default().idle;
     let connect_by = (Instant::now() + CONNECT_DEADLINE).min(by);
     let mut opening = pin!(endpoint.connect());
@@ -173,12 +289,12 @@ async fn read(
     let mut conn = ModelConn::new(Fenced(io, fence.clone()));
     // Each write is admitted only before the deadline; one refused by it ends the check by it.
     let uploaded = conn
-        .upload(request.as_bytes(), || (Instant::now() < by).then_some(()))
+        .upload(&request, || (Instant::now() < by).then_some(()))
         .await;
     let head = match uploaded {
         Err(_) if Instant::now() >= by => return Err(Failure::Deadline),
         Err(failure) => return Err(failure.into()),
-        // A server can be busy with another answer, so only `by` ends this wait.
+        // A server can be busy with another answer or loading a model, so only `by` ends this wait.
         Ok(Upload::Flushed) => {
             let left = by.saturating_duration_since(Instant::now());
             conn.head(left).await?
@@ -304,10 +420,11 @@ impl<'de> Visitor<'de> for EntryFields {
     }
 }
 
-/// The context size in an entry's `meta`; one in any other shape gives none.
+/// The context size in an entry's `meta`; zero, a repeated one or any other shape gives none.
 fn meta_context(meta: &RawValue) -> Option<u32> {
-    let meta: serde_json::Value = serde_json::from_str(meta.get()).ok()?;
-    u32::try_from(meta.get("n_ctx")?.as_u64()?).ok()
+    let mut meta = serde_json::Deserializer::from_str(meta.get());
+    let size = meta.deserialize_map(Member::<u32>::new("n_ctx")).ok()?;
+    size.filter(|&size| size > 0)
 }
 
 /// The smaller of two sizes given for one model, or the one that was given.

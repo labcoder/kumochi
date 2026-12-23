@@ -109,8 +109,8 @@ pub enum Input {
     SmallCall {
         /// The resolved thread.
         thread: ThreadId,
-        /// The owning run.
-        run: RunId,
+        /// The owning build, revoked if its context is withdrawn.
+        build: BuildKey,
         /// The host's internal call id.
         call: CallId,
         /// The eligible target revisions when the request was built.
@@ -342,7 +342,8 @@ impl Author {
         *self == Self::Kept || self.tag().is_some()
     }
 
-    /// Whether `run` may learn nothing of a scene with this authorship but that its name is taken.
+    /// Whether a model run must not see the scene's content or owner. A compact draw may
+    /// still learn that the stage is full, and a scene name can be taken.
     fn hides_from(&self, run: &Self) -> bool {
         self.is_local() && (*self == Self::Kept || self.tag() != run.tag())
     }
@@ -407,6 +408,12 @@ enum Job {
     Work {
         key: BuildKey,
         work: Work,
+    },
+    Small {
+        build: BuildKey,
+        call: CallId,
+        targets: Vec<PrivateScene>,
+        args: Vec<u8>,
     },
     Record {
         run: RunId,
@@ -703,17 +710,18 @@ impl Drawing {
             )?,
             Input::SmallCall {
                 thread,
-                run,
+                build,
                 call,
                 targets,
                 args,
             } => self.complete_call(
                 thread,
-                run,
+                build.run,
                 call,
                 call::CompleteArgs::Small {
+                    build,
                     targets,
-                    args: &args,
+                    args,
                 },
                 &mut out,
             )?,
@@ -873,7 +881,9 @@ impl Drawing {
             });
         writing
             || self.queue.iter().any(|job| {
-                matches!(job, Job::ReplyText { key, .. } | Job::Work { key, .. } if key.run == run)
+                matches!(job,
+                    Job::ReplyText { key, .. } | Job::Work { key, .. } | Job::Small { build: key, .. }
+                    if key.run == run)
                     || matches!(job, Job::Record { run: owner, .. }
                     | Job::Reject { run: owner, .. }
                     | Job::Finish { run: owner, .. } if *owner == run)
@@ -979,6 +989,12 @@ impl Drawing {
         self.pending.is_none() && self.queue.is_empty()
     }
 
+    pub(crate) fn has_queued_small(&self, build: BuildKey) -> bool {
+        self.queue
+            .iter()
+            .any(|job| matches!(job, Job::Small { build: owner, .. } if *owner == build))
+    }
+
     /// A write is in the store or a step is being laid out; an owed cut whose write failed isn't,
     /// nor is a laid-out step waiting for an owed clear.
     pub fn in_flight(&self) -> bool {
@@ -1058,6 +1074,16 @@ impl Drawing {
                         .push(Effect::DrawingReplyText { key, text, end });
                 }
                 Job::Work { key, work } => out.effects.push(Effect::DrawingWork { key, work }),
+                Job::Small {
+                    build,
+                    call,
+                    targets,
+                    args,
+                } => {
+                    if let Some(at) = self.open_call(build.run, &call) {
+                        self.intake_small(at, &targets, &args, out);
+                    }
+                }
                 Job::Record {
                     run,
                     call,
