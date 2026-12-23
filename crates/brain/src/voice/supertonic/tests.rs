@@ -150,10 +150,6 @@ async fn english_never_goes_to_supertonic_and_a_retired_voice_leaves_the_reply_a
     rig.say(0, "Hello.", English);
     assert_eq!(rig.event().await, failed(0, TtsError::NotLoaded));
     rig.voice.lost();
-    let mut rig = Rig {
-        pump: rig.pump,
-        ..rig
-    };
     rig.pump.speak(
         RunId(2),
         SegmentId(0),

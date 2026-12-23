@@ -7,7 +7,7 @@ Voice is optional. A user installs each part separately, and each runs locally i
 | Speech input | Parakeet TDT 0.6B v3, int8, run through sherpa-onnx | 670 MB | CC-BY-4.0 |
 | Spoken replies | Phonon 31M (Q8) with the Juniper voice, run through `ptts` | 65 MB | Apache-2.0 |
 | Spoken replies on the GPU (dormant) | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
-| Spoken replies in Spanish, French and Brazilian Portuguese (dormant) | Supertonic 3, int8, run through sherpa-onnx | 145 MB | OpenRAIL-M |
+| Spoken replies in Spanish, French and Brazilian Portuguese (dormant) | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
 
 Sizes are decimal megabytes of the exact bytes installed.
 
@@ -95,8 +95,8 @@ Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The loca
 `LOCALAPPDATA` in an ordinary release build, a legacy route until cut 8 moves it to the Known
 Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
 Gate and debug builds (see [architecture](architecture.md)). The part folders
-are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`. Speech input's native libraries
-ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
+are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`.
+Speech input's native libraries ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
 folder beside its weights, and start-up counts them as part of its files.
 
 ## Download path
@@ -1274,7 +1274,8 @@ flowchart LR
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
   interrupted: a caller that gives up leaves the worker to finish the text it began. Its one
-  caller is [Supertonic's owner](#spanish-french-and-brazilian-portuguese). Only Windows has a load policy, so only Windows can load it.
+  caller is [Supertonic's owner](#spanish-french-and-brazilian-portuguese). Only Windows has a load
+  policy, so only Windows can load it.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The
