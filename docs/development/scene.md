@@ -1784,10 +1784,11 @@ each new thing without a position off everything else at rest:
   and below, first straight across and then in line with the earlier boxes, and a titled group's
   frame may not grow over a neighbor.
 
-Nothing drawn earlier moves, and nothing the model placed. With no free place, or none before the
-20,000-unit coordinate limit, a thing stays where it was and may cover something. So may a table that
+Nothing drawn earlier moves, and nothing the model placed. With no free place, or none within
+10,000 units of the origin, a thing stays where it was and may cover something. That is half the
+coordinate limit, so the step's arrows, marks and entrances still fit. So may a table that
 gains rows, a box added to a group nested in another, and a callout that widens a titled group. The
-move is part of the object's own transform, so later steps keep it. `LayoutState::shifts` holds it
+move is part of the object's own transform, so later steps keep it. `Fit::shift` holds it
 for a diagram too, which then grows as if it had not moved. A glide that brings a new box into view
 is left out when the diagram would slide over something it doesn't cover now. Replay and a reopened
 drawing follow the same rules, even if a later removal hides the original overlap. Screen marks are

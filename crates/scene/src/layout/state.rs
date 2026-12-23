@@ -129,6 +129,25 @@ impl Placed {
     }
 }
 
+/// What layout itself composed into a placed transform.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Fit {
+    /// Shrink-to-fit: a diagram's own, and the product a cut composed into an object it
+    /// re-rooted. Paint work divides it out.
+    pub scale: f32,
+    /// The move that took an untitled root diagram off its neighbors when it was new.
+    pub shift: Vec2,
+}
+
+impl Default for Fit {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            shift: Vec2::default(),
+        }
+    }
+}
+
 /// Placed objects from the prepared prefix, sharing immutable geometry.
 #[derive(Clone)]
 pub struct LayoutState {
@@ -152,11 +171,8 @@ pub struct LayoutState {
     /// Removed or cut `set.behind` anchors that live links still reach, directly or through
     /// each other, with each one's own last link: unpainted places in the paint walk.
     pub(super) held: BTreeMap<Handle, Option<Handle>>,
-    /// Shrink-to-fit scales inside placed transforms: each fitted diagram's own, and the product
-    /// a cut composed into an object it re-rooted. Paint work divides them out.
-    pub(super) fits: BTreeMap<Handle, f32>,
-    /// The part of an untitled root diagram's transform that moved it off its neighbors when new.
-    pub(super) shifts: BTreeMap<Handle, Vec2>,
+    /// The diagrams that have a [`Fit`], and objects a cut re-rooted out of one.
+    pub(super) fits: BTreeMap<Handle, Fit>,
     /// The halo under its haloed items, from the palette they were prepared in; none before
     /// its first preparation.
     pub(super) halo: Option<Paint>,
@@ -183,7 +199,6 @@ impl LayoutState {
             views: BTreeMap::new(),
             held: BTreeMap::new(),
             fits: BTreeMap::new(),
-            shifts: BTreeMap::new(),
             halo: None,
             canvas: Rect {
                 origin: Vec2::default(),
@@ -203,6 +218,10 @@ impl LayoutState {
     /// The halo under its haloed items' strokes; none before its first preparation.
     pub fn halo(&self) -> Option<Paint> {
         self.halo
+    }
+    /// What layout composed into this object's own transform.
+    pub(super) fn fit(&self, handle: Handle) -> Fit {
+        self.fits.get(&handle).copied().unwrap_or_default()
     }
     /// Prepared 3D views by view id.
     pub fn views(&self) -> &BTreeMap<WireId, Arc<ViewGeometry>> {
@@ -378,8 +397,7 @@ impl LayoutState {
             + heap::btree::<u32, Arc<BTreeMap<usize, Extra>>>(self.extras.len())
             + heap::btree::<WireId, Arc<ViewGeometry>>(self.views.len())
             + heap::btree::<Handle, Option<Handle>>(self.held.len())
-            + heap::btree::<Handle, f32>(self.fits.len())
-            + heap::btree::<Handle, Vec2>(self.shifts.len())
+            + heap::btree::<Handle, Fit>(self.fits.len())
             + self.views.keys().map(|id| id.as_str().len()).sum::<usize>()
             + 2 * ids
             + heap::ARC_HEADER
@@ -527,16 +545,14 @@ impl LayoutState {
         // The kept prefix is a subset of this one, so this index bounds the partial map's charge.
         let mut retained = Deferred::new(BTreeMap::new(), self.index_bytes());
         let mut fits = BTreeMap::new();
-        let mut kept = BTreeSet::new();
         for (id, handle, parent) in scene.preparation_objects() {
-            kept.insert(handle);
             let mut object = self
                 .objects
                 .get(id)
                 .filter(|object| object.item.handle == handle)
                 .cloned()
                 .ok_or(PrepareError::Stale)?;
-            let mut fit = self.fits.get(&handle).copied().unwrap_or(1.0);
+            let mut fit = self.fit(handle);
             if parent.is_none()
                 && let Some(old_parent) = object.item.parent
             {
@@ -552,11 +568,11 @@ impl LayoutState {
                         .ok_or_else(primitives::invariant)?;
                     object.inherited_opacity *= ancestor.inherited_opacity
                         * ancestor.rest.opacity.unwrap_or(ancestor.item.opacity);
-                    fit *= self.fits.get(&handle).copied().unwrap_or(1.0);
+                    fit.scale *= self.fit(handle).scale;
                     next = ancestor.item.parent;
                 }
             }
-            if fit < 1.0 {
+            if fit.scale < 1.0 || fit.shift != Vec2::default() {
                 fits.insert(object.item.handle, fit);
             }
             object.item.parent = parent;
@@ -591,12 +607,6 @@ impl LayoutState {
             held: BTreeMap::new(),
             halo: self.halo,
             fits,
-            shifts: self
-                .shifts
-                .iter()
-                .filter(|(handle, _)| kept.contains(handle))
-                .map(|(handle, shift)| (*handle, *shift))
-                .collect(),
         });
         after.prune_extras();
         after.hold_dropped_anchors(self);

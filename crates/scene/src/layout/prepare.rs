@@ -422,12 +422,6 @@ pub fn prepare(
         // As for `objects`: the last removal leaves a root leaf the index charge misses.
         after.fits = BTreeMap::new();
     }
-    after
-        .shifts
-        .retain(|handle, _| after.handles.contains_key(handle));
-    if after.shifts.is_empty() {
-        after.shifts = BTreeMap::new();
-    }
     let (presentation_scale, mut envelopes) = match validate_bounds(&after) {
         Err(PrepareError::Layout(error))
             if error.code == ErrorCode::OutOfRange && !undetoured.is_empty() =>
@@ -1017,7 +1011,7 @@ fn diagram_fit(state: &LayoutState, object: &Placed) -> f32 {
     let mut fit = 1.0_f32;
     let mut next = Some(object);
     while let Some(object) = next {
-        fit *= state.fits.get(&object.item.handle).copied().unwrap_or(1.0);
+        fit *= state.fit(object.item.handle).scale;
         next = object
             .item
             .parent

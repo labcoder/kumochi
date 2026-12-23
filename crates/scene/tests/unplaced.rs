@@ -333,6 +333,22 @@ fn a_thing_with_no_room_before_the_coordinate_limit_stays() {
 }
 
 #[test]
+fn a_step_full_of_diagrams_is_still_drawn() {
+    for surface in [OVERLAY, SurfaceGeometry::Inline { width: 640.0 }] {
+        let put = (0..250)
+            .flat_map(|n| {
+                let name = format!("d{n}");
+                let mut inside = node(&format!("n{n}"), Some(&name));
+                inside["node"]["enter"] = json!("pop");
+                [json!({"diagram":{"id":name}}), inside]
+            })
+            .collect();
+        let drawn = draw(surface, &[put]);
+        assert!(!bounds(&drawn[0], "n0").intersects(bounds(&drawn[0], "n1")));
+    }
+}
+
+#[test]
 fn a_growing_diagram_never_slides_over_its_neighbor() {
     let surface = OVERLAY;
     let mut grow = Vec::new();

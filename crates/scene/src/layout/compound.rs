@@ -328,7 +328,11 @@ fn free_move(
     let in_the_way: Vec<_> = obstacles.iter().map(|&(_, rect)| rect).collect();
     let fits = |side, by: Vec2| {
         let at = shifted(whole, by);
-        at.within_canvas()
+        // Half the coordinate limit leaves the step's arrows, marks and entrances the rest.
+        let (from, to) = (at.origin, at.max());
+        [from.x, from.y, to.x, to.y]
+            .iter()
+            .all(|at| at.abs() <= crate::limits::MAX_COORD * 0.5)
             && match side {
                 Side::Left => at.origin.x >= canvas.origin.x,
                 Side::Right => at.max().x <= canvas.max().x,
@@ -442,7 +446,7 @@ pub(super) fn place_unplaced(
                 object.item.transform =
                     Affine::pose(1.0, 0.0, offset).compose(object.item.transform);
                 if group.is_none() && matches!(&*object.source, Op::Diagram(_)) {
-                    state.shifts.insert(member, offset);
+                    state.fits.entry(member).or_default().shift = offset;
                 }
             }
         }

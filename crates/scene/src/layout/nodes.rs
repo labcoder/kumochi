@@ -239,9 +239,7 @@ pub(super) fn place(
         build.check_cancel()?;
         let group_id = parent.and_then(|handle| state.handles.get(&handle).cloned());
         let group = group_id.as_ref().and_then(|id| state.objects.get(id));
-        let shift = parent
-            .and_then(|parent| state.shifts.get(&parent).copied())
-            .unwrap_or_default();
+        let shift = parent.map_or_default(|parent| state.fit(parent).shift);
         let cluster = group.is_some_and(|group| compound::is_cluster(state, group));
         let diagram = group.and_then(|group| match &*group.source {
             Op::Diagram(diagram) => Some(diagram),
@@ -532,7 +530,7 @@ pub(super) fn place(
                 }
                 group.item.transform = Affine::pose(scale, 0.0, offset);
                 if scale < 1.0 {
-                    state.fits.insert(group.item.handle, scale);
+                    state.fits.entry(group.item.handle).or_default().scale = scale;
                 }
             }
             if let Some((text, size)) = title {
