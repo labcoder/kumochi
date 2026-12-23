@@ -62,7 +62,8 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalMoved, LocalUnfinished, LocalRefused or LocalUnreadable),
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalMoved, LocalUnfinished, LocalRefused or
+LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
@@ -71,8 +72,8 @@ refusal still gets the key, so New returns without the stopped text or a notice.
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering and
-LocalModelGone prove that server never had the turn; the other four answer both a turn refused
+the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering,
+LocalModelGone and LocalTooLong prove that server never had the turn; the other four answer both a turn refused
 before it was sent and one the server had read, so a claimed turn's words come back from them as
 delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
 ends LocalUnfinished. A Tasks card

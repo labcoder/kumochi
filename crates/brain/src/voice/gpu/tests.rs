@@ -258,6 +258,72 @@ async fn a_reply_keeps_its_voice_when_gpu_readiness_changes() {
     rig.actor.abort();
 }
 
+/// After Stop, and after a reply that finished, nothing but the voice's owner may hold it: its
+/// container can't be deleted while anything does.
+#[tokio::test]
+async fn an_ended_reply_lets_go_of_its_gpu_voice() {
+    for stopped in [true, false] {
+        let mut rig = fixture::start::<GpuVoice>();
+        let (commands, _) = mpsc::unbounded_channel();
+        let ready = resident(&rig, &commands);
+        let mut pump = pump().await;
+        let run = RunId(1);
+        pump.speak(
+            run,
+            SegmentId(0),
+            24_000,
+            "Hello.".to_owned(),
+            Some(Arc::clone(&ready)),
+        );
+        let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+        let end = if stopped {
+            pump.cancel(run);
+            let (cancel, _) = timeout(WAIT, rig.next()).await.expect("GPU Cancel");
+            rig.reply(cancel, &VoiceReply::Cancelled { found: true })
+                .await;
+            End::Cancelled
+        } else {
+            End::Spoken
+        };
+        rig.reply(id, &VoiceReply::Done { seq: 0, end }).await;
+        if !stopped {
+            assert_eq!(
+                timeout(WAIT, pump.next()).await.expect("segment end"),
+                (
+                    run,
+                    TtsEvent::Done {
+                        segment: 0,
+                        total: 0
+                    }
+                )
+            );
+        }
+        let held = Arc::downgrade(&ready);
+        drop(ready);
+        let released = timeout(Duration::from_secs(1), async {
+            while held.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert_eq!(released, Ok(()), "stopped: {stopped}");
+        pump.speak(run, SegmentId(1), 24_000, "More.".to_owned(), None);
+        pump.credit(run, 8);
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.expect("segment end"),
+            (
+                run,
+                TtsEvent::Failed {
+                    segment: 1,
+                    error: TtsError::Synthesis
+                }
+            ),
+            "the reply never changes to the CPU voice"
+        );
+        rig.actor.abort();
+    }
+}
+
 #[tokio::test]
 async fn abandoning_a_gpu_reply_cancels_its_native_speak() {
     let mut rig = fixture::start::<GpuVoice>();

@@ -75,6 +75,7 @@ fn compact_built(attempt: u64, sources: &[ThreadId]) -> Input {
             JobAsk {
                 generation: G,
                 built: Built {
+                    left_out: false,
                     request: request(),
                     sources: sources.to_vec(),
                 },
@@ -514,6 +515,7 @@ fn chatgpt_inline_and_its_rebuild_use_the_same_granted_effort() {
             key: read.key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: crate::context::ModelRequest {
                     choice: Some(rebuilt_choice),
                     ..request()

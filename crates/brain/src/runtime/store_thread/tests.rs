@@ -384,6 +384,69 @@ async fn a_repeat_is_stored_once_and_then_refused() {
     thread.close().await.expect("closed");
 }
 
+/// A failed cloud turn tried again on a local model ties its task to that model as a first turn
+/// does, and says so before the repeat is answered.
+#[tokio::test]
+async fn a_repeat_on_a_local_model_ties_its_task() {
+    use kumochi_protocol::message::{
+        DeliveryProof, HistoryFailure, HistoryFailureCause, LocalModelId, RepeatHow,
+    };
+
+    let scratch = Scratch::new("repeat-ties");
+    let server = crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1");
+    let model = LocalModelId::new("local-model").expect("id");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store
+        .begin_turn(ThreadId(2), Some("t"), RunId(1), "words")
+        .expect("turn");
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicCredit,
+        delivery: DeliveryProof::NotSent,
+    };
+    store
+        .end_run_with_connection_failure(ThreadId(2), RunId(1), &[], failure)
+        .expect("failed");
+    let (events, _) = store
+        .pages()
+        .events_page(ThreadId(2), None, 1)
+        .expect("page");
+    let slug = crate::connections::local::named(server, &model).slug;
+    store
+        .conn_for_tests()
+        .execute(
+            "UPDATE threads SET model = ?1, effort = 'low', connection = 'local_chat' WHERE id = 2",
+            [slug.as_str()],
+        )
+        .expect("a local choice");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let custody = crate::test_support::custody(&store);
+    let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+    assert!(thread.send(StoreOp::BeginRepeat {
+        thread: ThreadId(2),
+        run: RunId(2),
+        repeats: (events[0].id, RepeatHow::TryAgain),
+        local_default: crate::config::DefaultIntent::Other(None),
+        audience: crate::coordinator::Audience::Any,
+        local: Ok(crate::coordinator::LocalArrival {
+            tag: 7,
+            endpoint: server,
+            model,
+            screen: false,
+            window: None,
+        }),
+        replaced: None,
+    }));
+    for expected in [
+        Input::TaskTied {
+            thread: ThreadId(2),
+        },
+        Input::TurnStored { run: RunId(2) },
+    ] {
+        assert_eq!(reply(&mut replies).await, expected);
+    }
+    thread.close().await.expect("closed");
+}
+
 /// The store's thread hands the run a turn or a repeat in Kumo's chat replaced on to the store,
 /// so the turn writes Kumo's one note that it stopped that task.
 #[tokio::test]
@@ -2705,7 +2768,8 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
 
 /// A local task's turn is stored only bound to the server it arrived under: the first stamps a
 /// fresh task, the same server continues it, and so does a screen taken for that server while it
-/// takes pictures; another server, no ready server or any other screen keeps nothing.
+/// takes pictures; another server, no ready server or any other screen keeps nothing. Only the first
+/// says the task is tied, once that's committed.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -2744,6 +2808,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
                 endpoint: server,
                 model: model.clone(),
                 screen,
+                window: Some(crate::context::window::Window::of(Some(32_768))),
             })
         }),
         audience: crate::coordinator::Audience::Any,
@@ -2813,6 +2878,12 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         ),
     ] {
         assert!(thread.send(op));
+        if run == RunId(1) {
+            let tied = Input::TaskTied {
+                thread: ThreadId(2),
+            };
+            assert_eq!(reply(&mut replies).await, tied);
+        }
         let expected = match refused {
             None => Input::TurnStored { run },
             Some(reason) => Input::TurnRefused { run, reason },
@@ -2875,8 +2946,5 @@ async fn a_stored_default_note_names_kumos_conversation() {
             connection: ConnectionKind::ChatGpt,
         }),
     );
-    assert_eq!(
-        reply(&mut replies).await,
-        Input::DefaultModelNoted { thread: main }
-    );
+    assert_eq!(reply(&mut replies).await, Input::LineNoted { thread: main });
 }

@@ -134,6 +134,7 @@ impl Slot {
 
     /// The line to show before the draft may go to `to`: none once it may. `answers` is the line
     /// the press was made under.
+    /// Once shown, it is what the box says of a lost hold's words: that they came back is old news.
     pub(super) fn remind(
         &mut self,
         to: &ScreenRecipient,
@@ -153,7 +154,11 @@ impl Slot {
         };
         let reminded = self.reminded.insert(reminded);
         reminded.agreed |= answers == Some(reminded.line);
-        (!reminded.agreed).then_some(reminded.line)
+        let line = (!reminded.agreed).then_some(reminded.line);
+        if line.is_some() {
+            self.given_back = None;
+        }
+        line
     }
 
     /// The cloud model the person sent the draft on to.

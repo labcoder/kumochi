@@ -28,7 +28,7 @@ pub(super) fn item_bytes(item: &InputItem) -> usize {
         }
 }
 
-fn tool_bytes(tool: &ToolSchema) -> usize {
+pub(super) fn tool_bytes(tool: &ToolSchema) -> usize {
     ITEM_OVERHEAD
         + escaped(tool.name)
         + escaped(tool.description)

@@ -3917,6 +3917,38 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
 /// The brain refusing a pictured turn brings its words home once, through custody, into the field
 /// its clear emptied, with the one notice. Mutations: drop the notice; let `Runs` give a claimed
 /// turn's words back too.
+/// A pictured turn the brain turned down for a reason says that reason beside its words, not that the
+/// screen couldn't be included. Mutation: tell the box the screen's notice whatever the reason.
+#[test]
+fn a_pictured_turn_refused_for_a_reason_says_the_reason_alone() {
+    use chat::boxed::BoxTold;
+    use chat::compose::{Said, Told};
+    use kumochi_protocol::message::ErrorKey;
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    drop(typed.told_box(now));
+    typed.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+        reason: Some(ErrorKey::ScreenUnavailable.into()),
+    });
+    let told = typed.told_box(now);
+    let [Told::Box(BoxTold::Write(write))] = &told[..] else {
+        panic!("the words alone: {told:?}");
+    };
+    typed.apply(write, now);
+    drop(typed.told_box(now));
+    assert_eq!(
+        typed.shell.box_says_for_tests().0,
+        Some(Said::Error(ErrorKey::ScreenUnavailable))
+    );
+}
+
 #[test]
 fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
     use chat::boxed::BoxTold;

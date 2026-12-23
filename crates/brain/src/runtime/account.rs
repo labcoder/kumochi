@@ -126,11 +126,13 @@ pub(crate) enum Event {
         proof: Proof,
     },
     /// The local server check started under `generation` answered: what its list says of its
-    /// model.
+    /// model, and the context size it gives, if any.
     LocalChecked {
         generation: u64,
-        result:
-            Result<crate::connections::local::catalog::Listed, crate::connections::local::Failure>,
+        result: Result<
+            (crate::connections::local::catalog::Listed, Option<u32>),
+            crate::connections::local::Failure,
+        >,
     },
 }
 
