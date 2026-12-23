@@ -17,9 +17,9 @@ use nsh_base::{
 use nsh_core::color::rgb;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, ImageSrc, Interactive, IntoElement, Memo,
-    Owner, ParentElement, Signal, Stored, Styled, cleanup, computed, dark, dynamic, effect,
-    element_ref, image, pixel_ratio, px, relative, scroll, signal, spawn, stored, timer, untracked,
-    use_context, view, watch_scroll, when,
+    Owner, ParentElement, Signal, Styled, cleanup, computed, dark, dynamic, effect, element_ref,
+    image, pixel_ratio, px, relative, scroll, signal, spawn, stored, timer, untracked, use_context,
+    view, watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 
@@ -46,8 +46,6 @@ const LOOK: Duration = Duration::from_millis(150);
 pub(in super::super) struct Screen {
     pub(in super::super) list: ElementRef,
     pub(in super::super) active: Memo<bool>,
-    /// How far the list is scrolled, as last reported.
-    pub(in super::super) at: Stored<f32>,
 }
 
 /// Where one card is.
@@ -55,33 +53,24 @@ pub(in super::super) struct Screen {
 pub(in super::super) struct Spot {
     frame: ElementRef,
     screen: Screen,
-    /// Whether the focus is in the card.
-    focused: Signal<bool>,
 }
 
 impl Spot {
-    /// The points between the card and the screen: how far off it is, or below zero, how far onto
-    /// it. It is measured with the next commit and the list can move again before the answer is
-    /// read, so what it moved since counts against either; zero is too close to tell.
+    /// How far the card is off screen, in the list's heights, or below zero when it is on it. It is
+    /// measured with the next commit, and the list can have moved by the time the answer is read.
     pub(in super::super) fn away(self) -> impl Future<Output = f32> {
-        let at = move || self.screen.at.try_with(|at| *at);
-        let (block, list, from) = (self.frame.measure(), self.screen.list.measure(), at());
+        let (block, list) = (self.frame.measure(), self.screen.list.measure());
         async move {
             let (block, list) = (block.await, list.await);
             let active = untracked(|| self.screen.active.try_get()) == Some(true);
             let (Some(block), Some(list), true) = (block, list, active) else {
                 return f32::INFINITY;
             };
-            let under = block.page.y - (list.page.y + list.frame.size.height);
+            let height = list.frame.size.height;
+            let under = block.page.y - (list.page.y + height);
             let over = list.page.y - (block.page.y + block.frame.size.height);
-            let away = under.0.max(over.0);
-            let moved = at().zip(from).map_or(0.0, |(at, from)| (at - from).abs());
-            away.signum() * (away.abs() - moved).max(0.0)
+            under.0.max(over.0) / height.0
         }
-    }
-
-    pub(in super::super) fn has_focus(self) -> bool {
-        untracked(|| self.focused.try_get()) == Some(true)
     }
 }
 
@@ -147,7 +136,7 @@ pub(super) fn card(
         let fit = if large.get().is_some() { larger } else { usual };
         Some(Form { fit, ink })
     });
-    ask_on_screen(frame, pictures, &source, form, large);
+    ask_on_screen(frame, pictures, &source, form, at);
 
     let of = source.clone();
     let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
@@ -264,19 +253,12 @@ fn ask_on_screen(
     pictures: Pictures,
     source: &Written,
     form: Memo<Option<Form>>,
-    large: Memo<Option<Place>>,
+    at: Memo<Option<Place>>,
 ) {
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    let focused = signal(false);
-    frame.on_focus_in(move || focused.set(true));
-    frame.on_focus_out(move || focused.set(false));
-    let spot = Spot {
-        frame,
-        screen,
-        focused,
-    };
+    let spot = Spot { frame, screen };
     let of = source.clone();
     effect(move || {
         let card = pictures.hold(&of, form.get(), spot);
@@ -285,8 +267,6 @@ fn ask_on_screen(
     let (owner, looking) = (Owner::current(), stored(false));
     let of = source.clone();
     let look = Rc::new(move || {
-        // Looked at again once the focus leaves: an empty plate can wait for that to be code.
-        focused.get();
         let ready = screen.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
         if !ready || looking.replace(true) {
             return;
@@ -299,7 +279,7 @@ fn ask_on_screen(
                 looking.replace(false);
                 let turn = pictures.turns();
                 if spot.away().await < 0.0 {
-                    pictures.want(&of, form, large, spot, turn).await;
+                    pictures.want(&of, form, at, turn).await;
                 }
             }));
         });

@@ -2344,13 +2344,12 @@ flowchart LR
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
   by source, language, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still
   to come, the old size included. Pictures no mounted card shows go first, unseen longest first. The
-  list keeps cards mounted past both its edges, so then the ones off screen give theirs up, farthest
-  first. Such a card keeps its buttons and an empty plate of the picture's size, so nothing being
-  read moves and the focus stays, and it is drawn again once seen. A picture on screen is never
-  dropped: a position is measured a turn before it is used, so what the list moved since counts
-  against dropping a picture, and against drawing for the card that asked. With no room even then a
-  card waits as it is. An empty plate on screen that can't be drawn is its code again once the focus
-  has left it.
+  list keeps cards mounted past both its edges, so next come the cards at least the list's own height
+  off screen, farthest first. A position is a turn old when it is used, and that margin keeps an
+  ordinary scroll from reaching such a card in between. A longer jump can, and its picture is then
+  drawn again. The card keeps its buttons and an empty plate of the picture's size, so nothing being
+  read moves and the focus stays. It is drawn again once seen, or if it can't be, that card alone
+  reads its code. If nothing is that far away, a card waits as it is until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
   of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.

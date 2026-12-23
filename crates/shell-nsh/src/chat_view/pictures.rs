@@ -27,6 +27,9 @@ const MOST: usize = 8;
 const MOST_BYTES: u32 = 32 * 1024 * 1024;
 /// What one drawing may add.
 const LARGEST: u32 = MAX_PIXELS * 4;
+/// How far off screen a card is before its picture can give up its room, in the list's heights. A
+/// position is a turn old when it is used, and few scrolls go this far in one.
+const AFAR: f32 = 1.0;
 /// How often a drawing looks again for the worker's slot, which one just ended can still hold.
 const SLOT_LOOK: Duration = Duration::from_millis(50);
 /// The drawings in a row that may find the slot taken, each after waiting [`TIME`] for it. Then
@@ -199,8 +202,8 @@ fn face(kept: &[Kept], source: &Written, form: Option<Form>) -> Option<usize> {
 }
 
 /// Makes room for one more picture. The ones no card shows go first, unseen longest first. Then the
-/// ones whose every card is off screen, by the points each card is `away`, farthest first; a card
-/// not in it counts as on screen. Those leave an empty plate, so nothing around them moves.
+/// ones whose every card is [`AFAR`], by how far each card is `away`, farthest first; a card not in
+/// it counts as on screen. Those leave an empty plate, so nothing around them moves.
 fn room(kept: &mut Vec<Kept>, cards: &[Card], away: &HashMap<u64, f32>) -> bool {
     loop {
         let drawn = kept.iter().filter(|kept| kept.shown.image.is_some());
@@ -226,7 +229,7 @@ fn room(kept: &mut Vec<Kept>, cards: &[Card], away: &HashMap<u64, f32>) -> bool 
             .iter()
             .enumerate()
             .filter(|&(at, _)| kept[at].shown.image.is_some())
-            .filter_map(|(at, near)| near.filter(|near| *near > 0.0).map(|near| (at, near)))
+            .filter_map(|(at, near)| near.filter(|near| *near >= AFAR).map(|near| (at, near)))
             .max_by(|(_, a), (_, b)| a.total_cmp(b));
         let Some((farthest, _)) = farthest else {
             return false;
@@ -371,84 +374,60 @@ impl Pictures {
         self.0.with(|store| store.turns)
     }
 
-    /// Draws `source` at `form`, for a card at `spot` that was on screen in the conversation's
-    /// `turn`, unless a drawing is out or there is no room. The list keeps cards mounted past both
-    /// its edges, so when mounted cards hold all the room, those off screen give theirs up. Nothing
-    /// is queued: the card looks again at the next change. `large` is the diagram this makes
-    /// larger, which goes back to its usual size when that fails.
+    /// Draws `source` at `form`, for the card at `at` seen on screen in the conversation's `turn`,
+    /// unless a drawing is out or there is no room. The list keeps cards mounted past both its
+    /// edges, so when those hold all the room, the ones [`AFAR`] give theirs up. Nothing is queued:
+    /// the card looks again at the next change.
     pub(super) async fn want(
         self,
         source: &Written,
         form: Memo<Option<Form>>,
-        large: Memo<Option<Place>>,
-        spot: Spot,
+        at: Memo<Option<Place>>,
         turn: u64,
     ) {
-        let spots: Vec<_> = self.0.with(|store| {
-            if store.running.is_some() || room(&mut store.kept, &store.cards, &HashMap::new()) {
-                return Vec::new();
-            }
-            store.spots.iter().map(|(&id, &spot)| (id, spot)).collect()
+        let full = self.0.with(|store| {
+            store.running.is_none() && !room(&mut store.kept, &store.cards, &HashMap::new())
         });
         let mut away = HashMap::new();
-        if !spots.is_empty() {
-            let asking = spot.away();
+        if full {
+            let spots = self.0.with(|store| store.spots.clone());
             let looks: Vec<_> = spots.iter().map(|(id, spot)| (*id, spot.away())).collect();
-            if asking.await >= 0.0 {
-                return;
-            }
             for (id, look) in looks {
                 away.insert(id, look.await);
             }
         }
-        // Nothing is waited for from here on, so what was measured still holds.
-        if let Some(form) = form.get_untracked() {
-            self.draw(source, form, large.get_untracked(), &away, spot, turn);
+        if let (Some(form), Some(at)) = (form.get_untracked(), at.get_untracked()) {
+            self.draw(source, form, at, &away, turn);
         }
     }
 
-    fn draw(
-        self,
-        source: &Written,
-        form: Form,
-        large: Option<Place>,
-        away: &HashMap<u64, f32>,
-        spot: Spot,
-        turn: u64,
-    ) {
-        let (started, emptied) = self.0.with(|store| {
+    fn draw(self, source: &Written, form: Form, at: Place, away: &HashMap<u64, f32>, turn: u64) {
+        let mut reads = false;
+        let started = self.0.with(|store| {
             if store.running.is_some() || store.turns != turn || store.settled(source, form) {
-                return (None, false);
+                return None;
             }
-            let counts = |store: &Store| {
-                let drawn = store.kept.iter().filter(|kept| kept.shown.image.is_some());
-                (store.kept.len(), drawn.count())
-            };
-            let before = counts(store);
-            let given_up = store.given_up(source);
-            if given_up || !room(&mut store.kept, &store.cards, away) {
-                store.starved |= !given_up;
-                // On screen with no picture to come, an empty plate is its code again, once the
-                // focus isn't on its buttons.
-                if !spot.has_focus() {
-                    store
-                        .kept
-                        .retain(|kept| kept.shown.image.is_some() || kept.source != *source);
-                }
-                return (None, counts(store) != before);
+            if store.given_up(source) {
+                // No picture comes for this card's empty plate, so it reads its code.
+                reads = store.read.insert(at);
+                return None;
             }
-            let emptied = counts(store) != before;
-            let Some(draw) = store.draw.clone() else {
-                return (None, emptied);
-            };
+            if !room(&mut store.kept, &store.cards, away) {
+                store.starved = true;
+                return None;
+            }
+            let draw = store.draw.clone()?;
             let cancel = Cancel::new();
             store.running = Some(cancel.clone());
-            (Some((draw, store.owner, cancel)), emptied)
+            // What this makes larger goes back to its usual size when that fails.
+            let large = store.large.contains(&at).then_some(at);
+            Some((draw, store.owner, cancel, large))
         });
-        if emptied {
+        // The cards that gave up their pictures show it, and so does one that reads its code.
+        if reads || !away.is_empty() {
             self.change();
         }
-        let Some((draw, owner, cancel)) = started else {
+        let Some((draw, owner, cancel, large)) = started else {
             return;
         };
         let (tell, told) = async_channel::bounded(1);

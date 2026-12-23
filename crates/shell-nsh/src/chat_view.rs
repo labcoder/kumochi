@@ -14,10 +14,9 @@ use kumochi_shell_core::threads::chat::{
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, ReaderScrollEvent, ScrollEvent, Scrollable, SharedString,
-    Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
-    list, provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view,
-    when,
+    ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
+    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
+    provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -687,11 +686,9 @@ impl List {
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
-            let at = stored(0.0);
             provide_context(answer::picture::Screen {
                 list: self.element,
                 active: self.active,
-                at,
             });
             let first_visible = signal(false);
             let list = list(
@@ -763,13 +760,7 @@ impl List {
                     self.move_cursor(key);
                 }
             })
-            .on_scroll(move |event: &ScrollEvent| {
-                at.replace(event.offset.y.0);
-            })
             .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
-                if event.offset_installed {
-                    at.replace(event.offset.y.0);
-                }
                 if Some(event.scope) == visit {
                     self.scrolled(event);
                 }
