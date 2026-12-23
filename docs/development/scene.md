@@ -2903,11 +2903,11 @@ the hold and deletes neither drawing, including when the first write is still in
 Provider failure alone does not clear a saved drawing. A hidden host may not paint until it
 is visible again, so elapsed time alone leaves both drawings saved.
 
-Only one redraw holds originals. If another drawing write arrives before first paint, the brain
-clears the still-matching originals before admitting that write, using the existing durable
-clear and retry path. A step continuing an original does not clear its own target. This keeps
-the old drawings from consuming room needed for the next step or forcing another drawing off
-the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
+Only one redraw holds originals. If another full-tool write arrives before a cloud redraw's
+first paint, the brain clears the still-matching originals before admitting that write, using the
+existing durable clear and retry path. A step continuing an original does not clear its own target.
+This keeps the old drawings from consuming room needed for the next step or forcing another
+drawing off the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
 A refusal before paint then reports the loss through the existing replacement notice.
 If the process stops before the old clear commits, recovery may show both.
 
@@ -2922,13 +2922,14 @@ Limits that remain:
 - A spare-slot disconnect before first paint keeps both drawings but loses the association.
   They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
   evict another task's oldest drawing.
-- For local-model redraws, even a free slot doesn't protect the old drawing.
-  They use the existing same-write path. After that write, Stop or a refusal before the first
-  paint can remove the replacement too, leaving neither drawing.
 
-A redraw with another step already queued (including a multi-step Claude Code call) or one
+A full-tool redraw with another step already queued (including a multi-step Claude Code call) or one
 replacing a local drawing also uses the same-write path. These paths preserve the visual handoff
 and speech ordering, not the old drawing on refusal.
+
+An explicit [compact local redraw](tools.md#draw) instead refuses if it cannot keep both
+drawings. Only the successor's first-step paint retires the pinned original; later writes cannot
+clear it on the redraw's behalf.
 
 On the spare-slot path both drawings can overlap at the swap for as long as the successor's
 paint report and the old drawing's removal take. That interval has not been measured.

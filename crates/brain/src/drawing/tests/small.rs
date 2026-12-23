@@ -1,11 +1,16 @@
 use super::*;
-use crate::{context::ConnectionTag, drawing::RedrawPolicy};
+use crate::{
+    context::ConnectionTag,
+    drawing::{RedrawPolicy, small::SmallError},
+};
 
 const LOCAL: ConnectionTag = ConnectionTag(7);
 const PARK: &str =
     r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"},{"from":"Park","to":"Lake"}]}"#;
 const TEA: &str = r#"{"alt":"Making tea","links":[{"from":"Water","to":"Kettle"}]}"#;
 const RAIN: &str = r#"{"alt":"How rain forms","links":[{"from":"Cloud","to":"Drops"}]}"#;
+const REDRAW_PARK: &str =
+    r#"{"alt":"Park without Zoo","redraw":true,"links":[{"from":"Park","to":"Lake"}]}"#;
 
 #[test]
 fn small_call_carriers_do_not_format_arguments() {
@@ -85,7 +90,256 @@ fn a_compact_write_cannot_release_an_unpainted_cloud_redraw() {
 }
 
 #[test]
-fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
+fn only_the_compact_successors_first_paint_retires_the_original() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    store.run(&mut drawing, local(1, "park", vec![], PARK));
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let redraw = store.run(&mut drawing, local(1, "redraw", targets, REDRAW_PARK));
+    assert_eq!(redraw.calls[0].drawn, [wire("small-4")]);
+    assert_eq!(store.visible().len(), 2);
+    assert_eq!(store.cleared, []);
+    store.run(
+        &mut drawing,
+        Input::StepReady {
+            run: RunId(1),
+            scene: SceneId(2),
+            index: 0,
+        },
+    );
+    store.run(&mut drawing, closed(1));
+    drawing.local_author(RunId(2), LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    store.run(&mut drawing, local(2, "tea", targets, TEA));
+    assert_eq!(store.visible().len(), 3);
+    assert_eq!(store.cleared, []);
+
+    store.run(
+        &mut drawing,
+        Input::StepShown {
+            run: RunId(2),
+            scene: SceneId(3),
+            index: 0,
+        },
+    );
+    assert_eq!(store.cleared, []);
+    store.run(
+        &mut drawing,
+        Input::StepShown {
+            run: RunId(1),
+            scene: SceneId(2),
+            index: 0,
+        },
+    );
+    assert_eq!(store.cleared, [SceneId(1)]);
+    assert_eq!(
+        store
+            .visible()
+            .into_iter()
+            .map(|scene| scene.scene)
+            .collect::<Vec<_>>(),
+        [SceneId(2), SceneId(3)]
+    );
+}
+
+fn park_and_redraw(original: &str) -> (Drawing, Store) {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    store.run(&mut drawing, local(1, "park", vec![], original));
+    store.run(
+        &mut drawing,
+        Input::StepShown {
+            run: RunId(1),
+            scene: SceneId(1),
+            index: 0,
+        },
+    );
+    store.run(&mut drawing, closed(1));
+    drawing.local_author(RunId(2), LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let out = store.run(&mut drawing, local(2, "redraw", targets, REDRAW_PARK));
+    assert_eq!(out.calls[0].scene, Some(SceneId(2)));
+    assert_eq!(store.visible().len(), 2);
+    (drawing, store)
+}
+
+#[test]
+fn a_later_full_write_cannot_retire_the_original_of_a_compact_redraw() {
+    let (mut drawing, mut store) = park_and_redraw(PARK);
+    store.run(&mut drawing, closed(2));
+    let full = store.run(
+        &mut drawing,
+        call(3, "full", replacement_args("full", &[text("box", "next")])),
+    );
+    assert_eq!(full.calls[0].scene, Some(SceneId(3)), "{:?}", full.calls);
+    assert_eq!(
+        store
+            .visible()
+            .into_iter()
+            .map(|scene| scene.scene)
+            .collect::<Vec<_>>(),
+        [SceneId(1), SceneId(3)]
+    );
+    assert_eq!(store.cleared, [SceneId(2)]);
+}
+
+#[test]
+fn a_compact_redraw_preserves_its_original_on_stop_refusal_or_disconnect() {
+    for (input, count) in [
+        (
+            Input::StopScenes {
+                run: RunId(2),
+                cuts: SceneCuts::new(Vec::new()).expect("no cut needed for the original"),
+            },
+            1,
+        ),
+        (Input::SceneFailed { scene: SceneId(2) }, 1),
+        (Input::RedrawDisconnected, 2),
+    ] {
+        let (mut drawing, mut store) = park_and_redraw(PARK);
+        store.run(&mut drawing, input);
+        store.run(
+            &mut drawing,
+            Input::StepShown {
+                run: RunId(2),
+                scene: SceneId(2),
+                index: 0,
+            },
+        );
+        let visible = store.visible();
+        assert_eq!(visible.len(), count);
+        assert_eq!(visible[0].scene, SceneId(1));
+    }
+}
+
+#[test]
+fn a_compact_redraw_never_retires_an_original_that_was_edited_or_changed_authors() {
+    for authorship_only in [false, true] {
+        let (mut drawing, mut store) = park_and_redraw(PARK);
+        if authorship_only {
+            drawing.scenes[0].author = crate::drawing::Author::Kept;
+        } else {
+            store.run(&mut drawing, closed(2));
+            drawing.local_author(RunId(3), LOCAL);
+            let args = r#"{"alt":"Add a sign to Zoo","links":[{"from":"Zoo","to":"Sign"}]}"#;
+            let targets = drawing.small_targets(THREAD, LOCAL);
+            let addition = store.run(&mut drawing, local(3, "edit", targets, args));
+            assert_eq!(addition.calls[0].scene, Some(SceneId(1)));
+        }
+        store.run(
+            &mut drawing,
+            Input::StepShown {
+                run: RunId(2),
+                scene: SceneId(2),
+                index: 0,
+            },
+        );
+        assert_eq!(store.cleared, []);
+        assert_eq!(store.visible().len(), 2);
+    }
+}
+
+#[test]
+fn a_compact_redraw_never_retires_an_original_cut_after_it_was_captured() {
+    let staged = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"},{"from":"Park","to":"Lake","stage":2}]}"#;
+    let (mut drawing, mut store) = park_and_redraw(staged);
+    let scene = SceneId(1);
+    let visible = ["small-1", "small-2", "small-3"]
+        .into_iter()
+        .map(|id| handle(&drawing, 1, id))
+        .collect();
+    store.run(
+        &mut drawing,
+        Input::StopScenes {
+            run: RunId(3),
+            cuts: SceneCuts::new(vec![SceneCut {
+                scene,
+                cut: cut(1, visible),
+            }])
+            .expect("one cut"),
+        },
+    );
+    let original = &drawing.scenes[0].state;
+    assert_eq!((original.revision(), original.cut_revision()), (2, 2));
+    store.run(
+        &mut drawing,
+        Input::StepShown {
+            run: RunId(2),
+            scene: SceneId(2),
+            index: 0,
+        },
+    );
+    assert_eq!(store.cleared, []);
+    assert_eq!(store.visible().len(), 2);
+}
+
+#[test]
+fn compact_redraw_refuses_no_room_and_detail_loss_without_touching_the_drawing() {
+    for detail in [false, true] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        drawing.local_author(RunId(1), LOCAL);
+        if detail {
+            let step = r#"{"id":"s1","put":[{"node":{"id":"park","label":"Park","sub":"Open"}},{"node":{"id":"zoo","label":"Zoo"}},{"edge":{"id":"link","from":"park","to":"zoo"}}]}"#;
+            store.run(
+                &mut drawing,
+                call(1, "detailed", args("detailed", &[step.into()])),
+            );
+        } else {
+            store.run(&mut drawing, local(1, "park", vec![], PARK));
+            for name in ["cloud-one", "cloud-two", "cloud-three"] {
+                store.run(
+                    &mut drawing,
+                    call(2, name, args(name, &[text("box", name)])),
+                );
+            }
+        }
+        let before = store.visible();
+        assert_eq!(before.len(), if detail { 1 } else { 4 });
+        drawing.local_author(RunId(3), LOCAL);
+        let targets = drawing.small_targets(THREAD, LOCAL);
+        let out = store.run(&mut drawing, local(3, "redraw", targets, REDRAW_PARK));
+        let reason = if detail {
+            SmallError::Details
+        } else {
+            SmallError::RedrawRoom
+        };
+        assert_eq!(out.calls[0].error, Some(reason.call_error()));
+        assert_eq!(store.visible(), before);
+        assert_eq!(store.cleared, []);
+    }
+}
+
+#[test]
+fn a_redraw_with_all_new_names_needs_a_single_eligible_original() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    store.run(&mut drawing, local(1, "park", vec![], PARK));
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    store.run(&mut drawing, local(1, "tea", targets, TEA));
+    let redraw = r#"{"alt":"Rain","redraw":true,"links":[{"from":"Cloud","to":"Drops"}]}"#;
+    let both = drawing.small_targets(THREAD, LOCAL);
+    let denied = store.run(&mut drawing, local(1, "ambiguous", both, redraw));
+    assert_eq!(denied.calls[0].error, Some(SmallError::Target.call_error()));
+    assert_eq!(store.visible().len(), 2);
+    store.run(
+        &mut drawing,
+        Input::ClearScenes {
+            scenes: vec![SceneId(2)],
+        },
+    );
+    let single = drawing.small_targets(THREAD, LOCAL);
+    let accepted = store.run(&mut drawing, local(1, "replace", single, redraw));
+    assert_eq!(accepted.calls[0].scene, Some(SceneId(3)));
+    assert_eq!(store.visible().len(), 2);
+    assert_eq!(store.cleared, [SceneId(2)]);
+}
+
+#[test]
+fn local_create_and_add_work_but_omitting_a_box_or_edge_does_not_remove_it() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();
     drawing.local_author(RunId(1), LOCAL);
@@ -108,11 +362,11 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
     for (call, arguments) in [
         (
             "arrow",
-            r#"{"alt":"Remove the Zoo arrow","redraw":true,"links":[{"from":"Park","to":"Lake"},{"from":"Zoo"}]}"#,
+            r#"{"alt":"Park and Lake","links":[{"from":"Park","to":"Lake"},{"from":"Zoo"}]}"#,
         ),
         (
             "box",
-            r#"{"alt":"Remove Zoo","redraw":true,"links":[{"from":"Park","to":"Lake"}]}"#,
+            r#"{"alt":"Park and Lake","redraw":false,"links":[{"from":"Park","to":"Lake"}]}"#,
         ),
     ] {
         let targets = drawing.small_targets(THREAD, LOCAL);
@@ -120,7 +374,7 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
         assert_eq!(trace(&out), Vec::<String>::new());
         assert_eq!(
             out.calls[0].tool_text(),
-            "drawn: []; stopped: Redraw is not available.; This tool cannot remove existing boxes or arrows."
+            "drawn: []; Links already shown. Nothing changed."
         );
         assert_eq!(store.visible(), original);
     }
@@ -151,14 +405,14 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
     assert_eq!(trace(&stale), Vec::<String>::new());
     assert_eq!(
         stale.calls[0].tool_text(),
-        "drawn: []; stopped: The diagram changed while this request was running.; This tool cannot remove existing boxes or arrows."
+        "drawn: []; stopped: The diagram changed while this request was running."
     );
     let current = drawing.small_targets(THREAD, LOCAL);
     let duplicate = store.run(&mut drawing, local(2, "draw-3", current, addition));
     assert_eq!(trace(&duplicate), Vec::<String>::new());
     assert_eq!(
         duplicate.calls[0].tool_text(),
-        "drawn: []; Links already shown. Nothing changed.; This tool cannot remove existing boxes or arrows."
+        "drawn: []; Links already shown. Nothing changed."
     );
 }
 
@@ -237,9 +491,7 @@ fn a_link_clash_names_only_matched_boxes_from_the_same_local_server() {
         let end = &out.calls[0];
         assert_eq!(
             end.tool_text(),
-            format!(
-                "drawn: []; stopped: These box names do not identify one diagram: {labels}.; This tool cannot remove existing boxes or arrows."
-            )
+            format!("drawn: []; stopped: These box names do not identify one diagram: {labels}.")
         );
         for name in ["Kettle", "Cloud", "Water", OTHER] {
             crate::test_support::assert_no_preview(&format!("{end:?}"), name);
@@ -274,7 +526,7 @@ fn link_selection_uses_the_current_name_of_a_relabeled_box() {
     assert_eq!(trace(&out), Vec::<String>::new());
     assert_eq!(
         out.calls[0].tool_text(),
-        "drawn: []; stopped: This drawing can't take additional boxes or links.; This tool cannot remove existing boxes or arrows."
+        "drawn: []; stopped: This drawing can't take additional boxes or links."
     );
     assert_eq!(store.visible(), before);
 

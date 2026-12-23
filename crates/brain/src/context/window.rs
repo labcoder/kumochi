@@ -101,8 +101,9 @@ mod tests {
             .expect("properties");
         assert_eq!(
             arguments.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["alt", "links", "shapes"]
+            ["alt", "links", "redraw", "shapes"]
         );
+        assert_eq!(arguments["redraw"]["type"], "boolean");
         let least = tool_bytes(&small) * 2;
         assert_eq!(drawing(least - 1), None);
         assert_eq!(drawing(least), Some(small.clone()));

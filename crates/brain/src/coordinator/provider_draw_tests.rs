@@ -5601,7 +5601,7 @@ fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() 
     let committed = result(&effects);
     assert_eq!(
         committed.output,
-        ToolOutput::Text("drawn: [small-4]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; This tool cannot remove existing boxes or arrows.".into())
+        ToolOutput::Text("drawn: [small-4]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
     );
     let stored = commit_result(&mut core, &mut store, &scratch, &committed);
     let round = stored

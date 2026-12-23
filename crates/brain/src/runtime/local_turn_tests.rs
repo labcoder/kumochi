@@ -339,7 +339,7 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
 }
 
 /// The fields of the compact drawing tool, the only one a local model is offered.
-const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
+const COMPACT: [&str; 4] = ["alt", "links", "redraw", "shapes"];
 
 fn names(fields: &[&str]) -> BTreeSet<String> {
     fields.iter().map(|&field| field.to_owned()).collect()

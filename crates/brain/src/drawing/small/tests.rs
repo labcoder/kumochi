@@ -22,7 +22,7 @@ fn continuing(raw: &str, current: &SceneState) -> Result<Expansion, SmallError> 
 
 fn records(expansion: Expansion) -> (SceneState, Vec<Step>) {
     let (records, after) = match expansion.plan {
-        Plan::Draw(records) | Plan::Replace(records) => records.into_parts(),
+        Plan::Draw(records) | Plan::Replace(records, _) => records.into_parts(),
         Plan::Unchanged => panic!("checked records"),
     };
     assert!(!after);
@@ -442,7 +442,7 @@ fn redraw_removes_an_arrow_or_a_box_only_by_planning_a_fresh_scene() {
     ] {
         let raw = format!(r#"{{"alt":"Park and Lake","redraw":true,"links":{links}}}"#);
         let expanded = continuing(&raw, &old).expect("explicit redraw");
-        assert!(matches!(expanded.plan, Plan::Replace(_)));
+        assert!(matches!(expanded.plan, Plan::Replace(_, 0)));
         let (mut new, steps) = records(expanded);
         assert_eq!(new.header().scene, id("next"));
         assert_eq!(new.header().others, Others::Keep);

@@ -231,7 +231,7 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
         .expect("draw properties");
     assert_eq!(
         properties.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["alt", "links", "shapes"]
+        ["alt", "links", "redraw", "shapes"]
     );
 }
 

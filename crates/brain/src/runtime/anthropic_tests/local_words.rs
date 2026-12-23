@@ -1621,7 +1621,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             .expect("draw properties");
         assert_eq!(
             properties.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["alt", "links", "shapes"],
+            ["alt", "links", "redraw", "shapes"],
             "{out:?} with {context} tokens"
         );
         assert_eq!(

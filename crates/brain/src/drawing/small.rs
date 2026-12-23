@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use kumochi_scene::limits::{MAX_STEP_OPS, MAX_STEPS};
-use kumochi_scene::record::{Edge, Node, NodeShape, Others, Surface};
+use kumochi_scene::record::{Edge, Node, NodeShape, Others, Start, Surface};
 use kumochi_scene::text::{Bounded, Text};
 use kumochi_scene::{Op, SceneEvent, SceneState, WireId};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -24,7 +24,9 @@ pub enum SmallError {
     Empty,
     #[error("Number stages in order from 1.")]
     Stage,
-    #[error("A redraw needs one current diagram and a nonempty list of links.")]
+    #[error(
+        "A redraw needs a nonempty list of links and one current diagram. If several are open, ask which to redraw."
+    )]
     Target,
     #[error("This drawing can't take additional boxes or links.")]
     AddTarget,
@@ -42,8 +44,10 @@ pub enum SmallError {
     StaleTarget,
     #[error("Drawing is not ready.")]
     Busy,
-    #[error("Redraw is not available.")]
-    RedrawUnavailable,
+    #[error(
+        "There is not enough room for the redraw alongside the original. The original was left unchanged."
+    )]
+    RedrawRoom,
     #[error(transparent)]
     Record(#[from] CallError),
 }
@@ -81,15 +85,13 @@ pub(super) struct Expansion {
 #[derive(Debug)]
 pub(super) enum Plan {
     Draw(DrawRecords),
-    #[cfg(test)]
-    Replace(DrawRecords),
+    Replace(DrawRecords, usize),
     Unchanged,
 }
 
 #[derive(Clone, Copy)]
-enum Offer {
-    CreateAdd,
-    #[cfg(test)]
+enum LinkMode {
+    Add,
     Redraw,
 }
 
@@ -233,6 +235,7 @@ impl<'a> Graph<'a> {
                 continue;
             };
             let kept = scene.step(revision - 1).is_some();
+            graph.details |= kept && (step.say.is_some() || step.start != Start::default());
             if kept
                 && step
                     .set
@@ -390,27 +393,24 @@ pub(super) fn expand(
     new_name: &WireId,
     current: Option<&SceneState>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw)
+    expand_inner(raw, new_name, |_, _| Ok(current.map(|scene| (0, scene))))
 }
 
-pub(super) fn create_or_add(
+pub(super) fn expand_current(
     raw: &[u8],
     new_name: &WireId,
     current: Result<Vec<&SceneState>, SmallError>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(
-        raw,
-        new_name,
-        |links| diagram_for(&current?, links),
-        Offer::CreateAdd,
-    )
+    expand_inner(raw, new_name, |links, redraw| {
+        diagram_for(&current?, links, redraw)
+    })
 }
 
 pub(super) fn screen_safe(raw: &[u8]) -> bool {
-    arguments(raw, Offer::CreateAdd).is_ok()
+    arguments(raw).is_ok()
 }
 
-fn arguments(raw: &[u8], offer: Offer) -> Result<Args, SmallError> {
+fn arguments(raw: &[u8]) -> Result<Args, SmallError> {
     if raw.len() > MAX_ARGS {
         return Err(SmallError::TooLarge);
     }
@@ -421,24 +421,20 @@ fn arguments(raw: &[u8], offer: Offer) -> Result<Args, SmallError> {
     if args.alt.as_str().trim().is_empty() {
         return Err(SmallError::Invalid);
     }
-    if matches!(offer, Offer::CreateAdd) && args.redraw.is_some() {
-        return Err(SmallError::RedrawUnavailable);
-    }
     Ok(args)
 }
 
 fn expand_inner<'a>(
     raw: &[u8],
     new_name: &WireId,
-    target: impl FnOnce(&[Link]) -> Result<Option<&'a SceneState>, SmallError>,
-    offer: Offer,
+    target: impl FnOnce(&[Link], LinkMode) -> Result<Option<(usize, &'a SceneState)>, SmallError>,
 ) -> Result<Expansion, SmallError> {
     let Args {
         alt,
         redraw,
         links,
         shapes,
-    } = arguments(raw, offer)?;
+    } = arguments(raw)?;
     let redraw = redraw == Some(true);
     let mut notes = Vec::new();
     let links = nonempty(links, "Ignored empty links.", &mut notes);
@@ -452,15 +448,26 @@ fn expand_inner<'a>(
             if shapes.is_some() {
                 notes.push("Used links and skipped the shapes.");
             }
-            let chosen = target(&links)?;
-            let (graph, begin, replace) =
-                link_target(new_name, chosen, &alt, redraw.then_some(&*links), &mut ids)?;
+            let mode = if redraw {
+                LinkMode::Redraw
+            } else {
+                LinkMode::Add
+            };
+            let chosen = target(&links, mode)?;
+            let (graph, begin, replace) = link_target(
+                new_name,
+                chosen.map(|(_, scene)| scene),
+                &alt,
+                redraw.then_some(&*links),
+                &mut ids,
+            )?;
+            let replace = chosen.filter(|_| replace).map(|(at, _)| at);
             (link_stages(graph, &links, &mut ids)?, begin, replace)
         }
         (None, Some(shapes)) if !redraw => (
             vec![shape_puts(&shapes, &mut ids, &mut notes)?],
             begin(new_name, &alt, Others::Keep),
-            false,
+            None,
         ),
         (None, Some(_)) => return Err(SmallError::Target),
         (None, None) => return Err(SmallError::Empty),
@@ -482,19 +489,11 @@ fn expand_inner<'a>(
         return Err(SmallError::TooLarge);
     }
     let records = validate_draw(&bytes)?.records;
-    if replace {
-        #[cfg(test)]
-        return Ok(Expansion {
-            plan: Plan::Replace(records),
-            notes,
-        });
-        #[cfg(not(test))]
-        return Err(SmallError::RedrawUnavailable);
-    }
-    Ok(Expansion {
-        plan: Plan::Draw(records),
-        notes,
-    })
+    let plan = match replace {
+        Some(at) => Plan::Replace(records, at),
+        None => Plan::Draw(records),
+    };
+    Ok(Expansion { plan, notes })
 }
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
@@ -504,7 +503,8 @@ fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
 fn diagram_for<'a>(
     diagrams: &[&'a SceneState],
     links: &[Link],
-) -> Result<Option<&'a SceneState>, SmallError> {
+    mode: LinkMode,
+) -> Result<Option<(usize, &'a SceneState)>, SmallError> {
     let names: Vec<_> = diagrams.iter().map(|diagram| box_names(diagram)).collect();
     let known: BTreeMap<_, _> = links
         .iter()
@@ -514,20 +514,22 @@ fn diagram_for<'a>(
         .collect();
 
     if known.is_empty() {
-        return if let [only] = diagrams
-            && matches!(links, [link] if link.to.is_none())
-        {
-            Ok(Some(only))
-        } else {
-            Ok(None)
+        return match (diagrams, mode) {
+            ([only], LinkMode::Redraw) => Ok(Some((0, only))),
+            ([only], LinkMode::Add) if matches!(links, [link] if link.to.is_none()) => {
+                Ok(Some((0, only)))
+            }
+            (_, LinkMode::Redraw) => Err(SmallError::Target),
+            _ => Ok(None),
         };
     }
     let mut matches = diagrams
         .iter()
         .zip(&names)
-        .filter(|(_, boxes)| known.keys().all(|name| boxes.contains(name)));
+        .enumerate()
+        .filter(|(_, (_, boxes))| known.keys().all(|name| boxes.contains(name)));
     match (matches.next(), matches.next()) {
-        (Some((&diagram, _)), None) => Ok(Some(diagram)),
+        (Some((at, (&diagram, _))), None) => Ok(Some((at, diagram))),
         _ => Err(SmallError::AmbiguousTarget(
             known.into_values().cloned().collect(),
         )),
@@ -590,7 +592,11 @@ fn link_target<'a>(
                 return Err(SmallError::Target);
             }
             *ids = Ids::default();
-            return Ok((Graph::default(), begin(new_name, alt, Others::Keep), true));
+            let mut header = current.header().clone();
+            header.scene = new_name.clone();
+            header.alt = alt.clone();
+            header.others = Others::Keep;
+            return Ok((Graph::default(), json!(header), true));
         }
     }
     Ok((graph, json!(current.header()), false))

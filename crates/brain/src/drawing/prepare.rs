@@ -114,7 +114,7 @@ impl Drawing {
     /// Lays an admitted step out before its write, sealing the reducer as a write does.
     pub(super) fn prepare_step(&mut self, step: StepWait, write: Write, out: &mut Output) {
         let input = self.step_input(&step);
-        if self.paint_metrics.is_none() && !matches!(input, Ok(Some(_))) {
+        if step.redraw.is_none() && self.paint_metrics.is_none() && !matches!(input, Ok(Some(_))) {
             self.write(Wait::Step(Box::new(step)), write, out);
             return;
         }
@@ -263,8 +263,22 @@ impl Drawing {
             return None;
         }
         let at = self.open_call(step.run, &step.call)?;
-        if let Some(error) = step.interrupted.take() {
+        if let Some(error) = step
+            .interrupted
+            .take()
+            .or(step.clear_requested.then_some(CallError::Interrupted))
+        {
             self.end(at, Some(error), out);
+            return None;
+        }
+        if let Some(super::redraw::Originals::Local(original)) = &step.redraw
+            && !self.original_is_current(original)
+        {
+            self.end(
+                at,
+                Some(super::small::SmallError::StaleTarget.call_error()),
+                out,
+            );
             return None;
         }
         if let Pend::Held { scene, .. } = &step.scene
@@ -378,6 +392,16 @@ impl Drawing {
             .is_some_and(|(_, bytes)| retained + bytes > MAX_RETAINED_BYTES)
         {
             step.laid = None;
+        }
+        if matches!(step.redraw, Some(super::redraw::Originals::Local(_)))
+            && !step
+                .laid
+                .as_ref()
+                .is_some_and(|(layout, bytes)| self.redraw_fits(layout, *bytes))
+            && let Some(at) = self.open_call(step.run, &step.call)
+        {
+            self.end(at, Some(CallError::TooMuchToPaint { cleared: false }), out);
+            return;
         }
         self.write(Wait::Step(step), write, out);
     }

@@ -141,7 +141,7 @@ pub enum CallError {
     /// picture.
     #[error("drawing.ScreenChanged")]
     ScreenChanged,
-    /// A refusal from the local create/add vocabulary.
+    /// A refusal from the local compact vocabulary.
     #[error(transparent)]
     Small(Box<small::SmallError>),
 }
@@ -293,7 +293,6 @@ impl CallEnd {
                 text.push_str("; ");
                 text.push_str(note);
             }
-            text.push_str("; This tool cannot remove existing boxes or arrows.");
         }
         text
     }
@@ -308,6 +307,7 @@ pub(super) struct Call {
     pub(super) run: RunId,
     pub(super) id: CallId,
     pub(super) redraw: Option<RedrawPolicy>,
+    compact_original: Option<super::redraw::Original>,
     thread: ThreadId,
     guard: CallState,
     scene: Bound,
@@ -582,7 +582,7 @@ impl Drawing {
         } else {
             Err(small::SmallError::StaleTarget)
         };
-        match small::create_or_add(args, &name, current) {
+        match small::expand_current(args, &name, current) {
             Ok(small::Expansion { plan, notes }) => {
                 self.calls[at].small = Some(notes);
                 match plan {
@@ -591,14 +591,16 @@ impl Drawing {
                         self.end(at, None, out);
                         None
                     }
-                    #[cfg(test)]
-                    small::Plan::Replace(_) => {
-                        self.end(
-                            at,
-                            Some(small::SmallError::RedrawUnavailable.call_error()),
-                            out,
-                        );
-                        None
+                    small::Plan::Replace(records, target) => {
+                        if self.redraw.is_some() {
+                            self.end(at, Some(small::SmallError::RedrawRoom.call_error()), out);
+                            return None;
+                        }
+                        let original = self
+                            .redraw_original(targets[target].scene)
+                            .expect("the target was read from the unchanged live scene set");
+                        self.calls[at].compact_original = Some(original);
+                        Some(records)
                     }
                 }
             }
@@ -726,6 +728,7 @@ impl Drawing {
             run,
             id: id.clone(),
             redraw: None,
+            compact_original: None,
             thread,
             guard: CallState::default(),
             scene: Bound::None,
@@ -997,6 +1000,13 @@ impl Drawing {
             step = rest;
         }
         let small = self.calls[at].small.is_some();
+        let original = self.calls[at].compact_original.clone();
+        if let Some(original) = &original
+            && (existing.is_some() || !self.original_is_current(original))
+        {
+            self.end(at, Some(small::SmallError::StaleTarget.call_error()), out);
+            return Ok(());
+        }
         if !small && self.make_room_for_write(existing, out) {
             let call = &mut self.calls[at];
             call.redraw = Some(RedrawPolicy::Legacy);
@@ -1128,7 +1138,7 @@ impl Drawing {
             fenced: false,
             clear_requested: false,
             loss_suppressed,
-            redraw: Vec::new(),
+            redraw: original.map(super::redraw::Originals::Local),
             interrupted: None,
             laid: None,
             fit: Fit::Whole,
@@ -1148,9 +1158,12 @@ impl Drawing {
 
     /// The visible scenes whose contents are hidden from a run with `author`.
     pub(super) fn hidden_from(&self, author: &super::Author) -> Vec<SceneId> {
+        let original = self.local_redraw_original();
         self.scenes
             .iter()
-            .filter(|held| !held.gone && held.author.hides_from(author))
+            .filter(|held| {
+                !held.gone && Some(held.scene) != original && held.author.hides_from(author)
+            })
             .map(|held| held.scene)
             .collect()
     }
@@ -1338,6 +1351,13 @@ impl Drawing {
 
     /// Ends a call: its scene hears whether it completed, and the coordinator gets its result.
     pub(super) fn end(&mut self, at: usize, error: Option<CallError>, out: &mut Output) {
+        let compact_redraw = self.calls[at].compact_original.take().is_some();
+        let error = match error {
+            Some(error) if compact_redraw && lacks_redraw_room(&error) => {
+                Some(small::SmallError::RedrawRoom.call_error())
+            }
+            error => error,
+        };
         let scene = match self.calls[at].scene {
             Bound::Held(scene) => Some(scene),
             Bound::None | Bound::New(_) => None,
@@ -1638,6 +1658,23 @@ impl Drawing {
             .iter()
             .any(|ledger| ledger.run == run && ledger.failed)
     }
+}
+
+fn lacks_redraw_room(error: &CallError) -> bool {
+    matches!(
+        error,
+        CallError::TooMuchToPaint { .. }
+            | CallError::Step(StepError {
+                code: ErrorCode::OverBudget(
+                    Budget::VisibleScenes
+                        | Budget::LiveObjects
+                        | Budget::DiagramNodes
+                        | Budget::DiagramEdges
+                        | Budget::Residency
+                ),
+                ..
+            })
+    )
 }
 
 fn parse_intake(bytes: &[u8], surface: RecordSurface, index: u32) -> Result<DrawRecord, StepError> {
