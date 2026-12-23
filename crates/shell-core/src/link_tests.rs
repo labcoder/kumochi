@@ -7009,7 +7009,7 @@ fn a_show_screen_write_settling_after_reconnect_leaves_the_hold_s_cancel_to_the_
 
 #[cfg(debug_assertions)]
 #[test]
-fn a_queued_pair_refuses_screen_turns_while_typed_screen_is_dormant() {
+fn a_queued_pair_takes_a_covered_screen_turn_and_never_an_include() {
     use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
     use kumochi_protocol::message::{LeaseGeneration, NoticeRevision, ScreenChoice, TypedRelease};
 
@@ -7031,24 +7031,25 @@ fn a_queued_pair_refuses_screen_turns_while_typed_screen_is_dormant() {
         thread::sleep(Duration::from_millis(2));
     }
     let lease = LeaseGeneration(1);
-    for screen in [
-        ScreenChoice::Screen(Box::new(TypedRelease {
-            lease,
-            t_qpc: 10,
-            excluded_qpc: 10,
-            pointer: ReleasePointer(PhysicalPoint([0, 0])),
-            notice: NoticeRevision::FIRST,
-        })),
-        ScreenChoice::Include { lease },
-    ] {
+    let send = |screen| {
         let turn = DataToBrain::TextSubmit {
             turn: 1,
-            screen: screen.clone(),
+            screen,
             thread: Some(ThreadId(1)),
             text: "look".into(),
         };
-        assert!(pipe.handle.send_data(&session, turn).is_err(), "{screen:?}");
-    }
+        pipe.handle.send_data(&session, turn)
+    };
+    let include = send(ScreenChoice::Include { lease });
+    assert!(matches!(include, Err(SendDenied::Busy)), "{include:?}");
+    let covered = send(ScreenChoice::Screen(Box::new(TypedRelease {
+        lease,
+        t_qpc: 10,
+        excluded_qpc: 10,
+        pointer: ReleasePointer(PhysicalPoint([0, 0])),
+        notice: NoticeRevision::FIRST,
+    })));
+    assert!(covered.is_ok(), "{covered:?}");
     pipe.handle.end(&session);
     assert!(pipe.link.join().unwrap());
     assert!(brain.join().unwrap());

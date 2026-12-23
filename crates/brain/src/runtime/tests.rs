@@ -1581,6 +1581,7 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
     };
     let scratch = Scratch::new("typed-screen-dormant");
     let mut brain = test_support::brain(&scratch, "0 text a");
+    brain.holds.refuse_typed_screens();
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {

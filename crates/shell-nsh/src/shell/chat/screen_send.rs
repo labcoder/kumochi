@@ -3,7 +3,7 @@
 //! exclude and the screen watch's start. Its custody permit rides the cover, so the box's words
 //! are claimed once written and come home by custody's rules otherwise; an end before the write
 //! writes nothing and gives the permit back. The pump owns the check; the box ticks only the offer
-//! it drew and presses with the check it showed. Dormant while `TYPED_SCREEN` is off.
+//! it drew and presses with the check it showed.
 
 use std::time::Instant;
 
@@ -156,7 +156,7 @@ impl Shell {
         &self,
     ) -> Option<Result<ScreenCheck, ScreenWhy>> {
         #[cfg(test)]
-        let on = TYPED_SCREEN || self.chat.0.borrow().compose.typed_screen;
+        let on = (self.chat.0.borrow().compose.typed_screen).unwrap_or(TYPED_SCREEN);
         #[cfg(not(test))]
         let on = TYPED_SCREEN;
         if !on {
@@ -445,10 +445,10 @@ use kumochi_shell_core::attach::NoPick;
 
 #[cfg(test)]
 impl Shell {
-    /// Offers typed messages the screen or not, as `TYPED_SCREEN` will.
+    /// Offers typed messages the screen or not, whatever `TYPED_SCREEN` says.
     #[expect(clippy::fn_params_excessive_bools, reason = "the switch it stands for")]
     pub(crate) fn offer_typed_screen_for_tests(&self, on: bool) {
-        self.chat.0.borrow_mut().compose.typed_screen = on;
+        self.chat.0.borrow_mut().compose.typed_screen = Some(on);
     }
 
     /// The check the box's button would tick now.

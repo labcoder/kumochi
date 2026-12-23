@@ -66,7 +66,8 @@ Try again once that work is done.
 **Your data** group with **Clear Kumo's chat** and **Delete everything**
 ([Accounts](accounts.md#delete-everything)). While
 it's on, a hold to talk also sends the model you're using one screenshot of the screen your
-pointer is on, taken when you let go. The screenshot goes to the model service you connected and
+pointer is on, taken when you let go. It's only for holds: a message you type sends your screen only
+when you [include it](chat.md#include-your-screen). The screenshot goes to the model service you connected and
 nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through
 Claude Code's own process, which may keep a copy for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). The setting starts on, unless

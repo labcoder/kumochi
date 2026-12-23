@@ -331,9 +331,9 @@ pub(super) struct Compose {
     /// Conversations whose message lost its check, each until its own box ticks, unticks or sends:
     /// the check can go while no box shows, and the person hears it once back there.
     pub(super) screen_gone: Vec<SlotKey>,
-    /// Tests offer typed messages the screen; production reads `TYPED_SCREEN`.
+    /// A test's own switch, in place of `TYPED_SCREEN`.
     #[cfg(test)]
-    pub(super) typed_screen: bool,
+    pub(super) typed_screen: Option<bool>,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.

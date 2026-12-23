@@ -98,6 +98,8 @@ is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 
 goes. Everything visible on that screen is in the screenshot, including passwords,
 notifications and windows running as administrator. Kumochi doesn't look for or hide anything
 in it, so turn the setting off, or move what you don't want sent out of view, before you hold.
+The setting is only for holds: with it off, you can still
+[include your screen](chat.md#include-your-screen) in a message you type.
 The setting starts on, unless you had turned off the earlier setting that shared one window.
 
 Three things are left out: Kumochi's own dock and panels; windows of apps that ask Windows to

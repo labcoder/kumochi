@@ -4202,6 +4202,19 @@ fn the_screen_button_ticks_only_the_offer_it_was_drawn_for() {
     assert_eq!(off.screen(now), None);
 }
 
+/// Where no screen can be captured, as on a Mac today, there is no button. Mutations:
+/// `TYPED_SCREEN` is off; give a reason for a system that can't capture.
+#[test]
+fn a_shipped_box_offers_the_screen_only_where_one_can_be_captured() {
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    assert!(matches!(shell.screen_offered(), Some(Ok(_))));
+    let state = ScreenHolds::Off(ScreenOff::Unsupported);
+    let generation = 1;
+    batch(&mut shell, [LinkEvent::ScreenHolds { generation, state }]);
+    assert_eq!(shell.screen_offered(), None);
+}
+
 /// With "Kumo can see what you see" off, the button says what stops this message, never that the
 /// switch is off, and a switch not known to be saved off says so. Mutations: give the model as the
 /// reason for the switch; give the switch as the reason for the model.

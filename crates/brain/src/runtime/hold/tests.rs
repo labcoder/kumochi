@@ -2418,7 +2418,7 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
     let (mut rig, sol, luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     // The switch off then leaves an offer for typed messages only, which no hold may use.
-    brain.holds.typed.on = true;
+    brain.holds.typed.on = Some(true);
     // The pin, the switch, and how the part ends: open (`None`), or closed with its line, if any.
     let cases = [
         (Some(luna), true, Some(Some(ScreenClass::ModelCantSee))),

@@ -2580,7 +2580,7 @@ image never makes the field again. Nothing shows while the pump offers no image.
 `screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
 pill: the screen button right of the picture button, and in the same row above the words the chip while
 the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
-screen, which is always so while `TYPED_SCREEN` is off.
+screen: where the system can't capture one, as on macOS today, or with `TYPED_SCREEN` off.
 
 - **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
   included, even if nothing could be offered now. It takes no picture, and gives the field the focus.
@@ -3780,8 +3780,6 @@ the words and the check in the box. The lease is
 requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
 Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
 talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.
-Dormant: nothing is offered until typed screen is on (`TYPED_SCREEN`, OSC-1105), and no view draws
-the button yet.
 
 ## The dock's keys
 

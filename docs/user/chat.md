@@ -128,3 +128,31 @@ the question instead and stops nothing.
 If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
 stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops
 that task. Changing your words closes the question the same way as Not now. If the task finishes while you decide, the question goes away and nothing is stopped.
+
+### Include your screen
+
+On Windows, the screen button beside the model's name sends one screenshot with your next typed
+message. Press it, and a **Your screen** tag shows above your words; hover over the tag to see which
+model the screenshot goes to. Press the button again, or **×** on the tag, to take it off. The button
+itself takes no picture. Kumochi takes one when you send, of the display your pointer is on.
+
+It's for that message only: the next one goes without your screen unless you include it again.
+Everything visible on that display is in the screenshot, including passwords and notifications. Only
+Kumochi's own dock and panels, and what other apps keep out of screenshots, are left out
+([Voice](voice.md#showing-your-screen)).
+
+The screenshot goes to the model the chat shows, through the account or key it uses, and nowhere
+else. Kumochi never saves it to a file. It stays with the whole reply: if Kumo uses tools, the
+follow-up requests for that reply can send it again, and Claude Code keeps it in the session it runs
+for that reply ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). Later messages
+never carry it.
+
+**Kumo can see what you see** in **Settings → Privacy** is for holding to talk. With it off, you can
+still include your screen in a message you type; holds still send none, and the setting stays off.
+
+If the model or account changes, or you clear Kumo's chat, before you send, your screen comes off the
+message and a line says so. Send then sends the words alone. If the screenshot can't be taken, a line
+says so, nothing is sent and your words stay. If another task is working, stop it first.
+
+The button is off, and hovering over it says why, while the model can't take screenshots, Chat is
+open as a window, or your screen setting is still being saved.

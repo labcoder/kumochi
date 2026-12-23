@@ -176,7 +176,8 @@ Choosing a listed model makes it the default for Kumo and every task without a m
 and their messages go to Anthropic with that key. Screen sharing is on by default. When you
 release a screen hold, Kumochi sends a picture of the display under your pointer with your words
 to the Anthropic model you chose, if the key's current model list says it accepts pictures.
-To stop sharing pictures, turn off **Kumo can see what you see** in **Settings → Privacy**.
+To stop holds sharing screenshots, turn off **Kumo can see what you see** in **Settings → Privacy**.
+A message you type sends your screen only when you include it.
 If the picture can't be included, Kumochi can still send the words on their own.
 If the reply uses tools, Kumochi sends the picture again in each follow-up round, up to eight
 pictured rounds in all. Anthropic bills for the picture each time it's sent.
