@@ -238,6 +238,8 @@ texts! {
     TurnWrittenForLocal => "turn-written-for-local",
     ChatTryAgainWrittenForLocal => "chat-try-again-written-for-local",
     ChatAskAgainWrittenForLocal => "chat-ask-again-written-for-local",
+    ChatTryAgainFellBack => "chat-try-again-fell-back",
+    ChatAskAgainFellBack => "chat-ask-again-fell-back",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
@@ -498,6 +500,14 @@ texts! {
     ModelChangedLocal => "model-changed-local",
     ChatTurnsLeftOut => "chat-turns-left-out",
     ChatOlderLeftOut => "chat-older-left-out",
+    ChatFellBack => "chat-fell-back",
+    FellBackSignInUnusable => "fell-back-sign-in-unusable",
+    FellBackNoAnthropicKey => "fell-back-no-anthropic-key",
+    FellBackPlanUnavailable => "fell-back-plan-unavailable",
+    FellBackUnreachable => "fell-back-unreachable",
+    FellBackOutage => "fell-back-outage",
+    FellBackNotWorking => "fell-back-not-working",
+    FellBackUnavailable => "fell-back-unavailable",
     EffortLow => "effort-low",
     EffortMedium => "effort-medium",
     EffortHigh => "effort-high",
@@ -931,6 +941,7 @@ texts! {
 
     // Anthropic API key
     AnthropicTitle => "anthropic-title",
+    AnthropicProvider => "anthropic-provider",
     AnthropicInlineIntro => "anthropic-inline-intro",
     AnthropicVerifyFirst => "anthropic-verify-first",
     AnthropicPlaceholder => "anthropic-placeholder",
@@ -1465,6 +1476,21 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("model", model);
         self.format(text.id(), Some(&args))
+    }
+
+    /// A text that names the service behind a connection.
+    pub fn with_provider(&self, text: Text, provider: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("provider", self.get(provider));
+        self.format(text.id(), Some(&args))
+    }
+
+    /// `why` a cloud model couldn't take a turn, and the `model` that did.
+    pub fn fell_back(&self, why: &str, model: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("why", why);
+        args.set("model", model);
+        self.format(Text::ChatFellBack.id(), Some(&args))
     }
 
     pub fn frame_rate(&self, fps: f64) -> String {

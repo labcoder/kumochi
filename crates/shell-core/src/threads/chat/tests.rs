@@ -1,9 +1,11 @@
 use super::*;
 use crate::runs::turn::Entry;
+use crate::strings::Strings;
 use crate::threads::MainHistoryInvalidation::{CommittedClear, UnconfirmedClear};
 use kumochi_protocol::message::{
-    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, MAX_VISIBLE_SCENES, PageOf,
-    SceneId, ScreenClass, ThreadKind, ThreadRow, Work,
+    CallOutcome, ConnectionKind, DataToBrain, DataToShell, FallbackReason, HeldScreen,
+    HistoryFailure, MAX_VISIBLE_SCENES, ModelName, PageOf, SceneId, ScreenClass, ThreadKind,
+    ThreadRow, Work,
 };
 
 mod card;
@@ -2268,4 +2270,212 @@ fn an_answers_rows_above_are_its_own_text_and_unknown_while_older_ones_may_be() 
     assert_eq!(above(&newest_first[..3], Some(5), 6), Some(vec![]));
     assert_eq!(above(&newest_first[..3], None, 5), Some(vec![]));
     assert_eq!(above(&newest_first, None, 9), None, "no such row");
+}
+
+fn fell_back(id: u64, run: u64) -> PageEvent {
+    PageEvent {
+        run: Some(RunId(run)),
+        kind: PageEventKind::FellBack {
+            why: FallbackReason::PlanUsedUp,
+            from: ConnectionKind::ChatGpt,
+            model: ModelName::new("Qwen3 8B").expect("name"),
+        },
+        text: String::new(),
+        ..event(id, 0)
+    }
+}
+
+/// The line saying which model took a turn stands under that turn, above its live answer and above
+/// the stored one. Mutation: leave the event out of the rows.
+#[test]
+fn a_fell_back_line_stands_between_its_turn_and_the_answer() {
+    let run = RunId(4);
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    let asked = PageEvent {
+        run: Some(run),
+        ..event(1, 1)
+    };
+    page(&mut threads, id, vec![fell_back(2, 4), asked.clone()], None);
+    let shown = Shown::replied(1);
+    let preview = RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer: Answer::Writing,
+        }),
+        clearing: None,
+        shown: Some(&shown),
+    };
+    chat.update(&threads, preview, day, |_| MineFacts::default());
+    let line = RowKey::Notice(Notice::FellBack, Some(EventId(2)));
+    let above = [RowKey::Day(Day(1)), RowKey::Event(EventId(1)), line];
+    assert_eq!(keys(&chat)[..3], above);
+    assert_eq!(keys(&chat)[3..], [RowKey::Answer(run)]);
+
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let answer = PageEvent {
+        run: Some(run),
+        kind: PageEventKind::AssistantText,
+        ..event(3, 1)
+    };
+    page(&mut threads, id, vec![answer, fell_back(2, 4), asked], None);
+    let mut chat = ChatRows::default();
+    update(&mut chat, &threads);
+    assert_eq!(keys(&chat)[..3], above);
+    assert_eq!(keys(&chat)[3..], [RowKey::Event(EventId(3))]);
+}
+
+/// A turn's move can take away the left-out line above it, or leave it when it's another server's.
+/// The open chat then shows what a reopened one does, even when Stop had it read the page again before
+/// it heard of the move. Mutation: keep every row the open chat has.
+#[test]
+fn an_open_chat_drops_a_line_the_store_took_away_as_a_reopened_one_does() {
+    let left_out = PageEvent {
+        kind: PageEventKind::TurnsLeftOut,
+        ..event(2, 0)
+    };
+    for kept in [false, true] {
+        let mut stored = vec![fell_back(4, 4), event(3, 1), left_out.clone(), event(1, 1)];
+        let was = stored[1..].to_vec();
+        stored.retain(|event| kept || event.id != EventId(2));
+        let above = [RowKey::Day(Day(1)), RowKey::Event(EventId(1))];
+        let warning = kept.then_some(RowKey::Notice(Notice::TurnsLeftOut, Some(EventId(2))));
+        let below = [
+            RowKey::Event(EventId(3)),
+            RowKey::Notice(Notice::FellBack, Some(EventId(4))),
+        ];
+        let expected: Vec<_> = above.into_iter().chain(warning).chain(below).collect();
+
+        let mut reopened = open();
+        let (id, _) = request(&mut reopened);
+        page(&mut reopened, id, stored.clone(), None);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &reopened);
+        assert_eq!(keys(&chat), expected, "reopened, kept: {kept}");
+
+        let mut threads = open();
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, was, None);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &threads);
+        for changed in [Threads::run_state, Threads::events_changed] {
+            changed(&mut threads, MAIN);
+            let (id, _) = request(&mut threads);
+            page(&mut threads, id, stored.clone(), None);
+            update(&mut chat, &threads);
+        }
+        assert_eq!(keys(&chat), expected, "open, kept: {kept}");
+    }
+}
+
+/// A refresh reads the loaded rows page by page, and each page drops only rows it reaches down to.
+/// Mutations: keep every row; leave out either end of what a page covers.
+#[test]
+fn each_page_of_a_refresh_drops_only_the_rows_it_would_hold() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(71..=120), Some(71));
+    assert!(threads.history_scrolled(HistoryEdge::Older));
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(21..=70), Some(21));
+    threads.events_changed(MAIN);
+    let mut left: Vec<_> = (21..=120).rev().map(EventId).collect();
+    for (before, rows, next, gone) in [(None, 71..=120, 71, 118), (Some(71), 21..=70, 21, 40)] {
+        let (id, asked) = request(&mut threads);
+        let before = before.map(EventId);
+        assert_eq!(
+            asked,
+            PageOf::Events {
+                thread: MAIN,
+                before
+            }
+        );
+        let mut rows = events(rows);
+        rows.retain(|event| event.id != EventId(gone));
+        page(&mut threads, id, rows, Some(next));
+        left.retain(|event| *event != EventId(gone));
+        let shown: Vec<_> = threads.events.iter().map(|event| event.id).collect();
+        assert_eq!(shown, left);
+    }
+}
+
+/// A turn fell back when a line of its own run says so. Mutations: take any run's line; or a
+/// line and a turn with no run at all.
+#[test]
+fn only_a_turn_with_its_own_line_fell_back() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let turn = |id, run| PageEvent {
+        run,
+        kind: PageEventKind::FailedLocal { failure: None },
+        ..event(id, 1)
+    };
+    let mut stray = fell_back(4, 1);
+    stray.run = None;
+    let events = vec![
+        turn(5, None),
+        stray,
+        turn(3, Some(RunId(5))),
+        fell_back(2, 4),
+        turn(1, Some(RunId(4))),
+    ];
+    page(&mut threads, id, events, None);
+    let said = [1, 3, 5, 9].map(|id| threads.fell_back(EventId(id)));
+    assert_eq!(said, [true, false, false, false]);
+}
+
+/// What the person reads for each reason and connection, written out by hand.
+#[test]
+fn a_fell_back_line_says_why_and_which_model_answered() {
+    use ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode};
+    use FallbackReason::{
+        KeyRefused, NotWorking, OutOfCredit, Outage, PlanUnavailable, PlanUsedUp, SignedOut,
+        Unavailable, Unreachable,
+    };
+
+    let strings = Strings::english();
+    let model = ModelName::new("Qwen3 8B").expect("name");
+    for (why, from, sentence) in [
+        (SignedOut, ChatGpt, "I couldn't use my ChatGPT sign-in."),
+        (SignedOut, ClaudeCode, "Claude Code is signed out."),
+        (
+            SignedOut,
+            AnthropicKey,
+            "I don't have an Anthropic key I can use.",
+        ),
+        (PlanUsedUp, ChatGpt, "Your ChatGPT plan is used up for now."),
+        (
+            PlanUnavailable,
+            ChatGpt,
+            "I can't use this ChatGPT plan right now.",
+        ),
+        (KeyRefused, AnthropicKey, "Anthropic turned my key down."),
+        (
+            OutOfCredit,
+            AnthropicKey,
+            "Your Anthropic account is out of credit.",
+        ),
+        (Unreachable, ChatGpt, "I couldn't reach ChatGPT."),
+        (Unreachable, AnthropicKey, "I couldn't reach Anthropic."),
+        (Outage, ChatGpt, "ChatGPT didn't take this message."),
+        (Outage, AnthropicKey, "Anthropic didn't take this message."),
+        (
+            NotWorking,
+            ClaudeCode,
+            "Claude Code isn't working right now.",
+        ),
+        (Unavailable, ChatGpt, "ChatGPT wasn't available."),
+        (Unavailable, AnthropicKey, "Anthropic wasn't available."),
+        (PlanUsedUp, ClaudeCode, "Claude Code wasn't available."),
+    ] {
+        assert_eq!(
+            fell_back_line(&strings, why, from, &model),
+            format!("{sentence} I moved this one to Qwen3 8B on this computer."),
+            "{why:?} {from:?}"
+        );
+    }
 }
