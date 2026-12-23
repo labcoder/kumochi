@@ -625,6 +625,11 @@ impl Mounted {
     }
 
     fn unmarked_gesture(&mut self, dy: f32, geometry: Geometry) {
+        let sample = self.unmarked_sample(dy, geometry);
+        self.native_reader(sample);
+    }
+
+    fn unmarked_sample(&self, dy: f32, geometry: Geometry) -> ReaderScrollEvent {
         let mut sample = self.physical_sample();
         sample.row = None;
         sample.row_size = Size::default();
@@ -636,7 +641,7 @@ impl Mounted {
         }
         sample.delta.y = Points(dy);
         sample.offset.y += Points(dy);
-        self.native_reader(sample);
+        sample
     }
 
     fn native_reader(&mut self, sample: ReaderScrollEvent) {
@@ -2224,11 +2229,17 @@ fn latests_slot_keeps_the_lists_viewport_and_extent_as_reaching_the_end_hides_it
 
 /// Kumo's live answer in `m` grows by `delta`, shown at the next publish.
 fn stream(m: &mut Mounted, delta: &str) {
-    m.chat.fixture_update(|_, runs| {
-        runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
+    m.chat.fixture_update(|threads, runs| {
+        let run = runs.stoppable().unwrap_or(RunId(7));
+        runs.apply_state(
+            run,
+            threads.open.expect("open chat"),
+            Phase::Answering,
+            None,
+        );
         runs.apply_data(
             DataToShell::AssistantText {
-                run: RunId(7),
+                run,
                 delta: delta.into(),
             },
             1,
@@ -2257,6 +2268,7 @@ pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
     let list = m.list();
     let applied = m.applied.get(&list).copied().unwrap_or_default();
     let delayed = m.sample_to(m.end() - 120.0);
+    let partial = m.unmarked_sample(20.0, Geometry::Unavailable);
     m.chat.take_change();
     send();
     assert!(m.chat.take_change(), "the send wakes Chat");
@@ -2267,11 +2279,20 @@ pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
         "the send reaches the end"
     );
     m.core.reader_scrolled(list, applied, delayed);
+    m.core.reader_scrolled(list, applied, partial);
     m.settle();
     assert_eq!(m.button("Latest ↓"), None, "a pre-send move arrived late");
     assert!(
         (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
         "a late move cannot displace the reader"
+    );
+    let before = m.end();
+    stream(&mut m, "One line\nand another\nand one more\nand a fourth");
+    m.change(Change::Publish);
+    assert!(m.end() > before, "the answer grew");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "the next arrival stays in view"
     );
 }
 
@@ -2315,10 +2336,8 @@ impl ScrollHost for ThumbHost {
     fn start_ticking(&self) {}
 }
 
-fn scroll_host(m: &Mounted) -> ThumbHost {
-    let sample = m.physical_sample();
+fn scroll_host(sample: &ReaderScrollEvent) -> ThumbHost {
     let mut state = ScrollState::default();
-    state.behavior.clone_from(&m.scroll_behavior[&m.list()]);
     state.content = sample.content_size;
     state.y = sample.offset.y;
     state.indicator = true;
@@ -2332,7 +2351,11 @@ fn scroll_host(m: &Mounted) -> ThumbHost {
 #[test]
 fn revealing_keyboard_focus_above_the_viewport_pauses_following() {
     let mut m = Mounted::new(1);
-    let host = scroll_host(&m);
+    let host = scroll_host(&m.physical_sample());
+    host.state
+        .borrow_mut()
+        .behavior
+        .clone_from(&m.scroll_behavior[&m.list()]);
     assert_eq!(scroll::reveal(&host, px(32.0), px(20.0)), px(0.0));
     assert_eq!(host.reader.take(), None);
     let moved = scroll::reveal(&host, px(-150.0), px(20.0));
@@ -2357,7 +2380,7 @@ fn revealing_keyboard_focus_above_the_viewport_pauses_following() {
 fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
     m.scroll(m.end() - 120.0);
     m.reading(HistoryEdge::Inside);
-    let thumb = scroll_host(m);
+    let thumb = scroll_host(&m.physical_sample());
     scroll::thumb_begin(&thumb);
     scroll::thumb_move(&thumb, point(px(0.0), px(20.0)));
     let end = thumb.state.borrow().y.0;

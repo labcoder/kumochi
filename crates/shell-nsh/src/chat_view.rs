@@ -821,13 +821,13 @@ pub(crate) fn content(
 ) -> (impl IntoElement, impl IntoElement) {
     let active = computed(active);
     let life = conversation.life;
-    let sent = computed(move || conversation.page.with(|p| p.sent));
+    let submission = computed(move || conversation.page.with(|p| p.sent));
     let scope = computed(move || {
         if !active.get() || life.get().is_none() {
             return None;
         }
         let visit = authority.get()?;
-        sent.get();
+        submission.get();
         let id = conversation.visits.with(|v| {
             *v = v.wrapping_add(1);
             *v
