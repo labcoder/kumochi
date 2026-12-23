@@ -1122,23 +1122,26 @@ sequenceDiagram
   (`Effect::SizeLocal`) for the loaded model's `context_length` in
   [`GET /api/ps`](https://docs.ollama.com/api/ps), and the answer (`LocalSized`) builds the run's
   request.
+  - Ollama gives a size only for a loaded model. One that isn't loaded is loaded first, by the empty
+    `POST /api/chat` Ollama
+    [documents for it](https://github.com/ollama/ollama/blob/main/docs/api.md#load-a-model), and
+    asked about again. That request holds the model's id and nothing of the turn. The turn would
+    load the model anyway, and nothing Kumochi sends with it changes the size Ollama picks, so this
+    adds no second load.
   - The question carries its build's key, so an answer to another build is stale. It holds the run's
     engine slot and the server's own fence, so it ends, its connection closed, with a stopped or
     replaced run and with a retired server.
   - A server that doesn't know `/api/ps`, or gives no size there, is taken to have 4,096 tokens,
     Ollama's default on a computer with under 24 GiB of graphics memory. One that can't be reached
-    or doesn't finish its answer fails the run with that reason, before anything of the turn is sent
-    or left out. It has `FIRST_OUTPUT` to answer, as it has for the turn itself.
+    or doesn't finish its answer, or that refuses to load the model, fails the run with that reason,
+    before anything of the turn is sent or left out. It has one `FIRST_OUTPUT` for all of it, the
+    load included, as it has for the turn itself.
 - **One slot's size.** `llama-server`'s `meta.n_ctx` is already a single slot's, not the whole
   context divided among several, and never over the model's training size, which is `n_ctx_train`
   beside it. Read in llama.cpp's `tools/server/server-context.cpp` at b12774 and v1.2.0:
   `get_res_model_info` fills it from `slot_n_ctx`, which is `n_ctx_slot()`. With a unified cache,
   the default when no slot count is given, the slots share one pool and each reports all of it.
   Kumochi sends one request at a time, so only another program using the server could crowd it.
-- **Known limit.** Ollama gives a size only for a loaded model. So a first message over about 9 KB
-  to one that isn't loaded is refused as `LocalTooLong` each time, whatever the model's real context,
-  and a first answer can leave older turns out, with the line that says so, though later answers
-  read them. To be fixed before `LOCAL_CHAT` turns on.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.

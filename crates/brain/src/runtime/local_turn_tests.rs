@@ -180,17 +180,8 @@ async fn stopping_a_model_that_is_still_loading_lets_an_erase_go_ahead() {
     brain.close().await;
 }
 
-/// A request without a body, through its blank line.
-async fn read_head(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        head.push(stream.read_u8().await.expect("read"));
-    }
-    head
-}
-
 /// A server like Ollama: it lists `m` with no context size, says in `/api/ps` that it's loaded with
-/// `loaded` tokens once it has answered a turn, and answers every turn with the same text. Each
+/// `loaded` tokens once an empty chat has loaded it, and answers every turn with the same text. Each
 /// request it gets is kept, in order.
 fn ollama(listener: TcpListener, loaded: u32) -> Arc<Mutex<Vec<String>>> {
     const TEXT: &str = include_str!("../../fixtures/local/synthetic-llama-server-text.sse");
@@ -199,21 +190,18 @@ fn ollama(listener: TcpListener, loaded: u32) -> Arc<Mutex<Vec<String>>> {
     tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut start = [0; 4];
-            stream.peek(&mut start).await.expect("a request");
-            let request = if start.starts_with(b"POST") {
-                read_request(&mut stream).await
-            } else {
-                read_head(&mut stream).await
-            };
+            let request = read_request(&mut stream).await;
             let request = String::from_utf8(request).expect("utf-8");
-            let turns = turns(&kept).len();
+            let mut before = kept.lock().expect("kept").clone().into_iter();
+            let ready = before.any(|request| request.starts_with("POST /api/chat "));
             let (kind, body) = if request.starts_with("GET /v1/models ") {
                 ("application/json", r#"{"data":[{"id":"m"}]}"#.to_owned())
             } else if request.starts_with("GET /api/ps ") {
                 let model = format!(r#"{{"model":"m","context_length":{loaded}}}"#);
-                let models = if turns == 0 { "" } else { &model };
+                let models = if ready { &model } else { "" };
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
+            } else if request.starts_with("POST /api/chat ") {
+                ("application/json", r#"{"done":true}"#.to_owned())
             } else {
                 ("text/event-stream", TEXT.to_owned())
             };
@@ -232,7 +220,9 @@ fn ollama(listener: TcpListener, loaded: u32) -> Arc<Mutex<Vec<String>>> {
 /// The turns among what a server was `asked`.
 fn turns(asked: &Mutex<Vec<String>>) -> Vec<String> {
     let asked = asked.lock().expect("kept");
-    let turns = asked.iter().filter(|request| request.starts_with("POST "));
+    let turns = asked
+        .iter()
+        .filter(|request| request.starts_with("POST /v1/"));
     turns.cloned().collect()
 }
 
@@ -291,47 +281,54 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
     store.query_row(sql, [], |row| row.get(0)).expect("counted")
 }
 
-/// A server that reports no context size is taken to have a small one, so its model isn't offered
-/// drawing and is told to say so. Each turn asks first, so once one has loaded the model, the next
-/// is told how large its context really is and may draw.
+/// A model that isn't loaded is loaded before the first turn, by a request that holds nothing of it,
+/// so even that turn's request and answer fit its real context: a large one may draw and takes a long
+/// first message, a small one is told it can't draw. Once it's loaded nothing loads it again.
 #[tokio::test]
-async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
-    let scratch = Scratch::new("local-turn-sized");
-    let (mut brain, asked) = on_ollama(&scratch, 32_768).await;
-    answered(&mut brain, &scratch, 1, "first").await;
-    answered(&mut brain, &scratch, 2, "second").await;
-    let order = asked.lock().expect("kept").clone();
-    let order = order.iter().map(|request| request.lines().next());
-    assert_eq!(
-        order.collect::<Option<Vec<_>>>().expect("requests"),
-        [
-            "GET /v1/models HTTP/1.1",
-            "GET /api/ps HTTP/1.1",
-            "POST /v1/chat/completions HTTP/1.1",
-            "GET /api/ps HTTP/1.1",
-            "POST /v1/chat/completions HTTP/1.1",
-        ]
-    );
-    let sent = turns(&asked).into_iter().map(|turn| {
-        let (_, body) = turn.split_once("\r\n\r\n").expect("a body");
-        let body: serde_json::Value = serde_json::from_str(body).expect("json");
-        let told = body["messages"][0]["content"].as_str().expect("text");
-        (
-            body["max_tokens"].as_u64(),
-            body["tools"][0]["function"]["name"]
-                .as_str()
-                .map(str::to_owned),
-            told.contains("You can't draw for the user in this conversation"),
-        )
-    });
-    assert_eq!(
-        sent.collect::<Vec<_>>(),
-        [
-            (Some(1_024), None, true),
-            (Some(4_096), Some("draw".to_owned()), false)
-        ]
-    );
-    brain.close().await;
+async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
+    for (loaded, length, answer, draws) in [
+        (32_768, 30_000, 4_096, Some("draw")),
+        (4_096, 1_000, 1_024, None),
+    ] {
+        let scratch = Scratch::new(&format!("local-turn-sized-{loaded}"));
+        let (mut brain, asked) = on_ollama(&scratch, loaded).await;
+        answered(&mut brain, &scratch, 1, &"x".repeat(length)).await;
+        answered(&mut brain, &scratch, 2, "second").await;
+        let order = asked.lock().expect("kept").clone();
+        let load = order.iter().find(|asked| asked.starts_with("POST /api/"));
+        let (_, load) = load
+            .expect("a load")
+            .split_once("\r\n\r\n")
+            .expect("a body");
+        assert_eq!(load, r#"{"messages":[],"model":"m"}"#);
+        let order = order.iter().map(|request| request.lines().next());
+        assert_eq!(
+            order.collect::<Option<Vec<_>>>().expect("requests"),
+            [
+                "GET /v1/models HTTP/1.1",
+                "GET /api/ps HTTP/1.1",
+                "POST /api/chat HTTP/1.1",
+                "GET /api/ps HTTP/1.1",
+                "POST /v1/chat/completions HTTP/1.1",
+                "GET /api/ps HTTP/1.1",
+                "POST /v1/chat/completions HTTP/1.1",
+            ]
+        );
+        for turn in turns(&asked) {
+            let (_, body) = turn.split_once("\r\n\r\n").expect("a body");
+            let body: serde_json::Value = serde_json::from_str(body).expect("json");
+            let told = body["messages"][0]["content"].as_str().expect("text");
+            assert_eq!(
+                (
+                    body["max_tokens"].as_u64(),
+                    body["tools"][0]["function"]["name"].as_str(),
+                    told.contains("You can't draw for the user in this conversation"),
+                ),
+                (Some(answer), draws, draws.is_none())
+            );
+        }
+        brain.close().await;
+    }
 }
 
 /// Older turns that no longer fit are left out from the oldest on, and the chat says so once.
@@ -393,7 +390,7 @@ async fn a_question_about_the_context_size_ends_with_its_turn_and_its_server() {
         brain.check_saved_server(None).expect("checking");
         let listing = async {
             let (mut stream, _) = listener.accept().await.expect("accept");
-            read_head(&mut stream).await;
+            read_request(&mut stream).await;
             let list = b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"data\":[{\"id\":\"m\"}]}";
             stream.write_all(list).await.expect("write");
         };
@@ -405,7 +402,7 @@ async fn a_question_about_the_context_size_ends_with_its_turn_and_its_server() {
         });
         let asking = async {
             let (mut stream, _) = listener.accept().await.expect("accept");
-            assert!(read_head(&mut stream).await.starts_with(b"GET /api/ps "));
+            assert!(read_request(&mut stream).await.starts_with(b"GET /api/ps "));
             stream
         };
         let mut stream = timeout(PATIENCE, async {

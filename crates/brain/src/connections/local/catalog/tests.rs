@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::{CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists, sized};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
+use crate::connections::local::tests::read_request;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 
@@ -32,18 +33,6 @@ async fn listener() -> (TcpListener, LoopbackEndpoint) {
         listener,
         LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}")),
     )
-}
-
-/// The request's bytes, through its blank line.
-async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 1024];
-    while !bytes.ends_with(b"\r\n\r\n") {
-        let read = stream.read(&mut chunk).await.expect("read");
-        assert_ne!(read, 0, "the request ended early");
-        bytes.extend_from_slice(&chunk[..read]);
-    }
-    bytes
 }
 
 /// One connection: reads the request, writes `response`, closes. Returns the request.
@@ -290,6 +279,12 @@ async fn a_model_is_sized_by_its_own_meta() {
         (r#"{"id":"m","meta":{}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":null}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":-1}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":0}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":2048,"n_ctx":32768}}"#, None),
+        (
+            r#"{"id":"m","meta":{"n_ctx":0}},{"id":"m","meta":{"n_ctx":2048}}"#,
+            Some(2_048),
+        ),
         (r#"{"id":"m","meta":{"n_ctx":1.5}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":4294967296}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":"8192"}}"#, None),
@@ -301,8 +296,8 @@ async fn a_model_is_sized_by_its_own_meta() {
 }
 
 /// Ollama's `/api/ps` in its documented shape: the loaded model's own size, asked for on the same
-/// server under the list's limits. A model that isn't loaded, or a server that isn't Ollama, gives
-/// none; a server that doesn't finish its answer is a failure.
+/// server under the list's limits, with nothing to load. A loaded model with no size, or a server that
+/// isn't Ollama, gives none; a server that doesn't finish its answer is a failure.
 #[tokio::test]
 async fn ollama_says_what_a_loaded_models_context_is() {
     let documented = r#"{"models":[{"name":"m:latest","model":"m:latest","size":6591830464,"digest":"a2af6cc3eb7f","details":{"parent_model":"","format":"gguf","family":"gemma3","families":["gemma3"],"parameter_size":"4.3B","quantization_level":"Q4_K_M"},"expires_at":"2025-10-17T16:47:07.93355-07:00","size_vram":5333539264,"context_length":32768}]}"#;
@@ -312,12 +307,15 @@ async fn ollama_says_what_a_loaded_models_context_is() {
     };
     for (body, model, expected) in [
         (documented.to_owned(), "m:latest", Ok(Some(32_768))),
-        (documented.to_owned(), "m", Ok(None)),
-        (r#"{"models":[]}"#.to_owned(), "m:latest", Ok(None)),
         (
             r#"{"models":[{"model":"m:latest"}]}"#.to_owned(),
             "m:latest",
             Ok(None),
+        ),
+        (
+            r#"{"models":[{"model":"m:latest","context_length":0},{"model":"m:latest","context_length":7}]}"#.to_owned(),
+            "m:latest",
+            Ok(Some(7)),
         ),
         (crowd(MAX_LISTED), "m:latest", Ok(Some(7))),
         (crowd(MAX_LISTED + 1), "m:latest", Ok(None)),
@@ -350,6 +348,54 @@ async fn ollama_says_what_a_loaded_models_context_is() {
             .await
             .expect("served")
             .expect("server");
+    }
+}
+
+/// A model Ollama hasn't loaded is loaded by an empty chat, which holds nothing but its id, and then
+/// asked about again. One the server won't load is a failure; an answer to the load that can't be
+/// read, or a size still missing after it, isn't.
+#[tokio::test]
+async fn a_model_that_isnt_loaded_is_loaded_and_then_sized() {
+    const LOADED: &str = r#"{"model":"m","message":{"role":"assistant","content":""},"done_reason":"load","done":true}"#;
+    const REFUSED: &str = "HTTP/1.1 500 X\r\nContent-Length: 0\r\n\r\n";
+    const OTHER: &str = r#"{"models":[{"model":"m:latest","context_length":7}]}"#;
+    const SIZED: &str = r#"{"models":[{"model":"m","context_length":32768}]}"#;
+    for (load, after, expected) in [
+        (ok(LOADED), Some(SIZED), Ok(Some(32_768))),
+        (ok(LOADED), Some(OTHER), Ok(None)),
+        (ok("{}\n{}"), Some(SIZED), Ok(Some(32_768))),
+        (REFUSED.into(), None, Err(Failure::Refused { status: 500 })),
+    ] {
+        let (listener, endpoint) = listener().await;
+        let answers = [Some(ok(OTHER)), Some(load), after.map(ok)];
+        let server = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for answer in answers.into_iter().flatten() {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let request = read_request(&mut stream).await;
+                stream.write_all(&answer).await.expect("write");
+                asked.push(String::from_utf8(request).expect("utf-8"));
+            }
+            asked
+        });
+        let found = sized(endpoint, &Fence::default(), &Budget::default(), &id("m")).await;
+        assert_eq!(found, expected);
+        let asked = timeout(BOUND, server)
+            .await
+            .expect("served")
+            .expect("server");
+        let starts: Vec<_> = asked
+            .iter()
+            .filter_map(|asked| asked.lines().next())
+            .collect();
+        let whole = [
+            "GET /api/ps HTTP/1.1",
+            "POST /api/chat HTTP/1.1",
+            "GET /api/ps HTTP/1.1",
+        ];
+        assert_eq!(starts, whole[..2 + usize::from(after.is_some())]);
+        let (_, body) = asked[1].split_once("\r\n\r\n").expect("a body");
+        assert_eq!(body, r#"{"messages":[],"model":"m"}"#);
     }
 }
 
