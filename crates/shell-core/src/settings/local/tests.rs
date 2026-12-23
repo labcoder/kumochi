@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
-use kumochi_protocol::local_tier::Memory;
+use kumochi_protocol::local_tier::LocalTier::{Balanced, Light, Strong};
+use kumochi_protocol::local_tier::Memory::{self, Graphics, Unified, Unknown};
 use kumochi_protocol::message::ErrorKey;
 
 use super::*;
@@ -387,4 +388,200 @@ fn a_press_and_the_section_print_no_address_or_model() {
     let yes = LocalPress::Pictures(server("Zebra-7731", true));
     let text = format!("{press:?}{pick:?}{yes:?}{:?}", host.section());
     assert!(!text.contains("Zebra"), "{text}");
+}
+
+const GIB: u64 = 1 << 30;
+const LIGHT: &str = "lfm3-vl:2b";
+const BALANCED: &str = "gemma4:12b";
+const STRONG: &str = "Inkling-2-Mini-UD-Q2_K_XL.gguf";
+
+impl Host {
+    /// Connected to a server that lists `models`, on a computer with `memory`.
+    fn listing(models: &[&str], memory: Memory) -> Self {
+        let mut host = Self::new();
+        host.typed(AT);
+        host.list_again(models, memory);
+        host
+    }
+
+    fn list_again(&mut self, models: &[&str], memory: Memory) {
+        let mut list = LocalModelList {
+            memory,
+            ..list(models)
+        };
+        for row in &mut list.rows {
+            row.tier = LocalTier::named(row.model.own_name());
+        }
+        self.press(LocalPress::Find);
+        self.answered();
+        self.settings.set_local_models(address(AT), Ok(list));
+    }
+
+    /// Each suggestion: its tier, whether it's the best, the model it picks and whether that's in use.
+    fn suggested(&self) -> Vec<(LocalTier, bool, Option<(String, bool)>)> {
+        let suggested = self.section().suggested.into_iter();
+        suggested
+            .map(|it| {
+                let row = it
+                    .row
+                    .map(|row| (row.model.as_str().to_owned(), row.chosen));
+                (it.tier, it.best, row)
+            })
+            .collect()
+    }
+
+    fn pick(&mut self, model: &str) -> Vec<SettingsOp> {
+        self.press(LocalPress::Pick(address(AT), id(model)))
+    }
+}
+
+/// The strongest model the memory holds comes first as the best, then each lighter one. One above is
+/// neither suggested nor picked, and every other model of the server stays.
+#[test]
+fn only_the_models_the_memory_holds_are_suggested_and_picked() {
+    for (memory, tiers) in [
+        (Graphics(0), &[Light][..]),
+        (Graphics(11 * GIB), &[Balanced, Light]),
+        (Graphics(24 * GIB), &[Strong, Balanced, Light]),
+        (Unified(24 * GIB), &[Balanced, Light]),
+    ] {
+        let models = [LIGHT, "other:1b", BALANCED, STRONG];
+        let host = Host::listing(&models, memory);
+        let suggested = host.suggested();
+        let shown: Vec<_> = suggested.iter().map(|it| it.0).collect();
+        assert_eq!(shown, tiers, "{memory:?}");
+        let best: Vec<_> = suggested.iter().map(|it| it.1).collect();
+        assert_eq!(best.iter().position(|best| *best), Some(0), "{memory:?}");
+        assert_eq!(best.iter().filter(|best| **best).count(), 1, "{memory:?}");
+        for (tier, model) in [(Light, LIGHT), (Balanced, BALANCED), (Strong, STRONG)] {
+            let fits = tiers.contains(&tier);
+            let mut host = Host::listing(&models, memory);
+            let save = SettingsOp::SetLocalServer(Some(server(model, false)));
+            let sent = if fits { vec![save] } else { vec![] };
+            assert_eq!(host.pick(model), sent, "{memory:?} {tier:?}");
+            let rows = host.section().rows;
+            let row = rows.iter().find(|row| row.model == id(model));
+            assert_eq!(row.is_none(), fits, "{memory:?} {tier:?}");
+            if let Some(row) = row {
+                assert_eq!(
+                    (row.blocked, &row.notes[..]),
+                    (true, &[Text::LocalTooBig][..])
+                );
+            }
+        }
+        let rows = host.section().rows;
+        let other = rows.iter().find(|row| row.model == id("other:1b"));
+        assert!(other.is_some_and(|row| !row.blocked && row.notes.is_empty()));
+    }
+}
+
+/// Memory that couldn't be read suggests the lightest alone, but doesn't call another too big.
+#[test]
+fn unread_memory_suggests_the_lightest_and_rules_nothing_out() {
+    let mut host = Host::listing(&[BALANCED], Unknown);
+    assert_eq!(host.suggested(), [(Light, true, None)]);
+    assert!(host.section().memory_unknown());
+    let notes: Vec<_> = host.section().suggested[0].notes().collect();
+    assert_eq!(notes, [Text::LocalLightUsed, Text::LocalNotListed]);
+    assert_eq!(host.rows(), [(BALANCED.into(), false)]);
+    assert_eq!(host.pick(BALANCED).len(), 1);
+    assert!(
+        !Host::listing(&[BALANCED], Graphics(0))
+            .section()
+            .memory_unknown()
+    );
+}
+
+/// A saved model the memory no longer holds stays in use and says so. Once another is in use it
+/// can't be picked again.
+#[test]
+fn a_saved_model_that_is_too_big_stays_until_another_is_picked() {
+    let mut host = Host::listing(&[STRONG, LIGHT], Graphics(8 * GIB));
+    let ready = LocalServerState::Ready { pictures: false };
+    host.told(server(STRONG, false), ready.clone());
+    let row = |host: &Host| {
+        let row = host.section().rows.remove(0);
+        (row.model, row.chosen, row.blocked, row.notes)
+    };
+    let kept = vec![Text::LocalTooBigSaved];
+    assert_eq!(row(&host), (id(STRONG), true, false, kept));
+    assert_eq!(host.status(), Some(says(Text::LocalReady)));
+    host.list_again(&[LIGHT], Graphics(8 * GIB));
+    let kept = vec![Text::LocalTooBigSaved, Text::LocalNotListed];
+    assert_eq!(row(&host), (id(STRONG), true, false, kept));
+    host.list_again(&[STRONG, LIGHT], Graphics(8 * GIB));
+    assert_eq!(host.pick(LIGHT).len(), 1);
+    host.answered();
+    host.told(server(LIGHT, false), ready);
+    let barred = vec![Text::LocalTooBig];
+    assert_eq!(row(&host), (id(STRONG), false, true, barred));
+    assert_eq!(host.pick(STRONG), []);
+}
+
+/// A server can list one model under two names. The suggestion keeps the same one whichever is in
+/// use and in whatever order they come, and takes a saved one that isn't listed only when it's alone.
+#[test]
+fn a_pick_moves_no_suggestion() {
+    let file = "gemma-4-12b-it-Q4_K_M.gguf";
+    let mut host = Host::listing(&[BALANCED, file], Graphics(11 * GIB));
+    for (chosen, order) in [(BALANCED, [BALANCED, file]), (file, [file, BALANCED])] {
+        host.told(server(chosen, false), LocalServerState::Checking);
+        for order in [[BALANCED, file], order] {
+            host.list_again(&order, Graphics(11 * GIB));
+            let row = Some((file.to_owned(), chosen == file));
+            assert_eq!(host.suggested()[0], (Balanced, true, row), "{chosen}");
+            assert_eq!(host.rows(), [(BALANCED.into(), chosen == BALANCED)]);
+        }
+    }
+    host.list_again(&[BALANCED], Graphics(11 * GIB));
+    let listed = Some((BALANCED.to_owned(), false));
+    assert_eq!(host.suggested()[0], (Balanced, true, listed));
+    host.list_again(&[], Graphics(11 * GIB));
+    let alone = Some((file.to_owned(), true));
+    assert_eq!(host.suggested()[0], (Balanced, true, alone));
+    let notes: Vec<_> = host.section().suggested[0].notes().collect();
+    assert_eq!(
+        notes,
+        [
+            Text::LocalBalancedUsed,
+            Text::LocalUntriedCard,
+            Text::LocalNotListed
+        ]
+    );
+}
+
+/// A suggestion says when its model never ran on a computer like this one.
+#[test]
+fn a_suggestion_says_what_was_never_tried() {
+    for (memory, untried) in [
+        (Graphics(24 * GIB), [None; 3]),
+        (
+            Graphics(16 * GIB),
+            [
+                Some(Text::LocalUntriedCard),
+                Some(Text::LocalUntriedCard),
+                None,
+            ],
+        ),
+        (Unified(64 * GIB), [Some(Text::LocalUntriedMac); 3]),
+    ] {
+        let host = Host::listing(&[LIGHT, BALANCED, STRONG], memory);
+        let said: Vec<Vec<_>> = host
+            .section()
+            .suggested
+            .iter()
+            .map(|it| it.notes().collect())
+            .collect();
+        let used = [
+            Text::LocalStrongUsed,
+            Text::LocalBalancedUsed,
+            Text::LocalLightUsed,
+        ];
+        let expected: Vec<Vec<_>> = used
+            .into_iter()
+            .zip(untried)
+            .map(|(used, untried)| [Some(used), untried].into_iter().flatten().collect())
+            .collect();
+        assert_eq!(said, expected, "{memory:?}");
+    }
 }

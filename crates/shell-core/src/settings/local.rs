@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use kumochi_protocol::local_tier::{LocalTier, Memory, fitting};
 use kumochi_protocol::message::{
     ErrorKey, LocalModelId, LocalModelList, LocalModelRow, LocalServer, LocalServerState,
     LocalServerView, LoopbackAddress, ModelName, UserError,
@@ -102,6 +103,9 @@ pub struct LocalSection {
     /// A list is being read or a change saved, so another press waits.
     pub busy: bool,
     pub status: Option<LocalStatus>,
+    /// The suggested models this computer's memory holds, best first; none until a list is read.
+    pub suggested: Vec<LocalSuggestion>,
+    /// The server's other models.
     pub rows: Vec<LocalRow>,
     /// The server lists models that `rows` leaves out.
     pub more: bool,
@@ -123,9 +127,64 @@ pub struct LocalRow {
     pub model: LocalModelId,
     pub name: ModelName,
     pub chosen: bool,
-    /// It runs on Ollama's servers, so it can't be picked.
-    pub remote: bool,
-    pub text_only: bool,
+    /// It can't be picked, for a reason in its notes.
+    pub blocked: bool,
+    /// It's saved, but the server's list doesn't have it.
+    pub missing: bool,
+    /// The suggested model it is.
+    pub tier: Option<LocalTier>,
+    /// What to say under it.
+    pub notes: Vec<Text>,
+}
+
+/// One of the models Kumochi suggests for this computer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LocalSuggestion {
+    pub tier: LocalTier,
+    /// It's the strongest that fits, so the one to recommend.
+    pub best: bool,
+    pub memory: Memory,
+    /// The server's own row for it, or none when it doesn't list it.
+    pub row: Option<LocalRow>,
+}
+
+impl LocalSuggestion {
+    /// What to say under it: what it used, whether it was tried on a computer like this one, and what
+    /// the server says of it.
+    pub fn notes(&self) -> impl Iterator<Item = Text> {
+        let used = match self.tier {
+            LocalTier::Light => Text::LocalLightUsed,
+            LocalTier::Balanced => Text::LocalBalancedUsed,
+            LocalTier::Strong => Text::LocalStrongUsed,
+        };
+        let untried = match self.memory {
+            Memory::Unified(_) => Text::LocalUntriedMac,
+            Memory::Graphics(_) | Memory::Unknown => Text::LocalUntriedCard,
+        };
+        let listed = self.row.iter().flat_map(|row| row.notes.iter().copied());
+        [
+            Some(used),
+            (!self.tier.tried(self.memory)).then_some(untried),
+            self.row.is_none().then_some(Text::LocalNotListed),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(listed)
+    }
+}
+
+/// Whether `tier` is above what `memory` holds. Memory that couldn't be read rules nothing out.
+fn above(memory: Memory, tier: Option<LocalTier>) -> bool {
+    memory != Memory::Unknown && tier.is_some_and(|tier| !fitting(memory).contains(&tier))
+}
+
+impl LocalSection {
+    /// The memory couldn't be read, so only the lightest model is suggested.
+    #[must_use]
+    pub fn memory_unknown(&self) -> bool {
+        let first = self.suggested.first();
+        first.is_some_and(|it| it.memory == Memory::Unknown)
+    }
 }
 
 /// Lengths and kinds only, as [`LocalPress`].
@@ -136,11 +195,33 @@ impl fmt::Debug for LocalSection {
             .field("typed_len", &self.typed.len())
             .field("busy", &self.busy)
             .field("status", &self.status)
+            .field("suggested", &self.suggested.len())
             .field("rows", &self.rows.len())
             .field("more", &self.more)
             .field("text_only", &self.text_only)
             .finish()
     }
+}
+
+/// The models to suggest for `memory`, best first, each taking its row out of `rows`. Of several rows
+/// for one model it takes the same one whichever is in use, so a pick moves nothing.
+fn suggest(memory: Memory, rows: &mut Vec<LocalRow>) -> Vec<LocalSuggestion> {
+    let offered = fitting(memory);
+    let best = offered.last();
+    let suggestion = |tier: &LocalTier| {
+        let same = rows.iter().enumerate();
+        let row = same
+            .filter(|(_, row)| row.tier == Some(*tier))
+            .min_by_key(|&(_, row)| (row.blocked, row.missing, row.model.as_str()))
+            .map(|(place, _)| place);
+        LocalSuggestion {
+            tier: *tier,
+            best: Some(tier) == best,
+            memory,
+            row: row.map(|place| rows.remove(place)),
+        }
+    };
+    offered.iter().rev().map(suggestion).collect()
 }
 
 impl Settings {
@@ -229,6 +310,8 @@ impl Settings {
             })
         };
         let chosen = saved.map(|saved| &saved.server.model);
+        let memory = list.map(|list| list.memory);
+        let too_big = |tier| memory.is_some_and(|memory| above(memory, tier));
         let mut rows: Vec<_> = (local.address().zip(list).into_iter())
             .flat_map(|(address, list)| list.rows.iter().map(move |row| (address, row)))
             .map(|(address, row)| LocalRow {
@@ -236,29 +319,53 @@ impl Settings {
                 model: row.model.clone(),
                 name: row.name.clone(),
                 chosen: Some(&row.model) == chosen,
-                remote: row.remote,
-                text_only: row.text_only,
+                blocked: row.remote || too_big(row.tier) && Some(&row.model) != chosen,
+                missing: false,
+                tier: row.tier,
+                notes: [
+                    too_big(row.tier).then_some(if Some(&row.model) == chosen {
+                        Text::LocalTooBigSaved
+                    } else {
+                        Text::LocalTooBig
+                    }),
+                    row.remote.then_some(Text::LocalRemote),
+                    row.text_only.then_some(Text::LocalTextOnly),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             })
             .collect();
         // The saved model shows even while its server can't be asked, or no longer lists it.
         if let Some(LocalServer { address, model, .. }) = saved.map(|saved| &saved.server)
             && !rows.iter().any(|row| row.chosen)
         {
+            let tier = LocalTier::named(model.own_name());
             let row = LocalRow {
                 address: *address,
                 model: model.clone(),
                 name: model.shown(),
                 chosen: true,
-                remote: false,
-                text_only: false,
+                blocked: false,
+                missing: list.is_some(),
+                tier,
+                notes: [
+                    too_big(tier).then_some(Text::LocalTooBigSaved),
+                    list.is_some().then_some(Text::LocalNotListed),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
             };
             rows.insert(0, row);
         }
+        let suggested = memory.map_or_else(Vec::new, |memory| suggest(memory, &mut rows));
         LocalSection {
             saved: saved.map(|saved| saved.server.clone()),
             typed: local.typed.clone(),
             busy: saving || local.reading(),
             status,
+            suggested,
             rows,
             more: list.is_some_and(|list| list.more),
             text_only: saved.is_some_and(|saved| local.text_only(saved)),
@@ -299,7 +406,9 @@ impl Settings {
             LocalPress::Pick(address, model) => {
                 let listed = |list: &LocalModelList| {
                     let mut rows = list.rows.iter();
-                    rows.any(|row| row.model == model && !row.remote)
+                    rows.any(|row| {
+                        row.model == model && !row.remote && !above(list.memory, row.tier)
+                    })
                 };
                 let found = self.local.found().and_then(|found| found.as_ref().ok());
                 // Another address can list the same model, and only the one the user saw is saved.

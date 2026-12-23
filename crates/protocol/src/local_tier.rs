@@ -10,7 +10,7 @@ const GIB: u64 = 1 << 30;
 const DESKTOP: u64 = 1_557 * MIB;
 
 /// One suggested chat model, ordered from lightest to strongest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LocalTier {
     /// LFM3-VL-2B (`Q4_K_M`), which runs on the processor.
     Light,
@@ -65,6 +65,18 @@ impl LocalTier {
         })
     }
 
+    /// Whether this tier's model has run on a computer with `memory` like it: the reference machine's
+    /// card, a 24 GiB one that reads as 24,326 MiB, or no card at all for the one on the processor.
+    /// None has run on a Mac.
+    #[must_use]
+    pub const fn tried(self, memory: Memory) -> bool {
+        match memory {
+            Memory::Graphics(bytes) => matches!(self, Self::Light) || bytes >= 23 * GIB,
+            Memory::Unified(_) => false,
+            Memory::Unknown => matches!(self, Self::Light),
+        }
+    }
+
     /// Whether `memory` holds this tier's model at a 32K context beside the desktop.
     const fn fits(self, memory: Memory) -> bool {
         // Graphics: the model's use on a 24 GiB card [measured]. Unified: nothing was run on a
@@ -115,6 +127,25 @@ mod tests {
         ];
         for (memory, offered) in cases {
             assert_eq!(fitting(memory), offered, "{memory:?}");
+        }
+    }
+
+    #[test]
+    fn a_tier_is_tried_only_on_a_card_like_the_reference_machines() {
+        for (memory, tried) in [
+            (Unknown, [true, false, false]),
+            (Graphics(0), [true, false, false]),
+            (Graphics(16 * GIB), [true, false, false]),
+            (Graphics(23 * GIB - 1), [true, false, false]),
+            (Graphics(24_326 * MIB), [true; 3]),
+            (Graphics(32 * GIB), [true; 3]),
+            (Unified(64 * GIB), [false; 3]),
+        ] {
+            assert_eq!(
+                LocalTier::ALL.map(|tier| tier.tried(memory)),
+                tried,
+                "{memory:?}"
+            );
         }
     }
 
