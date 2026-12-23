@@ -4294,17 +4294,18 @@ Chat history, Tasks and the model picker list keep their existing culling or vir
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
-Every control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off
-the control, so the surface shows between them and the ring reads whatever the control's fill.
-`nsh-core` draws a ring over its control instead when an ancestor would clip it, and there a fill
-of the ring's own colour hides it. It used to measure a control scrolled out of sight against
-the panel around the scroll view as if it weren't scrolled, so every control below the fold lost
-its gap. The patch measures what the scroll view shows instead. The content's own edges still
-clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted tests focus
-every control in Settings, its questions, Welcome and the drawing dismissal choices and fail on
-a ring that isn't outside. While a contrast theme is on, the Windows patch draws outlines in the
-theme's window text or window colour, whichever is on the side, light or dark, of the app's own
-ring: the app's surfaces keep their look under the theme, so that one stands out on them.
+A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
+control, so the surface shows between them and the ring reads whatever the control's fill. The
+message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
+when an ancestor would clip it, and there a fill of the ring's own colour hides it. It used to
+measure a control below the fold against the panel around the scroll view as if nothing scrolled,
+so a filled control there lost its ring. The patch measures only what the scroll view shows. The
+content's own edges still clip for good, so a scrolling form leaves `RING_REACH` around its
+controls. Mounted tests focus the controls in Settings, its questions, Welcome, the drawing
+dismissal choices and Tasks' two text fields, and fail on a ring that isn't outside. While a
+contrast theme is on, the Windows patch draws every outline in the theme's window text or window
+colour, whichever is on the same side, light or dark, as the app's own: the app's surfaces keep
+their look under the theme, so that one stands out on them.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
