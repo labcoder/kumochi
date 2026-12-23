@@ -1157,10 +1157,12 @@ sequenceDiagram
   (`protocol::constants`) ends it as `LocalOllamaOld`, never Ready. The sentence names that same version.
   - Only a listed model whose entry gives no context size leads to the question. `llama-server` gives
     one, so it isn't asked.
-  - Some other servers answer Ollama's paths with an old version they made up, as KoboldCpp does with
-    `0.7.0`. So an old version counts only when `GET /` answers `Ollama is running` too. A server that
-    copies both, as Applerum does, is refused in the same words though it isn't Ollama. By its source it
-    couldn't answer anyway: its `/api/tags` names a model differently from its own list.
+  - Some other servers answer Ollama's paths with an old version of their own, as KoboldCpp does with
+    `0.7.0`, and Applerum greets with `Ollama is running` too. So an old version counts only when `GET /`
+    gives that greeting and `POST /api/show` then refuses the name a run would use, `<id>:local`, as
+    wrong. Ollama 0.17.7 answers it with 500.
+  - A 404 there only says the name is unknown, so it isn't counted. By its source an Ollama as old as
+    0.5.0 says that too, so it still shows Ready and then fails each turn.
   - Anything but three numbers, a development build's `0.0.0`, and a server that refuses the path or
     doesn't answer it all count as new enough.
 - **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then

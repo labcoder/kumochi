@@ -1,10 +1,10 @@
 //! The local server's model list: one bounded `GET /v1/models` to the loopback endpoint, read
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
-//! how large its context is, then `GET /api/version` and `GET /` where it may be an Ollama too old to
-//! answer. Before each run also Ollama's `GET /api/tags`, which says whether a model runs on Ollama's
-//! servers instead, its `GET /api/ps`, which says a loaded model's context size, and the empty
-//! `POST /api/chat` that loads one, by a name Ollama runs only on this computer. Settings reads the
-//! first two lists for the user to pick from. No credential or word of the user's is sent,
+//! how large its context is, then `GET /api/version`, `GET /` and `POST /api/show` where it may be an
+//! Ollama too old to answer. Before each run also Ollama's `GET /api/tags`, which says whether a model
+//! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
+//! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. Settings
+//! reads the first two lists for the user to pick from. No credential or word of the user's is sent,
 //! and no id, byte or status text is logged or kept. See docs/development/engines.md, "The local server's check".
 
 use std::collections::HashSet;
@@ -66,7 +66,7 @@ pub(crate) async fn lists(
     let Some(entry) = entries.iter().find(|entry| entry.id == model.as_str()) else {
         return Ok((Listed::No, None));
     };
-    if entry.context.is_none() && too_old(endpoint, fence, budget, by).await? {
+    if entry.context.is_none() && too_old(endpoint, fence, budget, by, model).await? {
         return Err(Failure::OldOllama);
     }
     let listed = if entry.text_only {
@@ -77,9 +77,10 @@ pub(crate) async fn lists(
     Ok((listed, entry.context))
 }
 
-/// Whether the server is an Ollama older than [`OLDEST_OLLAMA`]. An old version counts only from one
-/// that also greets as Ollama does, because other servers answer Ollama's paths with a version they
-/// made up. One that gives no version, or none that compares, is taken as new enough.
+/// Whether the server is an Ollama older than [`OLDEST_OLLAMA`]. Other servers answer Ollama's paths
+/// with a version of their own, so an old one counts only from a server that also greets as Ollama
+/// does and calls the name a run would use for `model` wrong, rather than unknown. One that gives no
+/// version, or none that compares, is taken as new enough.
 ///
 /// # Errors
 /// Only [`Failure::Retired`], when `fence` was revoked.
@@ -88,6 +89,7 @@ async fn too_old(
     fence: &Fence,
     budget: &Budget,
     by: Instant,
+    model: &LocalModelId,
 ) -> Result<bool, Failure> {
     let old = async {
         let about: About = asked(endpoint, fence, budget, by, Ask::Get("/api/version")).await?;
@@ -95,7 +97,15 @@ async fn too_old(
             return Ok(false);
         }
         let greets = |bytes: &[u8]| Some(bytes == b"Ollama is running");
-        answer(endpoint, fence, budget, by, Ask::Get("/"), greets).await
+        if !answer(endpoint, fence, budget, by, Ask::Get("/"), greets).await? {
+            return Ok(false);
+        }
+        let named = serde_json::json!({ "model": local_only(model)?.as_str() }).to_string();
+        let show = Ask::Post("/api/show", named);
+        match asked::<IgnoredAny>(endpoint, fence, budget, by, show).await {
+            Err(Failure::Refused { status }) => Ok(status != 404),
+            shown => shown.map(|_| false),
+        }
     };
     match old.await {
         Err(Failure::Retired) => Err(Failure::Retired),
