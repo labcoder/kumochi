@@ -259,11 +259,7 @@ impl Pointer {
         holds_peek: fn() -> bool,
     ) -> Option<NativeEvent> {
         let geometry = geometry.filter(|g| g.visibility.is_some());
-        let kept = self
-            .geometry
-            .zip(geometry)
-            .is_some_and(|(old, new)| old.keeps_pull(new));
-        if !kept {
+        if !self.rules.keeps_pull(self.geometry, geometry) {
             self.end_pull(Event::SourceClosed);
         }
         if geometry.is_none() {

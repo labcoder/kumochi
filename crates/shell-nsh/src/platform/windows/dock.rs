@@ -13,6 +13,7 @@ use kumochi_shell_core::platform::presence::{self, CleanupFailure, Proxy, Window
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::line::machine::ROW_SPANS;
+pub(super) mod handle;
 mod pointer;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use pointer::Pointer;
@@ -27,6 +28,7 @@ use crate::drawing::Anchor;
 use kumochi_shell_core::platform::host::HostId;
 
 use crate::platform::shell::peek::DockPicture;
+use crate::platform::shell::seat::Perched;
 use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -730,6 +732,10 @@ impl crate::platform::Dock for super::Windows {
 
     fn hide_kumo() {
         binding::hide_kumo();
+    }
+
+    fn grip_kumo(grip: Option<(HostId, Perched)>) -> bool {
+        handle::grip(grip)
     }
 
     fn tell(event: NativeEvent) {
