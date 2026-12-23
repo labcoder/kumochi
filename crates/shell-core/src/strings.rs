@@ -26,7 +26,7 @@ macro_rules! texts {
 
         impl Text {
             #[cfg(test)]
-            const ALL: [Self; [$($id),*].len()] = [$(Self::$key),*];
+            const ALL: [Self; [$(Self::$key),*].len()] = [$(Self::$key),*];
 
             const fn id(self) -> &'static str {
                 match self {
