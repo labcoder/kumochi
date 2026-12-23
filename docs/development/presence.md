@@ -115,8 +115,9 @@ pixel to both.
   other.
 - One left out because its origin doesn't fit decides nothing for the others: it neither sets
   the largest scale nor wins an overlap. A display that does map at a scale so large that
-  another's origin no longer fits beside it still leaves that other out; no real desktop is
-  near those numbers.
+  another's origin no longer fits beside it still leaves that other out. And a display taken
+  out at one largest scale stays out if deciding the rest again lowers that scale to one it
+  would fit. No real desktop is near those numbers.
 - Only a primary that doesn't map refuses the desktop (`UnsupportedLayout`). The primary is the
   first display Quartz lists at its origin. The dock then has nowhere to go until the next
   screen-parameters notification, as for `Lagging`; no other display is ever taken for the
@@ -137,8 +138,9 @@ NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) on i
 pixels and the primary
 display with its scale (`primary_display`), each read from Quartz on any thread with no
 permission. The pointer has none on a display that doesn't map, and neither has one while the
-primary doesn't. Distances across two displays at different scales mean nothing, so a hold
-line's last segment can turn as the pointer leaves the primary; it is clipped at the edge.
+primary doesn't. Distances across two displays at different scales mean nothing. A hold's line
+never crosses: it keeps only the points on its own display. Only the dead zone of a hold that
+starts on another display is measured across two.
 `TransparencyWatch` follows Reduce
 Transparency on the main thread for the dock's backdrop.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
@@ -1342,7 +1344,8 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   that display's own pixels (`presence::desktop`); only a desktop whose primary doesn't map
   onto physical pixels has no hosts at all. `host_at` takes its point as the Mac dock's pointer
   gives it, desktop points times the primary's scale on every display. shortcut: an app that
-  draws its own title bar is read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
+  draws its own title bar is read as a standard one, so on such an app Kumo may sit a little
+  high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
   banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
 - The Mac's list has no notices, so its `watch_host` looks at its one window on a run-loop
