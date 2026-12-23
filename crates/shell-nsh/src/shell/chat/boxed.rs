@@ -611,10 +611,10 @@ impl Model {
         }
     }
 
-    /// What a press in `editor`, on the picture `seen` there, sends. An image or a ticked check makes
-    /// the press its kind, so custody decides it like any press, and a resume or confirm once
-    /// either came or went is `Changed`, never plain. None when the conversation's image can't go,
-    /// or the box showed another picture than there is now: the box says why.
+    /// What a press in `editor`, on the picture `seen` there, sends. An image or a ticked check
+    /// makes the press its kind, so custody decides it like any press, and a resume or confirm
+    /// once either came or went is `Changed`, never plain. None when the conversation's image
+    /// can't go, or the box showed another picture than there is now: the box says why.
     fn press_kind(
         &mut self,
         route: Route,

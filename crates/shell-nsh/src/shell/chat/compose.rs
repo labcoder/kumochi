@@ -314,7 +314,7 @@ pub(super) struct Compose {
     /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
     pub(super) pictured: Option<(u64, u32, custody::EditorId)>,
     /// What the box was last told, while a visit shows it.
-    shown: Option<Composer>,
+    pub(super) shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
     pub(super) picker: Option<(ChipTarget, Picker)>,
 }
@@ -328,11 +328,6 @@ impl Compose {
     /// The check a message includes the screen under: ticked, or its send's own while that covers.
     pub(super) fn included(&self) -> Option<ScreenCheck> {
         (self.screen).or_else(|| self.covering.as_ref().map(ScreenSend::check))
-    }
-
-    #[cfg(test)]
-    pub(super) fn shown_screen_for_tests(&self) -> Option<ScreenShown> {
-        self.shown.as_ref().and_then(|shown| shown.screen)
     }
 }
 

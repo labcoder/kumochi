@@ -3435,7 +3435,7 @@ impl Typed {
     /// What the settled box shows of the screen.
     fn screen(&mut self, now: Instant) -> Option<chat::screen_send::ScreenShown> {
         drop(self.told_box(now));
-        self.shell.screen_shown_for_tests()
+        self.shell.screen_shown_for_tests().0
     }
 
     /// The check ticked, then `words` sent.
@@ -4075,15 +4075,19 @@ fn a_dropped_check_says_why_until_the_next_send() {
 
 /// Taking the screen off a message that is being covered, or that waits for Kumo's speech, takes
 /// the send back too: nothing is captured or written and the words stay. The chip shows until
-/// then. Mutations: untick only the check; leave a waiting send to go without its picture.
+/// then, and no image can be chosen over it. Mutations: untick only the check; leave a waiting send
+/// to go without its picture; let an image be chosen while it is covered.
 #[test]
 fn removing_the_screen_takes_back_the_send_it_was_for() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
+    typed.shell.offer_images_for_tests();
     typed.send_pictured(WORDS, now);
     assert!(typed.shell.covering());
     let shown = typed.screen(now).expect("a button");
     assert!(shown.included.is_some(), "it is still going");
+    let (_, no_image) = typed.shell.screen_shown_for_tests();
+    assert_eq!(no_image, Some(kumochi_shell_core::attach::NoPick::Screen));
     typed.untick(now);
     assert!(!typed.shell.covering());
     assert!(!typed.checked());

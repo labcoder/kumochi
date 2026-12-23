@@ -396,7 +396,7 @@ impl Shell {
             if let Some(check) = m.compose.screen.take_if(|check| !stands(check)) {
                 m.compose.screen_gone = Some(match offered {
                     _ if pair != Some(check.pair) => Text::TypedScreenRemovedReconnected,
-                    Some(Err(ScreenWhy::Window)) => Text::TypedScreenWindow,
+                    Some(Err(why @ ScreenWhy::Window)) => why.text(),
                     _ => Text::TypedScreenRemovedChanged,
                 });
             }
@@ -436,6 +436,9 @@ impl Shell {
 }
 
 #[cfg(test)]
+use kumochi_shell_core::attach::NoPick;
+
+#[cfg(test)]
 impl Shell {
     /// Offers typed messages the screen or not, as `TYPED_SCREEN` will.
     #[expect(clippy::fn_params_excessive_bools, reason = "the switch it stands for")]
@@ -448,8 +451,11 @@ impl Shell {
         self.screen_now()
     }
 
-    /// What the last composer shows of the screen.
-    pub(crate) fn screen_shown_for_tests(&self) -> Option<ScreenShown> {
-        self.chat.0.borrow().compose.shown_screen_for_tests()
+    /// What the last composer shows of the screen, and why its picture button is off.
+    pub(crate) fn screen_shown_for_tests(&self) -> (Option<ScreenShown>, Option<NoPick>) {
+        let m = self.chat.0.borrow();
+        let shown = m.compose.shown.as_ref().expect("the box shows");
+        let off = shown.image.as_ref().and_then(|image| image.off);
+        (shown.screen, off)
     }
 }
