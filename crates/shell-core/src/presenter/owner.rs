@@ -81,6 +81,7 @@ pub trait Port {
     }
     /// Sees a failed paint's effects before they apply.
     fn applying(&mut self, _effects: &[Effect]) {}
+    fn recovery_rejected(&mut self) {}
     /// What was drawn stops being current: a scene was cleared, stopped or failed, or the session
     /// ended.
     fn cut(&mut self) {}
@@ -274,6 +275,7 @@ pub fn scene_effects_at<P: Port>(
             Effect::Recover(job) => {
                 p.work(move |measure| job.run(measure));
             }
+            Effect::RecoveryRejected => p.recovery_rejected(),
             Effect::Admit(job) => {
                 p.work(move |_| job.run());
             }
