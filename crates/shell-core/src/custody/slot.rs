@@ -161,9 +161,9 @@ pub(super) struct Slot {
     reserved: Option<Reserved>,
     /// Sent words still in the field: the generation and edit count a declined clear left it at.
     sent_in_field: Option<(Gen, u32)>,
-    /// The last writer's leave, counting the late edits taken since, and the generation it left:
-    /// late words are taken only while the slot still stands there.
-    last_leave: Option<(Source, Gen)>,
+    /// The last writer's source, generation and local mark. An erase by the new writer
+    /// does not change whose words the old field still holds.
+    last_leave: Option<(Source, Gen, bool)>,
     /// The draft, parked or in the field, holds words that were for the model on this computer.
     /// Edits keep it so; an emptied field ends it.
     pub(super) local: bool,
@@ -490,7 +490,7 @@ impl Slot {
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
         // shortcut: after a leave that parked a write's words or handed its own to a permit, the
         // field's text isn't the draft, so its late keys are lost; merge them if that bites.
-        self.last_leave = own.then_some((source, self.generation));
+        self.last_leave = own.then_some((source, self.generation, self.local));
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
@@ -507,7 +507,7 @@ impl Slot {
     /// Whether `editor` was the last writer to leave.
     pub(super) fn left_by(&self, editor: EditorId) -> bool {
         self.last_leave
-            .is_some_and(|(left, _)| left.editor == editor)
+            .is_some_and(|(left, ..)| left.editor == editor)
     }
 
     /// The whole field of the writer that left, edited after its leave. Taken only after a leave
@@ -522,7 +522,7 @@ impl Slot {
         words: Content,
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
-        let (left, at) = self.last_leave?;
+        let (left, at, local) = self.last_leave?;
         let standing = match &self.out {
             Some(out) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => out.generation,
             _ => self.generation,
@@ -530,7 +530,7 @@ impl Slot {
         if source.edits <= left.edits || at != standing {
             return None;
         }
-        self.last_leave = Some((source, at));
+        self.last_leave = Some((source, at, local));
         match (self.writer, self.out.as_mut()) {
             (None, None) => {
                 let (_, generation) = fresh();
@@ -575,7 +575,7 @@ impl Slot {
 
     /// Late words wait on `generation` now: taken there, they let the next late edit in too.
     fn late_at(&mut self, generation: Gen) {
-        if let Some((_, at)) = &mut self.last_leave {
+        if let Some((_, at, _)) = &mut self.last_leave {
             *at = generation;
         }
     }
@@ -722,7 +722,11 @@ impl Slot {
         let carried = (self.unsent.as_ref())
             .filter(|_| purpose == Purpose::Carry)
             .map_or_default(|item| item.words.clone());
-        let local = purpose == Purpose::Carry && self.unsent.as_ref().is_some_and(|i| i.local);
+        let local = match purpose {
+            Purpose::Carry => self.unsent.as_ref().is_some_and(|i| i.local),
+            Purpose::Late => self.last_leave.is_some_and(|(_, _, local)| local),
+            _ => false,
+        };
         self.out = Some(Out {
             id,
             generation,

@@ -321,6 +321,9 @@ that were for the local model, so they never follow a changed model to a cloud o
 - A claim records whether the local model may have had its words, and every way home keeps that: the field,
   a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
   since only the local server fails so. An unknown reader counts as local while a default could be.
+- A late edit keeps the local mark of the field it came from, even if the new writer emptied its
+  field before the edit arrived. This holds both for a join and for words kept behind Restore.
+  A press blocked during composition or native delivery leaves the reminder in place.
 - A press waiting for its pair or its question marks its words too, and `goes(permit, to)` is asked just
   before each frame is written, so a default changed in between sends nothing. The permit keeps whose its
   words were, and the model the user sent them on to, from the press: emptying, retyping or leaving the

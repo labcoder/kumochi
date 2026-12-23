@@ -912,7 +912,7 @@ fn leaving_settles_a_native_write_once_even_before_its_result_arrives() {
         dock.delivery.with(|d| d.bound = true);
         let fill = desk
             .custody
-            .spoken_home(SlotKey::Kumo, "earlier".into())
+            .spoken_home(SlotKey::Kumo, "earlier".into(), &Reader::Local)
             .unwrap();
         desk.editors.told(BoxTold::Fill(fill));
         let value = dock.value()();
@@ -1341,6 +1341,45 @@ fn under_the_line(desk: &mut Desk) -> (BoxEditor, Reader) {
 
 const LINE: &str =
     "You wrote this for the model on this computer. Press Send again to send it to Luna.";
+
+#[test]
+fn a_stamped_late_join_keeps_the_departed_fields_local_mark() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (dock, luna) = under_the_line(&mut desk);
+    let window = desk.mount();
+    desk.show(window, 1);
+    window.delivery.with(|d| d.bound = true);
+    assert!(window.edited(""));
+    assert!(!dock.edited("mine again"));
+    desk.settle();
+    let value = window.value()();
+    assert_eq!(value.text, " again");
+    assert!(value.stage.unwrap().claim());
+    window.delivered(nsh_core::InputWrite {
+        stamp: value.stamp,
+        shown: true,
+    });
+    window.press(Seen::default());
+    assert_eq!(desk.decide_for(&luna), None);
+    assert_eq!(window.reminded().as_deref(), Some(LINE));
+}
+
+#[test]
+fn a_press_during_composition_does_not_consume_the_local_reminder() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (field, luna) = under_the_line(&mut desk);
+    field.begin_composition();
+    field.press(Seen::default());
+    assert!(desk.posted.borrow().is_empty());
+    assert_eq!(field.reminded().as_deref(), Some(LINE));
+    assert!(!field.end_composition());
+    field.press(Seen::default());
+    assert_eq!(desk.decide_for(&luna).as_deref(), Some("mine"));
+}
 
 /// The press under the line sends, an edit made since included. Mutation: post it as a first press,
 /// or take the line down on an edit.

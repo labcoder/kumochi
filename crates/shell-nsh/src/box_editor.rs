@@ -878,12 +878,9 @@ impl BoxEditor {
         if self.draft.with_untracked(|d| d.trim().is_empty()) {
             return;
         }
-        let line = self.reminder.get_untracked();
-        if line.is_some() {
-            self.reminder.set(None);
-        }
+        let line = self.reminder.with_untracked(|r| r.as_ref().map(|r| r.line));
         if self.post_at(|source, words| match line {
-            Some(ReminderLine { line, .. }) => BoxInput::PressAgain {
+            Some(line) => BoxInput::PressAgain {
                 source,
                 words,
                 line,
@@ -895,6 +892,9 @@ impl BoxEditor {
                 seen,
             },
         }) {
+            if line.is_some() {
+                self.reminder.set(None);
+            }
             self.editors.pressed.replace(self.id.get());
         }
     }
