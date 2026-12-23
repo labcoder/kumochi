@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    AccountView, Backdrop, ClaudeCodeView, ConnectionsView, GitHubView, KeyView,
+    AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, Effort, GitHubView,
+    KeyView,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
@@ -13,8 +14,11 @@ use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::TaskbarChoice;
+use kumochi_shell_core::strings::Text;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
-use nsh_core::{AccessibilityRole, Bounds, Core, EventKind, MountItem, NodeId, Points, ViewKind};
+use nsh_core::{
+    AccessibilityRole, Bounds, Core, EventKind, MountItem, NodeId, Points, Size, ViewKind,
+};
 
 use super::tests::{activate_tab, path_from_root, tab_node};
 use super::*;
@@ -25,7 +29,9 @@ use crate::platform::settings_view::{
     AboutDisplay, GeneralDisplay, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
     TaskbarDisplay, VoiceDisplay,
 };
+use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
 use crate::platform::shell::connections::{Inline, Projection};
+use crate::words::catalog;
 
 const SECTIONS: [(Section, &str); 8] = [
     (Section::General, "General"),
@@ -39,7 +45,8 @@ const SECTIONS: [(Section, &str); 8] = [
 ];
 
 thread_local! {
-    /// The section shown, and whether it takes its other form: the key's own entry, no voice models.
+    /// The section shown, and whether it takes its other form: the key's own entry, the model
+    /// picker open, no voice models.
     static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
 }
 
@@ -103,6 +110,10 @@ fn settings() -> Settings {
         offered: true,
         opening: Some(1),
         appearance_generation: Some(1),
+        models: Arc::new(ChipShown {
+            picker: other.then(open_picker),
+            ..ChipShown::default()
+        }),
         assistant: "Kumo".to_owned(),
         general: Arc::new(GeneralDisplay {
             assistant: name("Kumo"),
@@ -155,6 +166,30 @@ fn settings() -> Settings {
     settings
 }
 
+/// The model picker open on a model with every level.
+fn open_picker() -> PickerShown {
+    PickerShown {
+        query: String::new(),
+        groups: vec![(
+            ConnectionKind::ChatGpt,
+            ["GPT-6.2 Sol", "GPT-6.2 Astra"]
+                .into_iter()
+                .enumerate()
+                .map(|(place, name)| ModelRow {
+                    place,
+                    name: name.to_owned(),
+                    picked: place == 0,
+                })
+                .collect(),
+        )],
+        highlight: Some(0),
+        levels: Effort::ALL.to_vec(),
+        level: Some(Effort::XHigh),
+        level_highlight: None,
+        default: None,
+    }
+}
+
 /// Every provider's row before anyone signs in, each with its button.
 fn signed_out() -> [kumochi_shell_core::connections::Row; 4] {
     let now = Instant::now();
@@ -192,6 +227,7 @@ fn signed_out() -> [kumochi_shell_core::connections::Row; 4] {
 struct Page {
     core: Core<TextEngine>,
     items: Vec<MountItem>,
+    extent: Size<Points>,
 }
 
 impl Page {
@@ -218,7 +254,11 @@ impl Page {
             core.run_component_tasks();
             items.extend(core.commit().map_or_default(|batch| batch.items));
         }
-        Self { core, items }
+        Self {
+            core,
+            items,
+            extent,
+        }
     }
 
     /// Where `id` shows; none while it is gone or takes no room.
@@ -228,24 +268,42 @@ impl Page {
         (shown.size.width > Points::ZERO && shown.size.height > Points::ZERO).then_some(shown)
     }
 
-    /// The scroll view that holds the section, the only one in Settings.
-    fn scroll(&self) -> NodeId {
-        let tabs = path_from_root(&self.items, tab_node(&self.items, "General"));
-        let content = tabs[tabs.len() - 3];
-        self.items
+    /// The scroll views that hold the section list and the section beside it.
+    fn scrolls(&self) -> [NodeId; 2] {
+        let tab = path_from_root(&self.items, tab_node(&self.items, "General"));
+        let shown: Vec<_> = self
+            .items
             .iter()
-            .find_map(|item| match item {
+            .filter_map(|item| match item {
                 MountItem::Create {
                     id,
                     kind: ViewKind::Scroll,
-                } if self.bounds(*id).is_some()
-                    && path_from_root(&self.items, *id).contains(&content) =>
-                {
-                    Some(*id)
-                }
+                } if self.bounds(*id).is_some() => Some(*id),
                 _ => None,
             })
-            .expect("the section scrolls")
+            .collect();
+        let list = *tab
+            .iter()
+            .rev()
+            .find(|id| shown.contains(id))
+            .expect("the section list scrolls");
+        let section = tab
+            .iter()
+            .rev()
+            .skip_while(|id| **id != list)
+            .skip(1)
+            .find_map(|around| {
+                shown.iter().find(|id| {
+                    !tab.contains(id) && path_from_root(&self.items, **id).contains(around)
+                })
+            })
+            .expect("the section scrolls");
+        [list, *section]
+    }
+
+    /// The scroll view that holds the section.
+    fn scroll(&self) -> NodeId {
+        self.scrolls()[1]
     }
 
     /// Every text that shows words, where it is, and its words.
@@ -295,9 +353,71 @@ impl Page {
             .collect()
     }
 
-    /// Every way the section is cut or overlaps.
+    /// The open model picker, and its two lists, which scroll.
+    fn picker(&self) -> Vec<NodeId> {
+        let search = catalog().get(Text::ModelSearch);
+        let Some(field) = self.items.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(&*search) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        let path = path_from_root(&self.items, field);
+        let card = path[path.len() - 2];
+        let lists = self.items.iter().filter_map(|item| match item {
+            MountItem::Create {
+                id,
+                kind: ViewKind::Scroll,
+            } if path_from_root(&self.items, *id).contains(&card) => Some(*id),
+            _ => None,
+        });
+        std::iter::once(card).chain(lists).collect()
+    }
+
+    /// The part of `at`, in `id`, that the views around it cut off for good. A scroll view brings
+    /// back what is past its end.
+    fn clipped(&self, id: NodeId, at: Bounds<Points>) -> Option<String> {
+        for around in path_from_root(&self.items, id).into_iter().rev().skip(1) {
+            let kind = self.items.iter().find_map(|item| match item {
+                MountItem::Create { id, kind } if *id == around => Some(*kind),
+                _ => None,
+            });
+            if kind == Some(ViewKind::Scroll) {
+                return self.clipped(around, self.bounds(around)?);
+            }
+            let clips = self
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::ViewStyle { id, style } if *id == around => {
+                        Some(style.overflow_hidden)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+            if clips
+                && let Some(clip) = self.bounds(around)
+                && !within(at, clip)
+            {
+                return Some(format!("{at:?} in {clip:?}"));
+            }
+        }
+        let window = Bounds::new(nsh_core::Point::default(), self.extent);
+        (!within(at, window)).then(|| format!("{at:?} in the window"))
+    }
+
+    /// Every way the section, the list beside it or an open picker is cut or overlaps.
     fn faults(&self) -> Vec<String> {
-        self.faults_in(self.scroll())
+        self.scrolls()
+            .into_iter()
+            .chain(self.picker())
+            .flat_map(|region| self.faults_in(region))
+            .collect()
     }
 
     /// Presses the button reading `words`.
@@ -369,7 +489,10 @@ impl Page {
         texts.retain(|(id, ..)| inside(*id));
         let mut controls = self.controls();
         controls.retain(|(id, _)| inside(*id));
-        assert!(!texts.is_empty(), "the section shows words");
+        assert!(
+            !texts.is_empty() || !controls.is_empty(),
+            "the region shows something"
+        );
         let mut faults = Vec::new();
         for (place, (id, at, words)) in texts.iter().enumerate() {
             if self.keeps_to_lines(*id) {
@@ -377,6 +500,9 @@ impl Page {
             }
             if !beside(*at, viewport) {
                 faults.push(format!("{words:?} is cut: {at:?} in {viewport:?}"));
+            }
+            if let Some(cut) = self.clipped(*id, *at) {
+                faults.push(format!("{words:?} is clipped: {cut}"));
             }
             let path = path_from_root(&self.items, *id);
             for (control, frame) in &controls {
@@ -394,9 +520,12 @@ impl Page {
                 }
             }
         }
-        for (_, at) in &controls {
+        for (id, at) in &controls {
             if !beside(*at, viewport) {
                 faults.push(format!("a control is cut: {at:?} in {viewport:?}"));
+            }
+            if let Some(cut) = self.clipped(*id, *at) {
+                faults.push(format!("a control is clipped: {cut}"));
             }
         }
         faults

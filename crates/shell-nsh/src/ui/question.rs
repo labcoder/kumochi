@@ -3,11 +3,12 @@
 
 use nsh_base::{dialog, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, IntoElement, Length, ParentElement, Styled,
-    element_ref, px, scroll, view, window,
+    AccessibilityRole, Accessible, Element, Interactive, IntoElement, Length, ParentElement,
+    Styled, element_ref, px, scroll, signal, view, watch_scroll, window,
 };
 
 use super::button::{Kind, action};
+use super::control::focus_ring;
 use super::setting::large_text;
 use super::text::heading;
 use super::theme::{Size, length};
@@ -24,6 +25,15 @@ pub(crate) fn question(
     confirm: impl Fn() + 'static,
 ) -> impl IntoElement {
     let cancel = element_ref();
+    let viewport = element_ref();
+    let overflows = signal(false);
+    watch_scroll(
+        move || viewport.node(),
+        move |event| {
+            overflows
+                .set(event.size.height > px(0.0) && event.content_size.height > event.size.height);
+        },
+    );
     dialog()
         .role(AccessibilityRole::AlertDialog)
         .label(title.clone())
@@ -50,9 +60,14 @@ pub(crate) fn question(
                         .border_1()
                         .border_color(|| theme().border)
                         .bg(|| theme().popover)
-                        .child(heading(title, Size::TextTitle, Size::LeadingTitle))
+                        .child(heading(title.clone(), Size::TextTitle, Size::LeadingTitle))
                         .child(
                             scroll()
+                                .element_ref(&viewport)
+                                .role(AccessibilityRole::Group)
+                                .label(title)
+                                .focusable(move || overflows.get())
+                                .focus_visible(focus_ring)
                                 .keep_content_mounted()
                                 .flex_shrink(1.0)
                                 .min_h(px(0.0))

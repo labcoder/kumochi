@@ -101,13 +101,16 @@ pub(crate) fn compact_named(
 /// Lets a button of `size` grow around its label at larger text, and wrap the label where the
 /// button would be wider than its place.
 pub(crate) fn growing(button: ButtonElement, size: Size) -> ButtonElement {
-    button.style_when(large_text, move |style| {
-        style
-            .h(auto())
-            .min_h(px(size.metrics().height))
-            .min_w(px(0.0))
-            .max_w(relative(1.0))
-    })
+    button.style_when(large_text, move |style| wrap_label(style, size))
+}
+
+/// The style of a button that grows around its label.
+pub(crate) fn wrap_label(style: StyleRefinement, size: Size) -> StyleRefinement {
+    style
+        .h(auto())
+        .min_h(px(size.metrics().height))
+        .min_w(px(0.0))
+        .max_w(relative(1.0))
 }
 
 pub(crate) fn key_eye(

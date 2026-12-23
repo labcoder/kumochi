@@ -646,7 +646,9 @@ impl<M: TextEngine> Core<M> {
                     if full_walk && c.created && c.stack_rank() == (0, false) {
                         last_created_rank0 = pos as u32 + 1;
                     }
-                    if c.kind.is_container() {
+                    if c.kind.is_container()
+                        && !c.scroll.as_ref().is_some_and(|s| s.keep_content_mounted)
+                    {
                         stack.push((child, cx, cy, rx, ry, None));
                     }
                 }

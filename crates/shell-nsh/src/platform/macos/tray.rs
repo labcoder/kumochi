@@ -222,6 +222,15 @@ impl crate::platform::Dock for super::Mac {
         super::dock::settle(id);
     }
 
+    fn grant_pull(stamp: u64) -> bool {
+        super::pointer::grant_pull(stamp);
+        true
+    }
+
+    fn cancel_pull() {
+        super::pointer::cancel_pull();
+    }
+
     fn offer(id: Option<u64>) -> Option<bool> {
         Some(offer(id))
     }
