@@ -60,6 +60,7 @@ impl Rig {
             scale: 1.0,
             body,
             seat,
+            still: false,
             told,
         }));
         let own = self.windows.own.take();
@@ -317,6 +318,7 @@ fn a_refused_pose_on_the_way_to_his_seat_takes_him_there_or_home() {
                 scale: 1.0,
                 body: body(x),
                 seat: Some(seat.revision),
+                still: false,
                 told,
             }));
             assert_eq!(there.try_recv(), Ok(false));

@@ -26,8 +26,8 @@ use crate::platform::shell::seat::Perched;
 thread_local! {
     /// Every frame the window was sent to.
     pub(in crate::ui::kumo) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
-    /// The last pose it was sent to, and the revision of the seat it was for.
-    static POSED: Cell<Option<(Body, Option<u64>)>> = const { Cell::new(None) };
+    /// The last pose it was sent to, the revision of the seat it was for, and whether he rests there.
+    static POSED: Cell<Option<(Body, Option<u64>, bool)>> = const { Cell::new(None) };
     /// The watches whose label was told as shown.
     pub(super) static LABELLED: RefCell<Vec<WatchGen>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
@@ -37,7 +37,7 @@ thread_local! {
 /// The window sent to `pose`, and whether it got there.
 pub(super) fn placed(pose: &Pose) -> bool {
     PLACED.with_borrow_mut(|placed| placed.push(pose.sheet.frame(pose.body)));
-    POSED.set(Some((pose.body, pose.seat)));
+    POSED.set(Some((pose.body, pose.seat, pose.still)));
     !REFUSED.get()
 }
 
@@ -490,7 +490,7 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
 fn the_last_pose_as_he_lands_is_his_seat_itself() {
     /// Ten pixels off the hand each way, on whole ones.
     fn seat() -> Body {
-        let (held, _) = POSED.get().expect("moved");
+        let (held, ..) = POSED.get().expect("moved");
         Body {
             floor: held.floor.map(|side| side.round() + 10.0),
             width: 32.0,
@@ -522,7 +522,7 @@ fn the_last_pose_as_he_lands_is_his_seat_itself() {
     })
     .expect("pumped");
     desktop.run(90);
-    assert_eq!(POSED.take(), Some((there, Some(4))));
+    assert_eq!(POSED.take(), Some((there, Some(4), true)));
 }
 
 /// Mutations: name the window before his own shows; leave the name up over nothing; keep its size in

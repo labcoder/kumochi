@@ -33,6 +33,8 @@ pub(crate) struct Pose {
     pub(crate) body: Body,
     /// The seat's revision it was worked out from; none in the hand or on the way home.
     pub(crate) seat: Option<u64>,
+    /// He is at rest on that seat, so a press may take him from here on.
+    pub(crate) still: bool,
     /// Hears whether the window got there.
     pub(crate) told: async_channel::Sender<bool>,
 }
@@ -388,7 +390,15 @@ pub(crate) fn shown(watch: WatchGen) {
 }
 
 pub(crate) fn pose(pose: Pose) {
-    ask(Ask::Pose(pose));
+    let still = pose.still;
+    ASKED.with_borrow_mut(|asked| asked.push_back(Ask::Pose(pose)));
+    // The one pose that orders windows, for the handle to come up, and nothing asks for that again
+    // before his host changes. The others move with their frame.
+    if still {
+        Os::after_frame(settle);
+    } else {
+        settle();
+    }
 }
 
 /// Takes him off his seat for the granted press `stamp`, made as he sat at `revision`; whether he
@@ -408,10 +418,12 @@ pub(crate) fn uncovered() {
 /// The dock is confirmed as `geometry`: one that opened, or changed scale, calls him home.
 pub(crate) fn dock(geometry: Option<DockGeometry>) {
     let parts = geometry.map_or([false; 2], |g| [g.peek_open(), g.panel.is_some()]);
-    ask(Ask::Dock(parts));
-    if let Some(g) = geometry {
-        ask(Ask::Scale(g.scale));
-    }
+    ASKED.with_borrow_mut(|asked| {
+        asked.push_back(Ask::Dock(parts));
+        asked.extend(geometry.map(|g| Ask::Scale(g.scale)));
+    });
+    // Asked in the same frame, it would have a still pose served with it.
+    Os::after_frame(settle);
 }
 
 /// Kumochi is going: nothing is watched any more.
