@@ -3,8 +3,8 @@
 
 use nsh_base::{dialog, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, Interactive, IntoElement, ParentElement, Styled,
-    element_ref, px, relative, scroll, signal, view, watch_scroll,
+    AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, ParentElement,
+    Styled, View, element_ref, px, relative, scroll, signal, view, watch_scroll,
 };
 
 use super::button::{Kind, action};
@@ -21,25 +21,16 @@ pub(crate) fn question(
     body: impl IntoElement,
     (cancel_label, answer): (String, String),
     held: impl Fn() -> bool + Clone + 'static,
-    close: impl Fn() + Copy + 'static,
+    close: impl Fn() + Clone + 'static,
     confirm: impl Fn() + 'static,
 ) -> impl IntoElement {
     let cancel = element_ref();
-    let viewport = element_ref();
-    let overflows = signal(false);
-    watch_scroll(
-        move || viewport.node(),
-        move |event| {
-            overflows
-                .set(event.size.height > px(0.0) && event.content_size.height > event.size.height);
-        },
-    );
     dialog()
         .role(AccessibilityRole::AlertDialog)
         .label(title.clone())
         .close_on_escape(true)
         .close_on_backdrop_press(false)
-        .on_cancel(close)
+        .on_cancel(close.clone())
         // Cancel takes the focus first, so Enter or Space alone never confirms.
         .on_open(move || cancel.focus())
         .child(
@@ -53,46 +44,78 @@ pub(crate) fn question(
                 .py(px(16.0))
                 .bg(|| theme().background.opacity(0.6))
                 .child(
-                    // At most the window's height, less that margin: the body scrolls and the
-                    // buttons stay in reach however the copy wraps.
-                    view()
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .max_w(px(460.0))
-                        .max_h(relative(1.0))
-                        .p(|| px(length(Size::PadPanel, 20.0)))
-                        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                        .rounded(|| px(length(Size::RadiusPopover, 14.0)))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().popover)
-                        .child(heading(title.clone(), Size::TextTitle, Size::LeadingTitle))
-                        .child(
-                            scroll()
-                                .element_ref(&viewport)
-                                .role(AccessibilityRole::Group)
-                                .label(title)
-                                .focusable(move || overflows.get())
-                                .focus_visible(focus_ring)
-                                .keep_content_mounted()
-                                .flex_shrink(1.0)
-                                .min_h(px(0.0))
-                                .mx(px(-RING_REACH))
-                                .child(view().px(px(RING_REACH)).child(body)),
-                        )
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .flex_row()
-                                .style_when(large_text, Styled::flex_wrap)
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    action(cancel_label, Kind::Secondary, || false, close)
-                                        .element_ref(&cancel),
-                                )
-                                .child(action(answer, Kind::Destructive, held, confirm)),
-                        ),
+                    // At most the window's height, less that margin.
+                    content(
+                        title,
+                        body,
+                        (cancel_label, answer),
+                        held,
+                        (cancel, close),
+                        confirm,
+                    )
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .max_w(px(460.0))
+                    .max_h(relative(1.0))
+                    .rounded(|| px(length(Size::RadiusPopover, 14.0)))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().popover),
+                ),
+        )
+}
+
+/// What a question holds, for the caller to bound: the body scrolls once there isn't room, and the
+/// title and the buttons stay in reach however the copy wraps. The caller gives `cancel` the focus.
+pub(crate) fn content(
+    title: String,
+    body: impl IntoElement,
+    (cancel_label, answer): (String, String),
+    held: impl Fn() -> bool + Clone + 'static,
+    (cancel, close): (ElementRef, impl Fn() + 'static),
+    confirm: impl Fn() + 'static,
+) -> View {
+    let viewport = element_ref();
+    let overflows = signal(false);
+    watch_scroll(
+        move || viewport.node(),
+        move |event| {
+            overflows
+                .set(event.size.height > px(0.0) && event.content_size.height > event.size.height);
+        },
+    );
+    view()
+        .p(|| px(length(Size::PadPanel, 20.0)))
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(heading(title.clone(), Size::TextTitle, Size::LeadingTitle))
+        .child(
+            scroll()
+                .element_ref(&viewport)
+                .role(AccessibilityRole::Group)
+                .label(title)
+                .focusable(move || overflows.get())
+                .focus_visible(focus_ring)
+                .keep_content_mounted()
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .mx(px(-RING_REACH))
+                .child(view().px(px(RING_REACH)).child(body)),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .flex_row()
+                .style_when(large_text, Styled::flex_wrap)
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    action(cancel_label.clone(), Kind::Secondary, || false, close)
+                        .accessibility_label(cancel_label)
+                        .element_ref(&cancel),
+                )
+                .child(
+                    action(answer.clone(), Kind::Destructive, held, confirm)
+                        .accessibility_label(answer),
                 ),
         )
 }
