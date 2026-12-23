@@ -2239,24 +2239,46 @@ fn a_box_says_its_words_came_back_unsent_until_they_are_edited_or_sent() {
 }
 
 /// A lost hold's words that wait behind Restore are the item's to tell of, not the draft's, and a
-/// lost picture is told of with words that reached the box. Mutations: say the words are in a box
-/// that kept its own; drop the picture's loss.
+/// lost picture is told of with words that reached the box, alone once the person restored them.
+/// Mutations: say the words are in a box that kept its own; drop the picture's loss; say again after a
+/// Restore where the words are.
 #[test]
 fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
-    let mut chat = chat_open();
-    let (field, _) = chat.mount(1);
-    hold_tests::thinking_in_chat(&mut chat.shell);
-    held_words(&mut chat, MARK);
-    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
-    let told = chat.box_told();
-    let [BoxTold::Fill(write)] = told.as_slice() else {
-        panic!("the words come home as one fill: {told:?}");
-    };
-    let answer = Answer::Declined(Source { edits: 1, ..field });
-    let id = write.id;
-    assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
-    let says = chat.shell.box_says_for_tests();
-    assert_eq!(says, (None, Some(Why::NotSent)));
+    for pictured in [true, false] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        hold_tests::thinking_in_chat(&mut chat.shell);
+        held_words(&mut chat, MARK);
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("the words come home as one fill: {told:?}");
+        };
+        let source = Source { edits: 1, ..field };
+        let answer = Answer::Declined(source);
+        let id = write.id;
+        assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (None, Some(Why::NotSent)));
+
+        if pictured {
+            (chat.shell.chat).custody(|custody| custody.picture_lost(SlotKey::Kumo));
+        }
+        let field = "typed".into();
+        let told = chat.boxed(BoxInput::Restore { source, field });
+        let [BoxTold::Write(write)] = told.as_slice() else {
+            panic!("the item goes into the field: {told:?}");
+        };
+        let answer = Answer::Applied(Source {
+            editor: write.editor,
+            basis: write.generation,
+            edits: 0,
+        });
+        let id = write.id;
+        assert!(chat.boxed(BoxInput::Answered { id, answer }).is_empty());
+        let line = pictured.then(|| Text::PictureNotKept.into());
+        assert_eq!(chat.shell.box_says_for_tests(), (line, None), "restored");
+    }
 
     let mut chat = chat_open();
     let says = Text::HoldLostRestoredPictured;
@@ -2265,6 +2287,44 @@ fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
     chat.shell.chat.hold_home(Target::Kumo, words, &to, says);
     drop(chat.step());
     assert_eq!(chat.shell.box_says_for_tests(), (Some(says.into()), None));
+}
+
+/// A lost picture stays told of beside its own words: after a later loss in another conversation, and
+/// behind Restore, and once the brain turned them down, with a reason or without. Mutations: remember
+/// the newest loss alone; leave the picture out of the item's line, a reason's or the plain one.
+#[test]
+fn a_lost_picture_is_told_of_after_a_later_loss_and_behind_restore() {
+    let to = Reader::Unknown { local: false };
+    let (plain, pictured) = (Text::HoldLostRestored, Text::HoldLostRestoredPictured);
+    let mut chat = chat_open();
+    let home = |chat: &mut Opened, target, says| {
+        chat.shell.chat.hold_home(target, MARK.into(), &to, says);
+        chat.step().0
+    };
+    let _ = home(&mut chat, Target::Kumo, pictured);
+    let _ = home(&mut chat, Target::Task(ThreadId(9)), plain);
+    let says = chat.shell.box_says_for_tests();
+    assert_eq!(says, (Some(pictured.into()), None));
+
+    let reason = ErrorKey::ModelUnavailable;
+    for (reason, line) in [
+        (Some(reason), Said::ErrorPictured(reason)),
+        (None, Text::TurnNotSentPictured.into()),
+    ] {
+        chat.shell.chat.custody(|custody| {
+            custody.turned_down(SlotKey::Kumo, reason);
+            custody.picture_lost(SlotKey::Kumo);
+        });
+        let _ = home(&mut chat, Target::Task(ThreadId(9)), plain);
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (Some(line), None), "turned down for {reason:?}");
+    }
+
+    for (says, pictured) in [(plain, false), (pictured, true)] {
+        let shown = home(&mut chat, Target::Kumo, says).expect("the item's line changed");
+        let held = (shown.held, shown.held_pictured);
+        assert_eq!(held, (Some(Why::NotSent), pictured), "behind Restore");
+    }
 }
 
 /// A dead pair wakes the pump with a `Tick` before the link says it is lost, and the brain's last

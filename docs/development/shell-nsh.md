@@ -2592,6 +2592,7 @@ image never makes the field again. Nothing shows while the pump offers no image.
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
   with Chat open there is no peek; so too of a hold the brain refused or never kept without saying why.
+  Once Restore brought them back it says only that a picture wasn't kept, if one was lost.
   Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
   sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
