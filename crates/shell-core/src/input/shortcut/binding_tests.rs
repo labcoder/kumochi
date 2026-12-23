@@ -254,8 +254,9 @@ fn a_function_key_this_platform_cannot_send_is_unusable() {
     assert_eq!(super::platform_view(saved(24), 24), saved(24));
 }
 
-/// No hint names a chord the keys refuse, or one from a profile that can't be read, until it can
-/// be heard again. Mutations: name a refused chord; name an unverified one.
+/// No hint names a chord the keys refuse, one from a profile that can't be read, or one whose save
+/// is unconfirmed, even after the editor is left, until it can be heard again. Mutations: name a
+/// refused chord; name an unverified one; name an unconfirmed one.
 #[test]
 fn a_chord_that_cannot_be_heard_is_not_named() {
     let mut binding = Binding::default();
@@ -267,5 +268,15 @@ fn a_chord_that_cannot_be_heard_is_not_named() {
     binding.authoritative(PAIR + 1, ShortcutView::Custom(chord()));
     assert_eq!(binding.named(), Some(chord()));
     binding.authoritative(PAIR + 2, ShortcutView::Unverified);
+    assert_eq!(binding.named(), None);
+
+    let mut binding = captured();
+    binding.act(EDITOR, Action::Save);
+    let check = binding.route().serial;
+    let write = binding.checked(check, Listener::Ready).expect("a write");
+    binding.not_sent(write);
+    binding.act(EDITOR, Action::Capture);
+    binding.act(EDITOR, Action::Leave);
+    assert_eq!(binding.route().target, Target::Off);
     assert_eq!(binding.named(), None);
 }

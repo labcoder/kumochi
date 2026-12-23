@@ -148,8 +148,9 @@ impl Binding {
     /// keeps it, and there is none while no chord can be heard.
     #[must_use]
     pub fn named(&self) -> Option<ShortcutChord> {
-        let off =
-            matches!(self.stage, Stage::Blocked) || self.stored() == Some(ShortcutView::Unverified);
+        let off = matches!(self.stage, Stage::Blocked)
+            || self.unconfirmed
+            || self.stored() == Some(ShortcutView::Unverified);
         (!off).then_some(self.named)
     }
 
