@@ -55,7 +55,7 @@ use crate::platform::tasks_view::{self, TasksState};
 use crate::platform::shell::tests::settings_at;
 use crate::platform::shell::tray::{Ask, QuitAction, Ticket};
 use crate::platform::shell::voice_settings::Observation;
-use crate::platform::{DockGeometry, LoginState, TextEngine};
+use crate::platform::{DockGeometry, Login as _, LoginState, Os, TextEngine};
 use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
@@ -1779,7 +1779,7 @@ fn the_system_s_own_state_takes_the_description_s_line() {
         general.login.state = Some(LoginState::OffInStartupApps);
         general.taskbar.as_mut().expect("offered").notice = Some(Text::TaskbarAddFailed);
     });
-    page.says("Off in System Settings, under Login Items. Turn it on there.");
+    page.says(&catalog().get(Os::WORDS.held));
     page.says("Couldn't add to the taskbar.");
     let words = page.words();
     for gone in [help.as_str(), &taskbar, REFUSED] {
@@ -1848,7 +1848,7 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         });
         page.says(SAVING);
         page.check("the sign-in entry changing");
-        page.check_said("macOS said no to that one.", |s| {
+        page.check_said(&catalog().get(Os::WORDS.refused), |s| {
             let login = &mut Arc::make_mut(&mut s.general).login;
             (login.busy, login.refused) = (None, true);
         });
