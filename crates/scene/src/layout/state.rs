@@ -168,6 +168,9 @@ pub struct LayoutState {
     /// What this drawing does with new things that cover something, for its later steps too.
     pub(super) unplaced: Unplaced,
     pub(super) content: Option<Rect>,
+    /// How far ink has ever reached past `content`: a stroke's reach, or no bound once a track or
+    /// an entrance takes something off its resting place.
+    pub(super) spill: f32,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
     /// Removed or cut `set.behind` anchors that live links still reach, directly or through
@@ -214,6 +217,7 @@ impl LayoutState {
             builtin_overlay: false,
             unplaced: Unplaced::Move,
             content: None,
+            spill: 0.0,
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
         }
@@ -606,6 +610,7 @@ impl LayoutState {
             builtin_overlay: self.builtin_overlay,
             unplaced: self.unplaced,
             content: None,
+            spill: 0.0,
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,
             held: BTreeMap::new(),

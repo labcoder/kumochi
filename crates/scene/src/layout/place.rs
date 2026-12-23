@@ -3,6 +3,8 @@ use super::{LayoutState, PrepareError};
 use crate::{
     display::{Item, Prim},
     geom::{Affine, Rect, Vec2},
+    motion::entrance_travels,
+    state::work,
 };
 
 const CONTENT_PADDING: f32 = 24.0;
@@ -232,16 +234,19 @@ impl LayoutState {
         }
     }
 
-    /// The part of `card`, the card of the whole fit extent at `scale`, that holds what is drawn:
-    /// a declared canvas sizes the fit, but its empty edges get no card.
+    /// The part of `card`, the card of the whole fit extent at `scale`, that holds all the drawing
+    /// can show: a declared canvas sizes the fit, but its empty edges get no card. A stroke wider
+    /// than the pad keeps its whole width inside, and ink that travels keeps the whole card.
     pub(crate) fn drawn_card(&self, card: CardRect, scale: f32) -> CardRect {
         let Some(content) = self.content.filter(|_| self.declared_canvas) else {
             return card;
         };
         let (extent, to) = (self.fit_extent(), card.0.max());
+        let spill = (self.spill * scale - CARD_PAD).max(0.0);
         let before = (content.origin - extent.origin) * scale;
         let after = (extent.max() - content.max()) * scale;
         let axis = |from: f32, size: f32, to: f32, before: f32, after: f32| {
+            let [before, after] = [before, after].map(|empty| (empty - spill).max(0.0));
             if before <= 0.0 && after <= 0.0 {
                 return (from, size);
             }
@@ -258,14 +263,25 @@ impl LayoutState {
     }
 
     pub(super) fn grow_content(&mut self) -> Result<(), PrepareError> {
-        for object in self
-            .objects
-            .values()
-            .filter(|object| !object.item.primitives.is_empty())
-        {
-            let bounds = self
-                .resting_transform(object.item.handle)?
-                .bounds(local_bounds(&object.item)?);
+        for object in self.objects.values() {
+            let travels = work::entrance(&object.source).is_some_and(entrance_travels)
+                || object
+                    .motion
+                    .iter()
+                    .flat_map(|motion| motion.keys())
+                    .any(|property| !matches!(*property, "opacity" | "draw" | "color"));
+            if travels {
+                self.spill = f32::INFINITY;
+            }
+            if object.item.primitives.is_empty() {
+                continue;
+            }
+            let resting = self.resting_transform(object.item.handle)?;
+            let scale = resting.0[0].hypot(resting.0[1]);
+            for primitive in &*object.item.primitives {
+                self.spill = self.spill.max(primitive.stroke_reach() * scale);
+            }
+            let bounds = resting.bounds(local_bounds(&object.item)?);
             self.content = Some(self.content.map_or(bounds, |content| content.union(bounds)));
         }
         Ok(())

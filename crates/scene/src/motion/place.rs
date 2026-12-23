@@ -69,7 +69,7 @@ impl SceneView {
         }
     }
 
-    /// The card round what a nonempty 2D drawing shows on the host's stage.
+    /// The card round all a nonempty 2D drawing can show on the host's stage.
     pub fn card(&self) -> Option<CardRect> {
         let scale = self.placement.transform.0[0];
         self.card_geometry()

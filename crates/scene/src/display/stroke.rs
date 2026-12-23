@@ -10,6 +10,17 @@ use super::{DASH, Prim};
 use crate::geom::Vec2;
 
 impl Prim {
+    /// How far a stroke can paint past its points: half its width, or a join's longest miter.
+    pub(crate) fn stroke_reach(&self) -> f32 {
+        match self {
+            Self::Line { points, width, .. } if points.len() > 2 => {
+                width * StrokeOptions::DEFAULT_MITER_LIMIT * 0.5
+            }
+            Self::Line { width, .. } => width * 0.5,
+            Self::Rect { .. } | Self::Fill { .. } | Self::Text { .. } => 0.0,
+        }
+    }
+
     /// Tests a fully drawn stroke using the painter's join, cap and miter defaults.
     /// `None` means the stroke could cover the point but its dash distance was not proved.
     pub fn stroke_at(&self, at: Vec2, phase: f32) -> Option<bool> {
@@ -23,7 +34,7 @@ impl Prim {
         else {
             return Some(false);
         };
-        let reach = width * StrokeOptions::DEFAULT_MITER_LIMIT * 0.5;
+        let reach = self.stroke_reach();
         if points.len() < 2
             || [|p: Vec2| p.x, |p: Vec2| p.y].into_iter().any(|axis| {
                 points.iter().all(|&p| axis(p) - reach > axis(at))

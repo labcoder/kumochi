@@ -619,14 +619,69 @@ fn a_growing_step_replaces_the_fit_once_and_removal_does_not_shrink_it() {
     }
 }
 
+/// A drawing's name, its declared canvas, and each step's body with the transform and card it gives.
+type Fitted = (
+    &'static str,
+    [f32; 2],
+    Vec<(serde_json::Value, Affine, Rect)>,
+);
+
+/// Draws each step on a 2000 by 1000 stage and checks its card, then the reopened drawing's.
+fn assert_cards(cases: impl IntoIterator<Item = Fitted>) {
+    let stage = rect(0.0, 0.0, 2000.0, 1000.0);
+    for (name, size, steps) in cases {
+        let begin = header(Some(size));
+        let mut scene = SceneState::begin(begin.clone()).expect("scene");
+        let mut budget = GlobalBudget::default();
+        let mut layout = LayoutState::new(&scene);
+        let mut view = SceneView::new(&layout, 0);
+        view.set_stage(stage);
+        let mut frame = Frame::new();
+        let mut last = None;
+        for (index, (mut step, transform, card)) in steps.into_iter().enumerate() {
+            step["id"] = json!(format!("s{index}"));
+            let source = json!({"step":step});
+            let Record::Step(step) =
+                parse_record(&serde_json::to_vec(&source).expect("json")).expect("step")
+            else {
+                panic!("step")
+            };
+            let step = prepared(&mut scene, &mut budget, layout, &step, &mut Measure);
+            layout = step.after.clone();
+            view.activate(step, 0, 800, &mut frame).expect("activate");
+            view.frame(60_000, &mut frame).expect("frame");
+            for item in frame.items() {
+                assert_eq!(item.transform, transform, "{name}, step {index}");
+            }
+            assert_eq!(view.card(), Some(CardRect(card)), "{name}, step {index}");
+            last = view.card();
+        }
+        let (replayed, recovered) = recover(
+            begin,
+            scene.recovery_log(),
+            SurfaceGeometry::Overlay {
+                default_canvas: [960.0, 600.0],
+            },
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("replay");
+        let mut reopened = SceneView::new(&recovered, replayed.activated());
+        reopened.set_stage(stage);
+        assert_eq!(reopened.card(), last, "{name}, reopened");
+    }
+}
+
 /// Each case activates its steps on a stage that fits 600 by 360 at twice its size, so the drawing
 /// keeps one scale and place while its card grows with what is drawn.
 /// Mutations: give the whole fit's card; trim without the scale; trim only the near or far edges.
 #[test]
 fn a_card_fits_what_is_drawn_and_a_declared_canvas_still_holds_the_fit_steady() {
-    let shape = |id: &str, area: [i32; 4]| json!([{"shape":{"id":id,"kind":"rect","box":area}}]);
+    let shape =
+        |id: &str, area: [i32; 4]| json!({"put":[{"shape":{"id":id,"kind":"rect","box":area}}]});
     let steady = Affine::pose(2.0, 0.0, Vec2::new(400.0, 140.0));
-    let stage = rect(0.0, 0.0, 2000.0, 1000.0);
     let cases = [
         (
             "wide and short, then a second row",
@@ -672,48 +727,66 @@ fn a_card_fits_what_is_drawn_and_a_declared_canvas_still_holds_the_fit_steady() 
             )],
         ),
     ];
-    for (name, size, steps) in cases {
-        let begin = header(Some(size));
-        let mut scene = SceneState::begin(begin.clone()).expect("scene");
-        let mut budget = GlobalBudget::default();
-        let mut layout = LayoutState::new(&scene);
-        let mut view = SceneView::new(&layout, 0);
-        view.set_stage(stage);
-        let mut frame = Frame::new();
-        let mut last = None;
-        for (index, (put, transform, card)) in steps.into_iter().enumerate() {
-            let source = json!({"step":{"id":format!("s{index}"),"put":put}});
-            let Record::Step(step) =
-                parse_record(&serde_json::to_vec(&source).expect("json")).expect("step")
-            else {
-                panic!("step")
-            };
-            let step = prepared(&mut scene, &mut budget, layout, &step, &mut Measure);
-            layout = step.after.clone();
-            view.activate(step, 0, 800, &mut frame).expect("activate");
-            view.frame(60_000, &mut frame).expect("frame");
-            for item in frame.items() {
-                assert_eq!(item.transform, transform, "{name}, step {index}");
-            }
-            assert_eq!(view.card(), Some(CardRect(card)), "{name}, step {index}");
-            last = view.card();
-        }
-        let (replayed, recovered) = recover(
-            begin,
-            scene.recovery_log(),
-            SurfaceGeometry::Overlay {
-                default_canvas: [960.0, 600.0],
-            },
-            &Arc::new(Theme::default()),
-            &mut Measure,
-            &AtomicBool::new(false),
-            None,
-        )
-        .expect("replay");
-        let mut reopened = SceneView::new(&recovered, replayed.activated());
-        reopened.set_stage(stage);
-        assert_eq!(reopened.card(), last, "{name}, reopened");
-    }
+    assert_cards(cases);
+}
+
+/// Mutations: ignore a stroke's width; trim ink that travels; forget it at the next step;
+/// ignore entrances; count a fade as travel.
+#[test]
+fn a_card_holds_all_the_drawing_can_show() {
+    let steady = Affine::pose(2.0, 0.0, Vec2::new(400.0, 140.0));
+    let cases = [
+        (
+            "a stroke wider than the pad keeps its whole width",
+            [600.0, 360.0],
+            vec![(
+                json!({"put":[{"line":{"id":"a","from":[100,78],"to":[500,78],"width":40}}]}),
+                steady,
+                rect(560.0, 256.0, 880.0, 80.0),
+            )],
+        ),
+        (
+            "a thing that moves keeps the whole canvas, even once it is removed",
+            [600.0, 360.0],
+            vec![
+                (
+                    json!({"put":[
+                        {"shape":{"id":"a","kind":"rect","box":[100,20,400,30]}},
+                        {"anim":{"target":"a","track":"x","keys":[[0,0],[1000,200],[2000,0]]}}
+                    ]}),
+                    steady,
+                    rect(380.0, 120.0, 1240.0, 760.0),
+                ),
+                (
+                    json!({"remove":["a"],"put":[{"shape":{"id":"b","kind":"rect","box":[100,80,200,40]}}]}),
+                    steady,
+                    rect(380.0, 120.0, 1240.0, 760.0),
+                ),
+            ],
+        ),
+        (
+            "an entrance that overshoots keeps the whole canvas",
+            [600.0, 360.0],
+            vec![(
+                json!({"put":[{"shape":{"id":"a","kind":"rect","box":[100,20,400,30],"enter":"pop"}}]}),
+                steady,
+                rect(380.0, 120.0, 1240.0, 760.0),
+            )],
+        ),
+        (
+            "a fade stays where it rests",
+            [600.0, 360.0],
+            vec![(
+                json!({"put":[
+                    {"shape":{"id":"a","kind":"rect","box":[100,20,400,30]}},
+                    {"anim":{"target":"a","track":"opacity","keys":[[0,0],[1000,1]]}}
+                ]}),
+                steady,
+                rect(580.0, 160.0, 840.0, 100.0),
+            )],
+        ),
+    ];
+    assert_cards(cases);
 }
 
 /// Ordinary illustrations of the kind the 512-point caps refused (OSC-688) fit the paint caps.
