@@ -443,6 +443,7 @@ mod tests {
                 transform: crate::geom::Affine::default(),
                 opacity: 1.0,
                 halo: false,
+                grounded: false,
             };
             (id(i), Placed::new(item, Arc::clone(&source), None))
         });

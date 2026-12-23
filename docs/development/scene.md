@@ -82,6 +82,10 @@ source node and named-group ids and privately generates the root, anonymous-grou
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
 
+At draw-tool intake, a node whose `shape` is a name the format doesn't have is a plain box, so
+a made-up name such as `cloud` doesn't cost another model call. A number there is still refused,
+and the stored record reader refuses an unknown name.
+
 Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
 within ±20,000. Chart data uses finite f64 values instead of coordinate-bounded
@@ -1147,7 +1151,14 @@ On a known backing `Theme::shape_label` pairs the palette's inks with `theme.sur
 the `surface` token (raised surface) with `theme.fg`, and fixed `white` and `black` with
 each other. These pairs meet 4.5:1 in both built-in palettes for solid, unmodified paint.
 This is a local layout decision, not a check of glyph overhang, transformed or overlapping
-art, the desktop or sampled motion. Colour and opacity tracks still apply to the whole item.
+art, the desktop or sampled motion. Opacity tracks still apply to the whole item. A colour track
+recolours the whole item too, except words on its own fill: the NativeShell renderer picks their
+ink from the fill's colour in each frame, by the same pair (see [Words on a recoloured
+fill](render.md)). Layout decides which those are once, in `Item::grounded`: a diagram node's,
+a callout's and a table's title and column names always, and a filled shape's only when the
+label's whole measured box lies inside the shape's outline. A label over a cutout, or only
+partly on the fill, takes the track's colour, as do the words of unfilled shapes, plain text,
+plated labels, charts, and rows, whose emphasis is only a tint.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
 (OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds

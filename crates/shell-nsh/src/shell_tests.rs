@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
+use kumochi_shell_core::input::shortcut::binding::Target as ShortcutTarget;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
@@ -20,7 +21,7 @@ use kumochi_shell_core::speaker::Command;
 use super::hold::tests as hold_tests;
 use super::*;
 use crate::platform::backstop::Limit;
-use crate::platform::shortcut::names::{DEFAULT, LEFT_CTRL, TALK};
+use crate::platform::shortcut::names::{CTRL, DEFAULT, LEFT_CTRL, TALK};
 use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
@@ -3343,7 +3344,7 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
         })
     };
     let start = next_section(&mut shell).expect("saved shortcut was posted");
-    assert_eq!(start.route.target, ShortcutTarget::Off);
+    assert_eq!(start.route.target, ShortcutTarget::Custom(chord));
     let mut mounted = mounted_practice(start);
     assert_eq!(mounted(None).0, [false; 3]);
 
@@ -3386,7 +3387,7 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
         now,
     );
     let practiced = next_section(&mut shell).expect("successful practice was posted");
-    assert_eq!(practiced.route.target, ShortcutTarget::Off);
+    assert_eq!(practiced.route.target, ShortcutTarget::Custom(chord));
     let (disabled, status) = mounted(Some(practiced));
     assert_eq!(disabled, [false; 3]);
     assert_eq!(status.lines().nth(1), Some("Double tap detected."));
@@ -3555,6 +3556,47 @@ fn wired_keys_show_their_hint_until_lost_and_then_the_failure() {
         section.description(),
         format!("{DEFAULT}\nThe shortcut listener is unavailable.")
     );
+}
+
+/// A saved custom shortcut is the live route, and the peek's hint names it. Mutations: route the
+/// default; name the default.
+#[test]
+fn a_saved_custom_shortcut_is_live_and_named_in_the_peek() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let (peek, section) = first_light_peek(WIRED, None, ShortcutView::Custom(chord));
+    assert_eq!(section.route.target, ShortcutTarget::Custom(chord));
+    assert_eq!(section.description(), format!("{LEFT_CTRL} + F6"));
+    assert_eq!(
+        peek.hint.expect("the hint at rest").sentence(),
+        format!("Double tap {CTRL} + F6 to write")
+    );
+}
+
+/// A custom shortcut's double tap opens Chat on its checked lease alone. Mutations: check the
+/// lease against the default's route; open before the listener's check.
+#[test]
+fn a_custom_double_tap_opens_chat_on_its_checked_lease() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let mut settings = settings_at(1, DockPosition::TopCenter);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!()
+    };
+    view.shortcut = ShortcutView::Custom(chord);
+    shell.apply(settings);
+    let serial = shell.shortcut.route.serial;
+    let _ratchet = crate::platform::shortcut::tests::Ratchet::at(serial, 9);
+    crate::platform::shortcut::CLOSED_THROUGH.store(0, std::sync::atomic::Ordering::SeqCst);
+    let open = KeyEffect::CheckedOpen(ShortcutLease { serial, epoch: 9 });
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "not checked yet");
+    let checked = ShortcutEvent::Checked(serial, Listener::Ready);
+    shell.native(NativeEvent::Shortcut(checked), now);
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_some());
 }
 
 // 6.7's reopen, owed to the first repeatable opener.

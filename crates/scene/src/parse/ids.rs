@@ -154,8 +154,8 @@ pub(super) fn defaults(
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct DrawStep {
-    step: Fields,
+pub(super) struct DrawStep {
+    pub(super) step: Fields,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -166,7 +166,7 @@ struct DrawEdge {
 
 #[derive(Serialize)]
 #[serde(transparent)]
-struct Fields(BTreeMap<String, Box<RawValue>>);
+pub(super) struct Fields(pub(super) BTreeMap<String, Box<RawValue>>);
 
 impl<'de> Deserialize<'de> for Fields {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
