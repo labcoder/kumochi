@@ -3,7 +3,7 @@
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, ControlToShell, DataToShell, DeliveryProof, Effort, ErrorKey,
     EventId, FallbackReason, GestureId, LocalModelId, ModelChoice, ModelInfo, ModelName, ModelSlug,
-    Phase, RunId, ThreadId, UserError,
+    Phase, RunId, ThreadId, ThreadOp, UserError,
 };
 
 use super::super::fallback::{Proof, why};
@@ -643,9 +643,8 @@ fn local_request(core: &mut Coordinator) -> Vec<InputItem> {
     input
 }
 
-/// A spoken message moves as a typed one does and stays stoppable by its hold, though what ended
-/// its cloud model cancelled the hold too. Mutations: keep the hold's old choice, its old flag, or
-/// the run's old control.
+/// A spoken message moves as a typed one does and stays stoppable by its hold, whichever comes first,
+/// its request's failure or its model going out. Mutation: keep the hold's old choice.
 #[test]
 fn a_spoken_message_goes_on_under_the_local_model() {
     let refused = refusal(429, RejectionOrigin::Whole);
@@ -657,14 +656,6 @@ fn a_spoken_message_goes_on_under_the_local_model() {
         spoken(&mut core, None);
         core.handle(spoken_build(&core)).expect("current");
         grant(&mut core);
-        let old = core
-            .current
-            .live()
-            .expect("live")
-            .hold
-            .clone()
-            .expect("held");
-        old.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(finish(&mut core, failure), moves(why));
         core.handle(out(KEY, ErrorKey::AnthropicUnreachable))
             .expect("never stale");
@@ -680,6 +671,93 @@ fn a_spoken_message_goes_on_under_the_local_model() {
             Some(RunEnd::Interrupted(Interruption::Stop))
         );
     }
+}
+
+/// The person ending a spoken message is final, just before its cloud model fails or while it moves:
+/// Esc, Stop, a newer hold, or another model picked for the chat, which cancels the hold and leaves
+/// its run to end. The local model is never asked. Mutation: let a cancelled hold's message move.
+#[test]
+fn a_spoken_message_the_person_ended_never_reaches_the_local_model() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ends {
+        Esc,
+        Stop,
+        Newer,
+        Picked,
+    }
+    let asks_local = |effects: &[Effect]| {
+        effects.iter().any(|effect| match effect {
+            Effect::Store(StoreOp::FallBack { .. }) => true,
+            Effect::Store(StoreOp::BuildContext(build)) => build.key.run == R,
+            _ => false,
+        })
+    };
+    for ends in [Ends::Esc, Ends::Stop, Ends::Newer, Ends::Picked] {
+        for moving in [false, true] {
+            let mut core = core();
+            spoken(&mut core, None);
+            core.handle(spoken_build(&core)).expect("current");
+            grant(&mut core);
+            let failed = Input::Engine {
+                key: engine_key(&core, R),
+                event: TurnEvent::Finished(Finish::Failed(unreachable())),
+            };
+            if moving {
+                let effects = core.handle(failed.clone()).expect("current");
+                assert_eq!(effects, moves(FallbackReason::Unreachable));
+            }
+            match ends {
+                Ends::Esc => drop(core.cancel_hold(HOLD)),
+                Ends::Stop => {
+                    let revealed = Vec::new();
+                    core.handle(Input::Stop { run: R, revealed })
+                        .expect("current");
+                }
+                Ends::Newer => {
+                    let mut newer = hold(&core, MAIN);
+                    newer.key.gesture = GestureId(12);
+                    core.submit_hold(newer, "never mind".into(), None)
+                        .expect("admitted");
+                }
+                Ends::Picked => {
+                    core.handle(Input::ThreadOp(ThreadOp::SetModel {
+                        request: 1,
+                        thread: MAIN,
+                        choice: Some(choice(KEY, "opal")),
+                    }))
+                    .expect("never stale");
+                }
+            }
+            let late = if moving {
+                Input::FellBack {
+                    run: R,
+                    stored: true,
+                }
+            } else {
+                failed
+            };
+            let effects = core.handle(late).unwrap_or_default();
+            if ends == Ends::Picked && moving {
+                core.handle(spoken_build(&core)).expect("current");
+                let key = SendKey::Build(engine_key(&core, R));
+                let effects = core
+                    .handle(Input::SendReady { key, hold: None })
+                    .expect("current");
+                assert!(end_of(&effects).is_some(), "{effects:?}");
+            } else {
+                assert!(!asks_local(&effects), "{ends:?} {moving}: {effects:?}");
+                assert_ne!(core.current_run(), Some(R), "{ends:?} {moving}");
+            }
+        }
+    }
+
+    let mut core = core();
+    let held = hold(&core, MAIN);
+    core.handle(out(KEY, ErrorKey::AnthropicKeyRejected))
+        .expect("never stale");
+    assert!(core.admits_hold(&held));
+    held.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(core.submit_hold(held, "hi".into(), None), Err(()), "Esc");
 }
 
 /// What became of a spoken message's screenshot when its cloud model failed.

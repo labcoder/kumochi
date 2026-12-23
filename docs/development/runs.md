@@ -693,7 +693,8 @@ sequenceDiagram
 - **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
   message can do without it, whether or not the cloud model had it. The run drops its copy, the local
   model is told no picture came, and the line says "without your screenshot". History keeps the
-  record of one that may have been sent. A picture the person typed with or attached is part of what
+  record of one that may have been sent. A hold that was cancelled, by Esc or by another model
+  picked for the chat, never moves. A picture the person typed with or attached is part of what
   they asked, and one they took back ends its message, so neither moves.
 - **A hold can begin with its model out.** When the hold's cloud model is known to be out for one of
   the reasons above and the local server is ready (`hold_moves`), the hold is admitted without a

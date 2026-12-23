@@ -1,8 +1,7 @@
 //! A run whose cloud model provably never got its message, or refused it before any answer, moves
 //! to the model on this computer and goes on there (docs/development/runs.md, "Falling back").
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
@@ -119,13 +118,7 @@ impl Run {
         snapshot.choice = Some(choice.clone());
         snapshot.connection = connection;
         if let Some(hold) = &mut self.hold {
-            // What ended its cloud model may have cancelled it too, so it goes on under a new flag.
-            hold.cancel = Arc::new(AtomicBool::new(false));
             hold.defaults = snapshot.clone();
-            self.control = crate::recall::control::CancelOnDrop(
-                crate::recall::control::Control::new(self.control.0.end)
-                    .observe(Arc::clone(&hold.cancel)),
-            );
         }
         self.picture_lost(effects);
         if let Some(screen) = &mut self.screen {
@@ -204,11 +197,13 @@ impl Coordinator {
 
     /// The local server `run` may move to after its cloud model failed with `proof`, and what
     /// the chat says of it: only in Kumo's chat, once, with nothing answered, and only to the
-    /// server that was ready when the message arrived and still is.
+    /// server that was ready when the message arrived and still is. A hold that was cancelled,
+    /// whatever cancelled it, never goes on: a model going out doesn't cancel one that may move.
     fn fallback(&self, run: &Run, proof: Option<Proof>) -> Option<(LocalArrival, FellBack)> {
         let silent = run.progress.text_bytes == 0 && run.steps == 0 && !run.tools.calling();
         if run.thread != self.main_thread
             || run.fallback.is_some()
+            || (run.hold.as_ref()).is_some_and(|hold| hold.cancel.load(Ordering::SeqCst))
             || !run.picture_moves()
             || !silent
         {
