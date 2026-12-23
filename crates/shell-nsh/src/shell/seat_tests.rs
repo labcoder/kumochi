@@ -427,8 +427,7 @@ fn a_press_can_take_him_only_as_he_sits_still_where_he_is() {
     let mut rig = Rig::new();
     let (_, seat) = rig.seated();
     rig.windows.buried.set(true);
-    rig.pose(seat.body, Some(seat.revision));
-    let own = rig.windows.own.take();
+    let own = rig.pose(seat.body, Some(seat.revision));
     assert_eq!(
         own.last(),
         Some(&Own::Stand(Some(HOST))),
