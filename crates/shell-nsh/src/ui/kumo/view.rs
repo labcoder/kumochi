@@ -27,6 +27,7 @@ use nsh_core::geometry::{deg, percentage};
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
+use super::away::{Picture, off_the_peek};
 use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
@@ -70,9 +71,11 @@ const WARM_FOR: Duration = Duration::from_secs(1);
 const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
-enum LateFrame {
+pub(super) enum LateFrame {
     KeepPlain,
     Underlay,
+    /// Another view shows him until then.
+    Elsewhere,
 }
 
 fn shader_source() -> String {
@@ -271,10 +274,10 @@ fn mounted(
         start,
         appearance,
         (heard, spoken),
-        Some((pulls, lifted)),
+        Some((pulls.clone(), lifted)),
     );
     let card = computed(move || place.get().map(|p| p.card));
-    let place = computed(move || {
+    let perch = computed(move || {
         let place = place.get()?;
         Some(match (lifted.get(), geometry.get()) {
             (Some(body), Some(geometry)) => place.lifted(body, geometry),
@@ -282,6 +285,17 @@ fn mounted(
         })
     });
     let drawn = computed(move || read().shader);
+    let picture = Picture {
+        program: program.clone(),
+        perch,
+        words,
+        drawn,
+    };
+    let away = off_the_peek(lifted, geometry, pulls, picture);
+    let place = computed(move || {
+        let place = perch.get()?;
+        Some(if away.get() { place.vacated() } else { place })
+    });
     let cloud = cloud(
         program,
         place,
@@ -402,7 +416,7 @@ fn staged(
 }
 
 /// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
-fn cloud(
+pub(super) fn cloud(
     program: Option<Shader>,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
@@ -464,6 +478,7 @@ fn cloud(
                             match late_frame {
                                 LateFrame::KeepPlain => plain_only.set(true),
                                 LateFrame::Underlay => late.set(true),
+                                LateFrame::Elsewhere => {}
                             }
                         });
                         when(move || late.get(), move || fallback().absolute())

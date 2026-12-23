@@ -191,8 +191,19 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   from the instant, so no frame rate changes it, and reduced motion goes straight to the end. While
   the body moves, every refresh draws, whatever Kumo's rate (`Presenter::set_carried`); a grip held
   still asks for no frame.
-- shortcut: he is drawn in the dock's own window, which cuts him off at its edge, and every ending
-  sends him home. A window of his own and a drop come before the switch goes on.
+- **His own window** (`ui/kumo/away.rs`) is what shows him off the peek: small, transparent, never
+  focused, and passing every click through, since the press's own surface keeps the pointer. The
+  peek's mount opens it for a pull and shares its picture with it, so he has one face. It holds
+  him at his widest and only moves after that, once a commit, through its marker
+  (`Dock::place_kumo`) in physical pixels. The peek goes on drawing him until this window has a
+  drawn frame where he is. Then, in one commit, the peek leaves his body out and this window shows
+  it. He lands on the pixels the peek draws him at, the peek takes him back, and the window closes
+  two frames later. If it can't open, the peek draws him throughout, cut off at the dock's edge.
+- **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
+  the peek or his window is still open (`KumoPull::away`), and refuses a pull while a capture may
+  still take a frame or its windows aren't restored.
+- shortcut: every ending sends him home, and he keeps the size in pixels that the dock's display
+  gave him. A drop, and a slot for a window that stays, come before the switch goes on.
 
 The following sections describe the GPUI adapter.
 

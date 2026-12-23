@@ -1649,3 +1649,39 @@ fn an_open_that_fails_after_its_lease_ended_revokes_no_later_lease() {
     );
     assert_eq!(sent(&heard).len(), 0);
 }
+
+/// No slot covers Kumo's own window, so a capture and a pull refuse each other for as long as the
+/// other may still show or see it. Mutations: read only the held pull; admit a pull under a lease.
+#[test]
+fn a_capture_and_a_pull_refuse_each_other() {
+    let now = Instant::now();
+    let (mut shell, _heard) = connected(now);
+    shell.pulls = pull::KumoPull::enabled();
+    let open = Some(kumochi_shell_core::presence::geometry::peek::Visibility::Open);
+    let g = DockGeometry::new(Position::TopCenter, [0, 0, 800, 600], 1.0, open);
+    shell.pulls.placed(g, now);
+    let grab = |shell: &mut Shell, stamp| {
+        let press = Arc::new(stamp);
+        let ask = NativeEvent::GrabKumo(Arc::downgrade(&press), pull::Origin::Dock, [400, 60]);
+        shell.native(ask, now);
+        shell.pulls.held() == Some(stamp)
+    };
+    let busy = Err(Refusal::Busy);
+
+    assert!(grab(&mut shell, 7));
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy);
+    shell.pulls.window_opened();
+    shell.pulls.cancel();
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy, "closing");
+    shell.pulls.window_closed();
+    shell.owed.clear();
+
+    granted(&mut shell, 0, now);
+    assert!(!grab(&mut shell, 8), "a capture may take a frame");
+    shell.capture.revoke();
+    assert!(!grab(&mut shell, 9), "its windows aren't restored yet");
+    shell.exclusion_turn(now);
+    let restore = asks(&mut shell);
+    land(&mut shell, restore, now);
+    assert!(grab(&mut shell, 10));
+}

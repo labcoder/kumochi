@@ -2293,7 +2293,8 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        if self.page != Page::Hidden || self.tray.blocks_capture() {
+        // The same goes for Kumo's own window.
+        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.away() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()

@@ -1,0 +1,280 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use kumochi_shell_core::presence::geometry::Position;
+use nsh_core::access::Access;
+use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
+use nsh_core::element::{Environment, Root};
+use nsh_core::geometry::Bounds;
+use nsh_core::platform::Os as System;
+use nsh_core::time::Clock;
+use nsh_core::{
+    ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size,
+};
+
+use super::super::tests::{PULL, Peek, open as peek};
+use super::*;
+use crate::platform::shell::pointer::PullInput;
+use crate::platform::shell::pull::Origin;
+
+thread_local! {
+    /// Every frame the window was sent to.
+    pub(super) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where `place` draws his floor's centre on the desktop, in a window at `frame`.
+fn floor(place: Place, frame: [i32; 4], scale: f64) -> [f64; 2] {
+    [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.k[i]) * scale)
+}
+
+/// Mutations: round the window at home; size it for the hand alone; keep his width in pixels.
+#[test]
+fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let g = peek(Position::MiddleLeft, scale);
+        let home = pull_body(g).expect("open");
+        let sheet = Sheet::new(home, scale);
+        let wide = f64::from(scale);
+        let frame = sheet.frame(home);
+        assert!(
+            frame
+                .iter()
+                .all(|side| f64::from(*side) % wide.ceil() == 0.0),
+            "{scale}: {frame:?}"
+        );
+        let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
+        let drawn = sheet.place(home, perch, wide);
+        let at = floor(drawn, frame, wide);
+        assert!(
+            (at[0] - home.floor[0])
+                .abs()
+                .max((at[1] - home.floor[1]).abs())
+                < 1e-3
+        );
+        assert!(
+            (drawn.k[2] - perch.k[2]).abs() < 1e-4,
+            "the peek's own size"
+        );
+        assert_eq!(drawn.k[3], perch.k[3], "the peek's shadow under him");
+
+        let held = Body {
+            floor: [900.3, 411.8],
+            width: 48.0 * wide,
+        };
+        let away = sheet.frame(held);
+        assert_eq!(away[2..], frame[2..], "it moves and never resizes");
+        let drawn = sheet.place(held, perch, wide);
+        let at = floor(drawn, away, wide);
+        assert!(
+            (at[0] - held.floor[0])
+                .abs()
+                .max((at[1] - held.floor[1]).abs())
+                <= 0.501
+        );
+        assert!((drawn.k[2] * BODY - 48.0).abs() < 1e-3);
+        for (body, width) in [(home, home.width), (held, held.width)] {
+            let unit = width / f64::from(BODY);
+            let [left, top, wide, high] = sheet.frame(body).map(f64::from);
+            let [across, rise, drop] = BOX.map(|part| f64::from(part) * unit);
+            assert!(
+                left <= body.floor[0] - across + 0.5 && left + wide >= body.floor[0] + across - 0.5
+            );
+            assert!(top <= body.floor[1] - rise + 0.5 && top + high >= body.floor[1] + drop - 0.5);
+        }
+    }
+}
+
+/// The desktop as the renderer has it: which layer draws whom, and where.
+struct Desktop {
+    core: Core<ApproxTextEngine>,
+    clock: Clock,
+    window: Option<NodeId>,
+    /// Each layer's floor centre across its box and his unit, the peek's first.
+    layers: Vec<(NodeId, [f32; 2])>,
+    /// Whether the renderer has drawn a frame of his window's layer.
+    draws: bool,
+}
+
+impl Desktop {
+    /// Runs `frames` frames.
+    fn run(&mut self, frames: u32) {
+        for _ in 0..frames {
+            let at = self.clock.now() + Duration::from_nanos(16_666_667);
+            self.clock.advance_to(at);
+            if self.core.wants_frame() {
+                self.core.run_frame(at);
+            }
+            self.core.run_component_tasks();
+            self.settle();
+        }
+    }
+
+    fn settle(&mut self) {
+        while let Some(batch) = self.core.commit() {
+            self.mount(batch.items);
+        }
+    }
+
+    fn mount(&mut self, items: Vec<MountItem>) {
+        for item in items {
+            match item {
+                MountItem::Shader {
+                    id,
+                    layer: Some(layer),
+                } => {
+                    let seen = [32, 34].map(|word| f32::from_bits(layer.uniforms[word]));
+                    if let Some((_, words)) = self.layers.iter_mut().find(|(node, _)| *node == id) {
+                        *words = seen;
+                    } else {
+                        self.layers.push((id, seen));
+                    }
+                    if (self.draws || self.layers[0].0 == id)
+                        && let Some(payload) =
+                            self.core.shader_first_frame(id, layer.source_revision)
+                    {
+                        self.core.component_event(id, EventKind::Ready, &payload);
+                    }
+                }
+                MountItem::Command {
+                    id,
+                    command: Command::Desktop(command),
+                } if matches!(*command, DesktopCommand::OpenWindow(ref open) if open.options.id == "kumo") =>
+                {
+                    let DesktopCommand::OpenWindow(open) = *command else {
+                        unreachable!("matched above");
+                    };
+                    let got = &open.options.attributes;
+                    assert_eq!((got.focusable, got.activate), (Some(false), Some(false)));
+                    assert_eq!(got.transparent, Some(true));
+                    self.window = Some(id);
+                }
+                MountItem::Delete { id } => {
+                    self.layers.retain(|(node, _)| *node != id);
+                    self.window.take_if(|window| *window == id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The system reports his window, `width` points wide.
+    fn shown(&mut self, width: f32) {
+        let mut state = WindowState::default();
+        state.visible = true;
+        state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(100.0)));
+        self.core.component_event(
+            self.window.expect("his window"),
+            EventKind::Window,
+            &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
+        );
+        self.settle();
+    }
+
+    /// Whether each layer draws him: the peek's, then his window's.
+    fn draws_him(&self) -> Vec<bool> {
+        self.layers.iter().map(|(_, [x, _])| *x > 0.0).collect()
+    }
+}
+
+/// Mutations: leave him on the peek too; vacate the peek before his window shows him; close the
+/// window as he lands; keep it open after.
+#[test]
+fn he_is_drawn_once_from_the_grab_to_the_landing() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    pulls.step(PullInput::Move([830, 360]), clock.now());
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    PLACED.take();
+
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_environment(Environment {
+        os: System::MacOs,
+        ..Environment::default()
+    });
+    core.set_access(Arc::new(Access {
+        declared: crate::platform::app::app_capabilities(),
+        ..Access::default()
+    }));
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Peek>(|| ()));
+    let mut desktop = Desktop {
+        core,
+        clock,
+        window: None,
+        layers: Vec::new(),
+        draws: false,
+    };
+    desktop.run(3);
+    let home = pull_body(g).expect("open");
+    let sheet = Sheet::new(home, 1.0);
+    assert_eq!(
+        desktop.draws_him(),
+        [true, false],
+        "his window isn't up yet"
+    );
+    assert!(PLACED.take().is_empty(), "nor known to the system");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(sheet.size[0] as f32);
+    assert_eq!(
+        desktop.draws_him(),
+        [true, false],
+        "its shader hasn't drawn"
+    );
+    desktop.draws = true;
+    desktop.run(1);
+    assert_eq!(desktop.draws_him(), [false, true], "handed over at once");
+
+    desktop.run(90);
+    let [x, y, width, height] = *PLACED.take().last().expect("moved");
+    assert_eq!([width, height], sheet.size);
+    let grip = [830.0, 360.0];
+    let at = [f64::from(x) + sheet.foot[0], f64::from(y) + sheet.foot[1]];
+    assert!(
+        (at[0] - grip[0]).hypot(at[1] - grip[1]) < 48.0,
+        "under the hand: {at:?}"
+    );
+    assert!(
+        (desktop.layers[1].1[1] * BODY - 48.0).abs() < 0.3,
+        "carried at 48"
+    );
+
+    let window = desktop.window;
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    while !desktop.draws_him()[0] {
+        desktop.run(1);
+    }
+    tell.try_send(|pulls, at| {
+        assert!(pulls.grab(8, Origin::Dock, [800, 60], at));
+        pulls.step(PullInput::Move([830, 360]), at);
+    })
+    .expect("pumped");
+    for _ in 0..30 {
+        desktop.run(1);
+        assert_eq!(desktop.window, window, "caught as he landed, he keeps it");
+        assert_ne!(desktop.draws_him()[0], desktop.draws_him()[1], "drawn once");
+    }
+
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    let mut landed = false;
+    for _ in 0..90 {
+        desktop.run(1);
+        let draws = desktop.draws_him();
+        landed |= draws[0];
+        assert!(draws[0] || draws[1], "never gone");
+        assert!(desktop.window.is_some() || landed, "the peek has him first");
+    }
+    assert_eq!(PLACED.take().last(), Some(&sheet.frame(home)));
+    assert_eq!(desktop.draws_him(), [true], "home, and his window gone");
+    assert!(desktop.window.is_none());
+}
