@@ -36,9 +36,11 @@ message box's unsent words, which aren't chat yet, and its lost connection alrea
 history read, so it has no use for `UnconfirmedClear`. That variant discards the old rows but
 doesn't confirm an empty [chat history](chat-rows.md).
 
-Before restoring held voice words, the voice owner checks for a pending privacy request.
-Delete everything stays pending through a restart receipt, so both an acknowledged restart
-and an unanswered erase suppress all held voice recovery. A refusal does not discard the words.
+`Runs::unconfirmed` says what an unanswered privacy request may have removed, and a lost brain
+gives back none of it. The voice owner asks it before restoring held words, and NativeShell before
+custody brings [typed words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
+through a restart receipt, so both an acknowledged restart and an unanswered erase suppress all
+recovery. A refusal does not discard the words.
 
 ## The shell's input target
 

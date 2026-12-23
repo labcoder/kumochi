@@ -2658,6 +2658,7 @@ impl Shell {
         // A lost hold reads the target the box shows before `Runs` forget the pair's main chat.
         if !self.quit && matches!(event, LinkEvent::State(_)) {
             self.hold_lost();
+            self.chat.forget_unconfirmed();
         }
         self.erase_heard(&event);
         if self.quit {
@@ -3159,10 +3160,11 @@ impl Shell {
         Some(Act::End(self.link.clone(), session))
     }
 
-    /// The shell ends the pair itself: a lost hold's words go home while `Runs` still know the
-    /// pair's main chat, then the chat forgets the pair.
+    /// The shell ends the pair itself: a lost hold's words go home, and what a clear or
+    /// erase may have removed goes, while `Runs` still know the pair, then the chat forgets it.
     fn pair_lost(&mut self) {
         self.hold_lost();
+        self.chat.forget_unconfirmed();
         self.attention.disconnected();
         self.chat.disconnected();
     }

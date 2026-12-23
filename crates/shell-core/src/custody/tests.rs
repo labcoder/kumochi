@@ -745,6 +745,40 @@ fn esc_delete_clear_and_erase_end_a_claim_before_any_return() {
     }
 }
 
+/// An unanswered clear or erase takes the sent words and the unsent item it covers before the pair
+/// is lost, and leaves the box it may not have reached able to send. Mutations: cover every slot on
+/// a clear; keep the claims; keep the item; forget the editors.
+#[test]
+fn what_an_unanswered_clear_or_erase_covers_stays_gone_and_its_box_still_sends() {
+    for (slot, target) in [(SlotKey::Kumo, MAIN), (SlotKey::Task(A), A)] {
+        for covers in [None, Some(SlotKey::Kumo)] {
+            for came_home in [false, true] {
+                let case = format!("{slot:?} {covers:?} {came_home}");
+                let gone = covers.is_none_or(|covers| covers == slot);
+                let mut c = Custody::default();
+                if slot != SlotKey::Kumo {
+                    show(&mut c, Shown::Detail(slot));
+                }
+                let field = typed(boxed(&mut c, 1, slot), 1);
+                let field = typed(send(&mut c, field, 1), 1);
+                if came_home {
+                    let offered = home_write(c.heard(refused(PAIR, 1, Some(target))));
+                    let offered = offered.expect("offered to the field");
+                    let _ = c.answered(offered.id, Answer::Declined(field));
+                    assert_eq!(c.held(slot), Some(Why::NotSent), "{case}");
+                }
+                c.forget_sent(covers);
+                let (told, _) = c.lost(PAIR);
+                assert_eq!(told.is_empty(), gone || came_home, "{case}");
+                if gone {
+                    assert_eq!(c.held(slot), None, "{case}");
+                    let _ = permit(c.press(typed(field, 2), Kind::Plain, &facts()));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_second_editor_takes_the_words_and_ends_the_firsts_pending_action() {
     let working = Facts {
