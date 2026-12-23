@@ -13,7 +13,7 @@ use crate::ui::{
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
-    text::muted_on_card,
+    text::{before_buttons, body, muted_on_card},
     theme::{Size, Tone, text_input},
 };
 use crate::words::catalog;
@@ -30,7 +30,7 @@ use nsh_core::element::{
     cleanup, computed, dynamic, effect, element_ref, font_scale, px, reduce_motion,
     request_animation_frame, scroll, signal, stored, text, untracked, view, watch_scroll, when,
 };
-use nsh_core::geometry::{Length, Points};
+use nsh_core::geometry::{Length, Points, relative};
 use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
 use nsh_core::{
@@ -1088,7 +1088,7 @@ fn send_row(
     let chord = computed(crate::platform::shortcut::heard_chord);
     let keys = dynamic(move || {
         let Some(chord) = chord.get() else {
-            return view().into_element();
+            return view().absolute().into_element();
         };
         let caps = view()
             .flex_row()
@@ -1101,13 +1101,15 @@ fn send_row(
     });
     view()
         .relative()
+        .flex_row()
+        .justify_end()
+        .gap(px(8.0))
         .h(px(ACTION_HEIGHT))
         .mx(px(8.0))
         .child(
             view()
-                .absolute()
-                .left(px(0.0))
-                .top(px(0.0))
+                .flex_1()
+                .min_w(px(0.0))
                 .h_full()
                 .flex_row()
                 .items_center()
@@ -1124,10 +1126,11 @@ fn send_row(
         .child(end(shows(Trailing::Stop), stop))
 }
 
-/// One of row two's ends, at its right edge; only the shown one is opaque and heard.
+/// One of row two's ends, at its right edge; only the shown one is opaque, heard and takes room
+/// from the chip.
 fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> View {
     view()
-        .absolute()
+        .flex_shrink_0()
         .h_full()
         .flex_row()
         .items_center()
@@ -1140,7 +1143,7 @@ fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> 
             }
         })
         .style_with(move |s| {
-            let s = s.right(px(0.0)).top(px(0.0));
+            let s = if shown() { s.relative() } else { s.absolute() };
             let s = if reduce_motion() {
                 s
             } else {
@@ -1285,21 +1288,14 @@ pub(crate) fn replace_question(
     confirmed: impl Fn() + 'static,
 ) -> View {
     let strings = catalog();
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            text(move || match task() {
-                Some(task) => strings.with_task(Text::TaskReplaceAsk, &task),
-                None => strings.get(Text::TaskReplaceAskUnnamed),
-            })
-            .accessibility_live_region(|| LiveRegion::Assertive)
-            .flex_1()
-            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-            .text_color(|| theme().foreground),
-        )
+    let row = || view().flex_row().flex_wrap().items_center().gap(px(8.0));
+    let asks = body(move || match task() {
+        Some(task) => strings.with_task(Text::TaskReplaceAsk, &task),
+        None => strings.get(Text::TaskReplaceAskUnnamed),
+    })
+    .accessibility_live_region(|| LiveRegion::Assertive);
+    let answers = row()
+        .max_w(relative(1.0))
         .child(
             action_button(
                 catalog().get(Text::TaskReplaceNotNow),
@@ -1316,7 +1312,8 @@ pub(crate) fn replace_question(
                 disabled,
             )
             .on_press(confirmed),
-        )
+        );
+    row().child(before_buttons(asks)).child(answers)
 }
 
 #[cfg(test)]

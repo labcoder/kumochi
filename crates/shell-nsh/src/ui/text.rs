@@ -3,7 +3,7 @@
 use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AdaptiveColor, AnyElement, FontWeight, IntoElement,
-    IntoReactive, ParentElement, SharedString, Styled, px, text, view,
+    IntoReactive, ParentElement, SharedString, Styled, font_scale, px, text, view,
 };
 
 use super::theme::{Size, length};
@@ -41,6 +41,16 @@ pub(crate) fn heading(
         .text_size(move || px(length(size, 20.0)))
         .line_height(move || px(length(leading, 26.0)))
         .text_color(|| theme().foreground)
+}
+
+/// `sentence` before its buttons in a row that wraps: it takes the room they leave, and they go
+/// under it where that is less than a few words.
+pub(crate) fn before_buttons(sentence: nsh_core::element::Text) -> nsh_core::element::Text {
+    sentence
+        .w(|| px(160.0 * font_scale()))
+        .min_w(px(0.0))
+        .flex_grow(1.0)
+        .flex_shrink(1.0)
 }
 
 /// What a control's tooltip shows; a screen reader reads the control's own name.
