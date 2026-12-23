@@ -458,4 +458,4 @@ pub(crate) fn send_off(c: &Composer, draft: &str) -> Option<Text> {
 
 #[cfg(test)]
 #[path = "attach_view_tests.rs"]
-mod tests;
+pub(in crate::platform) mod tests;

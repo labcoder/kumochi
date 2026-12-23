@@ -249,3 +249,100 @@ fn the_screen_keeps_every_control_whole_in_a_narrow_box() {
         assert!(send[2] <= field[2] && send[3] < height, "{state}");
     }
 }
+
+/// A linked new task with the screen included: the app's row, the chip and every control keep apart
+/// in the smallest dock, Tab goes through them as they're drawn, and each remove button takes off
+/// only its own. Mutations: draw the app's row under the box; let either button ask for the other.
+#[test]
+fn a_linked_app_and_the_screen_fit_together_and_come_off_apart() {
+    let strings = catalog();
+    let model = "A model with a very long name that a connection lists in full, preview";
+    let app = "Notes for a very long project";
+    let mut custody = Custody::default();
+    let (slot, pane) = (custody.new_draft(), custody.pane());
+    for (font_scale, height) in [(1.0, 240.0), (2.25, 480.0)] {
+        let linked = |included| Composer {
+            app: Some(kumochi_protocol::message::AppName::new(app).expect("a name")),
+            chip: ChipShown {
+                model: ModelShown::Model {
+                    name: model.into(),
+                    effort: None,
+                },
+                ..ChipShown::default()
+            },
+            ..boxed(Ok(OFFERED), included, None)
+        };
+        let mut mounted =
+            Mounted::sized(linked(Some(OFFERED)), "look", [360.0, height], font_scale);
+        let unlink = mounted.button_reading(&strings.get(Text::TasksUnlink));
+        let field = (mounted.items.iter()).find_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        });
+        let mut leave = mounted.all_named(&strings.get(Text::TypedScreenRemove));
+        leave.sort_by(|a, b| mounted.edges(*a)[1].total_cmp(&mounted.edges(*b)[1]));
+        let [chip, screen] = leave[..] else {
+            panic!("the chip's and the button: {leave:?}");
+        };
+        let stops = mounted.tab_stops();
+        let control = |name: &str| {
+            let mut named = mounted.all_named(name).into_iter();
+            named.find(|id| stops.contains(id)).expect("a control")
+        };
+        let drawn = [
+            unlink.expect("the app's button"),
+            chip,
+            field.expect("the field"),
+            control(&strings.get(Text::AttachOpen)),
+            screen,
+            control(model),
+            control(&strings.get(Text::MessageSend)),
+        ];
+        let edges = drawn.map(|id| mounted.edges(id));
+        let state = format!("{font_scale}: {edges:?}");
+        for pair in edges.windows(2) {
+            let after = pair[0][2] <= pair[1][0] || pair[0][3] <= pair[1][1];
+            assert!(after, "{state}");
+        }
+        for [left, top, right, bottom] in edges {
+            assert!(left >= 0.0 && top >= 0.0, "{state}");
+            assert!(right <= 360.0 && bottom <= height, "{state}");
+        }
+        let line = mounted.text_of(&strings.linked_app(app));
+        let line = mounted.edges(line.expect("the app's words"));
+        assert!(
+            line[2] <= edges[0][0] && line[3] <= edges[1][1],
+            "{state} {line:?}"
+        );
+        assert_eq!(stops, drawn, "{state}");
+
+        mounted.press_on(chip);
+        assert_eq!(SCREENED.take(), [ScreenInput::Remove]);
+        assert_eq!(UNLINKED.take(), None);
+        let next = linked(None);
+        mounted.step(move |shown, _| shown.set(next));
+        assert!(mounted.reads(&strings.linked_app(app)), "the link stays");
+        assert!(!mounted.reads(&strings.get(Text::TypedScreenChip)));
+        let next = Composer {
+            slot: Some((slot, pane)),
+            ..linked(Some(OFFERED))
+        };
+        mounted.step(move |shown, _| shown.set(next));
+        mounted.press(&strings.get(Text::TasksUnlink));
+        assert_eq!(UNLINKED.take(), Some(slot));
+        assert_eq!(SCREENED.take(), []);
+        let next = Composer {
+            app: None,
+            ..linked(Some(OFFERED))
+        };
+        mounted.step(move |shown, _| shown.set(next));
+        assert!(
+            mounted.reads(&strings.get(Text::TypedScreenChip)),
+            "the chip stays"
+        );
+        assert_eq!(
+            mounted.button_reading(&strings.get(Text::TasksUnlink)),
+            None
+        );
+    }
+}
