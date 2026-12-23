@@ -39,7 +39,7 @@ const TALLEST: f32 = 560.0;
 const LARGER: f32 = 2.0;
 /// How long after a change a card looks at where it is, so a fast scroll past one starts nothing
 /// at each step.
-const LOOK: Duration = Duration::from_millis(150);
+pub(in super::super) const LOOK: Duration = Duration::from_millis(150);
 
 /// Where the conversation shows, for a card in it to tell whether it is on screen.
 #[derive(Clone, Copy)]
@@ -56,6 +56,10 @@ pub(in super::super) struct Spot {
 }
 
 impl Spot {
+    pub(in super::super) fn new(frame: ElementRef, screen: Screen) -> Self {
+        Self { frame, screen }
+    }
+
     /// How far the card is off screen, in the list's heights, or below zero when it is on it. It is
     /// measured with the next commit, and the list can have moved by the time the answer is read.
     pub(in super::super) fn away(self) -> impl Future<Output = f32> {
@@ -258,7 +262,7 @@ fn ask_on_screen(
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    let spot = Spot { frame, screen };
+    let spot = Spot::new(frame, screen);
     let of = source.clone();
     effect(move || {
         let card = pictures.hold(&of, form.get(), spot);

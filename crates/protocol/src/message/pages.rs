@@ -415,6 +415,8 @@ pub enum PageEventKind {
         from: super::ConnectionKind,
         /// The model on this computer, as its picker shows it.
         model: super::ModelName,
+        /// The turn was held to share the screen, and went on without its screenshot.
+        without_screen: bool,
     },
 }
 
@@ -840,10 +842,12 @@ mod tests {
         .into_iter()
         .enumerate()
         {
+            let without_screen = why == FallbackReason::Outage;
             let line = PageEventKind::FellBack {
                 why,
                 from: ConnectionKind::ChatGpt,
                 model: ModelName::new("Qwen").expect("a name"),
+                without_screen,
             };
             let bytes = [
                 18,
@@ -854,6 +858,7 @@ mod tests {
                 b'w',
                 b'e',
                 b'n',
+                u8::from(without_screen),
             ];
             assert_eq!(postcard::to_allocvec(&line).expect("line"), bytes);
             assert_eq!(postcard::from_bytes::<PageEventKind>(&bytes), Ok(line));

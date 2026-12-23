@@ -827,6 +827,7 @@ fn moved(why: kumochi_protocol::message::FallbackReason) -> super::FellBack {
         why,
         from: kumochi_protocol::message::ConnectionKind::ChatGpt,
         model: kumochi_protocol::message::ModelName::new("Local model").expect("name"),
+        without_screen: false,
     }
 }
 
@@ -876,6 +877,7 @@ fn a_turn_that_fell_back_is_read_by_the_server_it_went_to_and_no_other_model() {
                 why: FallbackReason::PlanUsedUp,
                 from: ConnectionKind::ChatGpt,
                 model: moved(FallbackReason::PlanUsedUp).model,
+                without_screen: false,
             },
             PageEventKind::AssistantText,
         ]
@@ -920,6 +922,7 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
         why: FallbackReason::PlanUnavailable,
         from: ConnectionKind::AnthropicKey,
         model: model.clone(),
+        without_screen: false,
     };
     store.begin_turn(main, None, RunId(1), "ask").expect("turn");
     let server = (ConnectionTag(7), "127.0.0.1:1", &*MODEL);
@@ -932,6 +935,7 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
         why: FallbackReason::PlanUnavailable,
         from: ConnectionKind::AnthropicKey,
         model,
+        without_screen: false,
     };
     let (rows, _) = store.pages().events_page(main, None, 1).expect("page");
     assert_eq!(rows[0].kind, line);

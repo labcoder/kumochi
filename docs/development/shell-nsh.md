@@ -643,12 +643,27 @@ Settings is drawn as Paper lays it out, from five more:
   line under the label instead of fragmenting its title and notes. The Voice preview and idle
   rows use that same rule only above 100% text. The microphone keeps a more compact label
   column at 100% so the system default still fits beside it at the narrowest width.
+  A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
+  save does. Saving… or "Not saved. Try again." shows in place of the help, in room the row always
+  keeps for that one line. The reason is in the tooltip, and is what screen readers hear: the help
+  is hidden from them too while a status stands in for it. The reason is that setting's own, kept
+  whatever another setting's save does until one of its own succeeds. A row
+  names the texts it keeps more room for, and those show whole: a name's length limit, say, whose
+  answer isn't to try again. What the system itself says of a setting (Startup apps holding Kumochi
+  off, a taskbar that wouldn't change) isn't a save's answer, so it takes the help's line. Saving…
+  waits 200 ms, so a quick save changes nothing on screen: what the line said, an earlier refusal
+  too, stays until then or the answer. A refusal shows at once. The help comes back
+  when the setting's own state drops the refusal: once a save of it succeeds, or once a name or
+  the help box is edited or put back with Esc.
   `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
-- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger.
-  The microphone uses `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
-  than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger,
+  always as big as its biggest title, so a pick never moves what is beside or under it.
+  It lays out every title to know that, so it is for the app's own short, fixed lists. A list that
+  can grow or carries names from outside uses `fitting_dropdown`.
+  The microphone and the GitHub repository use `fitting_dropdown`: its closed trigger is as big as
+  its first title or as its row makes it, whatever is picked, and ellipsizes a longer choice; the list and the accessible value keep the full choice. With none chosen,
   the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
   the microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice
@@ -743,7 +758,7 @@ its own switch lives.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
-notes. A voice model's row is one line, what it does, its
+notes. The name and help fields say Unsaved or Saved under their label at rest. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -905,7 +920,8 @@ chord, a saved custom one or the default (`Binding::named`), and only while the 
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
-mood, since Kumo's own chat thinks with the same face.
+mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
+computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
 The root owns three values:
 
@@ -2377,7 +2393,9 @@ flowchart LR
   room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
   away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
-  of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+  of the source and its language, so scrolling never tries again. A drawing that ran out of time is
+  drawn once more first, with the same time again, unless the conversation has been left: the time
+  counts the worker's start, which can be slow the first time. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Chat with the real worker** is checked on Windows by two ignored tests, which CI runs after
   building `kumochid` (`pictures_worker_tests.rs`). An answer's SVG and chart become pictures, and
@@ -2592,6 +2610,7 @@ image never makes the field again. Nothing shows while the pump offers no image.
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
   with Chat open there is no peek; so too of a hold the brain refused or never kept without saying why.
+  Once Restore brought them back it says only that a picture wasn't kept, if one was lost.
   Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
   sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
@@ -2781,8 +2800,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 - **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
   is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
-  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
-  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
+  your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
@@ -4300,9 +4319,13 @@ that test red.
 
 ## Videos
 
-Nothing in the shell shows a video yet. The backends can play one local MP4 inside this process,
-from a file the shell already opened: `video_file(VideoFile)`. A string source, path or URL, is
-still refused, because the root's capabilities grant no file or host.
+A message the person wrote that names a local MP4 can show a card that plays it. It is off:
+`CHAT_VIDEO` in `crates/protocol/src/constants.rs` stays false until the desk checks on Windows and
+the Mac pass, and until then no message is read for a path and no file is opened (OSC-961).
+
+The backends play one local MP4 inside this process, from a file the shell already opened:
+`video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
+capabilities grant no file or host.
 
 ```mermaid
 flowchart LR
@@ -4339,7 +4362,54 @@ flowchart LR
 - **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
   `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
 
-**The risk.** The system's decoders run in the shell's process with the user's rights, and they are
+### The card in chat
+
+```mermaid
+flowchart LR
+    M["the person's message"] -->|"ClipPath::in_message"| C["card: name, Play video"]
+    C -->|press| O["ClipPath::open, off the UI thread"]
+    O -->|checked file| P["the one Player"]
+    O -->|why not| L["a line on the card"]
+    P --> V["video_file and our controls"]
+```
+
+- **Which messages.** The first full path to an `.mp4` in the person's own message, in quotes or bare
+  (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
+  `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
+  `ClipPath`'s `Debug` leaves the path out.
+- **A model's words in the person's turn.** One stored user turn isn't the person's own: an
+  [ask about a drawing's part](runs.md#asking-about-a-part) quotes the part's label, its description
+  and the drawing's text, all written by the model. A path in one of those would get a card. This
+  shell doesn't send that ask, and the card is off. Before it is switched on, a stored turn has to say
+  whether the person wrote it.
+- **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
+- **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
+  down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
+  keeps each one open until the file is, so it can't be renamed to put a link in its place. OneDrive's
+  mark on a synced folder isn't a link, so a synced file plays when its content is on the device. An
+  online-only one is refused, not fetched. Windows is asked what the drive letter stands for before
+  the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
+  disk volume passes. The open file must then still be where its path says. On the Mac each folder's
+  volume must be local and its listing here, and the open itself refuses a link anywhere on the path
+  (`O_NOFOLLOW_ANY`, from macOS 11). The Mac doesn't keep the folders open, so one swapped for a link
+  between the look and the open could be looked into, but nothing in it is opened.
+- **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
+  file or an event that comes late for an ended play is dropped. The view mounts the video only while
+  its play lasts, so ending the play closes the file. Until then
+  Windows won't let the file be deleted, renamed or saved over.
+- **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
+  scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
+  isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
+  list out anew. Coming back shows the card, and playing takes a new press.
+- **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
+- **Controls.** One button through every state, so a press never takes the focus from under the
+  keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
+  are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
+  the shell of no pause.
+
+### The risk
+
+The system's decoders run in the shell's process with the user's rights, and they are
 large native code reading a file someone else may have made. A bug in one could crash Kumochi or
 run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
 decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
@@ -4699,7 +4769,8 @@ the test, not traced further).
 
 `tests/hidden_window_popups.rs` holds the cases: a menu mounted in a window never shown, one
 mounted in a minimized window, a window that hides or minimizes with its menu open, a menu
-mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), and a
+mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), a window
+of the app's own that reports the app's Hide while another covers it (`states_changed`), and a
 field focused in a menu mounted in a hidden or minimized window while another window is key. That
 other window keeps the keyboard until the field's window shows and becomes key, and then a key
 the app hands out reaches the field with no click. It needs a real window, so it runs on the

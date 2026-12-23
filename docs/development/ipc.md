@@ -1017,9 +1017,11 @@ which were for a model on this computer ([store.md](store.md#who-a-run-is-for)).
 this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
 as a centred caption.
 
-`FellBack { why, from, model }` (tag 18) is the line between a turn its cloud model couldn't take and
+`FellBack { why, from, model, without_screen }` (tag 18) is the line between a turn its cloud model couldn't take and
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
 `FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
+`without_screen` says a spoken message went on without its screenshot, which the cloud model may or may
+not have had.
 A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line under its turn
 ([shell-nsh.md](shell-nsh.md#chat)); the GPUI shell reads it and shows nothing.
 
@@ -1091,12 +1093,14 @@ U+200D are allowed. It's checked on both sides, and its `Debug` prints only a le
   pair's end drops it, so a refused turn's name waits in memory until then and links nothing.
 - The shell writes it directly before the turn's submit frame, after any upload, in one step. An
   upload can be cancelled and its turn's number used again, so a name sent before the upload could
-  reach a later turn that has no link.
+  reach a later turn that has no link. `Outgoing` holds a message and its app, and `send_data` and
+  `send_attached` queue them as one item. If only the name is written, the pair ends.
 - A second name before that turn replaces the first. It's never answered, and takes no place in the
   turn queue.
 - It permits nothing: no capture, control or microphone.
 
-No shell sends it yet.
+Kumochi's shell sends it for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
+links one yet.
 
 ### Repeating a message
 
@@ -1244,7 +1248,8 @@ database row or a pending shell turn.
 - `AccountOp` is on the tap's content-free list. `Account` isn't, because it carries the email.
 - `Models` goes out after a connection's account view, and again whenever the list changes; an
   empty one means the account no longer has one. Claude Code's is every model while a launch
-  would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it.
+  would be admitted ([claude-code](claude-code.md#a-question)). Nothing revokes it. The local
+  route's is the [saved server's one model](engines.md#the-local-servers-check).
 - The image list in `Models` is `Coordinator::image_models`, which asks `picture_model`, the same
   rule every other picture check uses, about each model in the catalog. It never depends on
   whether the user shares their screen. It's absent, unknown, when the answer isn't known for every
@@ -2134,6 +2139,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Data, brain to shell | `SceneEnd` | A call completed or ended incomplete; already committed history remains. |
 | Data, brain to shell | `ScenesReplaced` | One to four unique removed ids and a distinct successor, before its begin/first step; a bounded presentation bridge, not a transaction acknowledgement. |
 | Control, brain to shell | `DrawingReplacementFailed` | Fixed localized loss feedback for the original thread/run, including after its tool result ended. |
+| Control, brain to shell | `MovedToLocal { run, model }` | Appended as tag 53. A live run's move to the model on this computer is stored, and `model` names who answers it now ([runs.md](runs.md#falling-back)). |
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |

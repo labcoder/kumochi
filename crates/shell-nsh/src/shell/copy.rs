@@ -333,6 +333,19 @@ impl<'a> Key<'a> {
         }
     }
 
+    /// Says which model on this computer answers, in place of the default's name.
+    pub(super) fn answered_by(self, local: Option<&'a str>) -> Self {
+        match local {
+            Some(model) if !self.destructive => Self {
+                hint: None,
+                second: Some(Text::PeekLocalAnswering),
+                model: Cow::Borrowed(model),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     pub(super) fn glance_line(self, drawing: Option<Text>, marks: Option<Text>) -> Self {
         let line = drawing.or(marks);
         if line.is_none() || self.destructive || self.second == Some(Text::PeekTaskRunning) {
@@ -401,6 +414,7 @@ impl<'a> Key<'a> {
 
     fn render(&self) -> PeekCopy {
         with_catalog(|words| {
+            let local = self.second == Some(Text::PeekLocalAnswering);
             let mut first = self.status_in(words);
             let state_end = if self.detail.is_empty() {
                 None
@@ -426,6 +440,7 @@ impl<'a> Key<'a> {
                 second: match self.stops.as_deref() {
                     Some("") => words.get(Text::PeekHoldStopsUnnamed),
                     Some(task) => words.with_task(Text::PeekHoldStops, task),
+                    None if local => words.with_model(Text::PeekLocalAnswering, &self.model),
                     None => self.second.map_or_else(String::new, |word| words.get(word)),
                 },
                 drawing_notice: matches!(
@@ -433,7 +448,11 @@ impl<'a> Key<'a> {
                     Some(Text::DrawingReplacementFailed | Text::SavedDrawingRejected)
                 ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
-                model: self.model.clone().into_owned(),
+                model: if local {
+                    String::new()
+                } else {
+                    self.model.clone().into_owned()
+                },
                 action: self.action,
                 destructive: self.destructive,
             }
@@ -485,9 +504,9 @@ mod tests {
     use std::time::{Instant, UNIX_EPOCH};
 
     use kumochi_protocol::message::{
-        ConnectionKind, DockPosition, Effort, GestureId, Incarnation, ModelChoice, ModelSlug,
-        Phase, RunId, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind,
-        ThreadRow, VoiceView,
+        ConnectionKind, DockPosition, Effort, GestureId, Incarnation, ModelChoice, ModelName,
+        ModelSlug, Phase, RunId, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId,
+        ThreadKind, ThreadRow, VoiceView,
     };
 
     use super::*;
@@ -721,6 +740,38 @@ mod tests {
             None,
             true,
         );
+    }
+
+    /// A message that moved to the model on this computer is answered by that one, not the default the
+    /// glance names, until its run ends. Mutation: keep the default's name.
+    #[test]
+    fn a_run_that_moved_names_the_model_on_this_computer_until_it_ends() {
+        let mut shell = shell();
+        shell.apply(settings(1, "first", true));
+        lines(&mut shell);
+        let phase = |phase| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(7),
+            thread: ThreadId(1),
+            phase,
+            error: None,
+            origin: None,
+        };
+        shell.apply(phase(Phase::Thinking));
+        let before = lines(&mut shell).expect("thinking");
+        assert_eq!(before.model, "first");
+        shell.apply(LinkEvent::MovedToLocal {
+            generation: 1,
+            run: RunId(7),
+            model: ModelName::new("Qwen3 8B").unwrap(),
+        });
+        let local = "Qwen3 8B on this computer is answering.";
+        assert_lines(&mut shell, "Thinking", local, None, false);
+        shell.apply(phase(Phase::Answering));
+        lines(&mut shell);
+        shell.apply(phase(Phase::Done));
+        let after = lines(&mut shell).expect("done");
+        assert_eq!((after.model, after.second), (before.model, before.second));
     }
 
     /// Mutation: warn whenever Kumo thinks, not only while a task runs.
