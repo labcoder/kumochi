@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, ErrorKey,
+    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, FallbackReason,
     KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRejection, KeyRemovalFailure,
     KeyStageFailure, KeyStageId, KeyStagePlan, KeyView, RunId,
 };
@@ -292,9 +292,9 @@ impl Connections {
         Some(Input::Engines(ConnectionKind::AnthropicKey, availability))
     }
 
-    /// Why a saved key's models aren't listed, once Anthropic turned the key down or couldn't be
-    /// reached; `None` while it's listed or being checked, and with no key.
-    fn unread(&self) -> Option<ErrorKey> {
+    /// Why a saved key's models aren't listed, once a check failed; `None` while they are or the key
+    /// is being checked, and with no key. An unconfirmed key says nothing of what came back.
+    fn unread(&self) -> Option<FallbackReason> {
         if self.verified.is_some() {
             return None;
         }
@@ -303,12 +303,12 @@ impl Connections {
                 if self.turned_down.is_some()
                     && self.turned_down == self.view.anthropic_revision =>
             {
-                Some(ErrorKey::AnthropicKeyRejected)
+                Some(FallbackReason::KeyRefused)
             }
-            KeyView::Unconfirmed => Some(ErrorKey::AnthropicUnreachable),
-            KeyView::Rejected(KeyRejection::Credit) => Some(ErrorKey::AnthropicCredit),
-            KeyView::Rejected(KeyRejection::RateLimited) => Some(ErrorKey::AnthropicRateLimited),
-            KeyView::Rejected(_) => Some(ErrorKey::AnthropicKeyRejected),
+            KeyView::Rejected(KeyRejection::Refused) => Some(FallbackReason::KeyRefused),
+            KeyView::Rejected(KeyRejection::Credit) => Some(FallbackReason::OutOfCredit),
+            KeyView::Rejected(KeyRejection::RateLimited) => Some(FallbackReason::Outage),
+            KeyView::Unconfirmed | KeyView::Rejected(_) => Some(FallbackReason::Unavailable),
             KeyView::Missing
             | KeyView::Checking
             | KeyView::Ready

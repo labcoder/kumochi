@@ -12,6 +12,7 @@ use kumochi_protocol::message::{
     ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
 };
 
+use super::fallback::Proof;
 use super::{Coordinator, Effect, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
 use crate::connections::model::error::{Failure as Stream, RejectionOrigin};
@@ -554,10 +555,8 @@ impl Coordinator {
                     HistoryFailureCause::AnthropicKeyRejected,
                     refused,
                 );
-                (
-                    failure,
-                    refused.filter(|_| origin == RejectionOrigin::Whole),
-                )
+                let whole = refused.filter(|_| origin == RejectionOrigin::Whole);
+                (failure, whole.map(|_| Proof::Refused))
             }
             _ => (Failure::Engine, None),
         };
@@ -887,7 +886,7 @@ impl Coordinator {
             failure,
             Failure::Connection(failure) if failure.delivery == DeliveryProof::NotSent
         );
-        if self.fall_back(failure, unsent.then_some(DeliveryProof::NotSent), effects) {
+        if self.fall_back(failure, unsent.then_some(Proof::Unsent), effects) {
             return Ok(());
         }
         self.fail(run, failure, effects)

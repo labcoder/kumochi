@@ -681,6 +681,10 @@ sequenceDiagram
 - **The cloud gets the message at most once.** The run never returns to its cloud model. If the
   local model fails too, the run ends with that error, and a repeat to a cloud model needs the
   person's own press for it by name.
+- **The line says only what's known.** `Unreachable` means no connection to the provider could be
+  opened. The errors that read as offline also cover replies nobody could use, so a failed model
+  list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
+  cause is certain.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.

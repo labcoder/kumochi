@@ -432,6 +432,9 @@ pub enum FallbackReason {
     Outage,
     /// Claude Code can't be started.
     NotWorking,
+    /// The provider wasn't available before the turn was sent, and nothing says more: it may have
+    /// answered something else with a reply nobody could use. Appended.
+    Unavailable,
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
@@ -821,6 +824,7 @@ mod tests {
             FallbackReason::Unreachable,
             FallbackReason::Outage,
             FallbackReason::NotWorking,
+            FallbackReason::Unavailable,
         ]
         .into_iter()
         .enumerate()

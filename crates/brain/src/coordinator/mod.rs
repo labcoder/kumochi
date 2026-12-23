@@ -1226,7 +1226,7 @@ pub struct Coordinator {
     local_arrival: Option<LocalArrival>,
     /// Why each kind's models were never listed, when that's known: a turn refused for a model that
     /// isn't listed may then fall back, as one for a model that's gone never does.
-    unread: crate::connections::facts::PerKind<Option<kumochi_protocol::message::ErrorKey>>,
+    unread: crate::connections::facts::PerKind<Option<kumochi_protocol::message::FallbackReason>>,
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn, as it last said.
     chatgpt_fenced: bool,
     /// Which routes may carry a picture.

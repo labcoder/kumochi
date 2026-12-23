@@ -251,15 +251,16 @@ impl Coordinator {
             TurnEvent::Finished(finish) => {
                 current.retain_failed_reply(effects);
                 let failure = super::history_failure::from_finish(key, current, &finish);
-                let delivery = match &finish {
-                    Finish::Failed(failed) => {
-                        super::history_failure::delivery(key, current, failed)
-                    }
+                let proof = match &finish {
+                    Finish::Failed(failed) => super::fallback::Proof::of(
+                        super::history_failure::delivery(key, current, failed),
+                        failed,
+                    ),
                     _ => None,
                 };
                 current.finish = Some(finish.logged());
                 self.current(run)?.error = self.round_reason(key, finish);
-                if !self.fall_back(failure, delivery, effects) {
+                if !self.fall_back(failure, proof, effects) {
                     self.fail(run, failure, effects)?;
                 }
             }

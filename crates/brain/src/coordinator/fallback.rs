@@ -8,27 +8,50 @@ use kumochi_protocol::message::{
 };
 
 use super::{Availability, Coordinator, Effect, LocalArrival, Run, Stale, StoreOp};
+use crate::connections::anthropic::error::Failure as Anthropic;
+use crate::connections::model::error::Failure as Responses;
 use crate::context::ConnectionTag;
+use crate::engines::EngineFailure;
 use crate::store::{Failure, FellBack};
 
 /// Where a run's one move to the model on this computer stands.
 #[derive(Debug)]
 pub(super) enum Move {
     /// The store is recording it. The run ends as it would have if that fails.
-    Storing { failure: Failure, unsent: bool },
+    Storing(Failure),
     /// It's recorded, or couldn't be: the run never moves again.
     Settled,
 }
 
-/// Why a cloud model that failed for `reason` is passed over, when `delivery` proves it has nothing
-/// of an answer to give. `None` for a failure the person or Kumochi has to fix, or one that proves
-/// nothing.
-pub(super) fn why(reason: ErrorKey, delivery: DeliveryProof) -> Option<FallbackReason> {
-    let refused = match delivery {
-        DeliveryProof::NotSent => false,
-        DeliveryProof::NotAccepted => true,
-        DeliveryProof::PartialAnswer | DeliveryProof::Unproven => return None,
-    };
+/// What proves a run's cloud model has nothing of an answer to give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Proof {
+    /// No request carried the turn.
+    Unsent,
+    /// None did, because no connection to the provider could be opened.
+    Unreachable,
+    /// The provider refused it whole, before any answer.
+    Refused,
+}
+
+impl Proof {
+    /// What `failure` proves, given what it proves about delivery.
+    pub(super) fn of(delivery: Option<DeliveryProof>, failure: &EngineFailure) -> Option<Self> {
+        match delivery? {
+            DeliveryProof::NotSent => Some(match failure {
+                EngineFailure::Stream(Responses::Unreachable)
+                | EngineFailure::Anthropic(Anthropic::Unreachable) => Self::Unreachable,
+                _ => Self::Unsent,
+            }),
+            DeliveryProof::NotAccepted => Some(Self::Refused),
+            DeliveryProof::PartialAnswer | DeliveryProof::Unproven => None,
+        }
+    }
+}
+
+/// Why a cloud model that failed for `reason` is passed over, given `proof` that it has nothing of
+/// an answer to give. `None` for a failure the person or Kumochi has to fix.
+pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
     Some(match reason {
         ErrorKey::SignInNeeded
         | ErrorKey::ConnectionNeeded
@@ -44,15 +67,13 @@ pub(super) fn why(reason: ErrorKey, delivery: DeliveryProof) -> Option<FallbackR
         ErrorKey::AnthropicKeyRejected => FallbackReason::KeyRefused,
         ErrorKey::AnthropicCredit => FallbackReason::OutOfCredit,
         ErrorKey::AnthropicRateLimited => FallbackReason::Outage,
-        ErrorKey::AccountOffline
-        | ErrorKey::AnthropicUnreachable
-        | ErrorKey::TrustStoreUnavailable => {
-            if refused {
-                FallbackReason::Outage
-            } else {
-                FallbackReason::Unreachable
-            }
-        }
+        ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
+        // Both also name a reply nobody could use, so only the proof says which it was.
+        ErrorKey::AccountOffline | ErrorKey::AnthropicUnreachable => match proof {
+            Proof::Unsent => FallbackReason::Unavailable,
+            Proof::Unreachable => FallbackReason::Unreachable,
+            Proof::Refused => FallbackReason::Outage,
+        },
         ErrorKey::ClaudeCodeCleanupPending
         | ErrorKey::ClaudeCodeNotFound
         | ErrorKey::ClaudeCodeUnsupported
@@ -63,35 +84,30 @@ pub(super) fn why(reason: ErrorKey, delivery: DeliveryProof) -> Option<FallbackR
 }
 
 impl Run {
-    /// Ends the wait for the store: what the run would have failed as, and whether its cloud model
-    /// was sent nothing.
-    fn settle_move(&mut self) -> Result<(Failure, bool), Stale> {
-        let Some(&Move::Storing { failure, unsent }) = self.fallback.as_ref() else {
+    /// Ends the wait for the store: what the run would have failed as.
+    fn settle_move(&mut self) -> Result<Failure, Stale> {
+        let Some(&Move::Storing(failure)) = self.fallback.as_ref() else {
             return Err(Stale);
         };
         self.fallback = Some(Move::Settled);
-        Ok((failure, unsent))
+        Ok(failure)
     }
 }
 
 impl Coordinator {
-    /// Why `kind`'s models were never listed, when that's known, so a run refused for a model that
+    /// Why `kind`'s models were never listed, once a read failed, so a run refused for a model that
     /// isn't listed can tell a list never read from a model that's gone. The runtime says so with
     /// each of `kind`'s reports.
-    pub(crate) fn set_unread(&mut self, kind: ConnectionKind, reason: Option<ErrorKey>) {
+    pub(crate) fn set_unread(&mut self, kind: ConnectionKind, reason: Option<FallbackReason>) {
         self.unread[kind] = reason;
     }
 
-    /// The local server `run` may move to after its cloud model failed with `delivery`, and what
+    /// The local server `run` may move to after its cloud model failed with `proof`, and what
     /// the chat says of it: only in Kumo's chat, once, with nothing answered, and only to the
     /// server that was ready when the message arrived and still is.
     // shortcut: a held message, or one sent with the screen or an image, never moves; add them
     // with the line that says its picture wasn't used.
-    fn fallback(
-        &self,
-        run: &Run,
-        delivery: Option<DeliveryProof>,
-    ) -> Option<(LocalArrival, FellBack)> {
+    fn fallback(&self, run: &Run, proof: Option<Proof>) -> Option<(LocalArrival, FellBack)> {
         let silent = run.progress.text_bytes == 0 && run.steps == 0 && !run.tools.calling();
         if run.thread != self.main_thread
             || run.fallback.is_some()
@@ -107,11 +123,10 @@ impl Coordinator {
             .choice
             .as_ref()
             .map_or(ConnectionKind::ChatGpt, |choice| choice.connection);
-        let reason = match run.error.as_ref()?.key() {
-            ErrorKey::ModelUnavailable => self.unread[from]?,
-            reason => reason,
+        let why = match (run.error.as_ref()?.key(), proof?) {
+            (ErrorKey::ModelUnavailable, Proof::Unsent) => self.unread[from]?,
+            (reason, proof) => why(reason, proof)?,
         };
-        let why = why(reason, delivery?)?;
         let local = run
             .arrived
             .local()
@@ -129,22 +144,23 @@ impl Coordinator {
     pub(super) fn fall_back(
         &mut self,
         failure: Failure,
-        delivery: Option<DeliveryProof>,
+        proof: Option<Proof>,
         effects: &mut Vec<Effect>,
     ) -> bool {
         let Some((local, moved)) = self
             .current
             .live()
-            .and_then(|run| self.fallback(run, delivery))
+            .and_then(|run| self.fallback(run, proof))
         else {
             return false;
         };
         let run = self.current.live_mut().expect("the run was just read");
         let (id, thread) = (run.id, run.thread);
-        run.fallback = Some(Move::Storing {
-            failure,
-            unsent: delivery == Some(DeliveryProof::NotSent),
-        });
+        run.fallback = Some(Move::Storing(failure));
+        if proof != Some(Proof::Refused) {
+            run.progress.first_grant = None;
+            run.progress.answered = false;
+        }
         run.build = None;
         run.route = None;
         run.finding = None;
@@ -164,14 +180,14 @@ impl Coordinator {
     /// The store couldn't record a move: the local server gets nothing, and the run ends as it
     /// would have.
     pub(super) fn not_moved(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
-        let (failure, _) = self.current(run)?.settle_move()?;
+        let failure = self.current(run)?.settle_move()?;
         self.fail(run, failure, effects)
     }
 
     /// The store recorded a move: the run builds on the local server with a fresh deadline.
     pub(super) fn fell_back(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         let current = self.current(run)?;
-        let (_, unsent) = current.settle_move()?;
+        current.settle_move()?;
         let local = current.arrived.local().expect("a run moves to its arrival");
         let snapshot = current
             .snapshot
@@ -186,10 +202,6 @@ impl Coordinator {
         current.key_granted = false;
         current.key_digest = None;
         current.picture_recipient = None;
-        if unsent {
-            current.progress.first_grant = None;
-            current.progress.answered = false;
-        }
         effects.push(Effect::Data(DataToShell::EventsChanged {
             thread: current.thread,
         }));

@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     ThreadId, UserError,
 };
 
-use super::super::fallback::why;
+use super::super::fallback::{Proof, why};
 use super::{Coordinator, Effect, Input, R, SendKey, StoreOp, engine_key};
 use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
 use crate::connections::local::{Failure as Local, endpoint::LoopbackEndpoint, named};
@@ -24,58 +24,80 @@ const KEY: ConnectionKind = ConnectionKind::AnthropicKey;
 const LOCAL: ConnectionKind = ConnectionKind::LocalChat;
 const SERVER: &str = "127.0.0.1:1";
 
-/// Every reason that falls back, as sent nothing and as refused; every other key never does.
-/// Mutations: let `ModelUnavailable` or `RequestRefused` through; take `Unproven` as refused.
+/// Every reason that falls back, as sent nothing, as never connected and as refused; every other key
+/// never does. Only a connection that couldn't be opened reads as unreachable. Mutations: let
+/// `ModelUnavailable` or `RequestRefused` through; take `Unproven` as refused; call every unsent turn
+/// unreachable.
 #[test]
 fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
     use FallbackReason::{
         KeyRefused, NotWorking, OutOfCredit, Outage, PlanUnavailable, PlanUsedUp, SignedOut,
-        Unreachable,
+        Unavailable, Unreachable,
     };
 
     let falls_back = [
-        (ErrorKey::SignInNeeded, SignedOut, SignedOut),
-        (ErrorKey::ConnectionNeeded, SignedOut, SignedOut),
-        (ErrorKey::SessionEnded, SignedOut, SignedOut),
-        (ErrorKey::RenewalUnconfirmed, SignedOut, SignedOut),
-        (ErrorKey::CredentialsUnavailable, SignedOut, SignedOut),
-        (ErrorKey::AccountRefused, SignedOut, SignedOut),
-        (ErrorKey::ClaudeCodeSignedOut, SignedOut, SignedOut),
-        (ErrorKey::UsageLimit, PlanUsedUp, PlanUsedUp),
-        (ErrorKey::PlanNotEnabled, PlanUnavailable, PlanUnavailable),
-        (ErrorKey::PlanUnavailable, PlanUnavailable, PlanUnavailable),
-        (
-            ErrorKey::AccountMisconfigured,
-            PlanUnavailable,
-            PlanUnavailable,
-        ),
-        (ErrorKey::AnthropicKeyRejected, KeyRefused, KeyRefused),
-        (ErrorKey::AnthropicCredit, OutOfCredit, OutOfCredit),
-        (ErrorKey::AnthropicRateLimited, Outage, Outage),
-        (ErrorKey::AccountOffline, Unreachable, Outage),
-        (ErrorKey::AnthropicUnreachable, Unreachable, Outage),
-        (ErrorKey::TrustStoreUnavailable, Unreachable, Outage),
-        (ErrorKey::ClaudeCodeCleanupPending, NotWorking, NotWorking),
-        (ErrorKey::ClaudeCodeNotFound, NotWorking, NotWorking),
-        (ErrorKey::ClaudeCodeUnsupported, NotWorking, NotWorking),
-        (ErrorKey::ClaudeCodeFailed, NotWorking, NotWorking),
-        (ErrorKey::ClaudeCodeUnavailable, NotWorking, NotWorking),
+        (ErrorKey::SignInNeeded, SignedOut),
+        (ErrorKey::ConnectionNeeded, SignedOut),
+        (ErrorKey::SessionEnded, SignedOut),
+        (ErrorKey::RenewalUnconfirmed, SignedOut),
+        (ErrorKey::CredentialsUnavailable, SignedOut),
+        (ErrorKey::AccountRefused, SignedOut),
+        (ErrorKey::ClaudeCodeSignedOut, SignedOut),
+        (ErrorKey::UsageLimit, PlanUsedUp),
+        (ErrorKey::PlanNotEnabled, PlanUnavailable),
+        (ErrorKey::PlanUnavailable, PlanUnavailable),
+        (ErrorKey::AccountMisconfigured, PlanUnavailable),
+        (ErrorKey::AnthropicKeyRejected, KeyRefused),
+        (ErrorKey::AnthropicCredit, OutOfCredit),
+        (ErrorKey::AnthropicRateLimited, Outage),
+        (ErrorKey::TrustStoreUnavailable, Unreachable),
+        (ErrorKey::ClaudeCodeCleanupPending, NotWorking),
+        (ErrorKey::ClaudeCodeNotFound, NotWorking),
+        (ErrorKey::ClaudeCodeUnsupported, NotWorking),
+        (ErrorKey::ClaudeCodeFailed, NotWorking),
+        (ErrorKey::ClaudeCodeUnavailable, NotWorking),
+    ];
+    let by_proof = [
+        (Proof::Unsent, Unavailable),
+        (Proof::Unreachable, Unreachable),
+        (Proof::Refused, Outage),
     ];
     for key in ErrorKey::ALL {
-        let row = falls_back.iter().find(|(listed, ..)| *listed == key);
-        assert_eq!(
-            why(key, DeliveryProof::NotSent),
-            row.map(|(_, unsent, _)| *unsent),
-            "{key:?}"
-        );
-        assert_eq!(
-            why(key, DeliveryProof::NotAccepted),
-            row.map(|(.., refused)| *refused),
-            "{key:?}"
-        );
-        for proof in [DeliveryProof::PartialAnswer, DeliveryProof::Unproven] {
-            assert_eq!(why(key, proof), None, "{key:?} {proof:?}");
+        let row = falls_back.iter().find(|(listed, _)| *listed == key);
+        for (proof, offline) in by_proof {
+            let expected = match key {
+                ErrorKey::AccountOffline | ErrorKey::AnthropicUnreachable => Some(offline),
+                _ => row.map(|(_, why)| *why),
+            };
+            assert_eq!(why(key, proof), expected, "{key:?} {proof:?}");
         }
+    }
+    for (delivery, failure, proof) in [
+        (None, unreachable(), None),
+        (Some(DeliveryProof::Unproven), overloaded(), None),
+        (Some(DeliveryProof::PartialAnswer), overloaded(), None),
+        (
+            Some(DeliveryProof::NotAccepted),
+            overloaded(),
+            Some(Proof::Refused),
+        ),
+        (
+            Some(DeliveryProof::NotSent),
+            unreachable(),
+            Some(Proof::Unreachable),
+        ),
+        (
+            Some(DeliveryProof::NotSent),
+            EngineFailure::Stream(crate::connections::model::error::Failure::Unreachable),
+            Some(Proof::Unreachable),
+        ),
+        (
+            Some(DeliveryProof::NotSent),
+            EngineFailure::Access(None),
+            Some(Proof::Unsent),
+        ),
+    ] {
+        assert_eq!(Proof::of(delivery, &failure), proof, "{delivery:?}");
     }
 }
 
@@ -490,51 +512,54 @@ fn a_move_that_isnt_stored_ends_the_run_with_the_first_error() {
     }
 }
 
-/// Stop, or the run's deadline, while the move is being stored ends the run, and the store's late
-/// answer builds nothing. After it, only a message no cloud model was sent ends as unsent, stopped or
-/// replaced by a newer one. Mutations: let the deadline wait for the store; count the cloud's failure
-/// as an answer.
+/// Stop, a newer message or the run's deadline ends a run that is moving, and the store's late answer
+/// builds nothing. Before and after that answer, only a message no cloud model was sent ends as
+/// unsent. Mutations: let the deadline wait for the store; keep the cloud's grant, or its failure as
+/// an answer; forget them only once the store answers.
 #[test]
 fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
     let stop = || Input::Stop {
         run: R,
         revealed: Vec::new(),
     };
-    for (input, end) in [
-        (stop(), RunEnd::Interrupted(Interruption::Stop)),
-        (Input::Deadline { run: R }, RunEnd::Failed(Failure::Budget)),
-    ] {
-        let mut core = self::core();
-        sending(&mut core, Some(MAIN));
-        finish(&mut core, overloaded());
-        let effects = core.handle(input).expect("current");
-        assert_eq!(end_of(&effects), Some(end));
-        assert!(
-            core.handle(Input::FellBack {
-                run: R,
-                stored: true
-            })
-            .is_err()
-        );
-    }
-
     let newer = || Input::Turn {
         turn: 2,
         thread: Some(MAIN),
         text: "never mind".into(),
     };
+    let deadline = || Input::Deadline { run: R };
+    let interrupted = RunEnd::Interrupted;
     for (failure, input, end) in [
-        (overloaded(), stop(), Interruption::Stop),
-        (unreachable(), stop(), Interruption::StoppedUnsent),
-        (overloaded(), newer(), Interruption::Replaced),
-        (unreachable(), newer(), Interruption::ReplacedUnsent),
+        (overloaded(), stop(), interrupted(Interruption::Stop)),
+        (
+            unreachable(),
+            stop(),
+            interrupted(Interruption::StoppedUnsent),
+        ),
+        (overloaded(), newer(), interrupted(Interruption::Replaced)),
+        (
+            unreachable(),
+            newer(),
+            interrupted(Interruption::ReplacedUnsent),
+        ),
+        (overloaded(), deadline(), RunEnd::Failed(Failure::Budget)),
+        (unreachable(), deadline(), RunEnd::Failed(Failure::Budget)),
     ] {
-        let mut core = self::core();
-        sending(&mut core, Some(MAIN));
-        finish(&mut core, failure);
-        stored(&mut core);
-        let effects = core.handle(input).expect("current");
-        assert_eq!(end_of(&effects), Some(RunEnd::Interrupted(end)));
+        for answered in [false, true] {
+            let mut core = core();
+            sending(&mut core, Some(MAIN));
+            finish(&mut core, failure.clone());
+            if answered {
+                stored(&mut core);
+            }
+            let effects = core.handle(input.clone()).expect("current");
+            assert_eq!(end_of(&effects), Some(end), "{answered} {input:?}");
+            let late = core.handle(Input::FellBack {
+                run: R,
+                stored: true,
+            });
+            assert!(late.is_err());
+        }
     }
 }
 
@@ -579,9 +604,12 @@ fn a_run_the_local_model_fails_too_ends_there() {
 /// message itself was never sent, so it still moves.
 #[test]
 fn a_message_waiting_on_a_summary_the_cloud_cant_write_still_moves() {
-    for failure in [
-        unreachable(),
-        EngineFailure::Anthropic(Anthropic::Transport),
+    for (failure, why) in [
+        (unreachable(), FallbackReason::Unreachable),
+        (
+            EngineFailure::Anthropic(Anthropic::Transport),
+            FallbackReason::Unavailable,
+        ),
     ] {
         let mut core = core();
         typed(&mut core, Some(MAIN));
@@ -603,10 +631,7 @@ fn a_message_waiting_on_a_summary_the_cloud_cant_write_still_moves() {
         }))
         .expect("current");
         grant(&mut core);
-        assert_eq!(
-            finish(&mut core, failure),
-            moves(FallbackReason::Unreachable)
-        );
+        assert_eq!(finish(&mut core, failure), moves(why));
     }
 }
 
@@ -625,11 +650,8 @@ fn a_model_list_never_read_moves_the_message_and_a_model_thats_gone_doesnt() {
         core.handle(built).expect("current")
     };
     let out = || Availability::Unavailable(model_unavailable());
-    for (reason, why) in [
-        (ErrorKey::AnthropicUnreachable, FallbackReason::Unreachable),
-        (ErrorKey::AnthropicKeyRejected, FallbackReason::KeyRefused),
-    ] {
-        assert_eq!(first_build(Some(reason), out()), moves(why));
+    for why in [FallbackReason::Unavailable, FallbackReason::KeyRefused] {
+        assert_eq!(first_build(Some(why), out()), moves(why));
     }
     let listed = Availability::Ready(Ready {
         connection: ConnectionTag(5),
