@@ -4214,8 +4214,9 @@ flowchart LR
 - **Only an MP4.** Each system picks a reader by content, and a playlist's reader fetches what the
   playlist names. So `VideoFile::mp4` refuses a file that doesn't start with an `ftyp` box.
 - **No other file or address.** An MP4 can say that its pictures are elsewhere. Microsoft documents
-  that its MP4 reader has no external tracks, and `open_file_tests.rs` plays crafted files on
-  Windows 11 and watches for a visit. On the Mac the asset forbids every such reference, and isn't
+  that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
+  crafted files and watches both the address and the file they name, after controls that show each
+  would be seen. On the Mac the asset forbids every such reference, and isn't
   used unless AVFoundation confirms it.
 - **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
   videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
