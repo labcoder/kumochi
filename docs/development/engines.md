@@ -219,7 +219,8 @@ sequenceDiagram
   closed, never pooled, because an admitted poll may have written even when it was pending,
   partial or failed. Only a picture grant refuses, so the coordinator ends that run by why the
   grant first closed (see Picture grant), on an ordinary or an inline round alike, never as the
-  connection failing; a connection that fails on its own still ends as `Transport`. Closing wins
+  connection failing; a connection that fails on its own after a write still ends as `Transport`,
+  and one that fails before any as `Unreachable`. Closing wins
   only against new admissions: bytes an admitted poll already handed to TLS or the kernel may
   continue, so this orders writes, not the first byte at the peer, and nothing here proves the
   peer received any of the request. Connecting and the TLS handshake are not request writes. A
@@ -535,8 +536,8 @@ the turn's. Known limits:
 | `NoTurn` | The run's turn isn't stored. |
 | `InvalidCut` | A tool call is apart from its result, or an item repeats. |
 | `TooLarge { room }` | The parts that can't be dropped are over the bound; `room` is what's left for a summary when the current run fits without one. |
-| `Unbound` | A local build's thread isn't a task whose own saved route is local and bound to the run's local server. |
-| `LocalContent` | A local task holds what it can't carry: a repair note, a history call or result (a stored round's history result included), a recall, or another route's or server's stored round. |
+| `Unbound` | A local build's thread is a task whose own saved route isn't local and bound to the run's local server. |
+| `LocalContent` | One of a local server's own runs holds what its request can't carry: a repair note, a history call or result (a stored round's history result included), a recall, or another route's or server's stored round. |
 | `Store` | The read failed. |
 
 No error and no `Debug` output carries message text or names.
@@ -874,14 +875,14 @@ head included, are zeroed when they drop. Transport tests use real sockets on `1
 
 ## The local engine
 
-`engines/local.rs` answers a local task's runs over the transport above. It's tests-only while
+`engines/local.rs` answers a local run, in a task or Kumo's chat, over the transport above. It's tests-only while
 `LOCAL_CHAT` is off: nothing in a shipped build sets the runtime's local server, so the dispatcher
 answers the local kind with a refusal, and the store refuses every local turn that arrived with no
 server ready (see [store](store.md)), so no run reaches it.
 
 ```mermaid
 flowchart LR
-    P["page reader: choice is local"] --> L["build_local: the task's turns and rounds, drawings, draw offered"]
+    P["page reader: choice is local"] --> L["build_local: the turns this server may read, drawings, draw offered"]
     L --> A["admission: the screen only if the server takes pictures, no inline summary"]
     A --> G["LocalEngine: pinned model, engines::chat::encode"]
     G --> S["stream"]
@@ -893,19 +894,50 @@ flowchart LR
 `context::local::build_local` instead of the usual build, so it reads no local time or summary.
 On a run's first build admission doesn't know the route yet, so the key results it gathered are
 dropped unsent; once the run is bound to a local route, its rebuilds gather none. The read runs under the reader's scope: its queries stop when it's cancelled or past its
-deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts only a live task (`Origin::Task` of that thread) whose own saved
-route is `local_chat` and that is bound to the server the run arrived under (`Unbound`
-otherwise; one that only inherits a local default isn't bound). It reads the task's conversation as
-any build does, and a repair note, a history call or result, a recall, or a stored round from
-another kind or server fails the build as `LocalContent`. A stored round's history result reads
+deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts Kumo's
+own chat, and a live task whose saved route is `local_chat` and that is bound to the server the run
+arrived under (`Unbound` otherwise). It reads the runs stored for that server, and the messages of
+cloud ones ([who a run is for](store.md#who-a-run-is-for)). In the server's own runs a repair note, a
+history call or result, a recall, or a stored round from another kind or server fails the build as
+`LocalContent`. A stored round's history result reads
 back as its own `Body::Quoted`, so the refusal sees it before it becomes ordinary output; a
 cloud build replays it as its references' JSON, as before. Each run then goes through the shared
 render, so a run whose own rounds pair up replays them natively (`Replay::Calls`, as the key's
 do) and any other run replays as its text. The current run's turn ends with the usual `Drawings
-on screen` line: the thread's drawings, with a screen scene listed only when the run's own route
+on screen` line: the thread's drawings this server may read, with a screen scene listed only when the run's own route
 and model are its picture's recipient and may be sent the screen now. The request is the app's
-instructions, those runs, and `draw` alone as the offer, keeping the newest whole runs that fit; nothing summarizes a
-local task, so a current run alone over the bound fails its budget. Its only source is the task.
+instructions, those runs, and at most `draw` as the offer, keeping the newest whole runs that fit
+(below); nothing summarizes for a local model. Its only source is the thread.
+Kumo's chat gets a role of its own (`prompts/kumo-local.md`), which says it can't reach the tasks.
+
+**What fits.** `context::window::Window` shares the server's context size between the request and
+its answer. Every round of a run uses one size: the list's, frozen on the turn as it arrives
+(`LocalArrival`), or the answer to the run's own question
+([the context size](#the-local-servers-check)):
+
+| Context | Answer (`max_tokens`) | Request, at 3 bytes a token | Drawing |
+| --- | --- | --- | --- |
+| Not reported, taken as 4,096 | 1,024 | 9,216 bytes | No |
+| 16,384 | 4,096 | 36,864 bytes | No |
+| 32,768 | 4,096 | 86,016 bytes | Yes |
+
+- The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is a guess on the low
+  side, since a server either refuses an overlong request or cuts it without saying so.
+- `window::drawing` is the one place that picks the drawing tool a request is offered: `draw`, or
+  none when its description would take over half the request. The request then says nothing of
+  drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't draw here and why.
+- Older whole runs go first. The first request that leaves one out stores an `older_left_out` line
+  ([store.md](store.md)), which the chat shows once until the thread's model changes. A run whose
+  turn came before such a change stores none after it. The read of the history stops at a run
+  boundary past the request's size and says when it did, since what it counted can be more than what
+  the request would carry.
+- A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
+  that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
+
+**What it draws.** A scene a local run drew in is `Author::Local` with the server's tag: only that
+server's runs get it on their `Drawings on screen` line, whoever draws in it later. Its steps are
+stored `protected`, so after a restart no model does.
+
 The other tools either quote a local task as unavailable or leave the machine, so none is
 offered.
 
@@ -1051,7 +1083,7 @@ sequenceDiagram
     B->>P: spawn under the check's own fence
     P->>L: GET /v1/models (loopback, no credential)
     L-->>P: { "data": [ { "id": … } ] }
-    P-->>B: LocalChecked { generation, listed }
+    P-->>B: LocalChecked { generation, listed, size if the list gives one }
     B->>B: listed: Ready under the tag, the check's fence now the server's
 ```
 
@@ -1064,23 +1096,49 @@ sequenceDiagram
 - **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
   are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
-  Serde reads only `data[].id` and `data[].architecture.input_modalities`, from objects (a
-  positional array, or a repeated `data` or `id`, is `Protocol`), and counts every entry against
-  64 as it reads, before any is skipped or repeated. `architecture` and `input_modalities` may be
-  absent or null; when given, the modalities are a list of strings, and the model reads text alone
-  unless one is exactly `image`. An `architecture` in any other shape (a repeated `architecture`
-  or `input_modalities`, a non-object, modalities that aren't a list of strings) can only narrow:
-  its own model reads text alone, and no other model's answer changes, so one odd `architecture`
-  never retires the server. Nothing of them is kept but that answer. An empty id or one over 1,024
-  bytes is skipped. A repeated id lists the model once, as text alone when any of its entries says
-  so. A missing `data`, a missing or non-string id, nesting deeper than 128 levels or malformed
-  JSON is `Protocol`. The model counts as listed only by its exact id, so Ollama's
-  `local-model:latest` doesn't list `local-model`.
+  Serde reads only `data[].id`, `data[].architecture.input_modalities` and `data[].meta.n_ctx`,
+  from objects (a positional array, or a repeated `data` or `id`, is `Protocol`), and counts
+  every entry against 64 as it reads, before any is skipped or repeated. `architecture` and
+  `input_modalities` may be absent or null; when given, the modalities are a list of strings,
+  and the model reads text alone unless one is exactly `image`. An `architecture` in any other
+  shape (a repeated `architecture` or `input_modalities`, a non-object, modalities that aren't a
+  list of strings) can only narrow: its own model reads text alone, and no other model's answer
+  changes, so one odd `architecture` never retires the server. Nothing of them is kept but that
+  answer. An empty id or one over 1,024 bytes is skipped. A repeated id lists the model once, as
+  text alone when any of its entries says so. `meta.n_ctx` is the context one slot of
+  `llama-server` gives a request (below); a `meta` in any other shape gives none, and the
+  smallest counts when several are given. A missing `data`, a missing or non-string id, nesting
+  deeper than 128 levels or malformed JSON is `Protocol`. The model counts as listed only by its
+  exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
   no server id reaches an event, a log or an error. `llama-server` lists `["text","image","video"]`
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
+- **The context size.** A list that gives it makes the server Ready with it, and the next check of
+  the same server replaces it. Ollama's list has none, so each run asks for it instead, and nothing
+  keeps the answer past the run. Its first build finds the size unknown (`Unbuilt::Unsized`) and
+  builds nothing. The coordinator, once it has accepted that build, has the runtime ask
+  (`Effect::SizeLocal`) for the loaded model's `context_length` in
+  [`GET /api/ps`](https://docs.ollama.com/api/ps), and the answer (`LocalSized`) builds the run's
+  request.
+  - The question carries its build's key, so an answer to another build is stale. It holds the run's
+    engine slot and the server's own fence, so it ends, its connection closed, with a stopped or
+    replaced run and with a retired server.
+  - A server that doesn't know `/api/ps`, or gives no size there, is taken to have 4,096 tokens,
+    Ollama's default on a computer with under 24 GiB of graphics memory. One that can't be reached
+    or doesn't finish its answer fails the run with that reason, before anything of the turn is sent
+    or left out. It has `FIRST_OUTPUT` to answer, as it has for the turn itself.
+- **One slot's size.** `llama-server`'s `meta.n_ctx` is already a single slot's, not the whole
+  context divided among several, and never over the model's training size, which is `n_ctx_train`
+  beside it. Read in llama.cpp's `tools/server/server-context.cpp` at b12774 and v1.2.0:
+  `get_res_model_info` fills it from `slot_n_ctx`, which is `n_ctx_slot()`. With a unified cache,
+  the default when no slot count is given, the slots share one pool and each reports all of it.
+  Kumochi sends one request at a time, so only another program using the server could crowd it.
+- **Known limit.** Ollama gives a size only for a loaded model. So a first message over about 9 KB
+  to one that isn't loaded is refused as `LocalTooLong` each time, whatever the model's real context,
+  and a first answer can leave older turns out, with the line that says so, though later answers
+  read them. To be fixed before `LOCAL_CHAT` turns on.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.

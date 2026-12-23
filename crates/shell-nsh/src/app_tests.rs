@@ -1026,13 +1026,79 @@ impl Component for WelcomeArtPage {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+        use crate::platform::shortcut::Section;
         use crate::platform::welcome_view::Detail;
+        use kumochi_protocol::message::ShortcutView;
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::input::shortcut::binding::Binding;
         use kumochi_shell_core::onboarding::WelcomePages;
 
+        let step = WELCOME_ART_STEP.get();
+        if step == Welcome::Shortcut {
+            let mut binding = Binding::default();
+            binding.authoritative(1, ShortcutView::Default);
+            nsh_core::element::global::<Section>().set(Section::project(
+                &binding,
+                crate::platform::shell::KeysState::Armed,
+            ));
+        }
+        let grants = if step == Welcome::Permissions {
+            GrantsDisplay {
+                rows: vec![GrantRow {
+                    grant: Grant::Keys,
+                    state: RowState {
+                        seen: Seen {
+                            access: Access::Off,
+                            offer: Offer::Settings,
+                        },
+                        failed: false,
+                        prompt: false,
+                        open: None,
+                        revision: 1,
+                    },
+                    reopen: false,
+                }],
+                ..GrantsDisplay::default()
+            }
+        } else {
+            GrantsDisplay::default()
+        };
         let settings = Settings::new(super::super::shortcut_section);
+        if step == Welcome::Connect {
+            use crate::platform::shell::connections::Projection;
+            use kumochi_protocol::message::AccountView;
+            use kumochi_shell_core::connections::{Connections, Surface};
+            use kumochi_shell_core::link::LinkEvent;
+
+            let now = std::time::Instant::now();
+            let mut model = Connections::default();
+            model.set_session(Some(1));
+            model.open(Surface::Welcome, |_| false);
+            model.receive(
+                &LinkEvent::Account {
+                    generation: 1,
+                    view: AccountView::SignedOut {
+                        revocation_unconfirmed: false,
+                    },
+                },
+                now,
+                |_| false,
+            );
+            settings.connections.set(Projection {
+                rows: model.rows(now),
+                ..Projection::default()
+            });
+        }
         settings.screen.set(Screen {
             assistant: "Kumo".to_owned(),
-            page: Page::Welcome(WELCOME_ART_STEP.get()),
+            page: Page::Welcome(step),
+            grants: Arc::new(grants),
+            voice: (step == Welcome::Voice).then(|| {
+                Arc::new(crate::platform::settings_view::VoiceDisplay::not_installed(
+                    [0, 0],
+                ))
+            }),
             welcome: Detail {
                 generation: Some(1),
                 pages: WelcomePages::WithPermissions,
@@ -2575,27 +2641,44 @@ fn welcome_voice_stays_still_if_motion_is_reduced_before_the_first_art() {
 
 struct Greeting;
 
+#[derive(Clone, PartialEq, nsh_core::element::Props)]
+struct GreetingName {
+    name: String,
+}
+
 impl Component for Greeting {
-    type Props = ();
+    type Props = GreetingName;
     type Event = NoEvent;
 
-    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+    fn view(GreetingName { name }: GreetingName, _: Scope<NoEvent>) -> impl IntoElement {
         use kumochi_shell_core::onboarding::Welcome;
 
         let screen = signal(Screen {
-            assistant: "Kumo".to_owned(),
+            page: Page::Welcome(Welcome::Greeting),
+            assistant: name.clone(),
+            welcome_name: name,
+            welcome: super::super::welcome_view::Detail {
+                generation: Some(1),
+                ..Default::default()
+            },
             ..Screen::default()
         });
-        super::super::welcome_view::welcome(
-            Welcome::Greeting,
+        erase_view::content(
             0,
             Settings {
                 screen,
                 ..Settings::new(super::super::shortcut_section)
             },
             |_| {},
-            |_, _, _, _| {},
-            Rc::default(),
+            move |_, _, _, input| {
+                if let super::super::welcome_view::WelcomeInput::Name(name) = input {
+                    screen.update(|screen| {
+                        screen.assistant.clone_from(&name);
+                        screen.welcome_name = name;
+                    });
+                }
+            },
+            |_| {},
         )
     }
 }
@@ -2614,7 +2697,9 @@ fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
         );
         core.set_tokens(theme::tokens().expect("the product theme"));
         core.set_appearance(theme::appearance(look));
-        core.mount_root(&Root::new::<Greeting>(|| ()));
+        core.mount_root(&Root::new::<Greeting>(|| GreetingName {
+            name: "Kumo".to_owned(),
+        }));
         let mounted = core.commit().expect("the greeting mounted");
         let config = mounted
             .items
@@ -2632,6 +2717,854 @@ fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
             "{look:?} caret"
         );
     }
+}
+
+#[test]
+fn welcome_greeting_keeps_name_and_continue_reachable() {
+    use nsh_core::element::Environment;
+
+    for rtl in [false, true] {
+        for (width, height) in [(360.0, 320.0), (440.0, 620.0)] {
+            for (scale, pixel_ratio) in [(1.0, 1.0), (1.5, 1.0), (2.25, 1.0), (2.25, 1.125)] {
+                assert_greeting_reachable(
+                    &Environment {
+                        window: Size::new(Points(width), Points(height)),
+                        font_scale: scale,
+                        pixel_ratio,
+                        rtl,
+                        ..Environment::default()
+                    },
+                    if height > 320.0 && scale < 1.5 {
+                        "Kumo"
+                    } else {
+                        "WWWWW WWWWW WWWWWW WWWWW"
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn welcome_pages_keep_the_body_and_footer_reachable() {
+    use nsh_core::element::Environment;
+
+    for step in [
+        Welcome::YourName,
+        Welcome::Language,
+        Welcome::Connect,
+        Welcome::Permissions,
+        Welcome::Voice,
+        Welcome::Shortcut,
+        Welcome::Ready,
+    ] {
+        for (width, height) in [(360.0, 320.0), (440.0, 620.0)] {
+            for rtl in [false, true] {
+                for font_scale in [2.25, 2.0, 1.75, 1.5, 1.25, 1.0] {
+                    assert_welcome_page_reachable(
+                        step,
+                        &Environment {
+                            window: Size::new(Points(width), Points(height)),
+                            rtl,
+                            font_scale,
+                            ..Environment::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
+
+    for os in [Os::Windows, Os::MacOs] {
+        for (width, height, font_scale) in [
+            (360.0, 320.0, 2.25),
+            (440.0, 620.0, 1.0),
+            (360.0, 320.0, 1.0),
+        ] {
+            for step in [
+                Welcome::Connect,
+                Welcome::Ready,
+                Welcome::Language,
+                Welcome::Greeting,
+                Welcome::YourName,
+                Welcome::Permissions,
+                Welcome::Shortcut,
+                Welcome::Voice,
+            ] {
+                let window = Size::new(Points(width), Points(height));
+                let mut core = Core::new(nsh_core::ApproxTextEngine, window);
+                core.set_content_culling(true);
+                core.set_tokens(theme::tokens().expect("the product theme"));
+                core.set_font_scale(font_scale);
+                core.set_environment(Environment {
+                    os,
+                    idiom: Idiom::Desktop,
+                    window,
+                    font_scale,
+                    ..Environment::default()
+                });
+                core.set_tree_order_tracking(true);
+                WELCOME_ART_STEP.set(step);
+                core.mount_root(&Root::new::<WelcomeArtPage>(|| ()));
+                let mut items = Vec::new();
+                commit_welcome_reveal(&mut core, &mut items, (Points::ZERO, 0));
+                let body: &[&str] = match step {
+                    Welcome::Connect => &["ChatGPT plan, Continue with ChatGPT"],
+                    Welcome::Ready => &["Take a short tour"],
+                    Welcome::Language => &["Language"],
+                    Welcome::Greeting => &["Assistant's name"],
+                    Welcome::YourName => &["Your name"],
+                    Welcome::Permissions => &["Input Monitoring, Open Settings"],
+                    Welcome::Shortcut => &["Shortcut", "Press to set", "Try it here"],
+                    Welcome::Voice => &[
+                        "Use voice",
+                        "Check microphone",
+                        "Speak answers aloud",
+                        "Play",
+                        "Kumo’s voice",
+                        "Free up memory when idle",
+                    ],
+                };
+                let mut expected = body.to_vec();
+                if step != Welcome::Language {
+                    expected.push("Back");
+                }
+                expected.push("Finish later");
+                expected.push(if step == Welcome::Ready {
+                    "Finish"
+                } else {
+                    "Continue"
+                });
+                let case = format!("{os:?} {step:?} {width}x{height} {font_scale}×");
+                assert_mounted_tabs(&core, &items, &expected, &case);
+                for (control, name) in mounted_tab_order(&core, &items) {
+                    let fault = crate::platform::panel::ring_fault(&mut core, control);
+                    assert_eq!(fault, None, "{case}: {name}'s focus ring");
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::platform) fn assert_mounted_tabs(
+    core: &Core<impl nsh_core::TextEngine>,
+    items: &[MountItem],
+    expected: &[&str],
+    case: &str,
+) {
+    let stops = mounted_tab_order(core, items);
+    let [forward, backward] = [false, true].map(|back| {
+        let mut at = None;
+        (0..stops.len())
+            .map(|_| {
+                at = nsh_core::input::tab_stop(at, stops.len(), back, true);
+                stops[at.expect("next Tab stop")].1.as_str()
+            })
+            .collect::<Vec<_>>()
+    });
+    let reversed: Vec<_> = expected.iter().copied().rev().collect();
+    assert_eq!(
+        (forward.as_slice(), backward.as_slice()),
+        (expected, reversed.as_slice()),
+        "{case}: Tab and Shift+Tab"
+    );
+}
+
+fn mounted_tab_order(
+    core: &Core<impl nsh_core::TextEngine>,
+    items: &[MountItem],
+) -> Vec<(nsh_core::NodeId, String)> {
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        })
+        .expect("Tab traversal order");
+    order
+        .iter()
+        .filter_map(|&node| {
+            let frame = core.measure(node)?.frame;
+            if frame.size.width <= Points::ZERO || frame.size.height <= Points::ZERO {
+                return None;
+            }
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if *id == node
+                        && props.focus_stop(core.listens(node, nsh_core::EventKind::Press)) =>
+                {
+                    Some((
+                        node,
+                        props.accessibility.label.as_deref().map_or_else(
+                            || {
+                                items
+                                    .iter()
+                                    .find_map(|item| match item {
+                                        MountItem::Text { id, text, .. }
+                                            if ready_parent(items, *id) == Some(node) =>
+                                        {
+                                            Some(text.text.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or_else(|| "unnamed".to_owned())
+                            },
+                            str::to_owned,
+                        ),
+                    ))
+                }
+                MountItem::Input { id, config } if *id == node && config.editable => {
+                    let label = items.iter().rev().find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if *id == node => {
+                            props.accessibility.label.as_deref()
+                        }
+                        _ => None,
+                    });
+                    Some((node, label.unwrap_or("editor").to_owned()))
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ScrollForm {
+    Settings(kumochi_shell_core::presence::navigation::Section),
+    EraseQuestion,
+    Maintenance,
+    EraseRefused,
+}
+
+thread_local! {
+    static SCROLL_FORM: Cell<ScrollForm> = const { Cell::new(ScrollForm::EraseQuestion) };
+}
+
+struct MountedScrollForm;
+
+impl Component for MountedScrollForm {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+        use crate::platform::settings_view::{self, GeneralDisplay, VoiceDisplay};
+        use kumochi_protocol::message::{Category, Remaining};
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::link::LinkState;
+        use kumochi_shell_core::runs::{EraseStatus, Maintenance, Refusal};
+        use nsh_core::element::Styled;
+
+        let form = SCROLL_FORM.get();
+        let mut remaining = Remaining::default();
+        remaining.add(Category::Connections);
+        let (page, status) = match form {
+            ScrollForm::Maintenance => (
+                Page::Maintenance,
+                EraseStatus::Maintenance(Maintenance::Incomplete {
+                    remaining,
+                    retry: Some(2),
+                }),
+            ),
+            ScrollForm::EraseRefused => (Page::Refused, EraseStatus::Refused(Refusal::TooOld)),
+            _ => (Page::Hidden, EraseStatus::Available),
+        };
+        let grants = GrantsDisplay {
+            rows: vec![GrantRow {
+                grant: Grant::Keys,
+                state: RowState {
+                    seen: Seen {
+                        access: Access::Off,
+                        offer: Offer::Settings,
+                    },
+                    failed: false,
+                    revision: 1,
+                    prompt: false,
+                    open: None,
+                },
+                reopen: false,
+            }],
+            ..GrantsDisplay::default()
+        };
+        let settings = Settings::new(super::super::shortcut_section);
+        settings.screen.set(Screen {
+            page,
+            status,
+            link: LinkState::Connected,
+            window: 1,
+            opening: Some(1),
+            appearance_generation: Some(1),
+            assistant: "Kumo".to_owned(),
+            general: Arc::new(GeneralDisplay {
+                assistant_saved: "Kumo".to_owned(),
+                position: Some(0),
+                ..GeneralDisplay::default()
+            }),
+            voice: Some(Arc::new(VoiceDisplay::installed([670_478_772, 65_051_089]))),
+            grants: Arc::new(grants),
+            ..Screen::default()
+        });
+        match form {
+            ScrollForm::Settings(section) => settings_view::content(
+                settings,
+                move || section,
+                signal(None),
+                (px(160.0), settings_view::section_refs()),
+                |_| {},
+                |_, _| {},
+                |_, _| {},
+                (|| true, |_| {}),
+            )
+            .into_element(),
+            ScrollForm::EraseQuestion => {
+                let (open, question) = erase_view::consent(settings.screen, || true, |_, _| {});
+                open();
+                view().size_full().child(question).into_element()
+            }
+            ScrollForm::Maintenance | ScrollForm::EraseRefused => {
+                erase_view::content(1, settings, |_| {}, |_, _, _, _| {}, |_| {}).into_element()
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
+    use kumochi_shell_core::presence::navigation::Section;
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
+
+    for (form, height, expected) in [
+        (
+            ScrollForm::Settings(Section::General),
+            480.0,
+            &[
+                "General",
+                "Kumo’s name",
+                "Your name",
+                "How Kumo should help",
+                "Language",
+                "Bar position",
+                "Kumo’s frame rate",
+                "Quit Kumochi",
+            ][..],
+        ),
+        (
+            ScrollForm::Settings(Section::Voice),
+            480.0,
+            &[
+                "Voice",
+                "Use voice",
+                "Remove",
+                "Microphone",
+                "Speak answers aloud",
+                "Remove",
+                "Play",
+                "Kumo’s voice",
+                "Free up memory when idle",
+            ],
+        ),
+        (
+            ScrollForm::Settings(Section::Privacy),
+            480.0,
+            &[
+                "Privacy",
+                "Input Monitoring, Open Settings",
+                "Clear Kumo’s chat, Clear…",
+                "Delete everything, Delete…",
+                "Your files, Open folder",
+            ],
+        ),
+        (
+            ScrollForm::EraseQuestion,
+            320.0,
+            &[
+                &catalog().get(kumochi_shell_core::strings::Text::EraseConfirmTitle),
+                "Also remove downloaded voice models",
+                "Cancel",
+            ],
+        ),
+        (
+            ScrollForm::Maintenance,
+            480.0,
+            &[
+                "Try again",
+                "What to do about remaining sign-ins (opens in browser)",
+            ],
+        ),
+        (
+            ScrollForm::EraseRefused,
+            96.0,
+            &["How to start a fresh profile (opens in browser)", "Close"],
+        ),
+    ] {
+        let window = Size::new(Points(520.0), Points(height));
+        let mut core = Core::new(nsh_core::ApproxTextEngine, window);
+        core.set_content_culling(true);
+        core.set_tokens(theme::tokens().expect("theme"));
+        core.set_font_scale(2.25);
+        core.set_environment(Environment {
+            window,
+            font_scale: 2.25,
+            os: Os::Windows,
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        });
+        core.set_tree_order_tracking(true);
+        SCROLL_FORM.set(form);
+        core.mount_root(&Root::new::<MountedScrollForm>(|| ()));
+        let mut items = Vec::new();
+        welcome_settled(&mut core, &mut items);
+        assert_mounted_tabs(&core, &items, expected, &format!("{form:?}"));
+    }
+}
+
+fn assert_welcome_page_reachable(step: Welcome, environment: &nsh_core::element::Environment) {
+    use kumochi_shell_core::strings::Text;
+    use nsh_core::AccessibilityRole;
+
+    let size = environment.window;
+    let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    core.set_font_scale(environment.font_scale);
+    core.set_environment(*environment);
+    core.set_tree_order_tracking(true);
+    WELCOME_ART_STEP.set(step);
+    core.mount_root(&Root::new::<WelcomeArtPage>(|| ()));
+    let mut items = Vec::new();
+    let position = commit_welcome_reveal(&mut core, &mut items, (Points::ZERO, 0));
+    let frame = |node| welcome_frame_in_window(&items, node);
+    let (scroll, content) = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } => Some((*id, *size)),
+            _ => None,
+        })
+        .expect("the body viewport");
+    let viewport = frame(scroll);
+    assert!(
+        viewport.size.height >= Points(34.0 * environment.font_scale - 1.0),
+        "{step:?} body {viewport:?} in {size:?} at {}×, rtl={}",
+        environment.font_scale,
+        environment.rtl
+    );
+    assert_eq!(
+        content.width, viewport.size.width,
+        "{step:?} at {}×, rtl={}",
+        environment.font_scale, environment.rtl
+    );
+    let heading = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Header =>
+            {
+                Some(frame(*id))
+            }
+            _ => None,
+        })
+        .expect("the heading");
+    assert!(heading.origin.y >= viewport.origin.y);
+    let ordinary = size.height > Points(320.0) && environment.font_scale < 1.25;
+    if ordinary {
+        assert_eq!(
+            heading.origin.y,
+            Points(if step == Welcome::Language {
+                54.0
+            } else {
+                138.0
+            })
+        );
+    }
+
+    assert_fitted_welcome_footer(
+        &items,
+        step,
+        viewport,
+        size,
+        ordinary.then_some(Points(566.0)),
+    );
+    if step == Welcome::YourName {
+        let editor = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if config.editable && config.auto_focus => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the editable user name mounts on entry");
+        if ordinary {
+            assert_eq!(frame(editor).origin.y, Points(220.0));
+        }
+        let next = ready_button(&items, &catalog().get(Text::OnboardingContinue));
+        assert_greeting_tab_stops(&core, &items, editor, next);
+        let (_, ring) =
+            focus_welcome_control(&mut core, (scroll, editor), position, content.height);
+        assert_eq!(ring, Points(4.0));
+        assert_welcome_focus_ring(&core, scroll, editor, ring, step);
+    } else if environment.font_scale > 2.0
+        && matches!(
+            step,
+            Welcome::Connect
+                | Welcome::Permissions
+                | Welcome::Voice
+                | Welcome::Shortcut
+                | Welcome::Ready
+        )
+    {
+        assert_welcome_body_control(&mut core, &items, scroll, position, content.height, step);
+    }
+}
+
+fn assert_welcome_body_control(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    items: &[MountItem],
+    scroll: nsh_core::NodeId,
+    position: (Points, u32),
+    content_height: Points,
+    step: Welcome,
+) {
+    use kumochi_shell_core::strings::Text;
+
+    let action = match step {
+        Welcome::Connect => Text::AccountContinue,
+        Welcome::Permissions => Text::GrantOpenSettings,
+        Welcome::Voice => Text::OnboardingVoiceCheck,
+        Welcome::Shortcut => Text::ShortcutCapture,
+        Welcome::Ready => Text::OnboardingTour,
+        _ => unreachable!("this page has no action in the focus matrix"),
+    };
+    let action = catalog().get(action);
+    let (label, control) = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if *text.text == action => ready_parent(items, *id)
+                .filter(|&parent| {
+                    items.iter().rev().any(|item| {
+                        matches!(item, MountItem::ViewProps { id, props }
+                            if *id == parent && props.focus_stop(core.listens(parent, nsh_core::EventKind::Press)))
+                    })
+                })
+                .map(|parent| (*id, parent)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{step:?} has a keyboard control for {action}"));
+    let label = welcome_frame_in_window(items, label);
+    let button = welcome_frame_in_window(items, control);
+    assert!(
+        label.origin.x >= button.origin.x && label.right() <= button.right(),
+        "{step:?}: {label:?} must fit the width of {button:?}"
+    );
+    let (_, ring) = focus_welcome_control(core, (scroll, control), position, content_height);
+    assert_welcome_focus_ring(core, scroll, control, ring, step);
+}
+
+fn assert_fitted_welcome_footer(
+    items: &[MountItem],
+    step: Welcome,
+    viewport: nsh_core::Bounds<Points>,
+    size: Size<Points>,
+    initial_text_y: Option<Points>,
+) {
+    use kumochi_shell_core::strings::Text;
+
+    let strings = catalog();
+    let primary = if step == Welcome::Ready {
+        Text::OnboardingFinish
+    } else {
+        Text::OnboardingContinue
+    };
+    let frame = |node| welcome_frame_in_window(items, node);
+    for label in [Text::OnboardingClose, primary]
+        .into_iter()
+        .chain((step != Welcome::Language).then_some(Text::OnboardingBack))
+    {
+        let text = ready_text(items, &strings.get(label)).expect("the footer action label");
+        let button = ready_parent(items, text).expect("the footer button");
+        for bounds in [frame(button), frame(text)] {
+            assert!(
+                bounds.origin.x >= Points::ZERO
+                    && bounds.right() <= size.width
+                    && bounds.origin.y >= viewport.bottom()
+                    && bounds.bottom() <= size.height,
+                "{step:?} {label:?}: {bounds:?} outside {size:?} below {viewport:?}"
+            );
+        }
+        if let Some(y) = initial_text_y {
+            assert_eq!(frame(text).origin.y, y);
+        }
+    }
+}
+
+fn assert_greeting_reachable(environment: &nsh_core::element::Environment, name: &'static str) {
+    use kumochi_shell_core::strings::Text;
+    use nsh_core::AccessibilityRole;
+
+    let size = environment.window;
+    let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    core.set_font_scale(environment.font_scale);
+    core.set_environment(*environment);
+    core.set_tree_order_tracking(true);
+    core.mount_root(&Root::new::<Greeting>(move || GreetingName {
+        name: name.to_owned(),
+    }));
+    let mut items = Vec::new();
+    let (offset, applied) = commit_welcome_reveal(&mut core, &mut items, (Points::ZERO, 0));
+    let (scroll, content) = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } => Some((*id, *size)),
+            _ => None,
+        })
+        .expect("the body viewport");
+    let (editor, config) = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } => Some((*id, config)),
+            _ => None,
+        })
+        .expect("the name field mounts without user scrolling");
+    assert!(config.editable && config.auto_focus);
+    assert_eq!(config.rtl, environment.rtl);
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::InputValue { id, text, .. } if *id == editor && text == name
+    )));
+    let greeting = catalog().with_names(Text::OnboardingGreeting, name);
+    let heading = ready_text(&items, &greeting).expect("the full greeting");
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::ViewProps { id, props }
+            if *id == heading && props.accessibility.role == AccessibilityRole::Header
+    )));
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::Text { id, text, .. } if *id == heading && text.max_lines == 0
+    )));
+    let next_text =
+        ready_text(&items, &catalog().get(Text::OnboardingContinue)).expect("the Continue label");
+    let next = ready_parent(&items, next_text).expect("the Continue button");
+    assert_greeting_tab_stops(&core, &items, editor, next);
+
+    let frame = |id| welcome_frame_in_window(&items, id);
+    let viewport = frame(scroll);
+    let field = frame(editor);
+    let next_bounds = frame(next);
+    let heading = frame(heading);
+    let next_text = frame(next_text);
+    assert!(heading.origin.y >= viewport.origin.y && heading.bottom() <= field.origin.y);
+    assert!(next_bounds.origin.y >= viewport.bottom() && next_bounds.bottom() <= size.height);
+    assert!(next_bounds.origin.x >= Points::ZERO && next_bounds.right() <= size.width);
+    assert!(
+        next_text.origin.x >= Points::ZERO
+            && next_text.right() <= size.width
+            && next_text.origin.y >= viewport.bottom()
+            && next_text.bottom() <= size.height,
+        "{next_text:?} must fit below {viewport:?} in {size:?}"
+    );
+    if name == "Kumo" {
+        assert_eq!(offset, Points::ZERO);
+        assert_eq!(heading.origin.y, Points(138.0));
+        assert_eq!(field.origin.y, Points(220.0));
+        assert_eq!(next_text.origin.y, Points(566.0));
+    }
+    let (resting, ring) = focus_welcome_control(
+        &mut core,
+        (scroll, editor),
+        (offset, applied),
+        content.height,
+    );
+    assert_eq!(ring, Points(4.0));
+    assert_welcome_focus_ring(&core, scroll, editor, ring, Welcome::Greeting);
+    if size.height <= Points(320.0) && environment.font_scale > 2.0 {
+        assert_greeting_reflows_but_does_not_follow_scroll(
+            &mut core,
+            (scroll, editor),
+            (resting, applied),
+        );
+    }
+}
+
+fn commit_welcome_reveal(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    items: &mut Vec<MountItem>,
+    (offset, applied): (Points, u32),
+) -> (Points, u32) {
+    use nsh_core::{Command, Point};
+
+    welcome_settled(core, items);
+    let scrolls = ready_scrolls(items);
+    match scrolls.as_slice() {
+        [] => (offset, applied),
+        [
+            (
+                id,
+                Command::ScrollTo {
+                    x,
+                    y,
+                    animated: false,
+                },
+            ),
+        ] => {
+            core.set_scroll_offset(*id, Point::new(*x, *y), applied + 1);
+            welcome_settled(core, items);
+            assert_eq!(ready_scrolls(items), scrolls);
+            (*y, applied + 1)
+        }
+        _ => panic!("expected at most one layout reveal: {scrolls:?}"),
+    }
+}
+
+fn assert_greeting_tab_stops(
+    core: &Core<impl nsh_core::TextEngine>,
+    items: &[MountItem],
+    editor: nsh_core::NodeId,
+    next: nsh_core::NodeId,
+) {
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        })
+        .expect("tab traversal order");
+    let stops: Vec<_> = order
+        .iter()
+        .copied()
+        .filter(|node| {
+            *node == editor
+                || items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if id == node => {
+                            Some(props.focus_stop(core.listens(*node, nsh_core::EventKind::Press)))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(stops.first(), Some(&editor));
+    assert_eq!(stops.last(), Some(&next));
+}
+
+fn focus_welcome_control(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    (scroll, control): (nsh_core::NodeId, nsh_core::NodeId),
+    (offset, applied): (Points, u32),
+    content_height: Points,
+) -> (Points, Points) {
+    use nsh_core::{EventKind, EventPayload, Point, platform::InputModality};
+
+    let viewport = core.measure(scroll).expect("the body viewport");
+    let field = core.measure(control).expect("the control");
+    let top = field.page.y - viewport.page.y;
+    let height = viewport.frame.size.height;
+    let delta = nsh_core::scroll::reveal_focus_delta(top, top + field.frame.size.height, height);
+    let resting = Points(
+        (offset + delta)
+            .0
+            .clamp(0.0, (content_height - height).0.max(0.0)),
+    );
+    core.set_scroll_offset(scroll, Point::new(Points::ZERO, resting), applied);
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(control, nsh_core::tailwind::state::FOCUSED);
+    core.component_event(control, EventKind::Focus, &EventPayload::None);
+    let mut focused = Vec::new();
+    welcome_settled(core, &mut focused);
+    assert_eq!(ready_scrolls(&focused).as_slice(), &[]);
+    let outline = focused
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == control => Some(style.outline),
+            _ => None,
+        })
+        .expect("keyboard focus style");
+    assert!(outline.is_visible());
+    (resting, (outline.width + outline.offset).max(Points::ZERO))
+}
+
+fn assert_welcome_focus_ring(
+    core: &Core<impl nsh_core::TextEngine>,
+    scroll: nsh_core::NodeId,
+    control: nsh_core::NodeId,
+    ring: Points,
+    step: Welcome,
+) {
+    let viewport = core.measure(scroll).expect("the viewport");
+    let field = core.measure(control).expect("the focused control");
+    let left = field.page.x - viewport.page.x;
+    let top = field.page.y - viewport.page.y;
+    let gaps = [
+        left,
+        top,
+        viewport.frame.size.width - left - field.frame.size.width,
+        viewport.frame.size.height - top - field.frame.size.height,
+    ];
+    assert!(
+        gaps.into_iter().all(|gap| gap >= ring),
+        "{step:?}: {gaps:?} must clear the focus ring with {ring:?} outward reach"
+    );
+}
+
+fn assert_greeting_reflows_but_does_not_follow_scroll(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    (scroll, editor): (nsh_core::NodeId, nsh_core::NodeId),
+    position: (Points, u32),
+) {
+    use nsh_core::{EventKind, EventPayload, Point};
+
+    core.input_changed(editor, "W", 1);
+    assert!(core.component_event(
+        editor,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: "W".into(),
+            count: 1,
+            stamp: 0,
+        }
+    ));
+    let mut edited = Vec::new();
+    let (offset, applied) = commit_welcome_reveal(core, &mut edited, position);
+    assert!(
+        offset < position.0,
+        "the shorter heading moves the editor up"
+    );
+    assert_welcome_focus_ring(core, scroll, editor, Points(4.0), Welcome::Greeting);
+    let heading = ready_text(
+        &edited,
+        &catalog().with_names(kumochi_shell_core::strings::Text::OnboardingGreeting, "W"),
+    )
+    .expect("the mounted heading updates with the name");
+
+    core.set_scroll_offset(scroll, Point::new(Points::ZERO, Points::ZERO), applied);
+    let mut scrolled = Vec::new();
+    welcome_settled(core, &mut scrolled);
+    assert_eq!(ready_scrolls(&scrolled).as_slice(), &[]);
+    let field = core.measure(editor).expect("the same editor");
+    let viewport = core.measure(scroll).expect("the viewport");
+    assert!(field.page.y >= viewport.page.y + viewport.frame.size.height);
+    assert!(
+        !scrolled
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id } if *id == heading)),
+        "scrolling back to the heading must not remount it"
+    );
+    let heading = core.measure(heading).expect("the updated heading");
+    assert!(heading.frame.size.height > Points::ZERO);
+    assert!(heading.page.y < viewport.page.y + viewport.frame.size.height);
+    assert!(heading.page.y + heading.frame.size.height > viewport.page.y);
 }
 
 #[test]
@@ -2875,7 +3808,7 @@ fn ready_press(core: &mut Core<crate::platform::TextEngine>, button: nsh_core::N
 
 /// Commits until the page is at rest, running what each commit's layout and events owe it, and
 /// adds what that mounted to `items`.
-fn ready_settled(core: &mut Core<crate::platform::TextEngine>, items: &mut Vec<MountItem>) {
+fn welcome_settled(core: &mut Core<impl nsh_core::TextEngine>, items: &mut Vec<MountItem>) {
     use nsh_core::element::JsEvent;
 
     for _ in 0..8 {
@@ -2902,7 +3835,7 @@ fn ready_settled(core: &mut Core<crate::platform::TextEngine>, items: &mut Vec<M
             }
         }
     }
-    panic!("Ready never came to rest");
+    panic!("Welcome never came to rest");
 }
 
 /// The scrolls `items` ask of the platform, in order: of which view, and where to.
@@ -3070,14 +4003,14 @@ fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
             ..Default::default()
         };
         let (mut core, mut items) = ready_mounted(width, &environment);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let (tour, body) = (
             ready_button(&items, "Take a short tour"),
             ready_body(&items),
         );
         let idle = items.len();
         ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let [_, region] = tip_a_reader_hears(&items, idle, READY_TIPS);
         let [button, shown] = [tour, body].map(|node| welcome_frame_in_window(&items, node));
         the_page_keeps_the_tour_in_view(
@@ -3093,7 +4026,7 @@ fn ready_s_short_tour_scrolls_to_its_tips_and_keeps_its_button_in_view() {
         core.set_scroll_offset(body, nsh_core::geometry::Point::default(), applied);
         let settled = items.len();
         core.set_viewport(Size::new(Points(width - 40.0), Points(520.0)));
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let [_, region] = tip_a_reader_hears(&items, idle, READY_TIPS);
         let shown = welcome_frame_in_window(&items, body);
         assert_eq!(
@@ -3126,7 +4059,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
         ..Default::default()
     };
     let (mut core, mut items) = ready_mounted(360.0, &environment);
-    ready_settled(&mut core, &mut items);
+    welcome_settled(&mut core, &mut items);
     let (tour, body) = (
         ready_button(&items, "Take a short tour"),
         ready_body(&items),
@@ -3141,7 +4074,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
     };
     let height = Points(620.0) + past(&items) - Points(80.0);
     core.set_viewport(Size::new(Points(360.0), height));
-    ready_settled(&mut core, &mut items);
+    welcome_settled(&mut core, &mut items);
     let short = past(&items);
     assert!(
         short > Points(40.0),
@@ -3152,7 +4085,7 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
     // and from the tips' end, which it hasn't.
     for read_to in [None, Some(Points(20.0)), Some(Points(f32::INFINITY))] {
         ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let long = past(&items);
         assert!(long > short, "the tips make the page longer: {long:?}");
         let at = read_to.map_or(Points(0.0), |to| Points(to.0.min(long.0)));
@@ -3164,11 +4097,11 @@ fn hiding_ready_s_short_tour_leaves_the_page_where_it_is() {
                 EventKind::Scroll,
                 &EventPayload::Scroll(point(Points(0.0), at)),
             );
-            ready_settled(&mut core, &mut items);
+            welcome_settled(&mut core, &mut items);
         }
         let shown = items.len();
         ready_press(&mut core, tour);
-        ready_settled(&mut core, &mut items);
+        welcome_settled(&mut core, &mut items);
         let stay = nsh_core::Command::ScrollTo {
             x: Points(0.0),
             y: at,

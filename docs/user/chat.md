@@ -59,9 +59,12 @@ the top. End, or **Latest ↓**, returns to the newest message. You can select a
 text. Moving between the panel and the window, or closing and reopening them, keeps your place.
 If messages can't load, **Try again** reads them again; it never resends a message.
 
-Once an answer is complete it shows its formatting: headings, lists, links, `inline code`, code
-blocks and tables, which scroll sideways when they're wider than the chat. While it's still
-being written you see its plain text. **Copy** at a code block's top right copies the code
+As Kumo writes, completed paragraphs show their formatting. Headings, list markers and code
+start to take shape right away. Each list item formats as the next begins. You still see
+marks like `**` until the paragraph or step ends. Selecting text holds the formatting in
+place while new words arrive. When the answer is complete, wide code blocks and tables
+scroll sideways.
+**Copy** above the first line of a code block copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
 Tab reaches each link of an answer in reading order, and Enter opens it; screen readers name it
@@ -107,8 +110,8 @@ which opens the model picker by the box. It goes away once you send another mess
 chat once you pick a model. If the limit was hit before your message finished sending, the
 message only says something went wrong and no card shows, even after you reopen the chat.
 
-While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt by
-default); **Send** takes their place once you type. Type in the box under the conversation and
+While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt, or
+[your own shortcut](shortcut.md#your-own-shortcut)); **Send** takes their place once you type. Type in the box under the conversation and
 press Enter or **Send**; Shift+Enter starts a new line.
 While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
 go to the input method. Your words stay in the box until Kumo takes them: closing the panel,

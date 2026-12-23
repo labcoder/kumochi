@@ -129,8 +129,9 @@ fn an_ask_starts_a_run_in_the_scenes_thread_with_the_parts_text_and_the_shell_fo
                 run: ASKED,
                 text: text.into(),
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             }),
@@ -436,6 +437,7 @@ fn an_ask_is_refused_while_a_repeat_admits_and_leaves_it() {
         event: kumochi_protocol::message::EventId(5),
         how: kumochi_protocol::message::RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     core.handle(Input::Stop {

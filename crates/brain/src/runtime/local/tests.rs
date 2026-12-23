@@ -129,7 +129,13 @@ async fn settle(brain: &mut Brain) {
 
 fn answer(brain: &mut Brain, generation: u64, result: Result<Listed, Failure>) {
     brain
-        .account_input(Event::LocalChecked { generation, result }, None)
+        .account_input(
+            Event::LocalChecked {
+                generation,
+                result: result.map(|listed| (listed, None)),
+            },
+            None,
+        )
         .expect("handled");
 }
 
@@ -403,6 +409,40 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
             revision: NoticeRevision::FIRST,
         }
     );
+    brain.close().await;
+}
+
+/// The size a server's list gives counts from the moment the server is Ready, and a later check of
+/// the same server replaces it, whether or not anything else about it changed.
+#[tokio::test]
+async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
+    let scratch = Scratch::new("local-size");
+    let (listener, endpoint) = bound().await;
+    serve_list(listener, LLAMA_VISION, 1);
+    let mut brain = with_saved(&scratch, endpoint);
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    brain.check_saved_server(None).expect("checking");
+    settle(&mut brain).await;
+    let size = |brain: &Brain| brain.local.server.as_ref().expect("a server").context;
+    assert_eq!(
+        (now(&brain), size(&brain)),
+        (seeing(endpoint), Some(16_384))
+    );
+    for (listed, context) in [
+        (Listed::Yes, Some(8_192)),
+        (Listed::TextOnly, Some(4_096)),
+        (Listed::TextOnly, None),
+    ] {
+        brain.check_saved_server(None).expect("checking");
+        let checked = Event::LocalChecked {
+            generation: brain.local.generation,
+            result: Ok((listed, context)),
+        };
+        brain.account_input(checked, None).expect("handled");
+        assert_eq!(size(&brain), context);
+        let arrival = brain.local.server.as_ref().expect("a server").arrival();
+        assert_eq!(brain.coordinator.local_arrival(), Some(&arrival));
+    }
     brain.close().await;
 }
 
@@ -704,6 +744,7 @@ fn arrival(
         endpoint,
         model: model.clone(),
         screen: false,
+        window: Some(crate::context::window::Window::of(Some(32_768))),
     }
 }
 
@@ -899,6 +940,25 @@ async fn checked(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
     .expect("the check answered");
 }
 
+/// What follows the settings that show the saved server's model standing in as the default.
+fn stands_in(
+    frames: &[kumochi_protocol::message::ControlToShell],
+) -> &[kumochi_protocol::message::ControlToShell] {
+    let [
+        kumochi_protocol::message::ControlToShell::Settings {
+            view,
+            answer: false,
+        },
+        rest @ ..,
+    ] = frames
+    else {
+        panic!("the settings first: {frames:?}");
+    };
+    let default = view.default_model.as_ref().map(|choice| choice.connection);
+    assert_eq!(default, Some(ConnectionKind::LocalChat));
+    rest
+}
+
 /// Saving a server checks it and says where it stands; asking again checks it again; removing it
 /// retires it. While the switch is off a save is refused and nothing is written or contacted.
 #[tokio::test]
@@ -945,7 +1005,8 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     serve_list(listener, LLAMA_VISION, 3);
     change(&mut brain, &mut link, save.clone()).await;
-    assert_eq!(told(&mut frames), [standing(LocalServerState::Checking)]);
+    let first = told(&mut frames);
+    assert_eq!(stands_in(&first), [standing(LocalServerState::Checking)]);
     checked(&mut brain, &mut link).await;
     assert_eq!(
         told(&mut frames),

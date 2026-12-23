@@ -1,13 +1,18 @@
 //! Strict JSON decoding without propagating parser diagnostic text.
 
 use crate::{
-    ErrorCode, FieldPath, Op, Record, StepError, WireId,
+    ErrorCode, FieldPath, Finite, Op, Record, StepError, WireId,
     limits::MAX_RECORD_BYTES,
-    record::{Surface, Target, Version},
+    record::{Anchor, Surface, Target, Version},
 };
 
 mod ids;
+mod shapes;
 pub use ids::DrawRecord;
+
+/// An opacity from here up could be a percentage, so it stays refused; between 1 and this it is
+/// fully opaque.
+const OPACITY_PERCENT: f32 = 2.0;
 
 /// Parses the closed 2D draw-tool surface, excluding even null solid-only fields.
 /// # Errors
@@ -86,7 +91,7 @@ fn parse_draw(
     index: u32,
     omitted: &mut ids::Omitted,
 ) -> Result<Record, StepError> {
-    let record = match parse_record(bytes) {
+    let mut record = match parse_shaped(bytes) {
         Err(error)
             if error.code == ErrorCode::MissingField
                 && matches!(error.path.as_str(), "v" | "surface") =>
@@ -97,7 +102,7 @@ fn parse_draw(
             if error.code == ErrorCode::MissingField
                 && error.path.as_str().rsplit('.').next() == Some("id") =>
         {
-            parse_record(&ids::defaults(bytes, index, omitted)?.ok_or(error)?)?
+            parse_shaped(&ids::defaults(bytes, index, omitted)?.ok_or(error)?)?
         }
         record => record?,
     };
@@ -109,8 +114,9 @@ fn parse_draw(
             ErrorCode::Unsupported,
         ));
     }
-    if let Record::Step(step) = &record {
+    if let Record::Step(step) = &mut record {
         crate::refuse_three_dimensional(step)?;
+        normalize(step);
     }
     check_draw_surface(&record, extra)?;
     if let Record::Step(step) = &record
@@ -130,6 +136,77 @@ fn parse_draw(
         }
     }
     Ok(record)
+}
+
+/// [`parse_record`], with a node whose shape name the format doesn't have read as a plain box.
+fn parse_shaped(bytes: &[u8]) -> Result<Record, StepError> {
+    match parse_record(bytes) {
+        Err(error)
+            if error.code == ErrorCode::OutOfRange
+                && error.path.as_str().ends_with(".node.shape") =>
+        {
+            parse_record(&shapes::known(bytes)?)
+        }
+        record => record,
+    }
+}
+
+/// Reads values admission would refuse though their meaning is plain: a connector's bend in
+/// pixels, an opacity just past 1, and a stroke width or padding of 0, which use the default.
+fn normalize(step: &mut crate::Step) {
+    let zero = |value: &mut Option<Finite>| {
+        value.take_if(|value| value.get() == 0.0);
+    };
+    for index in 0..step.put.len() {
+        let Some(op) = step.put.get_mut(index) else {
+            continue;
+        };
+        let opacity = match op {
+            Op::Line(r) | Op::Arrow(r) => {
+                zero(&mut r.width);
+                normalize_bend(r);
+                &mut r.opacity
+            }
+            Op::Path(r) => {
+                zero(&mut r.width);
+                &mut r.opacity
+            }
+            Op::Highlight(r) => {
+                zero(&mut r.pad);
+                &mut r.opacity
+            }
+            Op::Shape(r) => &mut r.opacity,
+            Op::Text(r) => &mut r.opacity,
+            Op::Callout(r) => &mut r.opacity,
+            Op::Diagram(r) => &mut r.opacity,
+            Op::Node(r) => &mut r.opacity,
+            Op::Edge(r) => &mut r.opacity,
+            Op::Table(r) => &mut r.opacity,
+            Op::Row(r) => &mut r.opacity,
+            Op::Chart(r) => &mut r.opacity,
+            Op::Series(r) => &mut r.opacity,
+            Op::Anim(_) | Op::Mermaid(_) | Op::View3d(_) | Op::Solid(_) => continue,
+        };
+        if opacity.is_some_and(|value| (1.0..OPACITY_PERCENT).contains(&value.get())) {
+            *opacity = Some(1.0.try_into().expect("bounded opacity"));
+        }
+    }
+}
+
+fn normalize_bend(line: &mut crate::record::Line) {
+    let Some(bend) = &mut line.bend else {
+        return;
+    };
+    let mut value = bend.get();
+    if value.abs() > 2.0
+        && let (Anchor::At(a), Anchor::At(b)) = (&line.from, &line.to)
+    {
+        let length = (b[0].get() - a[0].get()).hypot(b[1].get() - a[1].get());
+        if length > 0.0 {
+            value = 4.0 * value / length;
+        }
+    }
+    *bend = value.clamp(-1.0, 1.0).try_into().expect("bounded bend");
 }
 
 /// Applies the overlay-only restriction to a draw record already checked by

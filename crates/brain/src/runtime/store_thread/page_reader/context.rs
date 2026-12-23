@@ -249,6 +249,9 @@ pub(super) fn read(
                             })
                     });
                     if is_local(&snapshot) {
+                        let Some(window) = arrived.window() else {
+                            return Ok(Err(BuildError::Unsized));
+                        };
                         return scope
                             .query(conn, || {
                                 Ok(build_local(
@@ -258,13 +261,13 @@ pub(super) fn read(
                                     key.run,
                                     picture.as_ref(),
                                     &drawings,
-                                    BOUND,
+                                    window.limits(snapshot.origin),
                                 ))
                             })
                             .map_err(StoreError::from);
                     }
-                    // A task saved local never reaches a cloud read, whatever its snapshot says.
-                    if read.source(thread)?.is_some_and(|source| source.local) {
+                    // A task tied to a local model never reaches a cloud read, whatever its snapshot says.
+                    if read.source(thread)?.is_some_and(|source| source.tied) {
                         return Ok(Err(BuildError::Origin));
                     }
                     let answers_chatgpt = snapshot
@@ -297,6 +300,7 @@ pub(super) fn read(
     let result = match built {
         Ok(Ok(built)) => Ok(built),
         Ok(Err(BuildError::TooLarge { room })) => Err(Unbuilt::TooLarge { room }),
+        Ok(Err(BuildError::Unsized)) => Err(Unbuilt::Unsized),
         Ok(Err(BuildError::Store(StoreError::RecallBudget))) | Err(StoreError::RecallBudget) => {
             Err(Unbuilt::TooLarge { room: None })
         }
@@ -346,9 +350,8 @@ pub(super) fn read_compact(
                     let read = Snapshot::begin(conn)?.controlled(scope.clone());
                     #[cfg(test)]
                     hold();
-                    // A local task is never compacted, whatever choice the run was pinned to.
-                    if is_local(&snapshot)
-                        || read.source(thread)?.is_some_and(|source| source.local)
+                    // Nothing is compacted for a local run, or in a local task whatever its run's choice.
+                    if is_local(&snapshot) || read.source(thread)?.is_some_and(|source| source.tied)
                     {
                         return Ok(Err(BuildError::LocalContent));
                     }
@@ -423,8 +426,10 @@ pub(super) fn read_job(
                     snapshot.choice = read
                         .stored_choice(key.thread)?
                         .execution(snapshot.choice.take())?;
-                    // Nothing titles or summarizes a local task.
-                    if is_local(&snapshot) {
+                    // Nothing titles or summarizes for a local model, or reads its task for a cloud one.
+                    if is_local(&snapshot)
+                        || read.source(key.thread)?.is_some_and(|source| source.tied)
+                    {
                         read.end()?;
                         return Ok(Ok(None));
                     }
@@ -432,6 +437,7 @@ pub(super) fn read_job(
                         JobKind::Title => Ok(read.first_ask(key.thread)?.map(|ask| JobAsk {
                             generation: ask.generation,
                             built: Built {
+                                left_out: false,
                                 request: crate::jobs::title_request(&snapshot, &ask.text),
                                 sources: vec![key.thread],
                             },

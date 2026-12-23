@@ -255,6 +255,14 @@ fn model(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
 }
 
 /// The glance row, or the button in its place: the recovery link or Esc's control.
+fn glance_height(copy: Memo<PeekCopy>) -> f32 {
+    if copy.with(|c| c.drawing_notice) {
+        2.0 * length(Size::LeadingCaption, 16.0)
+    } else {
+        ACTION_HEIGHT
+    }
+}
+
 fn glance_row(
     copy: Memo<PeekCopy>,
     card: Memo<Option<[f32; 3]>>,
@@ -271,20 +279,22 @@ fn glance_row(
             })
         })
         .text_center()
-        .truncate()
+        .flex_shrink(1.0)
         .text_size(|| px(theme().number(Size::TextCaption.token()).unwrap_or(12.0)))
         .line_height(|| px(theme().number(Size::LeadingCaption.token()).unwrap_or(16.0)))
         .style_with(move |s| {
-            if copy.with(|c| c.action.is_some()) {
-                s.text_color(theme().primary).underline()
+            if copy.with(|c| c.drawing_notice) {
+                s.whitespace_normal().text_color(theme().muted_foreground)
+            } else if copy.with(|c| c.action.is_some()) {
+                s.truncate().text_color(theme().primary).underline()
             } else {
-                s.text_color(theme().muted_foreground)
+                s.truncate().text_color(theme().muted_foreground)
             }
         });
     view()
         .absolute()
         .top(px(ACTION_TOP))
-        .h(px(ACTION_HEIGHT))
+        .h(move || px(glance_height(copy)))
         .flex_row()
         .items_center()
         .justify_center()
@@ -297,7 +307,16 @@ fn glance_row(
             }
         })
         .children([
-            voice(copy, second).into_element(),
+            voice(copy, second)
+                .style_with(move |s| {
+                    if copy.with(|c| c.drawing_notice) {
+                        s.w_full()
+                    } else {
+                        s
+                    }
+                })
+                .justify_center()
+                .into_element(),
             when(
                 move || copy.with(|c| !c.model.is_empty()),
                 move || model(copy),
@@ -317,7 +336,7 @@ pub(crate) fn lines(
     let [keyboard, menu] = [Text::PeekKeyboardOpen, Text::PeekMenuOpen]
         .map(|hint| SharedString::from(strings.with_app(hint)));
     let open_hint = move || {
-        if crate::platform::shortcut::keys_heard() {
+        if crate::platform::shortcut::heard_chord().is_some() {
             &keyboard
         } else {
             &menu
@@ -392,7 +411,7 @@ pub(crate) fn lines(
             s.left(px(x - left))
                 .top(px(y - top))
                 .w(px(width))
-                .h(px(ACTION_TOP + ACTION_HEIGHT))
+                .h(px(ACTION_TOP + glance_height(copy)))
         })
         .child(first)
         .child(row);
@@ -404,4 +423,60 @@ pub(crate) fn lines(
         .accessibility_elements_hidden(move || !reveal.open() || reveal.words() <= 0.0)
         .opacity(move || reveal.words())
         .child(canvas)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
+    use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+
+    use super::*;
+    use crate::platform::shell::DockGeometry;
+
+    thread_local! {
+        static COPY: std::cell::Cell<Option<PeekCopy>> = const { std::cell::Cell::new(None) };
+    }
+
+    struct Peek;
+
+    impl Component for Peek {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let geometry = DockGeometry::new(
+                Position::TopCenter,
+                [0, 0, 1600, 900],
+                1.0,
+                Some(Visibility::Open),
+            )
+            .expect("the desktop fits the peek");
+            let [left, top, width, ..] = geometry.local_shape(geometry.shapes.card());
+            let reveal = Reveal::new(signal(Some(geometry)), None);
+            let copy = signal(COPY.take().expect("one projection for the peek"));
+            lines(
+                computed(move || Some([left, top, width])),
+                computed(move || copy.get()),
+                reveal,
+                |_| {},
+            )
+        }
+    }
+
+    pub(crate) fn mounted_glance(copy: PeekCopy, expected: &str) -> nsh_core::Bounds<Points> {
+        COPY.set(Some(copy));
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Peek>(|| ()));
+        let items = core.commit().expect("the peek mounted").items;
+        let id = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == expected => Some(*id),
+                _ => None,
+            })
+            .expect("the full notice in the glance row");
+        core.measure(id).expect("the notice is laid out").frame
+    }
 }

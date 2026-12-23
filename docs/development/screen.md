@@ -202,6 +202,10 @@ the words in the box. Custody holds the words from press to frame, as for any bo
 ([custody.md](custody.md)). A ticked send that would stop a working task is refused locally. Only tests
 tick the check until typed screen is switched on (OSC-1105).
 
+The brain captures only once it has read the turn's thread and found it on the offered model. Words sent
+on from the local model must also have been sent on to that same model and connection. It checks both
+again before it hands the picture over.
+
 The picture is carried for the whole run, as a hold's is, on every route. ChatGPT re-adds it to
 every build after re-checking the recipient. On the Anthropic key and Claude Code it stays in that
 conversation's later requests: a key continuation resends the first request verbatim, and Claude
@@ -273,9 +277,15 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
   captures nothing. Display capture is built but not active, because the Mac worker route stays
   unavailable. Other platforms refuse every capture as `Unsupported`.
-- **macOS display capture.** It maps every active display onto physical pixels as Quartz points
-  times one integer scale, so DPI is 96 times that scale. Mirroring, a fractional or mixed scale,
-  a fractional rectangle, overlapping displays, or a point on no display refuses `Layout`. In
+- **macOS display capture.** It maps each active display onto physical pixels at its own whole
+  scale, so a display's DPI is 96 times its own scale, whatever sits beside it. The mapping is
+  `kumochi_protocol::geometry::quartz::displays`, the one the shell places with
+  ([presence.md](presence.md)). A point on no display that maps refuses `Layout`: past the
+  desktop, in the gap beside a display below the largest scale, or on a display left out for a
+  fractional scale, a fractional rectangle or being a mirror's copy. A point on a mirrored
+  display refuses `Layout` too, though the shell places onto one: whether ScreenCaptureKit's
+  picture of a mirrored display has its mode's pixel size hasn't been measured, and capture of
+  one waits on that measurement. A display that can't be captured refuses only its own points. In
   order, it checks the nonzero stamp, the display's size (`Invalid` over 8,192 pixels, before
   anything is allocated), the shell's process (`Excluded` when it's unknown), then the deadline
   and the grant (`CGPreflightScreenCaptureAccess`, which never prompts; `NotPermitted` when it

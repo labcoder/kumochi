@@ -25,6 +25,11 @@ mod keys_conformance_tests;
 mod mac_focused;
 #[cfg_attr(
     not(any(test, target_os = "macos")),
+    expect(dead_code, reason = "only the Mac's window list is read through it")
+)]
+mod mac_host;
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
     expect(dead_code, reason = "only the Mac's event tap decodes through it")
 )]
 mod mac_keys;
@@ -111,6 +116,9 @@ pub(crate) struct ContainedWorker<'a> {
     pub(crate) profile: &'a str,
     pub(crate) memory: usize,
 }
+
+/// Whether this system can cap what a contained worker commits.
+pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
 
 /// A started contained worker: its stdin and stdout, and what ends and reaps it.
 #[derive(Debug)]
@@ -293,6 +301,17 @@ pub(crate) const DEFAULT_CHORD: kumochi_protocol::message::ShortcutChord = {
         Ok(chord) => chord,
         Err(_) => panic!("the default chord is valid"),
     }
+};
+
+/// The last function key this platform's keyboards can send: a Mac's keycodes end at F20.
+pub(crate) const LAST_FUNCTION: u8 = if cfg!(target_os = "macos") { 20 } else { 24 };
+
+/// The Esc combination this platform keeps for itself that a saved chord's modifiers can make, one
+/// bit for each of its modifiers whichever side, and the line that says what it opens.
+pub const SYSTEM_ESCAPE: (u8, crate::strings::Text) = if cfg!(target_os = "macos") {
+    (4 | 64, crate::strings::Text::ShortcutEscapeForceQuit)
+} else {
+    (1, crate::strings::Text::ShortcutEscapeStart)
 };
 
 /// The name people know for the app's tray menu on this platform, every message's `$tray`.

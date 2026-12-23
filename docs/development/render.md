@@ -213,7 +213,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   textures ask wgpu for, not measured video memory. The record buffer, 6,002 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
   (`limits::STAGE_RECORDS`), the hold line's record and the backing's. The line's slot comes
-  with it, 3,162,176 bytes, and the backing's, 10,368 bytes (both below).
+  with it, 3,162,176 bytes, and the backing's, 9,856 bytes (both below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -985,7 +985,7 @@ unsatisfiable, and its 1 s open, retire and present deadlines.
 | Deadline | Value | Why |
 |---|---|---|
 | `OPEN_DEADLINE` | 3 s | an open can wait behind a release of about 2 s |
-| `RETIRE_DEADLINE` | 3 s | the same release |
+| `RETIRE_DEADLINE` | Windows: 3 s; macOS: 5 s | the same release, plus the separate 2 s macOS cutoff for proving the panel is gone |
 | `PRESENT_DEADLINE` | 1.5 s | the image wait and a draw; RB-4c sets it from a cold at-limit build |
 | `BARRIER_DEADLINE` | 1.5 s | a barrier presents once, as a frame does |
 
@@ -1025,7 +1025,8 @@ and destroys its compositor target and host window itself, on its own queue.
   since it last asked, then `Signal`, then `Timer`; a count left by a wake already answered only
   sleeps again. The first wait that takes a watch gives it the semaphore, and a completion before
   then is still answered, since the wait reads the count first. Nothing signals while nothing is
-  handed, so an idle stage takes no wake. Main's occlusion notes on the host reach the same
+  handed, so an idle stage takes no wake. Main's occlusion notes, screen changes and retirement
+  proofs reach the same
   semaphore the watch's way: each wait hands it to the stage's lane, a note keeps what main read
   before it signals, and the wait answers a note as `Signal`, since the turn after any wake reads
   the host again. A note before the wait took the lane is still answered. `dispatch` notes
@@ -1099,13 +1100,14 @@ presents a retained drawing as well as the replay's.
   answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
   reply slot. A wait takes only its own ticket's answer. A deferred destroy cannot overwrite an
   answer to a newer ticket, or prove success after its own deadline.
-- **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
-  (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
-  destroy, so its ops take at most three deadlines. An open waits for five at most
+- **Bound.** Synchronous main ops get `MAIN_OP_DEADLINE` (150 ms). Teardown can wait for the
+  hide and a fallback destroy (`TEARDOWN_MAIN_OPS`). Final Mac retirement waits without
+  blocking the stage for `RETIRE_PROOF_GRACE` (2 s), within its 5 s `RETIRE_DEADLINE`.
+  Windows retains its 3 s overall deadline and synchronous retirement. An open waits for five at most
   (`OPEN_MAIN_OPS`): the open, the place, the show, the stack read and the destroy after a refused
   stack, of which one main doesn't answer uses two: the open and its destroy. `limits.rs` asserts
-  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops and
-  `STAGE_SLACK` fit `RETIRE_DEADLINE` and `OPEN_DEADLINE`.
+  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops,
+  any retirement proof wait, and `STAGE_SLACK` fit their overall deadlines.
 - **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
   its stale ops: a retire raises it to the host's generation before it posts `Destroy`. Main
   drops every op at or below the watermark unrun, but `Destroy`. A dropped op answers `Gone`
@@ -1121,10 +1123,11 @@ presents a retained drawing as well as the replay's.
   alive and registered through the current event turn. If the first proof is incomplete, a
   windowless event in this app's queue lets AppKit finish that turn without user input. Main
   reads the proof again on later dispatches about 8 ms apart, at most one queued recheck per
-  destroy, through the same 150 ms deadline. The stage keeps the retired window's slot and
-  control order while it waits in its normal event loop for the answer or deadline. A drawing
-  arriving meanwhile waits rather than opening a second host. A deadline without both proofs
-  leaves the window unproved.
+  destroy, with the last check scheduled before the deadline. Tracking a status menu can keep
+  the panel registered after it is ordered out. Blanking and hiding still happen immediately;
+  the longer wait is only for proof. The stage keeps the retired window's slot and control
+  order in its normal event loop. A drawing arriving meanwhile waits rather than opening a
+  second host. Proof at or after the deadline cannot turn `Lost` into `Gone`.
 - **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
   calls it on every system in the quit's last UI-thread barrier, before the backend's release,
   and skips it with the rest of that barrier when the pump doesn't settle in time. It does
@@ -1138,8 +1141,9 @@ Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake ma
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
 opener, a close proved on a later turn, an unverifiable close, a proof after its deadline, a
 second open, `retire_all` with closable and stuck panels, and
-a wait that ends at its deadline or at its answer, and a second semaphore handed to a lane,
-which a debug assertion refuses. Beside them: a show keeps what the system
+a wait that ends at its deadline or at its answer. A timely proof wakes the stage, and an older
+answer cannot replace the newer one or wake it again. A second semaphore handed to a lane is
+refused by a debug assertion. Beside them: a show keeps what the system
 reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
 read each answer their own read, given their anchor; and an older generation's write never
 overwrites a newer one's.
@@ -1272,11 +1276,12 @@ hosted drawing to look at.
    drawing's pixels. A capture that is all clear while the stage reports every present shown
    means the layer's drawables never reached the window server (see Configure).
 
-Also recorded there: that right after `close`, inside its autorelease pool and once the entry lets
-go, the panel's weak reference reads nil and its number finds no window, so `Destroy` answers `Gone`
-on its first try (if AppKit keeps it a run-loop turn longer, the first answer is `Ran(false)` and
-the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level
-reads `Behind`; and that the panel hosts the layer at the display's scale with no stale size. And
+Also recorded there: whether both the panel's weak reference and its window number are gone
+right after `close`, or only once a later AppKit turn ends; that ordering below an anchor at the
+anchor's level reads `Behind`; and that the panel hosts the layer at the display's scale with no
+stale size. When main can't prove retirement immediately, it posts one windowless wake and
+rechecks on later turns. Rechecks stop scheduling before the proof deadline; only a proof in
+time answers `Gone`, and a timed-out proof cannot free the stage's host slot. And
 measured there: the Mac's surface release time and each main op's latency, against
 `MAIN_OP_DEADLINE` and `STAGE_SLACK`, since the budget `limits.rs` asserts counts the release's
 floor, not its ceiling.
@@ -1287,7 +1292,8 @@ floor, not its ceiling.
 body the first `open` spawns; tests drive a `Stage` built by hand, with the turn's clock passed
 in.
 
-- **One turn.** It dispatches the thread's messages, takes every control in the order sent,
+- **One turn.** It dispatches the thread's messages, checks any pending retirement and waits again
+  if its receipt is still out, then takes controls in the order sent,
   presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran
   out and presents what is left, then takes at most one frame while the device has room for it,
   then posts a tick that is due with no frame to ride, then reads the device once
@@ -1327,7 +1333,9 @@ in.
     read back keeps the cover, so it can be asked again. A window closed from outside answers
     `ok: false` until the stage takes its end, so a caller must not ask again in a loop.
   - `Retire` blanks, hides, gives the geometries and the surface back through the device,
-    destroys the window and reads once that it is gone. A failed blank or hide destroys the
+    then destroys the window. On Windows the proof is synchronous; on Mac the stage sleeps
+    on the receipt's wake or its deadline with the window hidden, and takes no following
+    control or frame before the receipt. A failed blank or hide destroys the
     window before the release, so nothing stays on screen through the release's wait of up to
     about 2 s. A window that isn't gone stays held, so no second one opens beside it. A retire
     for a host the stage holds no window for touches nothing and answers `gone: true`.
@@ -1653,6 +1661,16 @@ vertices a label:
 - **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,
   clamped to 1, and blending is premultiplied. An override replaces the colour of a label
   without colour glyphs, `override × coverage`, and fades every label by its opacity.
+- **Words on a recoloured fill.** An override also paints its item's own fill, so words on that
+  fill (`LabelHalo::Filled`, which preparation decides as [`Item::grounded`](scene.md)) don't
+  take it. The label's vertex stage picks their ink from the override's colour in that frame: the
+  label's own where it reads at 4.5:1, otherwise the palette's foreground or surface
+  (`theme::label_inks`), whichever reads better. The ink switches in the frame where the fill
+  crosses the threshold, with no blend. On a midtone
+  neither may reach 4.5:1; the worst grey leaves 3.9:1 in Dusk and 4.0:1 in Day. The ratio takes
+  the fill as opaque. The two inks travel in the label's halo words, which such a label doesn't
+  use, so its 40 bytes, the records and the CPU's work per frame stay as they were. A label with
+  colour glyphs keeps its raster's ink, on a recoloured fill too.
 
 At the caps the five slots request about 52.6 MB of the device's budget: meshes of 32-byte GPU
 pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer.
@@ -1738,6 +1756,9 @@ flowchart LR
   `record` writes both into the `Picture` with the opacity the most visible diagram item
   earns: none while every diagram item is still at zero, the backing's 0.97 as they come in,
   and never more for unrelated art beside the diagram.
+- **Edge.** One logical pixel inside the card's outline is a line in the palette's line color at
+  35% (`PLATE_LINE_OPACITY`), faded with the card. Over a window of nearly the plate's own color,
+  the line is what shows where the plate ends.
 - **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
   picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave
   an orphan card, because the card is part of what is retained or dropped.
@@ -1751,7 +1772,7 @@ flowchart LR
   an idle stage holds none.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of four
   cards, `BACKING_VERTICES`, `BACKING_INDICES` and `BACKING_PIECES`, and charges them to the
-  budget: 10,368 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
+  budget: 9,856 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
   the backing's, the one path a draw and a present share, and `write_backing` keeps each card's
   index range so `encode` draws a picture's card just under it. `FrameBuf::plate_draws` leaves a
   card out when it would cover an earlier picture that draws ink: a placement that could not
@@ -1774,7 +1795,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | The stage's two lists | 5 pictures and 6,000 records each, for its one host | `Show::BYTES` |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
-| The backing cards' `Mesh` | 256 28-byte vertices, 768 indices, 4 16-byte pieces, no range tables | 10,920 |
+| The backing cards' `Mesh` | 240 28-byte vertices, 720 indices, 8 16-byte pieces, no range tables | 10,344 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts, 4,096 label primitives and 27,449 halo counts each | 5 × 242,076 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |

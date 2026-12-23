@@ -82,9 +82,10 @@ fn next_name(next: &Next) -> &'static str {
         Next::GrantAnchor(..) => "grant anchor",
         Next::GrantPoll(..) => "grant poll",
         Next::Typing(_) | Next::TypingPlaced(..) => "typing",
-        Next::DismissOffer(..) | Next::DismissAgain { .. } | Next::DismissEscape(_) => {
-            "dismiss-picker"
-        }
+        Next::DismissAvailable(_)
+        | Next::DismissOffer(..)
+        | Next::DismissAgain { .. }
+        | Next::DismissEscape(_) => "dismiss-picker",
         Next::Window(_) => "window",
         Next::KeepWindow(_) => "keep window",
         Next::ReadKeptWindow => "read the kept window",
@@ -110,6 +111,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::Renamed(..) => "renamed",
         Next::Compose(_) => "compose",
         Next::Composer(_) => "composer",
+        Next::PickImage(_) => "pick image",
+        Next::SealImage(_) => "seal image",
         Next::CopyConnectionCode(_) => "copy connection code",
         Next::ReadKey(_) => "read key",
         Next::WriteKey(_) => "write key",
@@ -166,6 +169,7 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
             Some(LinkHandle::detached()),
             chat::Chat::default(),
             CutView::default(),
+            pull::KumoPull::default(),
             links,
             natives,
             None::<NoDrawing>,
@@ -236,6 +240,7 @@ fn a_backlog_past_the_bound_lets_the_engine_in_and_resumes_in_order() {
         Some(LinkHandle::detached()),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         links,
         natives,
         None::<NoDrawing>,
@@ -291,6 +296,7 @@ fn a_backlog_under_the_bound_waits_without_a_wake() {
         Some(LinkHandle::detached()),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         links,
         natives,
         None::<NoDrawing>,
@@ -333,6 +339,7 @@ fn the_native_route_ending_only_stops_its_reads() {
             Some(LinkHandle::detached()),
             chat::Chat::default(),
             CutView::default(),
+            pull::KumoPull::default(),
             links,
             natives,
             None::<NoDrawing>,
@@ -808,6 +815,7 @@ fn the_pump_logs_a_bound_windows_destruction_once() {
             Some(LinkHandle::detached()),
             chat::Chat::default(),
             CutView::default(),
+            pull::KumoPull::default(),
             links,
             natives,
             None::<NoDrawing>,

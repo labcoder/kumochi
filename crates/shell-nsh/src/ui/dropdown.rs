@@ -3,8 +3,10 @@
 
 use nsh_base::{SelectElement, SelectItem, SelectValue, select, theme};
 use nsh_core::element::{Accessible, ParentElement, Prop, SharedString, Styled, px, text, view};
+use nsh_core::geometry::relative;
 
 use super::control::{clear, pressable_view};
+use super::setting::large_text;
 use super::theme::{Size, length};
 
 /// A dropdown named `label` over `titles`, showing the `chosen` one and reporting the place of
@@ -18,6 +20,54 @@ pub(crate) fn dropdown(
     disabled: impl Fn() -> bool + Clone + 'static,
     choose: impl Fn(usize) + 'static,
 ) -> SelectElement {
+    picker(
+        label,
+        titles,
+        placeholder,
+        chosen,
+        disabled,
+        choose,
+        ChoiceWidth::Natural,
+    )
+}
+
+/// A dropdown that gives way to its row. The first title is the app's own words and wraps; the rest
+/// are names from outside, such as a device's, kept to one line and whole in the list.
+pub(crate) fn fitting_dropdown(
+    label: String,
+    titles: Vec<String>,
+    placeholder: impl Into<Prop<Option<String>>>,
+    chosen: impl Fn() -> Option<usize> + Clone + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    choose: impl Fn(usize) + 'static,
+) -> SelectElement {
+    picker(
+        label,
+        titles,
+        placeholder,
+        chosen,
+        disabled,
+        choose,
+        ChoiceWidth::Fit,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ChoiceWidth {
+    Natural,
+    Fit,
+}
+
+fn picker(
+    label: String,
+    titles: Vec<String>,
+    placeholder: impl Into<Prop<Option<String>>>,
+    chosen: impl Fn() -> Option<usize> + Clone + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    choose: impl Fn(usize) + 'static,
+    width: ChoiceWidth,
+) -> SelectElement {
+    let fit = matches!(width, ChoiceWidth::Fit);
     let placeholder = placeholder.into();
     let items: Vec<_> = titles
         .iter()
@@ -26,7 +76,7 @@ pub(crate) fn dropdown(
         .collect();
     let (value, shown) = (chosen.clone(), chosen);
     let (dim, dim_edge) = (disabled.clone(), disabled.clone());
-    let empty = shown.clone();
+    let (empty, first) = (shown.clone(), shown.clone());
     let ink = move || {
         if dim() || empty().is_none() {
             theme().muted_foreground
@@ -35,6 +85,11 @@ pub(crate) fn dropdown(
         }
     };
     select()
+        .style_when(move || fit, |style| style.min_w(px(0.0)))
+        .style_when(
+            move || fit || large_text(),
+            |style| style.max_w(relative(1.0)),
+        )
         .items(items)
         .value(move || {
             SelectValue::from(value().map(|place| SharedString::from(place.to_string())))
@@ -78,10 +133,14 @@ pub(crate) fn dropdown(
                     })
                     .text_size(|| px(length(Size::TextBody, 14.0)))
                     .line_height(|| px(length(Size::LeadingBody, 20.0)))
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .style_when(move || fit && first() != Some(0), Styled::truncate)
                     .text_color(ink),
                 )
                 .child(
                     text("▾")
+                        .flex_shrink_0()
                         .accessibility_elements_hidden(true)
                         .text_size(px(10.0))
                         .text_color(|| theme().muted_foreground),

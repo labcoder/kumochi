@@ -1,11 +1,13 @@
 //! Win32 implementations of the core's platform functions.
 
+pub(super) mod above;
 pub(super) mod activation;
 pub(super) mod clipboard;
 pub(crate) mod contained;
 mod credential;
 mod folders;
 pub mod foreground;
+pub(super) mod host;
 pub mod keys;
 pub(super) mod microphone;
 pub(crate) mod picked;

@@ -35,7 +35,7 @@ impl Coordinator {
             }));
             return;
         };
-        let run = self.turn(turn, Some(thread), text, effects);
+        let run = self.turn(turn, Some(thread), (text, super::Audience::Any), effects);
         effects.push(Effect::Control(ControlToShell::Focus { run, thread }));
     }
 }

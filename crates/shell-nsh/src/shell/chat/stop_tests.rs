@@ -41,6 +41,117 @@ fn plain_stop(run: u64) -> ControlToBrain {
     }
 }
 
+#[test]
+fn stop_finishes_the_visible_answer_and_late_output_cannot_resume_it() {
+    use kumochi_shell_core::threads::chat::{Answer, Row};
+
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::User);
+    let _ = chat.send("Write it out.");
+    let run = RunId(5);
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let _ = chat.shell.apply(data(DataToShell::AssistantText {
+        run,
+        delta: "**Drift:** Water".into(),
+    }));
+    chat.step();
+    let check = |chat: &Opened, answer| {
+        assert_eq!(chat.shell.chat.writing(), answer == Answer::Writing);
+        chat.shell.chat.read(|_, rows, shown| {
+            assert_eq!(shown.unwrap().part(0).0, "**Drift:** Water");
+            assert_eq!(
+                rows.rows().last(),
+                Some(&(RowKey::Answer(run), Row::Kumo(answer)))
+            );
+        });
+    };
+    check(&chat, Answer::Writing);
+    let stop = chat.stop_press();
+    chat.ask(stop);
+    chat.step();
+    check(&chat, Answer::Stopped);
+    for event in [
+        data(DataToShell::AssistantText {
+            run,
+            delta: " keeps going".into(),
+        }),
+        typed_state(5, 1, Phase::Interrupted),
+        data(DataToShell::RunEnd { run }),
+    ] {
+        let _ = chat.shell.apply(event);
+        chat.step();
+        check(&chat, Answer::Stopped);
+    }
+}
+
+/// Both endings of a stopped run arrive before the pump settles: its answer reads Stopped, never
+/// Done. Mutation: let a fenced run's late `RunState` write the phase.
+#[test]
+fn a_late_done_never_finishes_a_stopped_answer() {
+    use kumochi_shell_core::threads::chat::{Answer, Row};
+
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::User);
+    let _ = chat.send("Write it out.");
+    let run = RunId(5);
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let _ = chat.shell.apply(data(DataToShell::AssistantText {
+        run,
+        delta: "First".into(),
+    }));
+    let stop = chat.stop_press();
+    chat.ask(stop);
+    let _ = chat.shell.apply(data(DataToShell::RunEnd { run }));
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Done));
+    chat.step();
+    chat.shell.chat.read(|_, rows, _| {
+        assert_eq!(
+            rows.rows().last(),
+            Some(&(RowKey::Answer(run), Row::Kumo(Answer::Stopped)))
+        );
+    });
+}
+
+#[test]
+fn a_task_stays_stopped_when_both_endings_arrive_before_the_next_pump_settle() {
+    let mut chat = chat_open();
+    let task = ThreadId(9);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(task)));
+    chat.shell.chat.fixture_task(task, Vec::new());
+    let run = RunId(5);
+    let _ = chat.shell.apply(run_state(task.0, run.0, Phase::Answering));
+    chat.shell.chat_data(
+        1,
+        DataToShell::AssistantText {
+            run,
+            delta: "First".into(),
+        },
+        8,
+    );
+    let stop = chat.stop_press();
+    assert!(chat.shell.chat.writing());
+    chat.ask(stop);
+    chat.shell.chat_data(1, DataToShell::RunEnd { run }, 8);
+    let _ = chat.shell.apply(run_state(task.0, run.0, Phase::Done));
+    chat.step();
+    assert!(!chat.shell.chat.writing());
+    chat.shell.chat.read(|_, _, shown| {
+        let shown = shown.unwrap();
+        assert_eq!(shown.part(0).0, "First");
+        assert!(!shown.done);
+    });
+}
+
 /// H2: Stop pressed on turn 1 before any run answers it; R5 is named for turn 1 before delivery,
 /// and is the run it stops. Mutation: drop the typed proof from `Runs::stoppable_for`.
 #[test]

@@ -165,6 +165,12 @@ pub enum ErrorKey {
     /// Anthropic runs the chosen model only where data is kept for 30 days, and the key's
     /// organization or workspace has that off. Appended.
     AnthropicRetention,
+    /// The turn was written for the model on this computer, and a cloud model would have answered
+    /// it by the time the brain took it, so nothing of it was kept or sent. Appended.
+    LocalUnsent,
+    /// The message alone is more than the context of the model on this computer holds, so nothing
+    /// was sent. Appended.
+    LocalTooLong,
 }
 
 macro_rules! catalog {
@@ -266,6 +272,8 @@ impl ErrorKey {
         LocalNotAnswering,
         LocalModelGone,
         AnthropicRetention,
+        LocalUnsent,
+        LocalTooLong,
     }
 }
 

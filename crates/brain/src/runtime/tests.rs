@@ -1281,7 +1281,10 @@ async fn a_full_control_queue_still_applies_store_effects() {
     assert_eq!(reply.expect("answered"), Some(Input::RunStored { run }));
     brain.offline(Input::RunStored { run });
     brain.close().await;
-    assert_eq!(outcomes(&scratch), [outcome("interrupted", "stop")]);
+    assert_eq!(
+        outcomes(&scratch),
+        [outcome("interrupted", "connection/stopped/not_sent")]
+    );
 }
 
 /// A lost shell leaves a replaced run whose turn is still being written, and a held turn behind
@@ -1309,7 +1312,7 @@ async fn runs_a_lost_shell_left_reach_the_store_before_another_connects() {
     let scratch = Scratch::new("idle");
     let mut brain = Box::pin(lose_the_shell_mid_write(&scratch)).await;
     let expected = [
-        outcome("interrupted", "replaced"),
+        outcome("interrupted", "connection/replaced/not_sent"),
         outcome("interrupted", "shell_lost"),
     ];
     let stored = async {
@@ -1332,7 +1335,7 @@ async fn closing_stores_what_a_lost_shell_left() {
     assert_eq!(
         outcomes(&scratch),
         [
-            outcome("interrupted", "replaced"),
+            outcome("interrupted", "connection/replaced/not_sent"),
             outcome("interrupted", "shell_lost"),
         ]
     );

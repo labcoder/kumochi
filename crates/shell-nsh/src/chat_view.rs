@@ -3,8 +3,8 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
-    constants::DEFAULT_ASSISTANT_NAME,
-    message::{DraftId, EventId, PageEventKind, ThreadId},
+    constants::{DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
+    message::{DraftId, EventId, PageEventKind, ScreenRecipient, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -15,8 +15,8 @@ use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
-    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list, px,
-    request_animation_frame, signal, spawn, stored, timer, view, when,
+    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
+    provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -41,6 +41,10 @@ mod answer;
 #[path = "chat_view/card.rs"]
 mod card;
 pub(crate) use answer::LINK_SCHEMES;
+pub(crate) use card::recovery_viewport_min;
+use pictures::Pictures;
+#[path = "chat_view/pictures.rs"]
+mod pictures;
 #[path = "chat_view/reading.rs"]
 mod reading;
 #[path = "chat_view/row.rs"]
@@ -138,6 +142,15 @@ impl Page {
     }
 }
 
+/// What a change to the conversation already waits for.
+#[derive(Default)]
+struct Pace {
+    /// The life whose growing answer is read out next.
+    speaking: Option<(u64, ThreadId)>,
+    /// A publish on the next frame.
+    scheduled: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Conversation {
     chat: Stored<Chat>,
@@ -150,18 +163,24 @@ pub(crate) struct Conversation {
     known_end: Stored<Option<RowPlace>>,
     live: Signal<u64>,
     spoken: Signal<u64>,
-    speaking: Stored<Option<(u64, ThreadId)>>,
+    pace: Stored<Pace>,
     /// Activity rows the reader opened or closed, by key, until the reading life ends.
     opened: Stored<HashMap<RowKey, bool>>,
-    scheduled: Stored<bool>,
     visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
     today: Signal<Day>,
+    pictures: Pictures,
 }
 
 impl Conversation {
     pub(crate) fn new(chat: Chat) -> Self {
+        let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
+        Self::with_pictures(chat, Pictures::new(draw))
+    }
+
+    fn with_pictures(chat: Chat, pictures: Pictures) -> Self {
         let page = signal(Self::page(&chat));
+        pictures.follow(chat.stretch());
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -173,12 +192,12 @@ impl Conversation {
             known_end: stored(None),
             live: signal(0),
             spoken: signal(0),
-            speaking: stored(None),
+            pace: stored(Pace::default()),
             opened: stored(HashMap::new()),
-            scheduled: stored(false),
             visits: stored(0),
             strings: stored(catalog()),
             today,
+            pictures,
         }
     }
 
@@ -228,8 +247,11 @@ impl Conversation {
     }
 
     pub(crate) fn changed(self) {
+        let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
         let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
-        if life.is_none()
+        // What was left goes before any frame, which a hidden host doesn't draw.
+        if left
+            || life.is_none()
             || self
                 .page
                 .with_untracked(|page| page.life != life || (page.writing && !writing))
@@ -237,21 +259,26 @@ impl Conversation {
             self.publish();
             return;
         }
-        if writing && self.speaking.get() != life {
-            self.speaking.replace(life);
+        if writing && self.pace.with(|pace| pace.speaking) != life {
+            self.pace.with(|pace| pace.speaking = life);
             spawn(async move {
                 timer(Duration::from_millis(500)).await;
-                if self.speaking.get() == life {
-                    self.speaking.replace(None);
-                }
+                self.pace.with(|pace| {
+                    if pace.speaking == life {
+                        pace.speaking = None;
+                    }
+                });
                 if self.chat.with(|chat| chat.reading_life()) == life {
                     self.spoken.update(|n| *n = n.wrapping_add(1));
                 }
             });
         }
-        if !self.scheduled.replace(true) {
+        if !self
+            .pace
+            .with(|pace| std::mem::replace(&mut pace.scheduled, true))
+        {
             request_animation_frame(move |_| {
-                self.scheduled.replace(false);
+                self.pace.with(|pace| pace.scheduled = false);
                 self.publish();
             });
         }
@@ -337,6 +364,14 @@ impl Conversation {
         self.version.get();
         self.chat
             .with(|chat| self.strings.with(|s| chat.stopped_row(event, s)))
+    }
+
+    /// The line `event`'s repeat shows and the model it names, read again only when the chat's
+    /// version moves.
+    fn repeat_line(self, event: EventId) -> Option<(String, ScreenRecipient)> {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.repeat_line(event, s)))
     }
 
     /// A saved issue's row, read again only when the chat's version moves.
@@ -651,6 +686,10 @@ impl List {
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
+            provide_context(answer::picture::Screen {
+                list: self.element,
+                active: self.active,
+            });
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
@@ -770,8 +809,8 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-    moves: Moves,
-) -> impl IntoElement {
+    (moves, shares_footer): (Moves, impl Fn() -> bool + Copy + 'static),
+) -> (impl IntoElement, impl IntoElement) {
     let active = computed(active);
     let life = conversation.life;
     let scope = computed(move || {
@@ -824,20 +863,39 @@ pub(crate) fn content(
     conversation.follow_today();
     list.observe_cursor();
     list.observe_layout(mapping);
-    view()
+    let recovery = computed(move || {
+        active
+            .get()
+            .then(|| conversation.page.with(|p| p.card))
+            .flatten()
+    });
+    let history = view()
         .size_full()
         .flex_col()
         .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
-        .child(latest(list))
-        .child(dynamic(move || {
-            conversation
-                .page
-                .with(|p| p.card)
-                .map(|shown| card::card(list, shown))
-        }))
+        .child(when(
+            move || recovery.with(Option::is_none),
+            move || latest(list),
+        ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
-        }))
+        }));
+    let footer = dynamic(move || {
+        recovery.get().map(|shown| {
+            scroll()
+                .keep_content_mounted()
+                .min_h(card::recovery_viewport_min)
+                .flex_shrink(move || f32::from(!shares_footer()))
+                .child(
+                    view()
+                        .flex_col()
+                        .flex_shrink(0.0)
+                        .child(latest(list))
+                        .child(card::card(list, shown, shares_footer)),
+                )
+        })
+    });
+    (history, footer)
 }
 
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came

@@ -97,6 +97,8 @@ fn the_recorded_calls_draw_and_each_refusal_names_only_its_code_and_field() {
     for recorded in RECORDED {
         assert_eq!(check(recorded.as_bytes()), Verdict::Drawn(1));
     }
+    let lone = r#"{"records":[{"begin":{"scene":"s","surface":"overlay","title":"t","alt":"a"}},{"step":{"id":"a","put":[{"shape":{"id":"b","kind":"rect","box":[0,0,9,9]}},{"anim":{"target":"ghost","track":"x","keys":[[0,0],[9,9]]}}]}}]}"#;
+    assert_eq!(check(lone.as_bytes()), Verdict::Drawn(1));
     let refused = |code: &str, field: &str| Verdict::Refused(code.to_owned(), field.to_owned());
     for (arguments, want) in [
         (

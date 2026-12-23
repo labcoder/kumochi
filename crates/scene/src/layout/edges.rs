@@ -1,7 +1,9 @@
 //! Edge outlines, sampled curves and the narrow visible-link bow pass.
 use super::{
     PrepareError,
-    primitives::{Build, arrow_head, point_bounds, reference, text_origin},
+    primitives::{
+        Build, arrow_head, label_plate, plate_bounds, point_bounds, reference, text_origin,
+    },
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -103,20 +105,12 @@ pub(super) fn build<'a>(
             bold: false,
         };
         let size = build.measure(label, style, Some(180.0))?;
-        let origin = label_middle - size * 0.5;
-        let chip = Rect {
-            origin: origin - Vec2::new(4.0, 2.0),
-            size: size + Vec2::new(8.0, 4.0),
-        };
+        let ink = Rect::centered(label_middle, size);
+        let chip = plate_bounds(ink);
         bounds = bounds.union(chip);
-        primitives.push(Prim::Rect {
-            rect: chip,
-            radius: 4.0,
-            fill: Some(build.theme.surface.into()),
-            border: None,
-        });
+        primitives.push(label_plate(chip, build.theme.surface.into()));
         primitives.push(Prim::Text {
-            origin: text_origin(Rect { origin, size }, Some(180.0), Align::Center),
+            origin: text_origin(ink, Some(180.0), Align::Center),
             text: label.clone(),
             style,
             color: build.theme.fg.into(),
@@ -133,6 +127,7 @@ pub(super) fn build<'a>(
             transform: Affine::default(),
             opacity: edge.opacity.map_or(1.0, crate::Finite::get),
             halo: crate::state::object::Kind::Edge.haloed(),
+            grounded: false,
         },
         Arc::clone(source),
         cached,
@@ -299,19 +294,28 @@ pub(super) struct Label {
     pub opposite: Option<Handle>,
 }
 
+pub(super) struct Routes {
+    pub labels: Vec<Label>,
+    pub skipped: Vec<Handle>,
+    pub parallel: BTreeMap<[Handle; 2], Vec<Handle>>,
+}
+
+fn endpoint_key(mut ends: [Handle; 2]) -> [Handle; 2] {
+    ends.sort_unstable();
+    ends
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the indexed edge pairs and labels are updated in one routing pass"
 )]
-pub(super) fn route(
-    state: &mut LayoutState,
-    build: &Build<'_>,
-) -> Result<(Vec<Label>, Vec<Handle>), PrepareError> {
+pub(super) fn route(state: &mut LayoutState, build: &Build<'_>) -> Result<Routes, PrepareError> {
     let mut pairs = BTreeMap::<_, Vec<_>>::new();
     let mut incident = BTreeMap::new();
     let mut nodes = BTreeMap::<_, Vec<_>>::new();
     let mut labels = Vec::new();
     let mut skipped = Vec::new();
+    let mut parallel_groups = BTreeMap::new();
     for (id, object) in &state.objects {
         let Op::Edge(edge) = &*object.source else {
             if matches!(&*object.source, Op::Node(_)) {
@@ -351,10 +355,15 @@ pub(super) fn route(
             .filter_map(|&id| chip_size(&state.objects[id]))
             .map(|size| size.y)
             .fold(0.0_f32, f32::max);
-        let parallel = ids.len() > 1
-            && ids.iter().any(
-                |&id| matches!(&*state.objects[id].source, Op::Edge(edge) if edge.label.is_some()),
+        if from != to && ids.len() > 1 {
+            parallel_groups.insert(
+                endpoint_key([from, to].map(|id| state.objects[id].item.handle)),
+                ids.iter()
+                    .map(|&id| state.objects[id].item.handle)
+                    .collect(),
             );
+        }
+        let parallel = ids.len() > 1 && lane_height > 0.0;
         let shift = if parallel
             && let [a, b] = ids.as_slice()
             && incident[from] == 2
@@ -420,7 +429,11 @@ pub(super) fn route(
         }
     }
     skipped.sort_unstable();
-    Ok((labels, skipped))
+    Ok(Routes {
+        labels,
+        skipped,
+        parallel: parallel_groups,
+    })
 }
 
 fn head_style(state: &LayoutState, handle: Handle) -> Head {

@@ -1,3 +1,4 @@
+// Modified for Kumochi: retained scroll content (docs/development/shell-nsh.md).
 //! Scroll views make the native views of their content near their
 //! viewport only (`EngineConfig::content_culling`). The rows of an
 //! `<Each>` far from it wait as placeholders sized like the rows rendered
@@ -150,7 +151,7 @@ impl<M: TextEngine> Core<M> {
                 return node
                     .scroll
                     .as_ref()
-                    .is_some_and(|s| !s.behavior.zooms())
+                    .is_some_and(|s| !s.keep_content_mounted && !s.behavior.zooms())
                     .then_some(key);
             }
             // Content that moves as a whole by more than can be told: where
@@ -423,6 +424,9 @@ impl<M: TextEngine> Core<M> {
         if self.displays_none(scope) {
             return (false, true);
         }
+        if scroll.keep_content_mounted {
+            return (self.uncull_children(scope), false);
+        }
         let (x, y) = scroll.offset;
         let scroll_horizontal = scroll.horizontal;
         // Each reaches ahead of a scroll as far as its next frames take it.
@@ -642,7 +646,9 @@ impl<M: TextEngine> Core<M> {
                     if full_walk && c.created && c.stack_rank() == (0, false) {
                         last_created_rank0 = pos as u32 + 1;
                     }
-                    if c.kind.is_container() {
+                    if c.kind.is_container()
+                        && !c.scroll.as_ref().is_some_and(|s| s.keep_content_mounted)
+                    {
                         stack.push((child, cx, cy, rx, ry, None));
                     }
                 }
@@ -918,6 +924,11 @@ impl<M: TextEngine> Core<M> {
         {
             return;
         }
+        self.uncull_children(root);
+    }
+
+    fn uncull_children(&mut self, root: Key) -> bool {
+        let mut made = false;
         let mut stack = vec![root];
         while let Some(parent) = stack.pop() {
             let mut next_anchor: Option<Option<usize>> = None;
@@ -940,10 +951,12 @@ impl<M: TextEngine> Core<M> {
                         self.ask_row(child);
                     } else {
                         self.make_culled_at(parent, child, pos, Some(&mut next_anchor));
+                        made = true;
                     }
                 }
             }
         }
+        made
     }
 
     /// Text block `key` gets its view: what it was laid out with while

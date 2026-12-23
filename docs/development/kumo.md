@@ -157,9 +157,88 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 
 ## The pull
 
-NativeShell's pump can route a stamped pull to a mounted owner. Neither the view nor the
-Windows input source is connected yet. The peek still has no Kumo hit area, and the pull
-cannot request capture or take plain Esc. The following sections describe the GPUI adapter.
+NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` is
+`false`, so Kumo takes no press on the peek and the pump admits none.
+
+- **One owner.** `KumoPull` holds the press's stamp, the perch it took Kumo from (`Origin`) and
+  his pose. The pump decides it and the peek's view draws it, so a view that goes ends nothing
+  and the next one draws him where he is. A pull from the dock holds the peek open and the dock
+  in place; one from another app holds neither.
+- **The press.** An input surface asks with the press's stamp (`PeekPointer::ask_kumo`), and takes
+  the pointer and plain Esc only when the pump's grant (`Dock::grant_pull`) finds that press still
+  waiting. A press that ends first is `Aborted`. A held one ends once: `Up`, `Escaped`, or `Lost`
+  for anything else. A step with another stamp does nothing.
+- **Shutdown.** `Dock::cancel_pull` gives back the pointer and Esc before the quit waits on
+  anything, and the pump drops the picture at the next step it hears.
+- **On Windows** the dock's proxy takes the bar drag's capture, watch on the button and plain Esc
+  lease ([the bar's drag](shell-nsh.md#the-dock)). Only a mouse pulls: a touch or pen tap reaches
+  what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
+  ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
+  pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
+  is stuck. An Esc still queued behind the release wins over it. `Up` can drop him, so it is told
+  only once capture and Esc are both given back, and a give-back that fails is `Lost`.
+- **On the Mac** `AppKit` sends the pressing panel the whole drag, so the grant takes only plain
+  Esc, and with Esc refused there is no pull (the bar's drag goes on without it). An Esc the system
+  keeps as he is let go makes that release `Lost`. The 100 ms watch on the button starts with the
+  press, so a release no panel hears ends it. The input panel grows once to hold the whole perch,
+  open or not, and paints only the rows of his body inside the work area: the menu bar hides him,
+  and every clear pixel still passes its click through. With `ALPHA_PANEL` off he takes a press only
+  where the peek does. The same changes to the peek and a link on its way out end the pull as
+  `Lost`. A Space change does not: the panel is on every Space.
+- **Esc.** `Hold::pull_escape` runs before the ending is told: it ends a hold under way, or revokes
+  a released one's audio tail, and wants a fresh chord either way.
+- **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
+  under the pointer while his width springs to 48 points, then springs him home from the pose he
+  had. A grab on the way home holds the point it took on the body as shown. A pose is worked out
+  from the instant, so no frame rate changes it, and reduced motion goes straight to the end. While
+  the body moves, every refresh draws, whatever Kumo's rate (`Presenter::set_carried`); a grip held
+  still asks for no frame.
+- **His own window** (`ui/kumo/away.rs`) is what shows him off the peek: small, transparent, never
+  focused, and passing every click through, since the press's own surface keeps the pointer. The
+  peek's mount opens it for a pull and shares its picture with it, so he has one face. It holds
+  him at his widest and only moves after that, once a commit, through its marker
+  (`Dock::place_kumo`) in physical pixels. The peek goes on drawing him until this window is on
+  screen, has drawn a frame, and has made a move to where he is that the system took. Then, in one
+  commit, the peek leaves his body out and this window shows it. He lands on the pixels the peek
+  draws him at and goes back the same way: one commit gives him to the peek and empties the window,
+  which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
+  dock's edge, and only the next pull asks again. The label for the window under him hangs below his
+  floor in the same window.
+- **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
+  the peek or his window is still open (`KumoPull::away`), and refuses a pull while a capture may
+  still take a frame or its windows aren't restored.
+- shortcut: every ending sends him home, and he and his label keep the size in pixels that the dock's
+  display gave them. A drop, and a slot for a window that stays, come before the switch goes on.
+
+## The label
+
+While he is over a title bar that has room for him, a label under him names the app: "Drop on
+Notes". `Perch` (`crates/shell-nsh/src/shell/perch.rs`) decides which window, and `shell/seat.rs`
+runs it over the real ones, both on the UI thread, where the pointer and the watches on other apps'
+windows live. The pump hears what came of it.
+
+```mermaid
+sequenceDiagram
+    participant P as Pointer
+    participant S as Perch (UI thread)
+    participant K as KumoPull (pump) and view
+    P->>S: Move
+    S->>S: read the window under it, at most every 50 ms, and watch it
+    S->>K: Move, then the offer if it changed
+    P->>S: Up, or any other ending
+    S->>S: drop the watch
+    S->>K: the ending, and he goes home
+```
+
+- **At rest.** The held button's own check reads again under a still pointer, for a move that came
+  too soon after the last read. A watched window that moves or goes is read again at once.
+- **One watch.** The last window's watch ends before the next one's begins, and a window that can't
+  be watched isn't offered.
+- **Asked from inside.** A native call can deliver a watch's notice or a pointer message from
+  within itself. Both only join a queue, which the call further up serves in order.
+- The label is screen text: it is drawn, its `Debug` prints a length, and nothing logs it.
+
+The following sections describe the GPUI adapter.
 
 `pull.rs`'s `Pull` is what a drag does to Kumo, frame by frame. `DragOwner`, in `crates/shell-core/src/presence/drag.rs`, decides when the drag ends. Both are pure, and C2a wires them to the peek and the dock overlay.
 
@@ -227,12 +306,56 @@ decides when to read the candidate, when to change a watch or label, and whether
 timer, localized label and queue drains. It maps watched host changes and queued Esc or Quit to
 the carry without changing the usual handlers for other presence events.
 
-- **The candidate** is read on a pull frame only when the watched host changed, or when the pointer has moved and `READ_INTERVAL` (50 ms) has passed since the last read. A move the interval holds back sets a deadline at the interval's end, and if no frame reads by then, one trailing read runs at it, so the label settles on the window under a resting pointer within one interval. Each read is `host_at` under the pointer, then `perch::caption::drop_target`, which accepts the point only inside the host's half-open caption, so left of every caption button. A frame or client-area hit is no candidate. The release reads at once, whatever the interval, and its checks read through the same function. `perch::target::Targeting` says when that's a new candidate, and Presence then drops the old watch before arming `watch_host` on the new one, so at most one is live. A watch that can't be armed ends that generation. `HostChanged` from the channel goes to `Targeting`, and a stale generation changes nothing. Presence keeps a watch only for the generation `Targeting` still watches. A `HostChanged` for that generation makes the next frame read again under a still pointer, so a host that moves away or closes clears or replaces the candidate; a stale generation's event, or a late one for a candidate the pointer has left, reads nothing.
+- **The candidate** is read on a pull frame only when the watched host changed, or when the pointer has moved and `READ_INTERVAL` (50 ms) has passed since the last read. A move the interval holds back sets a deadline at the interval's end, and if no frame reads by then, one trailing read runs at it, so the label settles on the window under a resting pointer within one interval. Each read is `host_at` under the pointer (shell-core's `platform::host`; presence.md, "Perch hosts"), then `perch::caption::drop_target`, which accepts the point only inside the host's half-open caption, so left of every caption button. A frame or client-area hit is no candidate. The release reads at once, whatever the interval, and its checks read through the same function. `perch::target::Targeting` says when that's a new candidate, and Presence then drops the old watch before arming `watch_host` on the new one, so at most one is live. A watch that can't be armed ends that generation. `HostChanged` from the channel goes to `Targeting`, and a stale generation changes nothing. Presence keeps a watch only for the generation `Targeting` still watches. A `HostChanged` for that generation makes the next frame read again under a still pointer, so a host that moves away or closes clears or replaces the candidate; a stale generation's event, or a late one for a candidate the pointer has left, reads nothing.
 - **The drop label** sits under the carried body while a candidate is watched: "Drop on" and the app's window title, from `locales/en/`. It's rebuilt only when the watched window's title changes, on the same watch and generation, and an empty or unreadable title shows the fixed "Drop on this app". The title is screen text: it's drawn, never logged and never sent to the brain, and `Carry` has no `Debug`. It clears at every ending.
 - **The drop.** On `Released` after the snap, `decide` runs §10.4's sequence once: the first check against a fresh read under the release point, a drain of the presence channel, the second check, which places the perch, a second drain, and `publish`. Each drain handles every queued event through its usual handler, and an Esc or a Quit in it ends the drop. shortcut: a published placement still returns Kumo to the line until C2b-3's perch takes it, so every ending creates nothing.
 - **Endings.** Every end of the drag, and Quit, ends the carry: `Targeting` forgets the drag, the watch unhooks and the label clears.
 
-Core tests drive `decide` with a host gone in the first drain and in the final one, a stale generation in the final drain, and cancellation in either drain. The shell tests that Esc and Quit both map to cancellation and that named and untitled hosts get their localized labels. Each mutation fails one: skipping either drain, publishing before the final drain, and ignoring the Esc or the Quit. `drop_target` is tested at 150% on a monitor at negative coordinates: the caption's interior, corner and last pixel are drops, and the client area, the right and bottom edges, a caption button and a point left of the frame aren't. The candidate reads are tested with a title going from one to another to empty on one watch, and with a still pointer whose host moves away, closes with another window beneath, or gets a stale generation's event. The interval is tested with a move inside it and then rest, which reads exactly once, at the deadline, and with a release-style stale read inside it, which reads at once.
+GPUI's core tests drive `decide` with a host gone in the first drain and in the final one, a stale generation in the final drain, and cancellation in either drain. The shell tests that Esc and Quit both map to cancellation and that named and untitled hosts get their localized labels. Each mutation fails one: skipping either drain, publishing before the final drain, and ignoring the Esc or the Quit. `drop_target` is tested at 150% on a monitor at negative coordinates: the caption's interior, corner and last pixel are drops, and the client area, the right and bottom edges, a caption button and a point left of the frame aren't. The candidate reads are tested with a title going from one to another to empty on one watch, and with a still pointer whose host moves away, closes with another window beneath, or gets a stale generation's event. The interval is tested with a move inside it and then rest, which reads exactly once, at the deadline, and with a release-style stale read inside it, which reads at once.
+
+## The seat
+
+A NativeShell drop seats Kumo on the window: 32 points wide, no card. The rules are in shell-core
+(`presence/perch/seat.rs`, `place.rs`'s `stand` and `carry.rs`'s `land`). Nothing calls them yet.
+GPUI keeps `decide`, `place` and its own sizes.
+
+- **The offer.** `seat_target` is `drop_target` for a window he can stand on, so the label never
+  names one that would refuse him.
+- **The drop.** `land` takes the generation whose label was showing. It drains the queue, reads the
+  release point once and drains again. Another window under the point, a label for another
+  generation, a window that went, or an Esc or Quit in either drain ends in no seat. It never arms a
+  window, so closing the named one can't drop him on what was behind it. That carry is over either
+  way. Drag generations only grow, so a late read or drop of an earlier one changes nothing.
+- **Cancelling.** `Event::Cancel` names no drag: it ends whatever carry is under way. The pull's
+  owner checks a stamped Esc against the live drag when it delivers it, inside `land`'s drains too,
+  and only then sends `Cancel`. A late Esc from an earlier drag must never reach the carry.
+- **The watch.** The `Seat` keeps the carry's generation, and the caller keeps that watch running
+  for as long as the seat lasts. A move the last drain found makes the first look read again.
+- **Where he stands.** On the middle of the window's top edge. With no room above, as in a maximized
+  window, he stands inside the title bar on its bottom edge. Beside the buttons, on whichever side
+  they are, he keeps 4 points clear, and he stays inside the work area. With room in neither place
+  the window isn't offered. Every size uses the DPI of the display the facts name.
+- **A look.** After any number of changes, `look` reads the window at most once and gives one answer:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Shown: land
+    Shown --> Shown: Stay, or Move to the new place
+    Shown --> Hidden: Covered
+    Hidden --> Shown: Move
+    Shown --> [*]: Home
+    Hidden --> [*]: Home
+```
+
+  - **Covered** hides him and keeps the seat: the window is on another space, other windows hide his
+    place, or the screen cuts off the part of its title bar he needs.
+  - **Home** is final: the window closed or minimized, can't be read or isn't the same window, went
+    full screen, or its whole title bar is too small for him. `call_home`, for the dock opening, ends
+    the same way.
+- shortcut: a window without a caption that fills the work area reads as full screen, so a borderless
+  app gets no Kumo while maximized. By their toolkits' source, on Windows that is a WPF window with
+  `WindowStyle="None"` and a frameless Electron one with `transparent` or `thickFrame: false`. Chromium
+  windows and Electron's ordinary frameless ones keep the caption style, so they aren't affected.
 
 ## The native bridge
 
@@ -243,6 +366,31 @@ A pull needs to tell its own button's release from capture being taken away, and
 - **Reconcile after the release returns.** The presence drains a loss into the peek's `Pulling`, then asks `reconcile_after_release`. With no release being forwarded, it defers one reconcile at once. Otherwise the loss waits, and the outermost release, as it returns, sends one `PresenceEvent::Reconcile`. Nothing reschedules itself, so a nested forward can't spin GPUI's effect loop, and an inner release never reconciles early.
 
 Tests cover stamps that never repeat across presses, losses and cancel modes, a nested press giving the outer stamp back, a capture change naming the button only during its release, a cancel mode naming none, a loss with no release running, and a loss drained inside nested releases, which is due exactly once, when the outermost returns. Through the real subclass, on a hidden window with a stub beneath it, they cover a loss drained inside a nested release: each loss names the release it came in, the outer button is restored after the inner release, and one `Reconcile` follows, including when the window is destroyed during the release, which frees the subclass's data. A `WM_CANCELMODE` carries no button, even during a release. Through the presence channel and `bridge`, the adapter the presence drains with, a loss is drained inside a forward nested in the left button's release: nothing ends before the outer forward returns, the outer button is restored after the inner one, and one `Reconcile` follows. With the release reaching GPUI first the drag ends once, `Released`; without it, it ends `Lost` only at the reconcile.
+
+## The puff trail
+
+`Trail`, in `crates/shell-core/src/presence/kumo/trail.rs`, is the puffs a pulled Kumo leaves
+behind him in NativeShell: at most three small clouds with no face, in place of a stretched
+line. It owns the travel that earns them and their expiry, and nothing of the drag. No view uses
+it yet.
+
+- **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
+  it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space
+  that stays put for the whole pull, such as the desktop's, so a window that moves with Kumo can't
+  be that space. `bounds` is the area a puff may start in.
+- **Earning.** A puff takes 25 points of travel and at least 52 ms since the last one. A step under
+  0.55 points is jitter, and a pause of 120 ms starts the travel again. A puff starts behind him,
+  clear of his face, and isn't made within 9 points of the bounds' sides or 8 of their top or
+  bottom.
+- **Fading.** A puff drifts and fades over 305 ms. Turning back retires the earlier ones in 86 ms,
+  and one the body comes back over goes at once. With three out, a new one takes the oldest's
+  place only in its last 40 ms. Day's puffs start bigger, show sooner and keep further off than
+  Dusk's.
+- **Rest.** After `end`, what's out fades and nothing more is earned. Once `has_puffs` is false
+  there's nothing to draw. With reduced motion there is no trail.
+
+The numbers are the approved study's. The tests compare against what its own motion code gave.
+`sample` returns a fixed array and allocates nothing.
 
 ## Expressions
 

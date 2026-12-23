@@ -14,13 +14,20 @@ mod tail;
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId};
+use kumochi_protocol::message::{MAX_SEGMENTS_PER_RUN, RunId, SegmentId};
 
 pub use tail::{FAULT, RELEASED, Snapshot, Tail, UNKNOWN};
 
 pub(crate) const DRAIN: Duration = Duration::from_millis(500);
 pub(crate) const STALL: Duration = Duration::from_millis(200);
 pub(crate) const SPEECH_GRACE: Duration = Duration::from_millis(500);
+
+/// The `u64` words of [`Frontier::unspoken`]: one bit per segment of a run.
+pub const SEGMENT_WORDS: usize = 4;
+const _: () = assert!(
+    MAX_SEGMENTS_PER_RUN == 256 && SEGMENT_WORDS * 64 == 256,
+    "the frontier's unspoken bitset covers every wire segment"
+);
 
 /// How far playback of one run has got. It only moves forward.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,6 +43,9 @@ pub struct Frontier {
     /// Every sample the run admitted so far was presented on a physical route, at least one was,
     /// and no stop was asked. Lost, discarded or stopped audio clears it for good.
     pub heard: bool,
+    /// Segments that completed with no presentation observation on a physical route, as a bit
+    /// set by segment id: word `id / 64`, bit `id % 64`. Set once, at completion, never cleared.
+    pub unspoken: [u64; SEGMENT_WORDS],
 }
 
 /// Commands observed by the capture-inhibit fixtures.

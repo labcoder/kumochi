@@ -25,6 +25,7 @@ use nsh_core::{
 
 use super::Preset;
 use super::view::{HeaderKumo, displayed_facts, header_face, listening_face, on_peek};
+use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{counting, fine_held};
 use crate::ui::motion::Reveal;
@@ -171,6 +172,7 @@ impl Component for Peek {
             state_end: None,
             hint: None,
             second: "Retry".into(),
+            drawing_notice: false,
             dot: false,
             model: String::new(),
             action: Some(Action::Retry(7)),
@@ -202,6 +204,7 @@ impl Component for Peek {
             },
             (heard, VoiceLevel::default()),
             chords,
+            KumoPull::default(),
         ))
     }
 }

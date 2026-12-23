@@ -106,6 +106,7 @@ fn built(choice: Option<ModelChoice>) -> Input {
         key: key(),
         snapshot: Some(defaults(choice)),
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: None,
                 instructions: String::new(),
@@ -573,6 +574,7 @@ pub(crate) fn built_for(key: BuildKey, choice: &ModelChoice) -> Input {
         key,
         snapshot: (key.attempt == 1).then(|| defaults(Some(choice.clone()))),
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: Some(choice.clone()),
                 instructions: String::new(),
@@ -1421,6 +1423,7 @@ fn a_written_picture_lost_stops_every_later_send_of_its_run() {
                 JobAsk {
                     generation: Generation(5),
                     built: Built {
+                        left_out: false,
                         request: ModelRequest {
                             choice: Some(choice(kind, "m")),
                             instructions: String::new(),
@@ -1779,5 +1782,110 @@ fn a_first_build_refused_before_any_grant_saves_the_turn_as_not_sent() {
         assert_eq!(failure(&effects), Some(reason), "{case}");
         assert!(!started(&effects), "{case}");
         assert_eq!(saved_end(&effects), Some(not_sent), "{case}");
+    }
+}
+
+/// Words sent on to a cloud model by name are the cloud's from the grant of the first request that
+/// carries them, which is written once and right after it. Nothing before that says so, however the
+/// run ends, and nothing says so when the model on this computer answers instead. Mutations: write
+/// it when the engine starts; write it at every grant.
+#[test]
+fn only_its_first_grant_makes_a_turn_sent_on_the_clouds() {
+    use kumochi_protocol::message::ScreenRecipient;
+
+    type Cut = (&'static str, fn() -> Input);
+
+    let to = ScreenRecipient {
+        connection: KEY,
+        slug: ModelSlug::new("m").expect("slug"),
+    };
+    let reached = |effects: &[Effect]| {
+        let written =
+            |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. }));
+        effects.iter().filter(written).count()
+    };
+    let ask = || Input::SendReady {
+        key: SendKey::Build(key()),
+        hold: None,
+    };
+    let sent_on = || {
+        let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+        core.handle(ready(KEY, 7, &["m"])).expect("ready");
+        let taken = core.handle(Input::LocalTurn {
+            turn: 1,
+            thread: None,
+            working: None,
+            sent_on: Some(to.clone()),
+            text: "hi".into(),
+        });
+        assert_eq!(reached(&taken.expect("a turn")), 0);
+        core
+    };
+    let again = || Input::Turn {
+        turn: 2,
+        thread: Some(T),
+        text: "now".into(),
+    };
+    let stop = || Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    let cuts: [Cut; 5] = [
+        ("stopped", || Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        }),
+        ("replaced", || Input::Turn {
+            turn: 2,
+            thread: Some(T),
+            text: "now".into(),
+        }),
+        ("signed out", || unavailable(KEY, sign_in())),
+        ("model gone", || ready(KEY, 7, &["n"])),
+        ("shell lost", || Input::ShellLost),
+    ];
+    for (name, cut) in cuts {
+        for (at, before) in [
+            Vec::new(),
+            vec![Input::TurnStored { run: R }],
+            vec![Input::TurnStored { run: R }, built(Some(choice(KEY, "m")))],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut core = sent_on();
+            let mut effects = Vec::new();
+            for input in before.into_iter().chain([cut()]) {
+                effects.extend(core.handle(input).expect("current"));
+            }
+            // A late ask, as from a transport that hasn't heard yet.
+            effects.extend(core.handle(ask()).unwrap_or_default());
+            assert_eq!(reached(&effects), 0, "{name} at {at}");
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Grant(_))),
+                "{name} at {at}"
+            );
+        }
+    }
+    for ends in [stop, again] {
+        let mut core = sent_on();
+        core.handle(Input::TurnStored { run: R }).expect("current");
+        let started = core.handle(built(Some(choice(KEY, "m")))).expect("current");
+        assert_eq!(reached(&started), 0, "a request that waits for its grant");
+        let granted = core.handle(ask()).expect("current");
+        let at = |found: fn(&Effect) -> bool| granted.iter().position(found).expect("once");
+        assert!(
+            at(|effect| matches!(effect, Effect::Grant(_)))
+                < at(|effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. })))
+        );
+        assert!(granted.contains(&Effect::Store(StoreOp::ReachedCloud {
+            run: R,
+            to: to.clone()
+        })));
+        assert_eq!(reached(&granted), 1);
+        assert_eq!(reached(&core.handle(ask()).expect("current")), 0);
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
     }
 }

@@ -105,7 +105,7 @@ impl DockUi {
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
         let display = Rc::new(Display::default());
-        let pointer = Rc::new(Pointer::new(surface, keys.as_deref()));
+        let pointer = Rc::new(Pointer::new(surface, keys.clone()));
         let messages: presence::Messages = {
             let pointer = Rc::clone(&pointer);
             let display = Rc::clone(&display);
@@ -189,9 +189,10 @@ impl DockUi {
     }
 
     fn upload(&mut self, g: DockGeometry) -> Result<(), WindowError> {
+        let shapes = g.input_shapes();
         let spans = |y| {
             g.visibility
-                .map_or([None; ROW_SPANS], |v| g.shapes.row_spans(y, v))
+                .map_or([None; ROW_SPANS], |v| shapes.row_spans(y, v))
         };
         let bounds = g.proxy;
         match self.proxy.reshape(bounds, spans) {
@@ -633,15 +634,20 @@ pub(super) fn forget() {
     }
 }
 
-/// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
-pub(super) fn escape_given_back() {
-    // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
+/// The dock's pointer and proxy, unless a turn holds the dock.
+fn dock_pointer() -> Option<(Rc<Pointer>, HWND)> {
     let ui = DOCK.take();
     let live = ui
         .as_ref()
         .map(|ui| (Rc::clone(&ui.pointer), ui.proxy.hwnd()));
     DOCK.set(ui);
-    if let Some((pointer, proxy)) = live {
+    live
+}
+
+/// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
+pub(super) fn escape_given_back() {
+    // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
+    if let Some((pointer, proxy)) = dock_pointer() {
         pointer.escape_given_back(proxy);
     }
 }
@@ -652,12 +658,7 @@ pub(super) fn rebuild() -> bool {
     if busy() {
         return false;
     }
-    let ui = DOCK.take();
-    let live = ui
-        .as_ref()
-        .map(|ui| (Rc::clone(&ui.pointer), ui.proxy.hwnd()));
-    DOCK.set(ui);
-    if let Some((pointer, proxy)) = live {
+    if let Some((pointer, proxy)) = dock_pointer() {
         pointer.refuse_live_proxy(proxy);
     }
     true
@@ -694,6 +695,30 @@ impl crate::platform::Dock for super::Windows {
 
     fn settle(id: u64) {
         preview(Preview::Settle(id));
+    }
+
+    fn grant_pull(stamp: u64) -> bool {
+        let Some((pointer, proxy)) =
+            dock_pointer().filter(|(_, proxy)| proxy_window() == Some(*proxy))
+        else {
+            return false;
+        };
+        pointer.grant_pull(proxy, stamp);
+        true
+    }
+
+    fn cancel_pull() {
+        if let Some((pointer, _)) = dock_pointer() {
+            pointer.cancel_pull();
+        }
+    }
+
+    fn place_kumo(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_kumo(frame)
+    }
+
+    fn tell(event: NativeEvent) {
+        binding::tell(event);
     }
 
     fn offer(id: Option<u64>) -> Option<bool> {

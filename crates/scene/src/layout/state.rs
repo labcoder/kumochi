@@ -116,6 +116,17 @@ impl Placed {
             paint_scale: 0.0,
         }
     }
+
+    /// Whether this is a pie's series, whose slices keep their own colors under a color track.
+    fn is_pie(&self) -> bool {
+        self.chart_basis
+            .as_ref()
+            .is_some_and(|basis| basis.is_pie())
+    }
+
+    fn title_paint_start(&self) -> Option<usize> {
+        self.title.map(|_| 1)
+    }
 }
 
 /// Placed objects from the prepared prefix, sharing immutable geometry.
@@ -232,7 +243,9 @@ impl LayoutState {
     pub(crate) fn placed(&self) -> impl Iterator<Item = PlacedEntry<'_>> {
         self.objects.values().map(|object| {
             let primitives = &object.item.primitives;
-            let label_start = if matches!(&*object.source, Op::Edge(_)) {
+            let label_start = if let Some(title) = object.title_paint_start() {
+                title
+            } else if matches!(&*object.source, Op::Edge(_)) {
                 primitives
                     .iter()
                     .position(|primitive| matches!(primitive, crate::display::Prim::Rect { .. }))
@@ -242,7 +255,10 @@ impl LayoutState {
             };
             (
                 &object.item,
-                object.rest,
+                Rest {
+                    color: object.rest.color.filter(|_| !object.is_pie()),
+                    ..object.rest
+                },
                 object.inherited_opacity,
                 label_start,
                 object.paint_scale,
@@ -294,6 +310,15 @@ impl LayoutState {
             .get(&handle)
             .and_then(|id| self.objects.get(id))
             .map(|placed| &*placed.source)
+    }
+
+    /// The object or solid `track` animates on `id`; a color track animates nothing on a pie's series.
+    pub(crate) fn animated(&self, id: &WireId, track: Track) -> Option<Handle> {
+        self.objects
+            .get(id)
+            .filter(|object| track != Track::Color || !object.is_pie())
+            .map(|object| object.item.handle)
+            .or_else(|| self.is_three(id))
     }
 
     /// Root nodes and edges: the members of a container-less diagram.
@@ -426,6 +451,30 @@ impl LayoutState {
             .collect();
         items.sort_by_key(|item| item.handle);
         items
+    }
+    /// Whether the prepared layout has anything for a painter to present.
+    pub fn has_primitives(&self) -> bool {
+        self.objects
+            .values()
+            .any(|object| !object.item.primitives.is_empty())
+    }
+    /// The first primitive of a group's plated title, which paints after ordinary geometry.
+    /// Before it is the group's frame; objects without a group title have no such split.
+    pub fn group_title_start(&self, handle: Handle) -> Option<usize> {
+        self.handles
+            .get(&handle)
+            .and_then(|id| self.objects.get(id))
+            .and_then(Placed::title_paint_start)
+    }
+    /// Current prepared items in deterministic handle order, each with its place in the scene at
+    /// rest, for a still picture.
+    /// # Errors
+    /// Rejects an item whose chain of parents is broken.
+    pub fn resting(&self) -> Result<Vec<(Affine, Item)>, PrepareError> {
+        self.items()
+            .into_iter()
+            .map(|item| Ok((self.resting_transform(item.handle)?, item)))
+            .collect()
     }
     pub(super) fn resting_transform(&self, handle: Handle) -> Result<Affine, PrepareError> {
         let mut chain = Vec::new();

@@ -1,14 +1,23 @@
-//! A failed user turn sent again as a new turn that names it (docs/development/store.md,
-//! "Repeats"): which recorded failures allow it, and the turn that repeats one.
+//! A user turn that failed, or ended unsent, sent again as a new turn that names it
+//! (docs/development/store.md, "Repeats"): which recorded failures allow it, and the turn that
+//! repeats one.
 
 use kumochi_protocol::message::{
     DeliveryProof, EventId, HistoryFailure, RepeatHow, RunId, ThreadId, WorkingTask,
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
-use super::threads::LocalClaim;
-
+use super::threads::Claim;
 use super::{Store, StoreError, insert_turn, now_ms, sql_id};
+
+/// SQL for whether run `r` moved from a cloud model to a local server. Its words were typed for a
+/// cloud model, so unlike others that server has, they may be sent on to one by name.
+macro_rules! fell_back {
+    () => {
+        "EXISTS(SELECT 1 FROM events f WHERE f.run = r.id AND f.kind = 'fell_back')"
+    };
+}
+pub(super) use fell_back;
 
 /// What [`Store::begin_repeat`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +32,18 @@ pub(crate) enum Begun {
     LocalUnlisted,
     /// The local task wouldn't take the turn under that server; nothing was written.
     LocalRefused,
+    /// Its words were written for a model on this computer and never reached a cloud one, and the
+    /// user hasn't sent them on to the one that would answer; nothing was written.
+    Unasked,
+}
+
+/// Whether a repeat's new reader may have the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Readable {
+    Yes,
+    /// Once the user, told whose they were, sends them on again.
+    IfAsked,
+    No,
 }
 
 /// How a failed turn may be repeated, from the failure its page shows: one that never left is
@@ -53,8 +74,11 @@ pub(super) fn how(column: &str) -> Option<RepeatHow> {
 
 impl Store {
     /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
-    /// transaction, bound to the local server `local` names when there is one. `event` must be
-    /// the live thread's newest user turn and its run failed in a way that [`offered`] `how`.
+    /// transaction, for whom `claim` names. `event` must be the live thread's newest user turn and
+    /// its run failed, or ended unsent, in a way that [`offered`] `how`, and one its new
+    /// route may read: words said to a model on this computer go nowhere else, and ones sent on to
+    /// a cloud model that never got them, or that fell back to a local one, go to a cloud model only
+    /// when sent on to it by name again.
     /// A repeat's own turn is newer, so an event is repeated once.
     ///
     /// # Errors
@@ -65,7 +89,7 @@ impl Store {
         run: RunId,
         event: EventId,
         how: RepeatHow,
-        local: Option<LocalClaim<'_>>,
+        claim: Claim<'_>,
         replaced: Option<WorkingTask>,
     ) -> Result<Begun, StoreError> {
         let (thread, run, event) = (
@@ -76,10 +100,10 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(text) = repeatable(&tx, thread, event, how)? else {
+        let Some((text, readable)) = repeatable(&tx, thread, event, how, claim)? else {
             return Ok(Begun::Unrepeatable);
         };
-        if let Some(local) = local {
+        if let Some(local) = claim.local() {
             match super::threads::bind_local(&tx, thread, local)? {
                 super::threads::LocalBind::Bound => {}
                 super::threads::LocalBind::Moved => return Ok(Begun::LocalMoved),
@@ -87,7 +111,18 @@ impl Store {
                 super::threads::LocalBind::Refused => return Ok(Begun::LocalRefused),
             }
         }
-        insert_turn(&tx, (thread, run, replaced), &text, None, now_ms())?;
+        match readable {
+            Readable::Yes => {}
+            Readable::IfAsked if matches!(claim, Claim::SentOn(_)) => {}
+            Readable::IfAsked => return Ok(Begun::Unasked),
+            Readable::No => return Ok(Begun::Unrepeatable),
+        }
+        // Words the cloud already has stay the cloud's, however they are sent again.
+        let claim = match claim {
+            Claim::SentOn(_) if readable == Readable::Yes => Claim::Cloud,
+            claim => claim,
+        };
+        insert_turn(&tx, (thread, run, replaced), claim, &text, None, now_ms())?;
         tx.execute(
             "UPDATE runs SET repeats = ?2, repeat = ?3 WHERE id = ?1",
             params![run, event, column(how)],
@@ -97,31 +132,45 @@ impl Store {
     }
 }
 
-/// `event`'s words when it may be repeated as `how`.
+/// `event`'s words when it may be repeated as `how`, and whether a turn for `claim` may have them.
 fn repeatable(
     conn: &Connection,
     thread: i64,
     event: i64,
     how: RepeatHow,
-) -> Result<Option<String>, StoreError> {
+    claim: Claim<'_>,
+) -> Result<Option<(String, Readable)>, StoreError> {
+    let tag = (claim.local()).and_then(|local| super::threads::local_tag(local.tag));
     let row = conn
         .query_row(
-            "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed',
-             CASE WHEN r.state = 'failed' THEN r.reason END
+            concat!(
+                "SELECT e.text, r.screen, r.state = 'active', r.reason, ",
+                super::history_failure::shown_failed!(),
+                ", r.cloud = 1 OR (?3 IS NOT NULL AND (r.local_tag IS ?3 OR r.sent_on IS NOT NULL)),
+                r.sent_on IS NOT NULL OR (?3 IS NULL AND ",
+                fell_back!(),
+                ")
              FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              JOIN runs r ON r.id = e.run AND r.thread = e.thread
              WHERE e.id = ?2
-             AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')",
-            params![thread, event],
+             AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')"
+            ),
+            params![thread, event, tag],
             |row| {
                 let (_, failure) = super::pages::user_facts(
                     row.get_ref(1)?.as_str_or_null()?,
                     row.get(2)?,
-                    row.get_ref(4)?.as_bytes_or_null()?,
+                    row.get_ref(3)?.as_bytes_or_null()?,
                 );
-                let failed: bool = row.get(3)?;
-                Ok((failed && offered(failure) == Some(how)).then_some(row.get::<_, String>(0)?))
+                let failed: bool = row.get(4)?;
+                let readable = match (row.get(5)?, row.get(6)?) {
+                    (true, _) => Readable::Yes,
+                    (false, true) => Readable::IfAsked,
+                    (false, false) => Readable::No,
+                };
+                Ok((failed && offered(failure) == Some(how))
+                    .then_some((row.get::<_, String>(0)?, readable)))
             },
         )
         .optional()?;

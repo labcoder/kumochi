@@ -194,6 +194,7 @@ pub(super) struct Panel {
     closing: Cell<Option<Close>>,
     checking: Cell<Option<u64>>,
     ended: Cell<bool>,
+    pub(super) dismiss_available: Signal<bool>,
     dismissal: Signal<Option<dismiss::Picker>>,
     dismiss_button: Cell<Option<ElementRef>>,
 }
@@ -261,6 +262,7 @@ impl Panel {
             closing: Cell::default(),
             checking: Cell::default(),
             ended: Cell::default(),
+            dismiss_available: signal(false),
             dismissal: signal(None),
             dismiss_button: Cell::default(),
         })
@@ -675,7 +677,7 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        self.with_dismissal(life, self.bodies(life, field), Os::cursor),
+                        self.with_dismissal(self.bodies(life, field), Os::cursor),
                     )),
             )
     }
@@ -1030,3 +1032,9 @@ impl Panel {
 #[cfg(test)]
 #[path = "panel/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::ring_fault;
+
+#[cfg(test)]
+#[path = "panel/large_text_tests.rs"]
+mod large_text_tests;

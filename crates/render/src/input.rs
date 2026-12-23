@@ -10,7 +10,7 @@ use kumochi_scene::{
 
 use crate::{
     cache::RenderCache,
-    stage::{Align, BuildInput, Color, Cursor, Failure, LabelHalo, Shape, index},
+    stage::{Align, BuildInput, Color, Cursor, Failure, LabelHalo, Layer, Shape, index},
 };
 
 impl BuildInput {
@@ -47,7 +47,7 @@ impl BuildInput {
         let first = usize::try_from(from.object).map_err(|_| Failure::Order)?;
         let start = usize::try_from(from.prim).map_err(|_| Failure::Order)?;
         let issued = match sources.get(first) {
-            Some((_, _, prims, _)) => start == 0 || start < prims.len(),
+            Some((_, _, prims, ..)) => start == 0 || start < prims.len(),
             None => sources.is_empty() && from == Cursor::START,
         };
         if !issued || self.holds(cache.id()) {
@@ -57,9 +57,12 @@ impl BuildInput {
             return Ok(Some(from));
         }
         self.begin(cache.id(), from, cache.halo().map(color))?;
-        for (object, (_, paint_scale, prims, halo)) in sources.iter().enumerate().skip(first) {
+        for (object, (_, paint_scale, prims, halo, plate, grounded)) in
+            sources.iter().enumerate().skip(first)
+        {
             let start = if object == first { start } else { 0 };
             let labels = match halo {
+                _ if *grounded => LabelHalo::Filled,
                 SourceHalo::Off => LabelHalo::Off,
                 _ if backs_its_labels(prims) => LabelHalo::Off,
                 SourceHalo::Page => LabelHalo::Page,
@@ -88,7 +91,12 @@ impl BuildInput {
                 if prim_index == start {
                     self.object()?;
                 }
-                let shape = self.shape_of(prim, *paint_scale, *halo, labels)?;
+                let layer = if prim_index == *plate {
+                    Layer::Plate
+                } else {
+                    Layer::Ink
+                };
+                let shape = self.shape_of(prim, *paint_scale, *halo, labels, layer)?;
                 self.shape(shape)?;
             }
         }
@@ -101,6 +109,7 @@ impl BuildInput {
         paint_scale: f32,
         source: SourceHalo,
         labels: LabelHalo,
+        layer: Layer,
     ) -> Result<Shape, Failure> {
         let halo = source != SourceHalo::Off;
         Ok(match prim {
@@ -119,7 +128,7 @@ impl BuildInput {
                     rect: [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
                     radius,
                     segments,
-                    fill: fill.map(color),
+                    fill: fill.map(|paint| (color(paint), layer)),
                     border: border.map(|(paint, width)| (color(paint), width, halo)),
                 }
             }

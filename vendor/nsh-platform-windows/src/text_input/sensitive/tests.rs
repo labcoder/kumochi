@@ -211,6 +211,48 @@ fn container(surface: &Rc<Surface>, id: NodeId) {
     );
 }
 
+/// A return held while the focus moves to a field, as from a button that hands it over, submits
+/// nothing there until a fresh press, which submits once. Its repeats still break lines with Shift.
+#[test]
+fn an_ordinary_held_return_submits_no_field_it_moves_to() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = mount_input(
+        &s,
+        170,
+        nsh_core::ROOT_ID,
+        InputConfig {
+            multiline: true,
+            submit_behavior: Some(nsh_core::SubmitBehavior::Submit),
+            ..Default::default()
+        },
+    );
+    focus(&field);
+    let submits = |down: bool, repeat: bool, shift: bool| {
+        let event = KeyEvent {
+            repeat,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            ..key(VK_RETURN.0, down)
+        };
+        crate::input::dispatch_key(&s, event, crate::input::KeyOrigin::Native);
+        (s.take_events().iter())
+            .filter(|(_, kind, _)| *kind == EventKind::SubmitEditing)
+            .count()
+    };
+    assert_eq!(submits(true, true, false), 0, "held from before");
+    assert_eq!(submits(true, true, false), 0);
+    assert_eq!(submits(false, false, false), 0);
+    assert_eq!(submits(true, false, false), 1, "a fresh press");
+    assert_eq!(submits(true, true, false), 0, "and only that one");
+    assert_eq!(input.text(), "");
+    assert_eq!(submits(true, true, true), 0);
+    assert_ne!(input.text(), "", "a held Shift+Return breaks lines");
+    blur_all(&s);
+}
+
 /// The last state the app heard for `id`, from the events recorded so far.
 fn heard(surface: &Surface, log: &mut Log, id: NodeId) -> SensitiveState {
     log.extend(surface.take_events());

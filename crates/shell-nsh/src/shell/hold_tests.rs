@@ -779,8 +779,8 @@ pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
     thinking_in(shell, ThreadId(1));
 }
 
-/// As `thinking_in_chat`, with the hold's run named on `thread`.
-pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadId) {
+/// Hold 1 listened, was released and is sent, with no run named for it yet.
+pub(in crate::platform::shell) fn sent(shell: &mut Shell) {
     let now = Instant::now();
     let Join { mut mic, token, .. } = listening(shell, G1, now);
     shell.link.microphone_gate().release(G1);
@@ -808,6 +808,12 @@ pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadI
         }),
         now,
     );
+    assert!(shell.link.input_is(G1));
+}
+
+/// As `thinking_in_chat`, with the hold's run named on `thread`.
+pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadId) {
+    sent(shell);
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RunId(5),
@@ -892,6 +898,7 @@ const PLAYING: Frontier = Frontier {
     finished: None,
     silent: false,
     heard: false,
+    unspoken: [0; kumochi_shell_core::speaker::SEGMENT_WORDS],
 };
 /// Its playback stopped, or bound with talk-back off: no sound is coming, none of it heard.
 const SILENCED: Frontier = Frontier {

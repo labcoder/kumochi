@@ -312,6 +312,10 @@ stateDiagram-v2
 - **The stall timer.** Every move of a draining run re-arms it, under a new epoch, and only the latest epoch counts. A repeated or backward progress report, or a scene failure that drops nothing, doesn't re-arm it.
 - **Heard point.** It's the furthest played sample, with the answer's byte offset where heard speech ends. A text segment counts as heard to its end only when TTS finished it and all of it played, including by a quiet cursor at its total; one TTS failed counts only to its start. The quiet answer is the last word: later progress and played reports don't move the point.
 - **The delivered range.** A line break ends a segment, as does a sentence boundary or the existing length cut. The coordinator counts reply bytes on their delivery path, including paragraph breaks and unspoken text written in for a drawing's say. The segment's range is mapped to those bytes when it is cut. `ReplySegment` uses the same end as a fully heard segment; a partly heard segment uses the start. The hints do not govern audio.
+- **Silent drawing text.** A successful drawing receipt that carries its line as text rather than
+  assigning it a speech segment may send `ReplyUnsegmented` immediately afterward if queued speech
+  hints are open. The hint names the delivered byte range without reserving a segment, changing
+  the heard offset, or advancing reveal. It waits behind the same writes as the text.
 - **The stored point.** When the run is released (its outcome stored and the shell quiet, or gone), the brain writes the point to the run's row: segment, sample, and the byte offset into the run's answer text. The write is an UPDATE that only moves the point forward and never touches an active or deleted run. It's best effort, and NULL means unknown:
   - a run that played nothing, or whose store write failed, keeps NULL, because its stored text may lack what was heard;
   - a withdrawn attempt that discards delivered reply text leaves NULL; the live offsets still count that prefix, but history no longer does. Discarding only text that had not reached the delivery path does not invalidate the point;
@@ -778,7 +782,9 @@ install is committed and the worker is ready; otherwise CPU. That choice lasts f
 even if the GPU becomes ready between sentences. If a chosen GPU worker is lost, the reply's
 speech fails rather than changing voices. A later reply can take the CPU route, or use a new
 GPU worker after the installer's bounded reload. A memory refusal leaves the GPU unavailable
-until a later load; ordinary replies never retry the load. Removing or repairing the part waits
+until a later load; ordinary replies never retry the load. Only `voice::gpu` keeps the voice
+alive: the pump holds it weakly between Speaks, so a stopped or finished reply never keeps a
+retired voice, or its container, from being deleted. Removing or repairing the part waits
 for the owning job to confirm the worker has exited. Elsewhere the worker entry refuses before
 dispatching, and on Windows for
 another processor a load gets `Unsupported`. The worker and the brain share the request, reply
@@ -808,8 +814,11 @@ flowchart LR
   removed or found missing at start. Before the delete it empties the profile's folder, each
   entry through the platform's `remove_tree`, which deletes a junction or link as itself and never
   follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
-  junction the worker left there either. A folder that can't be emptied keeps the profile until the
-  next try; a folder Windows can't look up is left to the profile delete. With no capabilities
+  junction the worker left there either. A folder that can't be emptied, or a profile still in
+  use, keeps the profile, and the removal stays owed in the brain, so another Remove or the next
+  start tries again. Settings doesn't show the GPU part yet. While a removal is owed, the start-up
+  sweep for a missing part leaves the profile to it. A folder Windows can't look up is left to the
+  profile delete. With no capabilities
   Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
   launches with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` beside the job list and the two
   inherited pipe ends, which need no access check. The container SID is granted read and execute
@@ -1664,6 +1673,12 @@ flowchart LR
 
 ### Welcome's microphone check
 
+At larger text sizes, Welcome stacks the microphone controls below their labels and wraps
+long action labels so they stay inside the [scrolling body](onboarding.md#welcome-at-large-text-sizes).
+In both Welcome and Settings, the microphone picker shortens only the visible trigger text; the
+open list and the accessible value keep the full device name. At larger sizes, the voice preview
+and idle rows move their controls below their labels when there is not room beside them.
+
 Welcome's Voice step checks the microphone with shell-core's `voice::check::MicCheck`: one
 session on the link's `CollectionGate`, heard and never sent. `open` arms the gesture after the
 gate's latest and claims its start, and the host starts the same `MicOwner` a hold starts. A
@@ -1785,7 +1800,8 @@ Between the store's commit and the receipt reaching the shell, the words can be 
 and given back with a "Not sent" notice. No hold identity goes into the store, so the shell
 can't tell those apart. A pair the shell ends itself (NativeShell's `Shell::pair_lost`) leaves
 the brain running, so a turn there is likelier to be stored and also given back than after a
-crash.
+crash. A scene control refused on a pair the link had already closed gives the words back at once,
+so a receipt still queued behind it comes too late to stop them.
 
 The STT owner publishes serving-ready before Loaded in the same mutex-protected
 transition, after checking the current ask and shutdown. The serving loop retains

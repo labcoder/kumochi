@@ -282,6 +282,8 @@ impl Tapped for DataToBrain {
             Self::ImageBegin { .. } => "ImageBegin",
             Self::ImageChunk { .. } => "ImageChunk",
             Self::ImageAbort { .. } => "ImageAbort",
+            Self::LocalText { .. } => "LocalText",
+            Self::RepeatSentOn { .. } => "RepeatSentOn",
         }
     }
 
@@ -322,6 +324,7 @@ impl Tapped for DataToShell {
             Self::Work { .. } => "Work",
             Self::ReplySpeech { .. } => "ReplySpeech",
             Self::ReplySegment { .. } => "ReplySegment",
+            Self::ReplyUnsegmented { .. } => "ReplyUnsegmented",
             Self::ReplyMood { .. } => "ReplyMood",
             Self::TaskPage { .. } => "TaskPage",
             Self::ScenePreview { .. } => "ScenePreview",

@@ -132,112 +132,71 @@ fn a_screen_scene_is_stamped_with_the_picture_and_stored_without_its_boxes() {
     assert_eq!(boxes(shown), real);
 }
 
-#[test]
-fn screen_style_refuses_highlight_pad_before_replacing_marks() {
-    refuses_authored_style(
-        0,
-        "highlight",
-        "pad",
-        json!(12),
-        Delivery::CheckedReplacement,
-    );
+/// `marked`'s step with style written on both marks.
+fn styled(step: &str, label: &str, pad: f32, opacity: f32) -> String {
+    let mut step: Value = serde_json::from_str(&marked(step, label)).expect("step");
+    step["put"][0]["highlight"]["pad"] = json!(pad);
+    step["put"][0]["highlight"]["opacity"] = json!(opacity);
+    step["put"][1]["callout"]["opacity"] = json!(opacity);
+    step.to_string()
 }
 
 #[test]
-fn screen_style_refuses_highlight_opacity_before_replacing_marks() {
-    refuses_authored_style(
-        0,
-        "highlight",
-        "opacity",
-        json!(0),
-        Delivery::CheckedReplacement,
-    );
+fn a_new_screen_mark_is_drawn_and_kept_without_its_written_pad_or_opacity() {
+    let drawn = |second: String| {
+        let mut drawing = told(Ok(Geometry::FIXTURE));
+        let mut store = Store::default();
+        let begin = screen_begin("marks", "");
+        let args = envelope(&begin, &[marked("s1", "Open"), second.clone()]);
+        let records = crate::dispatch::validate_draw(&args)
+            .expect("preflight")
+            .records;
+        let checked = Input::CheckedCall {
+            thread: THREAD,
+            run: RunId(1),
+            call: CallId::new("a").expect("call id"),
+            records,
+        };
+        let out = store.run(&mut drawing, checked);
+        assert_eq!(out.calls[0].drawn, [wire("s1"), wire("s2")]);
+        assert!(out.calls[0].complete());
+
+        store.run(&mut drawing, record_of(1, "b", 0, &begin));
+        let streamed = second.replace("s2", "s3");
+        store.run(&mut drawing, record_of(1, "b", 1, &step(&streamed)));
+        let steps = [(1, 1), (2, 2)].map(|(held, stored)| {
+            let held = drawing.scenes[0].state.step(held).expect("the step");
+            (held.clone(), stored_step(&store, 0, stored))
+        });
+        let item = stored_item(draw_item(std::str::from_utf8(&args).expect("JSON")));
+        (steps, item)
+    };
+    let plain = drawn(marked("s2", "Other"));
+    for (pad, opacity) in [(12.0, 0.5), (0.0, 0.0), (-1.0, 1.5)] {
+        let written = drawn(styled("s2", "Other", pad, opacity));
+        assert_eq!(written, plain, "pad {pad}, opacity {opacity}");
+    }
 }
 
 #[test]
-fn screen_style_refuses_callout_opacity_in_a_streamed_continuation() {
-    refuses_authored_style(
-        1,
-        "callout",
-        "opacity",
-        json!(0),
-        Delivery::StreamedContinuation,
-    );
-}
-
-#[derive(Clone, Copy)]
-enum Delivery {
-    CheckedReplacement,
-    StreamedContinuation,
-}
-
-fn refuses_authored_style(index: usize, kind: &str, field: &str, value: Value, delivery: Delivery) {
+fn a_styled_screen_mark_is_still_refused_for_its_color() {
+    let begin = screen_begin("marks", "");
+    let mut colored: Value = serde_json::from_str(&styled("s1", "Open", 12.0, 0.5)).expect("step");
+    colored["put"][0]["highlight"]["color"] = json!("red");
     let mut drawing = told(Ok(Geometry::FIXTURE));
     let mut store = Store::default();
-    let first = screen_begin("marks", "");
-    let opened = store.run(
-        &mut drawing,
-        screen_call(1, "a", &first, &[marked("s1", "Open")]),
+    let args = envelope(&begin, &[colored.to_string()]);
+    let item = draw_item(std::str::from_utf8(&args).expect("JSON"));
+    let out = store.run(&mut drawing, call(1, "c", args));
+    let Some(CallError::Step(refusal)) = &out.calls[0].error else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(
+        (refusal.code, refusal.path.as_str()),
+        (ErrorCode::Unsupported, "put[0].color")
     );
-    assert_eq!(shown(&opened), 2);
-    let before = drawing.scenes[0].state.step(0).expect("first step").clone();
-    drawing.defer_preparation = true;
-
-    let mut bad: Value = serde_json::from_str(&marked("s2", "Other")).expect("step");
-    bad["put"][index][kind][field] = value;
-    let bad = bad.to_string();
-    let begin = match delivery {
-        Delivery::CheckedReplacement => screen_begin("new", ""),
-        Delivery::StreamedContinuation => first,
-    };
-    let args = envelope(&begin, std::slice::from_ref(&bad));
-    let out = match delivery {
-        Delivery::CheckedReplacement => {
-            let records = crate::dispatch::validate_draw(&args)
-                .expect("preflight")
-                .records;
-            store.run(
-                &mut drawing,
-                Input::CheckedCall {
-                    thread: THREAD,
-                    run: RunId(1),
-                    call: CallId::new("b").expect("call id"),
-                    records,
-                },
-            )
-        }
-        Delivery::StreamedContinuation => {
-            store.run(&mut drawing, record_of(1, "b", 0, &begin));
-            store.run(&mut drawing, record_of(1, "b", 1, &step(&bad)))
-        }
-    };
-    let [end] = out.calls.as_slice() else {
-        panic!("expected one draw result");
-    };
-    let Some(CallError::Step(refusal)) = &end.error else {
-        panic!("expected a field refusal at put[{index}].{field}");
-    };
-    assert_eq!(refusal.code, ErrorCode::Unsupported);
-    assert_eq!(refusal.path.as_str(), format!("put[{index}].{field}"));
-    assert_eq!(end.drawn.len(), 0);
-    assert!(!out.effects.iter().any(|effect| matches!(
-        effect,
-        Effect::PrepareDrawing(_)
-            | Effect::Store(StoreOp::Drawing {
-                write: Write::Step { .. },
-                ..
-            })
-            | Effect::RetireScenes { .. }
-    )));
     assert_eq!(shown(&out), 0);
-    assert_eq!(store.scenes.len(), 1);
-    assert_eq!(store.scenes[0].log.len(), 1);
-    assert_eq!(store.cleared, Vec::<SceneId>::new());
-    assert!(!drawing.scenes[0].gone);
-    assert_eq!(drawing.scenes[0].state.revision(), 1);
-    assert_eq!(drawing.scenes[0].state.step(0), Some(&before));
-    let native = draw_item(std::str::from_utf8(&args).expect("JSON"));
-    assert_eq!(arguments(&stored_item(native)), json!({"records": []}));
+    assert_eq!(arguments(&stored_item(item)), json!({"records": []}));
 }
 
 #[test]
@@ -1312,4 +1271,299 @@ fn an_overlay_belongs_to_what_its_authors_were_sent() {
     let digest = recovered.digest(THREAD);
     assert_eq!(digest.off_screen(), "[]");
     assert_eq!(digest.recipients().count(), 0);
+}
+
+/// What a model on this computer drew is that server's to read: no cloud line lists it, not even
+/// once a cloud model draws in it too, and another server's line doesn't. Restored, it's no
+/// model's.
+#[test]
+fn a_local_models_drawing_is_read_only_by_its_own_server() {
+    use crate::context::{ConnectionTag, PictureRecipient, Route};
+
+    let cloud = recipient("seen");
+    let (own, other) = (ConnectionTag(7), ConnectionTag(9));
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let mut draw = |drawing: &mut Drawing, run: u64, scene: &str, object: &str| {
+        store.run(
+            drawing,
+            call(
+                run,
+                &format!("c{run}"),
+                envelope(&begin(scene, "kept_alt"), &[text(object, object)]),
+            ),
+        );
+    };
+    draw(&mut drawing, 1, "public_scene", "public_object");
+    drawing.local_author(RunId(2), own);
+    draw(&mut drawing, 2, "local_scene", "local_object");
+    drawing.author(RunId(3), Some(&cloud));
+    draw(&mut drawing, 3, "seen_scene", "seen_object");
+    let digest = drawing.digest(THREAD);
+    let own_line = digest.line_on(own);
+    assert!(own_line.contains("public_object") && own_line.contains("local_object"));
+    assert!(!own_line.contains("seen_object"));
+    for line in [
+        digest.off_screen(),
+        digest.line_on(other),
+        digest.line_for(&cloud).expect("the recipient's line"),
+    ] {
+        assert!(line.contains("public_object"), "{line}");
+        assert!(
+            !line.contains("local_object") && !line.contains("local_scene"),
+            "{line}"
+        );
+    }
+
+    // The same server's pictured run reads it beside the screen's own.
+    let sees = PictureRecipient {
+        route: Route::local(own),
+        ..recipient("local")
+    };
+    drawing.local_author(RunId(4), own);
+    drawing.author(RunId(4), Some(&sees));
+    draw(&mut drawing, 4, "local_seen", "local_seen_object");
+    let digest = drawing.digest(THREAD);
+    let line = digest.line_for(&sees).expect("its line");
+    assert!(line.contains("local_object") && line.contains("local_seen_object"));
+    assert!(!digest.line_on(own).contains("local_seen_object"));
+
+    // A run it's kept from can't draw in it either, and a cloud one that ends up beside a local
+    // step loses its scene.
+    draw(&mut drawing, 5, "local_scene", "cloud_later");
+    draw(&mut drawing, 6, "public_scene", "public_later");
+    drawing.local_author(RunId(7), own);
+    draw(&mut drawing, 7, "public_scene", "local_later");
+    let digest = drawing.digest(THREAD);
+    assert!(!digest.off_screen().contains("local_scene"));
+    assert!(
+        !digest.off_screen().contains("public_scene"),
+        "now local too"
+    );
+    assert!(digest.line_on(own).contains("local_object"));
+    assert!(!digest.line_on(own).contains("cloud_later"));
+
+    let (recovered, _) = Drawing::recover(store.visible());
+    let digest = recovered.digest(THREAD);
+    assert_eq!((digest.off_screen(), digest.line_on(own)), ("[]", "[]"));
+}
+
+/// All a cloud run hears of a local scene is that its name is taken, whatever header it sends,
+/// live or restored.
+#[test]
+fn a_cloud_run_hears_only_that_a_local_scenes_name_is_taken() {
+    use crate::context::ConnectionTag;
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), ConnectionTag(7));
+    store.run(
+        &mut drawing,
+        call(
+            1,
+            "c1",
+            envelope(&begin("taken", "secret"), &[text("a", "secret")]),
+        ),
+    );
+    store.scenes[0].cloud = false;
+    let (mut restored, _) = Drawing::recover(store.visible());
+    let mut heard = Vec::new();
+    for (drawing, runs) in [(&mut drawing, [2, 3]), (&mut restored, [4, 5])] {
+        for (run, begin, object) in [
+            (runs[0], begin("taken", "secret"), "secret"),
+            (runs[1], sized("taken"), "b"),
+        ] {
+            let out = store.run(
+                drawing,
+                call(
+                    run,
+                    &format!("c{run}"),
+                    envelope(&begin, &[text("b", object)]),
+                ),
+            );
+            assert_eq!(error(&out.calls[0]), ErrorCode::SceneCleared);
+            heard.push(out.calls[0].tool_text());
+        }
+    }
+    heard.dedup();
+    assert_eq!(heard.len(), 1, "one answer for all four: {heard:?}");
+    assert!(!heard[0].contains("secret"), "{heard:?}");
+    assert_eq!(store.log(SceneId(1)).len(), 1, "nothing was drawn in it");
+}
+
+/// A cloud call under way loses its scene the moment a local run is in it: whether that run drew
+/// in a scene the call had begun, or stored its name first under another header.
+#[test]
+fn a_cloud_call_under_way_loses_a_scene_a_local_run_drew_in() {
+    use crate::context::ConnectionTag;
+
+    let mut heard = Vec::new();
+    for stored in [true, false] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        if stored {
+            let first = args("plan", &[text("a", "a")]);
+            store.run(&mut drawing, call(1, "c1", first));
+        }
+        store.run(&mut drawing, record_of(2, "c2", 0, &begin("plan", "")));
+        drawing.local_author(RunId(3), ConnectionTag(7));
+        let begins = if stored {
+            begin("plan", "")
+        } else {
+            sized("plan")
+        };
+        let mut out = store.run(
+            &mut drawing,
+            call(3, "c3", envelope(&begins, &[text("b", "secret")])),
+        );
+        if stored {
+            out = store.run(
+                &mut drawing,
+                record_of(2, "c2", 1, &step(&text("c", "mine"))),
+            );
+        }
+        let end = (out.calls.iter().find(|end| end.run == RunId(2))).expect("the call ended");
+        assert_eq!(error(end), ErrorCode::SceneCleared, "{stored}");
+        heard.push(end.tool_text());
+    }
+    assert!(
+        heard.iter().all(|text| !text.contains("secret")),
+        "{heard:?}"
+    );
+}
+
+/// Past the most scenes shown at once, a cloud run's new one takes a local scene's place before
+/// one it can see, so its own going never tells it there were others.
+#[test]
+fn a_cloud_scene_takes_a_local_ones_place_before_its_own() {
+    use crate::context::ConnectionTag;
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let most = u64::try_from(kumochi_protocol::message::MAX_VISIBLE_SCENES).expect("small");
+    for run in 1..=most + 1 {
+        if (2..=most).contains(&run) {
+            drawing.local_author(RunId(run), ConnectionTag(7));
+        }
+        let args = args(&format!("s{run}"), &[text("a", "a")]);
+        let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+        assert_eq!(out.calls[0].error, None);
+    }
+    let shown: Vec<_> = store.visible().iter().map(|row| row.scene.0).collect();
+    let kept: Vec<_> = (1..=most + 1).filter(|&scene| scene != 2).collect();
+    assert_eq!(shown, kept);
+}
+
+/// A cloud run never hears that local scenes fill what all scenes share: they leave the screen and
+/// its step is drawn. Without them it hears the budget is spent only for what it can see.
+#[test]
+fn local_scenes_make_room_for_a_cloud_run_instead_of_telling_it_they_are_there() {
+    use crate::context::ConnectionTag;
+
+    for local in [true, false] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        for run in 1..=3 {
+            if local {
+                drawing.local_author(RunId(run), ConnectionTag(7));
+            }
+            let args = args(&format!("s{run}"), &[crowd("w", 450, "")]);
+            let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+            assert_eq!(out.calls[0].error, None);
+        }
+        let out = store.run(
+            &mut drawing,
+            call(4, "c4", args("mine", &[crowd("w", 300, "")])),
+        );
+        let shown: Vec<_> = store.visible().iter().map(|row| row.scene).collect();
+        if local {
+            assert_eq!(out.calls[0].error, None);
+            assert_eq!(shown, [SceneId(4)]);
+        } else {
+            assert_eq!(
+                error(&out.calls[0]),
+                ErrorCode::OverBudget(Budget::LiveObjects)
+            );
+            assert_eq!(shown, [SceneId(1), SceneId(2), SceneId(3)]);
+        }
+    }
+}
+
+/// A step named `id` that puts `count` objects, with `rest` after them.
+fn crowd(id: &str, count: usize, rest: &str) -> String {
+    let puts: Vec<String> = (0..count)
+        .map(|n| format!(r#"{{"text":{{"id":"{id}{n}","text":"","at":[0,0]}}}}"#))
+        .collect();
+    format!(r#"{{"id":"{id}","put":[{}]{rest}}}"#, puts.join(","))
+}
+
+/// A cloud call's scene that a local run then filled is refused before any budget is asked, with
+/// the answer it always gets, though local scenes fill what all scenes share. Mutation: ask the
+/// budgets first.
+#[test]
+fn a_hidden_target_is_refused_before_any_budget() {
+    use crate::context::ConnectionTag;
+
+    let mut heard = Vec::new();
+    for (inside, others) in [(1, 1), (449, 500)] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        let first = args("plan", &[text("a", "a")]);
+        store.run(&mut drawing, call(1, "c1", first));
+        store.run(&mut drawing, record_of(2, "c2", 0, &begin("plan", "")));
+        for (run, scene, count) in [(3, "plan", inside), (4, "s4", others), (5, "s5", others)] {
+            drawing.local_author(RunId(run), ConnectionTag(7));
+            let args = args(scene, &[crowd("w", count, "")]);
+            let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+            let end = (out.calls.iter().find(|end| end.run == RunId(run))).expect("it ended");
+            assert_eq!(end.error, None, "{scene}");
+        }
+        let out = store.run(
+            &mut drawing,
+            record_of(2, "c2", 1, &step(&crowd("mine", 60, ""))),
+        );
+        let end = (out.calls.iter().find(|end| end.run == RunId(2))).expect("the call ended");
+        assert_eq!(error(end), ErrorCode::SceneCleared);
+        heard.push(end.tool_text());
+        assert_eq!(store.visible().len(), 3, "no local scene left for it");
+    }
+    assert_eq!(heard[0], heard[1], "how full they are changes nothing");
+}
+
+/// A cloud run's step that's wrong anyway gets the answer it would with no local scene there, and
+/// none leaves for it, whether it starts a scene or adds to one. Mutation: say the budget all
+/// scenes share is spent.
+#[test]
+fn a_wrong_step_hears_the_same_with_or_without_local_scenes() {
+    use crate::context::ConnectionTag;
+
+    let removes_nothing = r#","remove":["nope"]"#;
+    for adds in [false, true] {
+        let mut heard = Vec::new();
+        for local in [0, 3] {
+            let mut drawing = Drawing::default();
+            let mut store = Store::default();
+            if adds {
+                let first = args("mine", &[text("a", "a")]);
+                store.run(&mut drawing, call(9, "c9", first));
+            }
+            for run in 1..=local {
+                drawing.local_author(RunId(run), ConnectionTag(7));
+                let args = args(&format!("s{run}"), &[crowd("w", 450, "")]);
+                let out = store.run(&mut drawing, call(run, &format!("c{run}"), args));
+                assert_eq!(out.calls[0].error, None);
+            }
+            let shown = store.visible().len();
+            let wrong = args("mine", &[crowd("x", 300, removes_nothing)]);
+            let out = store.run(&mut drawing, call(10, "c10", wrong));
+            assert_eq!(
+                error(&out.calls[0]),
+                ErrorCode::UnknownRef,
+                "{adds} {local}"
+            );
+            heard.push(out.calls[0].tool_text());
+            assert_eq!(store.visible().len(), shown, "{adds} {local}");
+        }
+        assert_eq!(heard[0], heard[1], "{adds}");
+    }
 }

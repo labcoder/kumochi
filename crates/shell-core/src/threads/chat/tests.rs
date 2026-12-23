@@ -797,6 +797,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 screen,
                 repeat: None,
                 asking,
+                for_local: false,
                 asked_below: false,
             }),
         )
@@ -844,6 +845,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one row per page kind")]
 fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     let failed = |delivery, screen| PageEventKind::ConnectionFailed {
         failure: HistoryFailure {
@@ -885,6 +887,21 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
         ),
         (unproven, Some(RepeatHow::AskAgain), false),
         (PageEventKind::FailedUser, Some(RepeatHow::AskAgain), false),
+        (
+            PageEventKind::FailedLocal { failure: None },
+            Some(RepeatHow::AskAgain),
+            false,
+        ),
+        (
+            PageEventKind::FailedLocal {
+                failure: Some(HistoryFailure {
+                    cause: HistoryFailureCause::Refused,
+                    delivery: DeliveryProof::NotSent,
+                }),
+            },
+            Some(RepeatHow::TryAgain),
+            false,
+        ),
         (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Withdrawn,
@@ -2136,31 +2153,35 @@ fn a_live_turn_past_the_kept_prefix_shows_one_cut_part_and_its_work() {
 }
 
 #[test]
-fn a_model_change_is_its_own_notice_between_messages() {
-    let mut threads = open();
-    let mut chat = ChatRows::default();
-    let (id, _) = request(&mut threads);
-    let changed = PageEvent {
-        kind: PageEventKind::ModelChanged { choice: None },
-        text: String::new(),
-        ..event(2, 0)
-    };
-    page(
-        &mut threads,
-        id,
-        vec![event(3, 1), changed, event(1, 1)],
-        None,
-    );
-    update(&mut chat, &threads);
-    assert_eq!(
-        keys(&chat),
-        [
-            RowKey::Day(Day(1)),
-            RowKey::Event(EventId(1)),
-            RowKey::Notice(Notice::ModelChanged, Some(EventId(2))),
-            RowKey::Event(EventId(3)),
-        ]
-    );
+fn a_model_change_and_a_left_out_line_are_their_own_notices_between_messages() {
+    for (kind, notice) in [
+        (
+            PageEventKind::ModelChanged { choice: None },
+            Notice::ModelChanged,
+        ),
+        (PageEventKind::TurnsLeftOut, Notice::TurnsLeftOut),
+        (PageEventKind::OlderLeftOut, Notice::OlderLeftOut),
+    ] {
+        let mut threads = open();
+        let mut chat = ChatRows::default();
+        let (id, _) = request(&mut threads);
+        let line = PageEvent {
+            kind,
+            text: String::new(),
+            ..event(2, 0)
+        };
+        page(&mut threads, id, vec![event(3, 1), line, event(1, 1)], None);
+        update(&mut chat, &threads);
+        assert_eq!(
+            keys(&chat),
+            [
+                RowKey::Day(Day(1)),
+                RowKey::Event(EventId(1)),
+                RowKey::Notice(notice, Some(EventId(2))),
+                RowKey::Event(EventId(3)),
+            ]
+        );
+    }
 }
 
 /// Kumo's note that the user's turn stopped a task is its own notice, keyed by its event, between
@@ -2210,4 +2231,40 @@ fn an_issue_event_projects_its_own_draft() {
             Row::Issue(DraftId(9))
         ))
     );
+}
+
+#[test]
+fn an_answers_rows_above_are_its_own_text_and_unknown_while_older_ones_may_be() {
+    let said = |id, run: Option<u64>, kind| PageEvent {
+        run: run.map(RunId),
+        kind,
+        ..event(id, 1)
+    };
+    let text = || PageEventKind::AssistantText;
+    let work = PageEventKind::NoVisual { scene: SceneId(1) };
+    let newest_first = vec![
+        said(7, None, text()),
+        said(6, Some(2), text()),
+        said(5, Some(1), text()),
+        said(4, Some(1), work),
+        said(3, Some(1), text()),
+        said(2, Some(1), PageEventKind::User),
+        said(1, Some(2), text()),
+    ];
+    let above = |events: &[PageEvent], next, id| {
+        let mut threads = open();
+        let (asked, _) = request(&mut threads);
+        page(&mut threads, asked, events.to_vec(), next);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &threads);
+        chat.answer_above(&threads, RowKey::Event(EventId(id)))
+    };
+    let row = |id| RowKey::Event(EventId(id));
+    assert_eq!(above(&newest_first, None, 5), Some(vec![row(3)]));
+    assert_eq!(above(&newest_first, None, 3), Some(vec![]));
+    assert_eq!(above(&newest_first, None, 7), Some(vec![]));
+    assert_eq!(above(&newest_first[..3], Some(5), 5), None);
+    assert_eq!(above(&newest_first[..3], Some(5), 6), Some(vec![]));
+    assert_eq!(above(&newest_first[..3], None, 5), Some(vec![]));
+    assert_eq!(above(&newest_first, None, 9), None, "no such row");
 }

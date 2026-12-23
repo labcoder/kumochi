@@ -7,7 +7,7 @@
 mod tests;
 
 use std::future;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -51,7 +51,9 @@ pub(crate) struct Pump {
     output: OutputMode,
     /// The run whose speech the pump serves; only a Speak changes it.
     run: Option<RunId>,
-    gpu: Option<Arc<Resident>>,
+    /// The GPU voice the run speaks with, or `None` for the CPU's. Weak: only the voice's owner
+    /// keeps it, and its container, alive.
+    gpu: Option<Weak<Resident>>,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
     credit: u64,
     active: Option<Active>,
@@ -104,24 +106,34 @@ impl Pump {
         text: String,
         available_gpu: Option<Arc<Resident>>,
     ) {
-        self.serve(run, available_gpu);
+        let available_gpu = available_gpu.filter(|gpu| gpu.usable());
+        self.serve(run, available_gpu.as_ref());
         self.stop();
         let (out, events) = mpsc::channel(CHANNEL);
         let generation = self.tts.generation();
-        let speak = Speak {
-            segment: segment.0,
-            generation,
-            rate,
-            text,
-            out,
-            gpu: self.gpu.clone(),
+        // A lost GPU voice or a busy owner drops the Speak, which closes `events`: the segment
+        // fails like any stream that ends early.
+        let dispatched = match self.gpu.as_ref().map(Weak::upgrade) {
+            Some(None) => {
+                tracing::warn!("the reply's GPU voice is gone; the segment fails");
+                false
+            }
+            gpu => {
+                let speak = Speak {
+                    segment: segment.0,
+                    generation,
+                    rate,
+                    text,
+                    out,
+                    gpu: gpu.flatten(),
+                };
+                let sent = self.tts.try_speak(speak).is_ok();
+                if !sent {
+                    tracing::warn!("tts was busy; the segment fails");
+                }
+                sent
+            }
         };
-        // A busy owner drops the Speak, which closes `events`: the segment fails like any
-        // stream that ends early.
-        let dispatched = self.tts.try_speak(speak).is_ok();
-        if !dispatched {
-            tracing::warn!("tts was busy; the segment fails");
-        }
         self.active = Some(Active {
             segment,
             generation,
@@ -226,11 +238,11 @@ impl Pump {
         (run, event)
     }
 
-    fn serve(&mut self, run: RunId, available_gpu: Option<Arc<Resident>>) {
+    fn serve(&mut self, run: RunId, available_gpu: Option<&Arc<Resident>>) {
         if self.run != Some(run) {
             self.stop();
             self.run = Some(run);
-            self.gpu = available_gpu.filter(|gpu| gpu.usable());
+            self.gpu = available_gpu.map(Arc::downgrade);
             self.credit = 0;
         }
     }

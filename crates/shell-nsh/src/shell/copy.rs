@@ -21,6 +21,7 @@ pub(crate) struct PeekCopy {
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
     pub second: String,
+    pub drawing_notice: bool,
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
@@ -86,6 +87,7 @@ impl PeekCopy {
                 Glance::default()
             } else {
                 Glance {
+                    chord: Some(shortcut::DEFAULT),
                     voice: Some(if mood == Mood::Quiet {
                         Text::PeekVoiceOff
                     } else {
@@ -111,22 +113,38 @@ impl PeekCopy {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Glance<'a> {
+    /// The chord the hint names; none while none can be heard.
+    chord: Option<ShortcutChord>,
     voice: Option<Text>,
     model: &'a str,
 }
 
+impl Default for Glance<'_> {
+    fn default() -> Self {
+        Self {
+            chord: Some(shortcut::DEFAULT),
+            voice: None,
+            model: "",
+        }
+    }
+}
+
 impl<'a> Glance<'a> {
     pub(super) fn read(session: Option<&Session>, prefs: &'a Settings) -> Self {
+        let unread = Self {
+            chord: prefs.shortcut.named(),
+            ..Self::default()
+        };
         let Some(generation) = session.filter(|pair| pair.open()).map(Session::generation) else {
-            return Self::default();
+            return unread;
         };
         let Some(view) = prefs
             .view()
             .filter(|_| prefs.view_generation() == Some(generation))
         else {
-            return Self::default();
+            return unread;
         };
         let voice = if view.hold_to_talk {
             prefs.speech_input(generation).map(|part| match part {
@@ -146,6 +164,7 @@ impl<'a> Glance<'a> {
                 .default_model
                 .as_ref()
                 .map_or("", |model| model.model.as_str()),
+            ..unread
         }
     }
 
@@ -275,8 +294,10 @@ impl<'a> Key<'a> {
                 key.second = glance.voice;
                 key.model = Cow::Borrowed(glance.model);
             }
-            if keys.heard() && matches!(mood, Mood::Ready | Mood::Quiet) {
-                let chord = shortcut::HEARD;
+            if let Some(chord) = glance.chord
+                && keys.heard()
+                && matches!(mood, Mood::Ready | Mood::Quiet)
+            {
                 key.hint = Some((hint_line(glance.voice, chord), chord));
             }
         }
@@ -312,13 +333,13 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// A screen `line`, such as marks skipped for the answer on screen, takes the glance's place
-    /// on the second line, though never a failure's or a hold's warning that a task still runs.
-    pub(super) fn marks(self, line: Option<Text>) -> Self {
+    pub(super) fn glance_line(self, drawing: Option<Text>, marks: Option<Text>) -> Self {
+        let line = drawing.or(marks);
         if line.is_none() || self.destructive || self.second == Some(Text::PeekTaskRunning) {
             return self;
         }
         Self {
+            hint: if drawing.is_some() { None } else { self.hint },
             second: line,
             model: Cow::Borrowed(""),
             ..self
@@ -407,6 +428,10 @@ impl<'a> Key<'a> {
                     Some(task) => words.with_task(Text::PeekHoldStops, task),
                     None => self.second.map_or_else(String::new, |word| words.get(word)),
                 },
+                drawing_notice: matches!(
+                    self.second,
+                    Some(Text::DrawingReplacementFailed | Text::SavedDrawingRejected)
+                ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: self.model.clone().into_owned(),
                 action: self.action,

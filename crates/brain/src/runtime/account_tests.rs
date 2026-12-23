@@ -10,8 +10,8 @@ use kumochi_protocol::Secret;
 use kumochi_protocol::constants::SESSION_LOCK;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, AudioSession, ConnectionKind, ControlToBrain,
-    ControlToShell, DataToShell, Effort, ErrorKey, ModelChoice, ModelInfo, ModelSlug, Narration,
-    OutputGeneration, PartState, Phase, PlanState, SettingsOp, UserError,
+    ControlToShell, DataToShell, Effort, ErrorKey, FallbackReason, ModelChoice, ModelInfo,
+    ModelSlug, Narration, OutputGeneration, PartState, Phase, PlanState, SettingsOp, UserError,
 };
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -2315,6 +2315,78 @@ async fn the_catalog_is_read_retried_and_cleared_when_the_account_stops_being_us
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
+/// Why no models are listed is known only once the last read failed: not before it ends, nor while
+/// another is out, nor with a list. Mutation: say it whenever a read failed before.
+#[tokio::test]
+async fn a_failed_catalog_read_says_why_until_another_starts() {
+    let scratch = Scratch::new("account-catalog-unread");
+    let store = FakeStore::default();
+    let http = Catalog::answering([(503, String::new()), listing()]);
+    let mut accounts = seeded(&scratch, &store, http, LATER);
+    assert_eq!(accounts.unread(), None);
+    read_ended(&mut accounts).await;
+    assert_eq!(accounts.unread(), Some(FallbackReason::Unavailable));
+    accounts.handle(Input::Op(AccountOp::Retry));
+    assert_eq!(accounts.unread(), None);
+    read_ended(&mut accounts).await;
+    assert!(accounts.models().is_some());
+    assert_eq!(accounts.unread(), None);
+    accounts.close(Instant::now(), Instant::now()).await;
+}
+
+/// A message to `ChatGPT` whose models were never listed, because the read failed, is answered by
+/// the model on this computer. Mutation: keep the reason from the coordinator.
+#[tokio::test]
+async fn a_message_with_no_chatgpt_models_listed_is_answered_here() {
+    use super::anthropic::local_words::{now, reached, said_from, serving_here, submit};
+    use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::message::{RunId, ThreadId};
+
+    let scratch = Scratch::new("chatgpt-unlisted");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    std::fs::write(
+        scratch.dir().join(CONFIG_FILE),
+        "default_model = { connection = 'ChatGpt', model = 'gpt-6-sol', effort = 'Low' }",
+    )
+    .expect("config");
+    let store = FakeStore::default();
+    // One read when the brain starts, and one when the shell connects.
+    let http = Catalog::answering([(503, String::new()), (503, String::new())]);
+    let accounts = seeded(&scratch, &store, http, LATER);
+    let starts = Arc::new(AtomicU64::new(0));
+    let selected = crate::runtime::Selected::Account {
+        engine: Box::new(CountStarts(Arc::clone(&starts))),
+        asks: mpsc::unbounded_channel().1,
+    };
+    let mut brain = test_support::brain_on(&scratch, selected, accounts);
+    finish_catalog(&mut brain).await;
+    let serving = serving_here(&mut brain, 1).await;
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        while !matches!(shell.next_control().await.expect("control"),
+            Some(ControlToShell::Error(error)) if error.key() == ErrorKey::AccountOffline)
+        {}
+        submit(&mut shell, now(1, ThreadId(1))).await;
+        assert_eq!(reached(&mut shell, RunId(1), Phase::Done).await, None);
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("answered");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let read = timeout(PATIENCE, serving).await.expect("served");
+    assert_eq!(read.expect("server").len(), 1);
+    assert_eq!(starts.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        said_from(&scratch, RunId(1)),
+        ["user", "fell_back Unavailable", "assistant_text"]
+    );
+}
+
 #[tokio::test]
 async fn an_all_unknown_catalog_is_retryable_and_recovers_on_a_usable_list() {
     let scratch = Scratch::new("all-unknown-efforts");
@@ -3567,6 +3639,58 @@ async fn claude_codes_default_waits_for_chatgpt_to_have_no_account() {
     brain.attach_claude(ready_claude(&base).await);
     assert_eq!(brain.repaired_default(), None);
     brain.close().await;
+}
+
+/// With no default saved and no `ChatGPT` account, the model on this computer is the default the
+/// user has: Claude Code becoming ready doesn't replace it, nor does a repair queued before the
+/// server was saved.
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_codes_default_never_replaces_the_model_on_this_computer() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = kumochi_protocol::message::LocalModelId::new("m").expect("id");
+    let choice = |model: ModelSlug, connection| ModelChoice {
+        model,
+        effort: Effort::Low,
+        connection,
+    };
+    let local = choice(named(server, &id).slug, ConnectionKind::LocalChat);
+    for (name, local_first) in [("local-first", true), ("claude-first", false)] {
+        let base = crate::engines::claude_code::lane::tests::Base::new(name);
+        let scratch = Scratch::new(&format!("default-{name}"));
+        let mut brain = test_support::brain(&scratch, "");
+        let serving = |brain: &mut crate::runtime::Brain| {
+            brain
+                .set_local_server(Some((server, id.clone())))
+                .expect("serving");
+        };
+        if local_first {
+            serving(&mut brain);
+        }
+        brain.attach_claude(ready_claude(&base).await);
+        if !local_first {
+            serving(&mut brain);
+        }
+        assert_eq!(brain.repaired_default(), None, "{name}");
+        brain
+            .settings_ops
+            .push_back(crate::runtime::settings::Queued {
+                change: crate::runtime::settings::Change::User(
+                    kumochi_protocol::message::SettingsOp::SetDefaultModel(choice(
+                        ModelSlug::new("haiku").expect("valid"),
+                        ConnectionKind::ClaudeCode,
+                    )),
+                ),
+                epoch: crate::runtime::settings::BRAIN,
+            });
+        brain.pump_settings(None).expect("no link");
+        assert!(brain.settings_ops.is_empty(), "{name}: taken");
+        assert!(brain.config_write.is_none(), "{name}: nothing is written");
+        assert_eq!(brain.default_model(), Some(local.clone()), "{name}");
+        brain.close().await;
+    }
 }
 
 /// An ordinary sign-in is ready only once its check proves it, with no bearer out before then;

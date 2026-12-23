@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 pub use kumochi_scene::display::{LABEL_HALO, Shelf, label_cell, rounded_point, tessellate_fill};
-pub(crate) use kumochi_scene::theme::text_halo_rgb;
+pub(crate) use kumochi_scene::theme::{label_inks, text_halo_rgb};
 use kumochi_scene::{
     display,
     limits::{
@@ -56,9 +56,10 @@ pub const WARM_IDLE: Duration = Duration::from_secs(120);
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
 /// release of up to about 2 s, which an open can wait behind, and a second more.
 pub const OPEN_DEADLINE: Duration = Duration::from_secs(3);
-/// How long a retire may go unanswered before its host is uncertain [proposal, unmeasured]: the
-/// same release and a second more.
-pub const RETIRE_DEADLINE: Duration = Duration::from_secs(3);
+/// How long a retire may go unanswered before its host is uncertain: includes the separate
+/// macOS retirement proof, which can settle after `AppKit` leaves a native tracking loop.
+pub const RETIRE_DEADLINE: Duration =
+    Duration::from_secs(3).saturating_add(crate::stage::RETIRE_PROOF_GRACE);
 /// Reads a surface release or a device drop makes for rest to be proved, each after a sleep of
 /// at least 1 ms.
 pub const RELEASE_POLLS: u32 = 2_000;
@@ -68,9 +69,9 @@ pub const RELEASE_WAIT: Duration = Duration::from_millis(1).saturating_mul(RELEA
 /// How long the Mac's stage thread gives main to answer one op on its host [proposal,
 /// unmeasured].
 pub const MAIN_OP_DEADLINE: Duration = Duration::from_millis(150);
-/// Main ops a retire's teardown waits for at most, each for [`MAIN_OP_DEADLINE`]: the hide its
-/// blank also is, a destroy after that hide fails, and the last destroy.
-pub const TEARDOWN_MAIN_OPS: u32 = 3;
+/// Synchronous main ops a retire's teardown waits for, each for [`MAIN_OP_DEADLINE`]: the hide
+/// its blank also is, and a destroy after that hide fails.
+pub const TEARDOWN_MAIN_OPS: u32 = 2;
 /// Main ops an open waits for at most, each for [`MAIN_OP_DEADLINE`]: the open, the place, the
 /// show, the stack read, and the destroy after a refused stack.
 pub const OPEN_MAIN_OPS: u32 = 5;
@@ -81,6 +82,7 @@ const _: () = assert!(
         + MAIN_OP_DEADLINE
             .saturating_mul(TEARDOWN_MAIN_OPS)
             .as_millis()
+        + crate::stage::RETIRE_PROOF_GRACE.as_millis()
         + STAGE_SLACK.as_millis()
         <= RETIRE_DEADLINE.as_millis(),
     "a teardown's release, its main ops and its slack fit a retire"
@@ -92,6 +94,7 @@ const _: () = assert!(
         <= OPEN_DEADLINE.as_millis(),
     "a release an open waits behind, its main ops and its slack fit an open"
 );
+
 /// How long a frame may go unanswered from its submit [proposal, unmeasured]: the stage
 /// thread's image wait takes up to 1 s that nothing reports, and the draw follows it. RB-4c sets
 /// it from the cold at-limit build.
@@ -193,13 +196,16 @@ pub const LINE_VERTICES: usize = 2 * ROUND_VERTICES;
 pub const LINE_INDICES: usize = 2 * ROUND_INDICES;
 /// Pieces in the hold line's slot.
 pub const LINE_PIECES: usize = 2;
-/// The backing's slot on the GPU: four cards at the most, one rounded fill each, 20 vertices
-/// at the radius a card takes today.
-pub const BACKING_VERTICES: usize = 4 * 64;
-/// Indices in the backing's slot.
-pub const BACKING_INDICES: usize = 4 * 192;
-/// Pieces in the backing's slot, one a card.
-pub const BACKING_PIECES: usize = 4;
+/// Backing cards at the most, one a picture.
+pub const BACKING_CARDS: usize = 4;
+/// Outline points a backing card may take: what the radius a card takes today needs.
+pub const BACKING_POINTS: usize = 20;
+/// The backing's slot on the GPU: a card's fill takes a vertex a point, its line two.
+pub const BACKING_VERTICES: usize = BACKING_CARDS * 3 * BACKING_POINTS;
+/// Indices in the backing's slot: three a point for the fill at the most, and six for the line.
+pub const BACKING_INDICES: usize = BACKING_CARDS * 9 * BACKING_POINTS;
+/// Pieces in the backing's slot, a fill and a line a card.
+pub const BACKING_PIECES: usize = 2 * BACKING_CARDS;
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,
 /// whose border charges at least five outline points, and a second for a closed line of two
 /// kept points, whose return leg is its own piece; every line charges at least one segment. A

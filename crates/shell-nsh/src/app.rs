@@ -336,6 +336,7 @@ impl Component for EmptyApp {
         let kumo = signal(shell::Told::UNLINKED);
         let hold_level = settings.heard;
         let chords = signal(0_u64);
+        let pulls = shell::pull::KumoPull::default();
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
@@ -443,6 +444,7 @@ impl Component for EmptyApp {
             link,
             chat,
             cuts,
+            pulls.clone(),
             events,
             heard,
             drawing,
@@ -454,6 +456,18 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
+                // Dormant: no view opens a file window yet, so none is left waiting on one (OSC-857).
+                Next::PickImage(id) => {
+                    let failed = shell::chat::attach::FilePicked::Failed;
+                    drop(poster.try_send(NativeEvent::ImagePicked(id, failed)));
+                }
+                Next::SealImage(seal) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        let (id, sealed) = seal.run();
+                        route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                    }));
+                }
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);
@@ -582,6 +596,7 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::DismissAvailable(available) => panel.dismiss_available.set(available),
                 Next::DismissOffer(serial, offer) => panel.dismiss_offer(serial, offer),
                 Next::DismissAgain {
                     opening,
@@ -635,6 +650,7 @@ impl Component for EmptyApp {
                     (backdrop, appearance.saved),
                     (hold_level, spoken.clone()),
                     chords,
+                    pulls.clone(),
                 )
             });
         dock.into_element()
@@ -1031,6 +1047,8 @@ fn leave(
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
     let taskbar = natives.clone();
     drop(run_on_main_thread(move || {
+        Os::cancel_pull();
+        shell::seat::quit();
         Os::backdrop_stop();
         if let Some(set) = Os::SET_TASKBAR
             && set(None) != TaskbarApplication::Applied
@@ -1166,7 +1184,7 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
-mod tests;
+pub(in crate::platform) mod tests;
 
 /// How long the admitted profile folder stays held for an open that hasn't answered, so a file
 /// request that never answers can't keep it until the root ends.

@@ -114,13 +114,14 @@ conflict with Task Manager. This also rules out the Ctrl+left Alt+Shift+Win alia
 refuses Shift+Win+F23, left Alt+F4 and Win+Ctrl+F4, including their sided variants and supersets.
 
 The settings snapshot distinguishes an override that passed storage validation, a missing
-override and an invalid field. A stored custom chord does not authorize recognition.
-Missing or reset means left Ctrl+left Alt. An invalid field falls back to that default without
+override and an invalid field. A stored custom chord is the live one only once the shell's keys
+have checked it ([input.md](input.md#shortcut-capture-practice-and-binding)).
+Missing or reset means the platform's default. An invalid field falls back to that default, as does
+a function key this platform's keyboards can't send (F21 to F24 on the Mac), without
 rewriting the field; unrelated saves preserve it and other unknown settings. A wholly unreadable
 file keeps the existing read-only defaults. A paired `SetShortcut` save or reset uses the
-existing atomic write and ordered answer. This is storage and wire only: the live chord is
-still left Ctrl+left Alt. No editor sends this operation yet, and nothing installs the stored
-chord or projects its modifiers onto an Escape registration.
+existing atomic write and ordered answer. NativeShell's shortcut editor sends it. Nothing projects
+the chord's modifiers onto an Escape registration.
 
 ## Shell editor
 
@@ -573,6 +574,11 @@ them. It holds the `endpoint` and `model` it was given for and counts only while
 table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which
 still decides whether the screen's picture is taken at all. A table whose endpoint or model is missing
 or isn't readable names no server and stays on disk.
+
+A local model is saved as `default_model` only while its server is ready and lists it; a choice saved
+earlier stays while the server is away. With no saved default and ChatGPT signed out, the saved server's
+model stands in as the default. `SettingsView` shows it as one, and the settings go out again when it
+comes or goes, but nothing is written.
 
 `SetLocalServer(Some(LocalServer { address, model, pictures }))` appends tag 24 and saves the table,
 and `None` removes it. The address is a `LoopbackAddress`, so a message naming any other host, or a

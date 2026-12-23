@@ -7,6 +7,8 @@
 //! owner side's measure; and the label raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
 
+use std::time::Duration;
+
 #[cfg(windows)]
 #[expect(
     unsafe_code,
@@ -35,6 +37,10 @@ pub const HOSTS: bool = self::macos::HOSTING;
 /// Whether this system's stage opens a host for a drawing: no other system has one.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const HOSTS: bool = false;
+
+/// Extra time to prove a hidden panel is gone on a system that destroys it off the stage thread.
+pub(crate) const RETIRE_PROOF_GRACE: Duration =
+    Duration::from_secs(if cfg!(target_os = "macos") { 2 } else { 0 });
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use self::host::Window;
@@ -247,7 +253,7 @@ pub(crate) fn shape_label<T>(
     };
     let weight = if bold { Weight::Bold } else { Weight::Regular };
     let halo = page_halo.map_or(LabelHalo::Off, |_| halo);
-    let ring = halo != LabelHalo::Off;
+    let ring = halo.rings();
     units(text, text16);
     let shaped = native(text16, size, weight, max_width, align);
     text16.fill(0);

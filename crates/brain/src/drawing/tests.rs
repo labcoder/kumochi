@@ -1740,6 +1740,7 @@ impl Store {
                             header: json(header),
                             log: Vec::new(),
                             public: true,
+                            cloud: true,
                         });
                         scene
                     }
@@ -3412,6 +3413,7 @@ fn wide(scene: u64) -> StoredScene {
         },
         log,
         public: true,
+        cloud: true,
     }
 }
 
@@ -3806,6 +3808,7 @@ fn debug_and_display_never_carry_drawing_content() {
         header,
         log: Vec::new(),
         public: true,
+        cloud: true,
     };
     let mut deferred = Drawing {
         defer_preparation: true,
@@ -4061,4 +4064,77 @@ fn the_digest_follows_a_remove_a_stop_cut_and_a_deleted_thread() {
     );
     store.run(&mut drawing, Input::ThreadDeleted { thread: THREAD });
     assert_eq!(drawing.digest(THREAD).as_str(), "[]");
+}
+
+#[test]
+fn a_cloud_redraw_and_its_companion_do_not_evict_another_tasks_drawing() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    for name in ["x", "y"] {
+        let mut other = call(1, name, args(name, &[text(name, name)]));
+        if let Input::Call { thread, .. } = &mut other {
+            *thread = ThreadId(8);
+        }
+        store.run(&mut drawing, other);
+    }
+    store.run(
+        &mut drawing,
+        call(1, "old", args("old", &[text("old", "old")])),
+    );
+    let begin = r#"{"begin":{"v":1,"scene":"new","surface":"overlay","alt":""}}"#;
+    let step = r#"{"step":{"id":"n","put":[{"shape":{"id":"n","kind":"rect","box":[0,0,9,9]}}]}}"#;
+    for (index, bytes) in [(0, begin), (1, step)] {
+        let out = drawing
+            .handle_with(
+                Input::Record {
+                    thread: THREAD,
+                    run: RunId(1),
+                    call: CallId::new("new").expect("redraw call"),
+                    index,
+                    bytes: bytes.as_bytes().to_vec(),
+                },
+                crate::drawing::RedrawPolicy::Cloud,
+            )
+            .expect("cloud redraw record");
+        store.settle(&mut drawing, out);
+    }
+    store.run(
+        &mut drawing,
+        call(1, "side", args("side", &[text("side", "side")])),
+    );
+    let visible: Vec<_> = store.visible().iter().map(|scene| scene.scene).collect();
+    assert_eq!(visible, [SceneId(1), SceneId(2), SceneId(4), SceneId(5)]);
+}
+
+#[test]
+fn a_cloud_redraw_does_not_hold_a_local_original_for_first_paint() {
+    use crate::{context::ConnectionTag, drawing::RedrawPolicy};
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), ConnectionTag(2));
+    store.run(
+        &mut drawing,
+        call(1, "local", args("local", &[text("a", "local")])),
+    );
+    let begin = r#"{"begin":{"v":1,"scene":"cloud","surface":"overlay","alt":""}}"#;
+    let step =
+        r#"{"step":{"id":"s1","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}}"#;
+    for (index, bytes) in [(0, begin), (1, step)] {
+        let out = drawing
+            .handle_with(
+                Input::Record {
+                    thread: THREAD,
+                    run: RunId(2),
+                    call: CallId::new("cloud").expect("redraw call"),
+                    index,
+                    bytes: bytes.as_bytes().to_vec(),
+                },
+                RedrawPolicy::Cloud,
+            )
+            .expect("cloud redraw record");
+        store.settle(&mut drawing, out);
+    }
+    let visible: Vec<_> = store.visible().iter().map(|scene| scene.scene).collect();
+    assert_eq!(visible, [SceneId(2)]);
 }

@@ -23,6 +23,23 @@ fn draw_schema_stays_within_its_reviewed_growth_budget() {
 }
 
 #[test]
+fn diagram_titles_use_the_same_bounded_text_in_the_offer_and_reader() {
+    for (title, accepted) in [
+        (json!(""), true),
+        (json!("é".repeat(400)), true),
+        (json!("é".repeat(401)), false),
+        (json!(12), false),
+    ] {
+        let record = json!({"step":{"id":"s","put":[{"diagram":{"id":"d","title":title}}]}});
+        assert_eq!(valid(&record), accepted);
+        assert_eq!(
+            parse_record(&serde_json::to_vec(&record).expect("diagram JSON")).is_ok(),
+            accepted,
+        );
+    }
+}
+
+#[test]
 fn draw_schema_allows_only_the_new_optional_ids_and_known_colour_aliases() {
     assert!(
         valid(&json!({"step":{"put":[{"edge":{"from":"a","to":"b","color":"cyan"}}]}})),
