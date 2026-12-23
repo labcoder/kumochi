@@ -75,6 +75,8 @@ struct State {
     framing: Cell<bool>,
     /// The view has a window of his own open for him.
     window: Cell<bool>,
+    /// The dock's scale as he was grabbed, which that window keeps.
+    scale: Cell<f32>,
     view: RefCell<Weak<dyn Fn()>>,
     /// Told whether he is away, for a mount to outlive the peek while he is.
     away: RefCell<Weak<dyn Fn(bool)>>,
@@ -108,6 +110,7 @@ impl KumoPull {
             moved: Cell::new(false),
             framing: Cell::new(false),
             window: Cell::new(false),
+            scale: Cell::new(1.0),
             view: RefCell::new(Weak::<fn()>::new()),
             away: RefCell::new(Weak::<fn(bool)>::new()),
         }))
@@ -142,6 +145,9 @@ impl KumoPull {
             return false;
         };
         let shown = self.0.live.get().map_or(home, |live| live.lift.body(now));
+        if let Some(dock) = self.0.dock.get() {
+            self.0.scale.set(dock.scale);
+        }
         self.0.offer.set(None);
         self.show(Some(Live {
             held: Some(stamp),
@@ -282,8 +288,13 @@ impl KumoPull {
         }
     }
 
-    /// Where he goes from `origin`: the peek, or the bar it closed into.
+    /// Where he goes from `origin`: the peek, or the bar it closed into. None once the dock's scale
+    /// changed: his window can't take him there, so he is just there again.
     fn home(&self, origin: Origin) -> Option<Body> {
+        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
+        if scale.is_some_and(|scale| scale != self.0.scale.get().to_bits()) {
+            return None;
+        }
         self.rest(origin).or_else(|| bar_body(self.0.dock.get()?))
     }
 
@@ -343,7 +354,8 @@ pub(crate) fn offer() -> Offer {
     use kumochi_shell_core::presence::drag::Generation;
     use kumochi_shell_core::presence::perch::target_fixtures::{HOST, host};
 
-    let target = |_| Some(host(HOST, 0));
+    let host = host(HOST, 0);
+    let target = |_| Some(host);
     let mut candidates = Candidates::default();
     let sample = candidates.sample(Generation::new(1), [300, 210], Instant::now(), target);
     let Sample::Arm(_, watch, _) = sample else {
@@ -352,6 +364,7 @@ pub(crate) fn offer() -> Offer {
     Offer {
         watch,
         label: sentinel(),
+        area: host.work_area,
     }
 }
 
@@ -567,6 +580,42 @@ mod tests {
         assert!(!pulls.away());
         pulls.perched(None, home);
         assert_eq!(pulls.sample(home, FULL), (None, false));
+    }
+
+    /// Mutation: fly him home in the units of a scale the dock no longer has.
+    #[test]
+    fn a_dock_of_another_scale_has_him_at_once_however_he_was_away() {
+        let now = Instant::now();
+        let twice = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 2880, 1800],
+            2.0,
+            Some(Visibility::Open),
+        );
+        let gone = |pulls: &KumoPull| {
+            assert_eq!(pulls.sample(now, FULL), (None, false));
+            assert!(!pulls.away());
+            assert!(pulls.grab(8, Origin::Dock, [1440, 120], now), "there again");
+            pulls.step(PullInput::Up([1800, 800]), now);
+            assert!(pulls.sample(now, FULL).0.is_some(), "and he can fly");
+        };
+
+        let returning = pulled(now);
+        returning.step(PullInput::Up([900, 400]), now);
+        returning.placed(twice, now);
+        gone(&returning);
+
+        let held = pulled(now);
+        held.placed(twice, now);
+        assert_eq!(held.held(), Some(7), "until its surface ends it");
+        held.step(PullInput::Lost, now);
+        gone(&held);
+
+        let seated = pulled(now);
+        seated.step(PullInput::Landed(seat(4, 500.0)), now);
+        seated.placed(twice, now);
+        seated.perched(None, now);
+        gone(&seated);
     }
 
     /// Mutations: show another pull's offer; keep the last one once he is let go.

@@ -7,7 +7,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_shell_core::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchGen};
+use kumochi_shell_core::platform::host::{
+    HostChange, HostFacts, HostId, Label, PhysicalRect, Reading, WatchGen,
+};
 use kumochi_shell_core::presence::carry::{self, Candidates, Event, Sample};
 use kumochi_shell_core::presence::drag::Generation;
 use kumochi_shell_core::presence::kumo::Body;
@@ -59,6 +61,8 @@ impl Notices {
 pub(crate) struct Offer {
     pub(crate) watch: WatchGen,
     pub(crate) label: Label,
+    /// The work area that window is in, where the label has to be to be read.
+    pub(crate) area: PhysicalRect,
 }
 
 /// What a look at the seat asks.
@@ -125,6 +129,11 @@ impl<H: Hosts> Perch<H> {
         self.seat.as_ref().map(|(seat, _)| seat.host())
     }
 
+    /// Where he sits on it; none while covered.
+    pub(crate) fn body(&self) -> Option<Body> {
+        self.seat.as_ref()?.0.body()
+    }
+
     /// The pull under way.
     pub(crate) fn carried(&self) -> Option<u64> {
         self.carry.as_ref().map(|carry| carry.stamp)
@@ -165,10 +174,13 @@ impl<H: Hosts> Perch<H> {
             return false;
         };
         let hosts = self.hosts.clone();
+        let mut area = None;
         let sample = self
             .candidates
             .sample(Generation::new(carry.stamp), carry.at, now, |point| {
-                seat_target(&hosts.at(point)?, point)
+                let target = seat_target(&hosts.at(point)?, point)?;
+                area = Some(target.work_area);
+                Some(target)
             });
         let before = carry.offer;
         let watching = self.candidates.watching();
@@ -177,10 +189,14 @@ impl<H: Hosts> Perch<H> {
             (carry.watch, carry.offer, carry.shown) = (None, None, None);
         }
         match sample {
-            Sample::Arm(id, w, label) => match hosts.watch(id, w, &self.notices) {
-                Some(watch) => {
+            Sample::Arm(id, w, label) => match hosts.watch(id, w, &self.notices).zip(area) {
+                Some((watch, area)) => {
                     carry.watch = Some((w, watch));
-                    carry.offer = Some(Offer { watch: w, label });
+                    carry.offer = Some(Offer {
+                        watch: w,
+                        label,
+                        area,
+                    });
                 }
                 None => self.candidates.watch_failed(w),
             },
@@ -190,6 +206,9 @@ impl<H: Hosts> Perch<H> {
                 }
             }
             Sample::Same => {}
+        }
+        if let (Some(offer), Some(area)) = (&mut carry.offer, area) {
+            offer.area = area;
         }
         carry.offer != before
     }

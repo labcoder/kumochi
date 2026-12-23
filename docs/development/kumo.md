@@ -235,6 +235,9 @@ sequenceDiagram
   too soon after the last read. A watched window that moves or goes is read again at once.
 - **One watch.** The last window's watch ends before the next one's begins, and a window that can't
   be watched isn't offered.
+- **Always readable.** The label hangs under him, or goes over his head where the work area ends
+  too soon below, and it is cut to that work area at the sides (`hung` in `ui/kumo/away.rs`). So a
+  window whose label was drawn is one the person could read.
 - **Asked from inside.** A native call can deliver a watch's notice or a pointer message from
   within itself. Both only join a queue, which the call further up serves in order.
 - The label is screen text: it is drawn, its `Debug` prints a length, and nothing logs it.
@@ -264,12 +267,19 @@ sequenceDiagram
   poses carry the revision they were worked out from, and one from an older revision is dropped, so
   a late frame never takes him back, even to the same pixels.
 - **Covered.** `place_above` puts his window directly above the host's in the stacking order, so
-  whatever covers the host covers him. A host that is off screen for now hides him and keeps the
-  seat. A refusal is looked at once more, since a host sliding off with its Space refuses too; a
-  second one sends him home.
+  what covers the host covers him. On the Mac it only keeps his window the nearest of ours: another
+  app's window that ends up between the two covers the host and not him, until the host is next
+  raised (`platform/macos/above.rs`). A host that is off screen for now hides him and keeps the
+  seat.
+- **Refused.** The system can refuse to move his window or to put it above the host's. Either is
+  looked at once more, since a host sliding off with its Space refuses too, and a second refusal
+  sends him home: he is never said to be where his window isn't.
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.
+- **Another scale.** His window keeps the dock's scale it opened at, which on the Mac is also the
+  unit of every place on the desktop. When the dock's scale changes, the seat ends and he is on the
+  dock at once, with no flight.
 
 The following sections describe the GPUI adapter.
 

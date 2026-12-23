@@ -29,6 +29,8 @@ pub(in crate::platform::shell) struct System {
     inside: RefCell<Vec<(WatchGen, HostChange)>>,
     pub(in crate::platform::shell) notices: Notices,
     pub(in crate::platform::shell) own: RefCell<Vec<Own>>,
+    /// How many more moves of his window the system won't make.
+    pub(in crate::platform::shell) unmoved: Cell<u32>,
     /// The system won't put his window anywhere.
     pub(in crate::platform::shell) stuck: Cell<bool>,
     /// The host starts to slide off screen as his window is next put above it.
@@ -74,7 +76,9 @@ impl Hosts for Fake {
 
     fn place(&self, frame: [i32; 4], _: f32) -> bool {
         self.0.own.borrow_mut().push(Own::Place(frame));
-        true
+        let left = self.0.unmoved.get();
+        self.0.unmoved.set(left.saturating_sub(1));
+        left == 0
     }
 
     fn stand(&self, host: Option<HostId>) -> bool {
@@ -191,6 +195,24 @@ fn the_offer_follows_what_is_under_him_even_at_rest() {
         desk.perch.released(3, BAR).is_some(),
         "a late label is no news"
     );
+}
+
+/// Mutation: keep the work area the window was first read in.
+#[test]
+fn an_offer_has_the_work_area_its_window_is_in_now() {
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    let watch = desk.named(1);
+    let mut moved = facts(HOST, 0);
+    assert_eq!(
+        desk.perch.offer().expect("offered").area,
+        moved.caption.work_area
+    );
+    moved.caption.work_area.bottom -= 200;
+    desk.system.windows.replace(vec![moved]);
+    desk.told(watch, HostChange::Moved);
+    assert!(desk.perch.sample(desk.now), "the label may have to move");
+    let offer = desk.perch.offer().expect("still offered");
+    assert_eq!((offer.watch, offer.area), (watch, moved.caption.work_area));
 }
 
 /// Mutation: offer a window nobody watches.

@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use kumochi_shell_core::platform::host::Label;
+use kumochi_shell_core::platform::host::{Label, PhysicalRect};
 use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -33,6 +33,9 @@ use crate::words::with_catalog;
 /// The widest the label gets, its height and how far its top hangs under his floor, in points of the
 /// dock's display; a longer name is cut short.
 const LABEL: [f64; 3] = [320.0, 32.0, 10.0];
+
+/// How far his head is above his floor, in widths.
+const HEAD: f64 = 0.68;
 
 /// The surface under him where there is none: too far below to take his shadow, in body units.
 const NOWHERE: f32 = -1e3;
@@ -296,7 +299,10 @@ fn content(
         )
         .child(cloud)
         .child(label(off, (away, zoom), move || {
-            place.with(|place| hung(place.unwrap_or_default(), zoom.get()))
+            let Off { body, offer, .. } = off.get();
+            offer.map_or([0.0; 4], |offer| {
+                hung(sheet, body, offer.area, [scale.into(), here.get()])
+            })
         }))
 }
 
@@ -349,17 +355,29 @@ fn fall(body: Body, seat: Body) -> f32 {
     (across.hypot(down) / body.width) as f32 * BODY
 }
 
-/// Where the label hangs under him at `place`: its left, top and size in points, `zoom` of which
-/// make one of the dock's display.
+/// Where the label is in his window around `body`: its left, top and size in points of the display
+/// he is over. `scale` pixels make a point of the dock's display and `here` one of that. It hangs
+/// under him, or over his head where `area` ends too soon below, and is cut to `area` at the
+/// sides, so it can always be read there.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::as_conversions,
     reason = "small whole sizes"
 )]
-fn hung(place: Place, zoom: f32) -> [f32; 4] {
-    let [width, height, gap] = LABEL.map(|part| part as f32 * zoom);
-    let foot = place.frame[0] + place.k[0];
-    [foot - width / 2.0, place.k[1] + gap, width, height]
+fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -> [f32; 4] {
+    let [width, height, gap] = LABEL.map(|part| part * scale);
+    let [x, y, ..] = sheet.frame(body);
+    let [left, right, bottom] = [area.left - x, area.right - x, area.bottom - y].map(f64::from);
+    let [foot, floor] = sheet.foot;
+    let under = floor + gap;
+    let top = if under + height <= bottom {
+        under
+    } else {
+        (floor - HEAD * body.width - gap - height).max(0.0)
+    };
+    let left = left.max(foot - width / 2.0);
+    let width = right.min(foot + width / 2.0) - left;
+    [left, top, width, height].map(|side| (side / here) as f32)
 }
 
 /// The label for the window he would be dropped on, at `frame` in his own. Once it has shown,
