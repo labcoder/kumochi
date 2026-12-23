@@ -1,10 +1,10 @@
-//! The Mac desktop as the presence places onto it: Quartz displays mapped onto physical pixels
-//! with one integer scale, refusing any arrangement that doesn't map exactly. Plain data, no
-//! operating-system calls; a Mac presence adapter reads the displays and the visible frame and
-//! hands them here.
+//! The Mac desktop as the presence places onto it: Quartz displays mapped onto physical pixels,
+//! each at its own integer scale, and the primary among them. Plain data, no operating-system
+//! calls; a Mac presence adapter reads the displays and the visible frame and hands them here.
 //!
-//! The mapping is the screen worker's too (`kumochi_protocol::geometry::quartz`), so the shell
-//! never places onto a desktop whose picture the worker would refuse.
+//! The mapping is the screen worker's too (`kumochi_protocol::geometry::quartz`), so a physical
+//! point names the same pixel to both. A display that doesn't map is left out alone; only a
+//! primary that doesn't map leaves nothing to place onto.
 
 use kumochi_protocol::geometry::quartz;
 pub use kumochi_protocol::geometry::quartz::{Display, Screen};
@@ -12,13 +12,15 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
 use super::geometry::peek::DisplayTop;
 
-/// The arrangement can't be placed onto exactly: no display, no primary at the origin,
-/// mirroring, a fractional or mixed scale, a fractional or overflowing rectangle, or overlap.
+/// Nothing to place onto: the primary doesn't map onto physical pixels exactly. There is no
+/// display at the Quartz origin, or the first one there has a mode that can't be read, a
+/// fractional scale or a fractional or overflowing rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the display arrangement doesn't map onto physical pixels exactly")]
+#[error("the primary display doesn't map onto physical pixels exactly")]
 pub struct UnsupportedLayout;
 
-/// Every display mapped with one scale, and the primary (the display at the Quartz origin).
+/// Every display that maps, each at its own scale, and the primary (the first display Quartz
+/// lists at its origin).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Desktop {
     displays: Vec<Display>,
@@ -27,13 +29,19 @@ pub struct Desktop {
 
 impl Desktop {
     /// # Errors
-    /// [`UnsupportedLayout`] for any arrangement the screen worker would refuse, or one with no
-    /// display at the Quartz origin.
+    /// [`UnsupportedLayout`] when the primary, the first display Quartz lists at its origin,
+    /// doesn't map. Another display is never taken for it, not even a mirror's copy over the
+    /// same points.
     pub fn map(screens: &[Screen]) -> Result<Self, UnsupportedLayout> {
-        let displays = quartz::displays(screens).ok_or(UnsupportedLayout)?;
+        let primary = screens
+            .iter()
+            .find(|screen| screen.origin.map(quartz::whole) == [Some(0), Some(0)])
+            .ok_or(UnsupportedLayout)?
+            .id;
+        let displays = quartz::displays(screens);
         let primary = displays
             .iter()
-            .position(|display| display.origin == [0, 0])
+            .position(|display| display.id == primary && display.origin == [0, 0])
             .ok_or(UnsupportedLayout)?;
         Ok(Self { displays, primary })
     }
@@ -66,7 +74,8 @@ impl Desktop {
     }
 
     /// The display under a Quartz point, chosen in points before any scaling, and the point on
-    /// physical pixels. A point on no display, or not a finite number, has neither.
+    /// that display's physical pixels. A point on no display that maps, or not a finite number,
+    /// has neither.
     pub fn physical(&self, point: [f64; 2]) -> Option<(&Display, PhysicalPoint)> {
         let display = self.displays.iter().find(|display| {
             (0..2).all(|axis| {
@@ -75,7 +84,12 @@ impl Desktop {
             })
         })?;
         let scale = f64::from(display.scale);
-        let [x, y] = point.map(|side| pixel((side * scale).floor()));
+        let offset = display.offset();
+        // Rounded on the display's own scale first, then moved by whole pixels to its place.
+        let [x, y] = [0, 1].map(|axis| {
+            let own = pixel((point[axis] * scale).floor())?;
+            i32::try_from(i64::from(own) + offset[axis]).ok()
+        });
         Some((display, PhysicalPoint([x?, y?])))
     }
 
