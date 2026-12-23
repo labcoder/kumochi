@@ -5,7 +5,10 @@ use std::fmt;
 use kumochi_scene::{DrawRecord, StepError, TokenError, Tokenizer, parse_draw_input};
 use sha2::{Digest as _, Sha256};
 
-use super::{Caller, DrawAction, Ledger, LedgerKey, Prepared, Step, Tool};
+use super::{
+    Caller, DrawAction, Ledger, LedgerKey, MAX_ARGS, Prepared, RunCtx, Step, Tool, ToolError,
+    ToolOutput, permitted,
+};
 use crate::drawing::CallError;
 use crate::engines::ToolName;
 
@@ -50,6 +53,38 @@ pub(super) fn complete(
     Step::Screen {
         key,
         draw: DrawAction::Complete(draw),
+    }
+}
+
+pub(super) fn small(run: &mut RunCtx<'_>, caller: Caller, name: ToolName, args: &[u8]) -> Step {
+    if name != ToolName::Draw || matches!(caller, Caller::Mcp { .. }) {
+        return Step::Answer(ToolOutput::Error(ToolError::NotHere));
+    }
+    let key = caller.key();
+    let hash = (args.len() <= MAX_ARGS).then(|| {
+        let mut hash = Sha256::new();
+        hash.update(b"small-draw\0");
+        hash.update(args);
+        hash.finalize().into()
+    });
+    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, || hash) {
+        return step;
+    }
+    let admitted = permitted(run, key.route, name)
+        .and_then(|_| run.control.check().map_err(ToolError::from))
+        .and_then(|()| hash.ok_or(ToolError::TooLarge));
+    let hash = match admitted {
+        Ok(hash) => hash,
+        Err(error) => {
+            run.ledger.refuse(&key, name, error);
+            return Step::Answer(ToolOutput::Error(error));
+        }
+    };
+    run.ledger.reserve(&key, caller);
+    run.ledger.bind_draw(&key, hash);
+    Step::Screen {
+        key,
+        draw: DrawAction::Small(args.to_vec()),
     }
 }
 

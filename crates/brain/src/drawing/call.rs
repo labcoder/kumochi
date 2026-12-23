@@ -503,9 +503,7 @@ impl Drawing {
         };
         let name = WireId::try_from(format!("small-{}-{}", call.run.0, call.id.as_str()))
             .expect("the run and host draw call form a bounded scene id");
-        let current = if self.small_targets(call.thread, tag) != targets {
-            Err(small::SmallError::StaleTarget)
-        } else {
+        let current = if self.small_targets(call.thread, tag) == targets {
             match targets {
                 [] => Ok(None),
                 [target] => self
@@ -514,6 +512,8 @@ impl Drawing {
                     .ok_or(small::SmallError::StaleTarget),
                 _ => Err(small::SmallError::AmbiguousTarget),
             }
+        } else {
+            Err(small::SmallError::StaleTarget)
         };
         match small::create_or_add(args, &name, current) {
             Ok(small::Expansion { plan, notes }) => {
@@ -524,6 +524,7 @@ impl Drawing {
                         self.end(at, None, out);
                         None
                     }
+                    #[cfg(test)]
                     small::Plan::Replace(_) => {
                         self.end(
                             at,

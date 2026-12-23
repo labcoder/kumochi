@@ -62,7 +62,7 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
     ] {
         let targets = drawing.small_targets(THREAD, LOCAL);
         let out = store.run(&mut drawing, local(1, call, targets, arguments));
-        assert!(trace(&out).is_empty());
+        assert_eq!(trace(&out), Vec::<String>::new());
         assert_eq!(
             out.calls[0].tool_text(),
             "drawn: []; stopped: Redraw is not available.; This tool cannot remove existing boxes or arrows."
@@ -93,14 +93,14 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
     assert_eq!(store.cleared, []);
 
     let stale = store.run(&mut drawing, local(2, "draw-2", targets, addition));
-    assert!(trace(&stale).is_empty());
+    assert_eq!(trace(&stale), Vec::<String>::new());
     assert_eq!(
         stale.calls[0].tool_text(),
         "drawn: []; stopped: The diagram changed while this request was running.; This tool cannot remove existing boxes or arrows."
     );
     let current = drawing.small_targets(THREAD, LOCAL);
     let duplicate = store.run(&mut drawing, local(2, "draw-3", current, addition));
-    assert!(trace(&duplicate).is_empty());
+    assert_eq!(trace(&duplicate), Vec::<String>::new());
     assert_eq!(
         duplicate.calls[0].tool_text(),
         "drawn: []; Links already shown. Nothing changed.; This tool cannot remove existing boxes or arrows."

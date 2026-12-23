@@ -231,14 +231,20 @@ impl Drawing {
 /// admits, and none otherwise; one whose arguments don't read or parse whole keeps none. Any other
 /// item is stored as it came.
 pub(crate) fn stored_item(item: Opaque) -> Opaque {
-    store_draw_item(item, false)
+    store_draw_item(item, DrawDialect::Full)
 }
 
 pub(crate) fn stored_small_item(item: Opaque) -> Opaque {
-    store_draw_item(item, true)
+    store_draw_item(item, DrawDialect::Small)
 }
 
-fn store_draw_item(item: Opaque, small: bool) -> Opaque {
+#[derive(Clone, Copy)]
+enum DrawDialect {
+    Full,
+    Small,
+}
+
+fn store_draw_item(item: Opaque, dialect: DrawDialect) -> Opaque {
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(item.bytes()) else {
         return item;
     };
@@ -257,7 +263,7 @@ fn store_draw_item(item: Opaque, small: bool) -> Opaque {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .as_bytes();
-    if small {
+    if matches!(dialect, DrawDialect::Small) {
         if super::small::screen_safe(written) {
             return item;
         }

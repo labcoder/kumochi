@@ -106,23 +106,10 @@ impl Coordinator {
                 error,
             },
             dispatch::DrawAction::Small(args) => {
-                let Some(route) = current
-                    .route
-                    .filter(|route| route.kind == ConnectionKind::LocalChat)
-                else {
+                let Some(input) = current.small_input(call, args) else {
                     return ended;
                 };
-                let targets = current
-                    .build
-                    .as_ref()
-                    .map_or(&[][..], |build| build.drawings.small_targets_on(route.tag));
-                crate::drawing::Input::SmallCall {
-                    thread,
-                    run: key.run,
-                    call,
-                    targets: targets.to_vec(),
-                    args,
-                }
+                input
             }
             dispatch::DrawAction::Start => return Dispatch::Committing,
             dispatch::DrawAction::Record { index, bytes } => crate::drawing::Input::Record {
@@ -139,21 +126,25 @@ impl Coordinator {
                 error,
             },
         };
+        self.pin_drawing_custody(key.run);
+        if self.drawing_input(input, effects).is_err() {
+            self.drawn(key, ToolOutput::Error(ToolError::Ended), effects);
+        }
+        Dispatch::Committing
+    }
+
+    fn pin_drawing_custody(&mut self, run: RunId) {
         let live = self.current.live();
         let recipient = live.and_then(|run| run.picture_recipient.clone());
         if let Some(route) = live.and_then(|run| run.route)
             && route.kind == ConnectionKind::LocalChat
         {
-            self.drawing.local_author(key.run, route.tag);
+            self.drawing.local_author(run, route.tag);
         }
-        self.drawing.author(key.run, recipient.as_ref());
+        self.drawing.author(run, recipient.as_ref());
         if let Some(canvas) = self.canvas() {
-            self.drawing.canvas(key.run, canvas, recipient.as_ref());
+            self.drawing.canvas(run, canvas, recipient.as_ref());
         }
-        if self.drawing_input(input, effects).is_err() {
-            self.drawn(key, ToolOutput::Error(ToolError::Ended), effects);
-        }
-        Dispatch::Committing
     }
 
     /// What a screen scene of the current run may be drawn on, asked as the request that sent
@@ -684,6 +675,22 @@ impl Coordinator {
             },
             effects,
         );
+    }
+}
+
+impl super::Run {
+    fn small_input(&self, call: crate::engines::CallId, args: Vec<u8>) -> Option<Input> {
+        let route = self
+            .route
+            .filter(|route| route.kind == ConnectionKind::LocalChat)?;
+        let targets = self.build.as_ref()?.drawings.small_targets_on(route.tag);
+        Some(Input::SmallCall {
+            thread: self.thread,
+            run: self.id,
+            call,
+            targets: targets.to_vec(),
+            args,
+        })
     }
 }
 

@@ -649,14 +649,9 @@ pub(crate) fn call<'a>(
     name: ToolName,
     input: impl Into<CallInput<'a>>,
 ) -> Step {
-    let (args, small) = match input.into() {
-        CallInput::Complete(args) => (args, false),
-        CallInput::SmallDraw(args)
-            if name == ToolName::Draw && !matches!(caller, Caller::Mcp { .. }) =>
-        {
-            (args, true)
-        }
-        CallInput::SmallDraw(_) => return Step::Answer(ToolOutput::Error(ToolError::NotHere)),
+    let args = match input.into() {
+        CallInput::Complete(args) => args,
+        CallInput::SmallDraw(args) => return draw::small(run, caller, name, args),
         CallInput::Draw(action) => {
             if !matches!(caller, Caller::Model { .. } | Caller::ModelRound { .. })
                 || name != ToolName::Draw
@@ -686,41 +681,11 @@ pub(crate) fn call<'a>(
         }
     }
     let key = caller.key();
-    let small_hash = || {
-        (args.len() <= MAX_ARGS).then(|| {
-            let mut hash = Sha256::new();
-            hash.update(b"small-draw\0");
-            hash.update(args);
-            hash.finalize().into()
-        })
-    };
-    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, || {
-        if small {
-            small_hash()
-        } else {
-            rehash(key.route, name, args)
-        }
-    }) {
+    if let Some(step) = run
+        .ledger
+        .retry(&key, caller.clone(), name, || rehash(key.route, name, args))
+    {
         return step;
-    }
-    if small {
-        let admitted = permitted(run, key.route, name)
-            .and_then(|_| run.control.check().map_err(ToolError::from))
-            .and_then(|_| small_hash().ok_or(ToolError::TooLarge));
-        return match admitted {
-            Ok(hash) => {
-                run.ledger.reserve(&key, caller);
-                run.ledger.bind_draw(&key, hash);
-                Step::Screen {
-                    key,
-                    draw: DrawAction::Small(args.to_vec()),
-                }
-            }
-            Err(error) => {
-                run.ledger.refuse(&key, name, error);
-                Step::Answer(ToolOutput::Error(error))
-            }
-        };
     }
     match first(run, key.route, name, args) {
         Err(error) => {

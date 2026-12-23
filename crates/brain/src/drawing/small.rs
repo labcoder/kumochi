@@ -66,8 +66,16 @@ pub(super) struct Expansion {
 #[derive(Debug)]
 pub(super) enum Plan {
     Draw(DrawRecords),
+    #[cfg(test)]
     Replace(DrawRecords),
     Unchanged,
+}
+
+#[derive(Clone, Copy)]
+enum Offer {
+    CreateAdd,
+    #[cfg(test)]
+    Redraw,
 }
 
 #[derive(Deserialize)]
@@ -367,7 +375,7 @@ pub(super) fn expand(
     new_name: &WireId,
     current: Option<&SceneState>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, Ok(current), true)
+    expand_inner(raw, new_name, Ok(current), Offer::Redraw)
 }
 
 pub(super) fn create_or_add(
@@ -375,14 +383,14 @@ pub(super) fn create_or_add(
     new_name: &WireId,
     current: Result<Option<&SceneState>, SmallError>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, current, false)
+    expand_inner(raw, new_name, current, Offer::CreateAdd)
 }
 
 pub(super) fn screen_safe(raw: &[u8]) -> bool {
-    arguments(raw, false).is_ok()
+    arguments(raw, Offer::CreateAdd).is_ok()
 }
 
-fn arguments(raw: &[u8], allow_redraw: bool) -> Result<Args, SmallError> {
+fn arguments(raw: &[u8], offer: Offer) -> Result<Args, SmallError> {
     if raw.len() > MAX_ARGS {
         return Err(SmallError::TooLarge);
     }
@@ -393,7 +401,7 @@ fn arguments(raw: &[u8], allow_redraw: bool) -> Result<Args, SmallError> {
     if args.alt.as_str().trim().is_empty() {
         return Err(SmallError::Invalid);
     }
-    if !allow_redraw && args.redraw.is_some() {
+    if matches!(offer, Offer::CreateAdd) && args.redraw.is_some() {
         return Err(SmallError::RedrawUnavailable);
     }
     Ok(args)
@@ -403,14 +411,14 @@ fn expand_inner(
     raw: &[u8],
     new_name: &WireId,
     current: Result<Option<&SceneState>, SmallError>,
-    allow_redraw: bool,
+    offer: Offer,
 ) -> Result<Expansion, SmallError> {
     let Args {
         alt,
         redraw,
         links,
         shapes,
-    } = arguments(raw, allow_redraw)?;
+    } = arguments(raw, offer)?;
     let redraw = redraw == Some(true);
     let mut notes = Vec::new();
     let links = nonempty(links, "Ignored empty links.", &mut notes);
@@ -458,12 +466,19 @@ fn expand_inner(
         return Err(SmallError::TooLarge);
     }
     let records = validate_draw(&bytes)?.records;
-    let plan = if replace {
-        Plan::Replace(records)
-    } else {
-        Plan::Draw(records)
-    };
-    Ok(Expansion { plan, notes })
+    if replace {
+        #[cfg(test)]
+        return Ok(Expansion {
+            plan: Plan::Replace(records),
+            notes,
+        });
+        #[cfg(not(test))]
+        return Err(SmallError::RedrawUnavailable);
+    }
+    Ok(Expansion {
+        plan: Plan::Draw(records),
+        notes,
+    })
 }
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
