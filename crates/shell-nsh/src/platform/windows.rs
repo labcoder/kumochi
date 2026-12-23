@@ -250,15 +250,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_executable_names_its_edition_for_the_taskbar() {
-        let expected = if constants::GATE_IDENTITY {
+    /// What this executable's version resource calls it.
+    fn edition() -> &'static str {
+        if constants::GATE_IDENTITY {
             "Kumochi Gate"
         } else if cfg!(debug_assertions) {
             "Kumochi Dev"
         } else {
             "Kumochi"
+        }
+    }
+
+    /// With a real window of this test executable, whose title is something else.
+    #[test]
+    #[expect(unsafe_code, reason = "makes a hidden window for the read to name")]
+    fn a_windows_app_is_named_by_its_programs_description_and_never_the_title() {
+        use kumochi_shell_core::platform::host::{HostId, app_name};
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
         };
+        use windows::core::w;
+
+        // SAFETY: creates a hidden window of a system class on this thread.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("A title"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("Windows creates a hidden test window");
+        // SAFETY: takes no arguments.
+        let thread = unsafe { GetCurrentThreadId() };
+        let id = HostId {
+            window: window.0.expose_provenance(),
+            process: std::process::id(),
+            thread,
+        };
+        let named = app_name(id);
+        let other = app_name(HostId {
+            thread: thread + 1,
+            ..id
+        });
+        // SAFETY: this thread's own window, destroyed once.
+        unsafe { DestroyWindow(window) }.expect("the test window goes");
+        assert_eq!(named.expect("a name").as_str(), edition());
+        assert_eq!(other, None, "not that window any more");
+        assert_eq!(app_name(id), None, "a window that's gone");
+    }
+
+    #[test]
+    fn the_executable_names_its_edition_for_the_taskbar() {
+        let expected = edition();
         let info = version_info();
         let text = |key| {
             let value = query(&info, &format!(r"\StringFileInfo\040904B0\{key}"))?;

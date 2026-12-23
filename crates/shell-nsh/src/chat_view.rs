@@ -131,6 +131,7 @@ struct Page {
     mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
+    list_keys: HashMap<RowKey, RowKey>,
     tail: Tail,
     older: bool,
     assistant: String,
@@ -185,7 +186,7 @@ impl Conversation {
     }
 
     fn with_media(chat: Chat, pictures: Pictures, open: Option<clip::Open>) -> Self {
-        let page = signal(Self::page(&chat));
+        let page = signal(Self::page(&chat, None));
         pictures.follow(chat.stretch());
         let clips = stored(open.map(|open| clip::Clips::new(open, chat.stretch())));
         let today = signal(chat.day(now_ms()));
@@ -227,7 +228,7 @@ impl Conversation {
         self.life.get().map(|(_, thread)| thread)
     }
 
-    fn page(chat: &Chat) -> Page {
+    fn page(chat: &Chat, previous: Option<&Page>) -> Page {
         let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
             let tail = threads.chat_tail();
             (
@@ -248,15 +249,29 @@ impl Conversation {
                     .to_owned(),
             )
         });
+        let life = chat.reading_life();
+        let alias = chat.handoff();
+        let mut list_keys = HashMap::new();
+        if let Some(handoff) = &alias {
+            list_keys.extend(handoff.keys.iter().map(|&(live, stored)| (stored, live)));
+        }
+        if let Some(old) = previous.filter(|old| old.life == life && !old.list_keys.is_empty()) {
+            for &(key, _) in &rows {
+                if let Some(&live) = old.list_keys.get(&key) {
+                    list_keys.insert(key, live);
+                }
+            }
+        }
         Page {
-            life: chat.reading_life(),
+            life,
             sent: chat.sent(),
             mapping,
             rows,
             tail,
             older,
             assistant,
-            alias: chat.handoff(),
+            alias,
+            list_keys,
             writing: chat.writing(),
             card: chat.card(),
         }
@@ -309,7 +324,12 @@ impl Conversation {
     fn publish(self) {
         let page = self.chat.with(|chat| {
             let version = chat.version();
-            (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
+            (self.version.get_untracked() != version).then(|| {
+                (
+                    version,
+                    self.page.with_untracked(|old| Self::page(chat, Some(old))),
+                )
+            })
         });
         if let Some((version, page)) = page {
             let retired = self.page.with_untracked(|old| old.life != page.life);
@@ -759,7 +779,7 @@ impl List {
                 c.page.with(|p| {
                     p.rows
                         .iter()
-                        .map(|&(key, _)| p.alias.as_ref().map_or(key, |alias| alias.live(key)))
+                        .map(|&(key, _)| p.list_keys.get(&key).copied().unwrap_or(key))
                         .collect::<Vec<_>>()
                 })
             })

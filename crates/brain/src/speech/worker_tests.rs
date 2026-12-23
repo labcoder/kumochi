@@ -312,7 +312,7 @@ fn native_requests(ending: usize) -> Vec<u8> {
 fn a_loaded_voice_speaks_until_its_unload_and_refuses_decodes() {
     let speak = |text: &str| SpeechRequest::Speak {
         text: text.to_owned(),
-        language: VoiceLanguage::Spanish,
+        language: SpokenLanguage::Spanish,
     };
     let mut input = Vec::new();
     for (id, request) in [

@@ -395,8 +395,8 @@ pub(crate) enum Dispatch {
 /// acknowledgement, so nothing has to be read back from the answer. It holds ids only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
-    /// A local issue draft committed; reread history without granting consent.
-    IssueDrafted,
+    /// A local issue draft committed in this thread; reread history without granting consent.
+    IssueDrafted(ThreadId),
     /// Move the user's input to the task, if the shell still agrees.
     Focus(ThreadId),
     /// The task exists: the shell reads its list again, and the input moves when `focus`.
@@ -719,7 +719,7 @@ pub(crate) fn call<'a>(
             },
         )) => {
             let then = match &mut write {
-                LocalWrite::DraftIssue { .. } => Some(Then::IssueDrafted),
+                LocalWrite::DraftIssue { .. } => Some(Then::IssueDrafted(run.thread)),
                 LocalWrite::Focus(thread) => Some(Then::Focus(*thread)),
                 LocalWrite::CreateTask { thread, focus, .. } => {
                     *thread = run.fresh;
