@@ -6,8 +6,10 @@ pub(crate) mod gpu;
 pub(crate) mod installer;
 pub(crate) mod pump;
 pub(crate) mod reply;
+mod resident;
 pub(crate) mod segment;
 pub(crate) mod stt;
+pub(crate) mod supertonic;
 pub(crate) mod tts;
 
 /// What became of one load ask. An ask is the installer's token, so a report for an older ask

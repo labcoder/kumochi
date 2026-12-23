@@ -301,7 +301,8 @@ and are `Interrupted` after.
   Its [supervisor](screen.md) owns its pipes, deadlines and respawns. It waits up to 2 s for a lost
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.
 - **The speech worker** sits there too, under the same supervisor. It's the only process that
-  loads sherpa-onnx (see [voice.md](voice.md), "The speech worker").
+  loads sherpa-onnx (see [voice.md](voice.md), "The speech worker"). A second one, for Supertonic's
+  voice, is dormant; it would run in a one-process job of its own nested in the brain job.
 - **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. Nothing
   starts it yet. A kind can set a process limit, and this one's is 1: the supervisor starts it in
   its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can

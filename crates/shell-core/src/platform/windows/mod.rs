@@ -2,6 +2,7 @@
 
 pub(super) mod above;
 pub(super) mod activation;
+pub(super) mod app_name;
 pub(super) mod clipboard;
 pub(crate) mod contained;
 mod credential;

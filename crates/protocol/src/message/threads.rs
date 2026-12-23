@@ -110,13 +110,13 @@ impl From<ModelSlug> for String {
 /// An app's name broke the rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "an app's name is 1–64 characters on one line, with no control or hidden direction characters"
+    "an app's name is 1–64 characters on one line, with a letter or digit and no control or hidden direction characters"
 )]
 pub struct AppNameError;
 
 /// The name of the app a task is linked to, as its system shows it, never a window's title:
-/// 1–[`MAX_APP_NAME_CHARS`] characters on one line, with nothing that reorders or hides text. The
-/// app chooses it and it's screen text, so `Debug` prints only its length.
+/// 1–[`MAX_APP_NAME_CHARS`] characters on one line, one of them a letter or digit, with nothing that
+/// reorders or hides text. The app chooses it and it's screen text, so `Debug` prints only its length.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AppName(String);
@@ -135,7 +135,10 @@ impl AppName {
                 | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{FEFF}'
                 | '\u{E0000}'..='\u{E0FFF}')
         };
-        if name.contains(hides) {
+        // The Hangul fillers count as letters and draw nothing.
+        let draws =
+            |c: char| c.is_alphanumeric() && !matches!(c, '\u{115F}' | '\u{1160}' | '\u{FFA0}');
+        if name.contains(hides) || !name.contains(draws) {
             return Err(AppNameError);
         }
         Ok(Self(name))
@@ -534,6 +537,13 @@ mod tests {
             "No\u{FEFF}tes",
             "Notes\u{E0100}",
             "Notes\u{E0FFF}",
+            "\u{200D}\u{200C}",
+            "\u{AD}",
+            "\u{180E}",
+            "\u{2800}",
+            "\u{FE0F}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}",
         ] {
             assert_eq!(ok(bad), Err(AppNameError), "{bad:?}");
         }

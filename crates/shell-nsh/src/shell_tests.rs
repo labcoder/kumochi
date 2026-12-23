@@ -1313,10 +1313,14 @@ fn press_kumo(shell: &mut Shell, stamp: u64, origin: pull::Origin, now: Instant)
         .find(|owed| owed.starts_with("capture"))
 }
 
-const ON_AN_APP: pull::Origin = pull::Origin::App(kumochi_shell_core::presence::kumo::Body {
-    floor: [300.0, 200.0],
-    width: 32.0,
-});
+const SEAT: seat::Perched = seat::Perched {
+    revision: 1,
+    body: kumochi_shell_core::presence::kumo::Body {
+        floor: [300.0, 200.0],
+        width: 32.0,
+    },
+};
+const ON_AN_APP: pull::Origin = pull::Origin::App(SEAT);
 
 /// The switch refuses a live press on either perch, and takes no pixel of the peek for one.
 /// Mutations: gate only the shapes; gate only the pump.
@@ -1373,6 +1377,8 @@ fn only_the_press_that_holds_kumo_ends_his_pull_and_lets_the_dock_go() {
 fn a_pull_from_another_app_leaves_the_dock_free() {
     let now = Instant::now();
     let mut shell = pullable(LinkHandle::detached(), now);
+    assert_eq!(press_kumo(&mut shell, 6, ON_AN_APP, now), None, "no seat");
+    shell.native(NativeEvent::Perched(Some(SEAT)), now);
     assert_eq!(
         press_kumo(&mut shell, 7, ON_AN_APP, now).as_deref(),
         Some("capture pull 7")

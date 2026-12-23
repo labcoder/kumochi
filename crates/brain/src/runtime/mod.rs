@@ -722,7 +722,7 @@ impl Brain {
     ) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
-            self.local.cancel_check();
+            self.local.stop();
             let owned_erase = self.profile.custody().is_some() && self.erase_ended().is_some();
             self.claude.stop();
             self.offline(Input::ShellLost);
@@ -809,7 +809,7 @@ impl Brain {
     pub(crate) fn close(mut self) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
-            self.local.cancel_check();
+            self.local.stop();
             let deadline = Instant::now() + close_wait();
             self.voice_quit();
             self.pump_settings_offline();
@@ -2455,7 +2455,10 @@ impl Brain {
             } => {
                 if let Some(pump) = &mut self.pump {
                     pump.set_output(self.coordinator.output_mode());
-                    let gpu = self.voice.as_ref().and_then(voice::Voice::gpu_ready);
+                    let voice = self.voice.as_ref();
+                    let gpu = voice.and_then(voice::Voice::gpu_ready);
+                    let supertonic = voice.and_then(voice::Voice::supertonic_ready);
+                    pump.set_supertonic(supertonic.as_ref());
                     let language = self.config.spoken_language();
                     pump.speak(run, segment, rate, text.into_string(), language, gpu);
                 } else {
