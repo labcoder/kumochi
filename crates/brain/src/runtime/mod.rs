@@ -1621,7 +1621,10 @@ impl Brain {
                     continue;
                 }
                 Some(input) = pages.recv(), if !first_pcm_due => input,
-                Some(input) = turns.recv(), if take_turns => self.coordinator.name_app(input),
+                Some(turn) = turns.recv(), if take_turns => {
+                    self.coordinator.name_app(turn.app);
+                    turn.input
+                }
                 event = hold::next(&mut self.holds) => match event {
                     hold::Event::Typed(event) => match self.typed_event(event, &mut link) {
                         Ok(Some(input)) => input,
@@ -2518,19 +2521,22 @@ fn descriptor(state: &SceneState) -> SceneDescriptor {
 
 /// A typed turn or an ask about a part, in the order the shell sent them: each is numbered and
 /// answered once.
-type Turn = Input;
+#[derive(Debug, PartialEq)]
+struct Turn {
+    /// The app named just before it, and the turn that name is for.
+    app: Option<(u32, AppName)>,
+    input: Input,
+}
 
 /// Queues a turn, with the app named just before it, without waiting for the core; a shell that
 /// outruns the queue is broken.
-fn take(turns: &mpsc::Sender<Turn>, app: &mut Option<(u32, AppName)>, turn: Turn) -> Option<Ended> {
-    let turn = match app.take() {
-        Some(app) => Input::Linked {
-            app,
-            turn: Box::new(turn),
-        },
-        None => turn,
-    };
-    match turns.try_send(turn) {
+fn take(
+    turns: &mpsc::Sender<Turn>,
+    app: &mut Option<(u32, AppName)>,
+    input: Input,
+) -> Option<Ended> {
+    let app = app.take();
+    match turns.try_send(Turn { app, input }) {
         Ok(()) => None,
         Err(TrySendError::Full(_)) => Some(Ended::Broken("turns sent faster than taken")),
         Err(TrySendError::Closed(_)) => Some(Ended::Lost),

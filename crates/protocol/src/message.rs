@@ -1397,9 +1397,10 @@ pub enum DataToBrain {
         /// The cloud model they sent it on to.
         sent_on: ScreenRecipient,
     },
-    /// The app that turn `turn`'s new task is linked to, sent just before that turn. It's only a
-    /// name and permits nothing. The brain drops it unless the next typed turn is `turn` and
-    /// starts a task; a second one replaces the first. Never answered. Appended.
+    /// The app that turn `turn`'s new task is linked to, sent directly before that turn's submit
+    /// frame, after any upload, in one step. It's only a name and permits nothing. The brain drops
+    /// it unless the next typed turn is `turn` and starts a task; a second one replaces the first.
+    /// Never answered. Appended.
     TaskApp {
         /// The turn that starts the task.
         turn: u32,

@@ -1234,6 +1234,18 @@ async fn turns_beyond_the_queue_while_the_store_is_behind_end_the_connection() {
     brain.close().await;
 }
 
+/// The app `task` is stored as linked to.
+fn linked_app(scratch: &Scratch, task: u64) -> Option<String> {
+    rusqlite::Connection::open(scratch.db())
+        .expect("reader")
+        .query_row(
+            "SELECT app FROM threads WHERE id = ?1",
+            [i64::try_from(task).expect("small")],
+            |row| row.get(0),
+        )
+        .expect("the task")
+}
+
 /// An app's name reaches the store with the turn it was sent for, takes no place in the turn
 /// queue, and goes with a pair that ends before that turn. Mutation: keep the last name instead
 /// of the next turn's, or keep it past the pair.
@@ -1261,14 +1273,7 @@ async fn an_app_is_stored_with_the_task_its_turn_starts() {
                 shell.submit("go").await;
                 while shell.state().await.1 != Phase::Answering {}
                 let thread = shell.thread.expect("the new task").0;
-                let app: Option<String> = rusqlite::Connection::open(scratch.db())
-                    .expect("reader")
-                    .query_row(
-                        "SELECT app FROM threads WHERE id = ?1",
-                        [i64::try_from(thread).expect("small")],
-                        |row| row.get(0),
-                    )
-                    .expect("the task");
+                let app = linked_app(&scratch, thread);
                 assert_eq!(app.as_deref(), stored);
             }
             drop(shell);

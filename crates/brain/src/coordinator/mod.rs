@@ -484,13 +484,6 @@ pub enum Input {
         /// Whether it's the local server's now; nothing changed otherwise.
         stored: bool,
     },
-    /// A typed turn that came with an app's name; unwrapped by [`Coordinator::name_app`].
-    Linked {
-        /// The turn the name is for, and the name.
-        app: (u32, AppName),
-        /// The turn it came with.
-        turn: Box<Input>,
-    },
     /// The shell went away.
     ShellLost,
     /// The shell took no data for too long while `run` streamed.
@@ -1238,7 +1231,7 @@ pub struct Coordinator {
     model_choices: model_choice::ModelChoices,
     /// The turns taken on this connection.
     turns_read: u32,
-    /// The app named for a typed turn's new task, until that turn is handled or the pair ends.
+    /// The app named for a typed turn's new task, until the next typed turn or the pair's end.
     task_app: Option<(u32, AppName)>,
     /// A delete on this connection was refused, so its thread wasn't hidden.
     refused_delete: bool,
@@ -1438,16 +1431,10 @@ impl Coordinator {
         self.ending.len()
     }
 
-    /// Holds the app's name that came with a typed turn until the turn is handled, and gives back
-    /// the turn; any other input as it is.
-    pub(crate) fn name_app(&mut self, input: Input) -> Input {
-        match input {
-            Input::Linked { app, turn } => {
-                self.task_app = Some(app);
-                *turn
-            }
-            input => input,
-        }
+    /// The app's name that came with the typed turn taken next, and the turn it's for. A turn that
+    /// came with none clears an earlier one's.
+    pub(crate) fn name_app(&mut self, app: Option<(u32, AppName)>) {
+        self.task_app = app;
     }
 
     /// Acts on one input, once a bound Claude Code launch that lost its authority is revoked, so
@@ -1463,21 +1450,7 @@ impl Coordinator {
         self.fence_hold_input(&input);
         let mut fenced = Vec::new();
         self.fence_mcp(&mut fenced);
-        let typed = matches!(
-            input,
-            Input::Turn { .. }
-                | Input::ScreenTurn { .. }
-                | Input::TypedRefused { .. }
-                | Input::TypedPicture(_)
-                | Input::ReplaceTask { .. }
-                | Input::LocalTurn { .. }
-                | Input::Repeat { .. }
-                | Input::Ask { .. }
-        );
         let routed = self.route(input);
-        if typed {
-            self.task_app = None;
-        }
         if fenced.is_empty() {
             return routed;
         }
@@ -1493,7 +1466,6 @@ impl Coordinator {
         let mut effects = Vec::new();
         match input {
             Input::HoldPrepared { .. }
-            | Input::Linked { .. }
             | Input::TypedScreen(_)
             | Input::Attached(_)
             | Input::TypedPrepared { .. }
