@@ -1,6 +1,6 @@
 //! The shared windows' Mac half, on the UI thread: the typing panel's opening, its one claim of the
 //! keyboard as a panel that never activates the app, and where the keyboard went. The pop-out's
-//! hide is confirmed here; its shortcut restore and the quit question aren't answered yet.
+//! hide and its shortcut restore are confirmed here; the quit question isn't answered yet.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -38,6 +38,8 @@ type PopoutSeen = fn() -> Option<(bool, bool)>;
 thread_local! {
     /// What a test has the pop-out's window report, in `AppKit`'s place.
     static POPOUT_SEEN: Cell<Option<PopoutSeen>> = const { Cell::new(None) };
+    /// How often it was brought forward.
+    static BROUGHT: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Whether the typing panel holds the keyboard its opening claimed, which it does until its hide
@@ -54,6 +56,21 @@ pub(crate) fn hold(opening: u64) {
         SERVING.with(|slot| serving::claim(slot, opening, || false, || Some(()))),
         Some(TypingEvent::Activated(opening))
     );
+}
+
+/// Brings the pop-out forward for the request `current` answers for, if it is still shown or
+/// minimized as `seen`; whether it is up once that was asked.
+fn restore(
+    seen: impl Fn() -> Option<(bool, bool)>,
+    current: impl Fn() -> bool,
+    bring: impl FnOnce(),
+) -> bool {
+    let up = || current() && seen().is_some_and(|(shown, small)| !binding::hidden(shown, small));
+    if !up() {
+        return false;
+    }
+    bring();
+    up()
 }
 
 fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> Option<ComposerFocus> {
@@ -170,8 +187,20 @@ impl crate::platform::Panels for super::Mac {
         MainThreadMarker::new().is_some_and(binding::popout_hidden)
     }
 
-    fn popout_restore(_current: impl Fn() -> bool) -> bool {
-        false
+    /// The app becomes active and the window key in later turns, so this confirms only that they
+    /// were asked to and that the window is still up.
+    fn popout_restore(current: impl Fn() -> bool) -> bool {
+        #[cfg(test)]
+        if let Some(seen) = POPOUT_SEEN.get() {
+            return restore(seen, current, || BROUGHT.set(BROUGHT.get() + 1));
+        }
+        MainThreadMarker::new().is_some_and(|mtm| {
+            restore(
+                || binding::popout_seen(mtm),
+                current,
+                || binding::bring_popout(mtm),
+            )
+        })
     }
 
     const POPOUT_CAN_REOPEN: bool = true;
@@ -347,6 +376,26 @@ mod tests {
         for (seen, hidden) in cases {
             POPOUT_SEEN.set(Some(seen));
             assert_eq!(<Mac as Panels>::popout_hidden(), hidden, "{:?}", seen());
+        }
+    }
+
+    /// Mutations: answer `false` whatever the window reports, as the Mac did, or never bring it
+    /// forward; bring a hidden one, or for a request that is over; confirm one that went meanwhile.
+    #[test]
+    fn a_shortcut_brings_forward_a_popout_that_is_shown_or_minimized() {
+        let cases: [(PopoutSeen, bool, (bool, u32)); 6] = [
+            (|| Some((true, false)), true, (true, 1)),
+            (|| Some((false, true)), true, (true, 1)),
+            (|| Some((false, false)), true, (false, 0)),
+            (|| None, true, (false, 0)),
+            (|| Some((true, false)), false, (false, 0)),
+            (|| Some((BROUGHT.get() == 0, false)), true, (false, 1)),
+        ];
+        for (case, (seen, current, came)) in cases.into_iter().enumerate() {
+            POPOUT_SEEN.set(Some(seen));
+            BROUGHT.set(0);
+            let restored = <Mac as Panels>::popout_restore(|| current);
+            assert_eq!((restored, BROUGHT.get()), came, "case {case}");
         }
     }
 
