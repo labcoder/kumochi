@@ -15,6 +15,7 @@ use kumochi_protocol::message::{
 use super::{Coordinator, Effect, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
 use crate::connections::model::error::Failure as Stream;
+use crate::context::window::Window;
 use crate::context::{ConnectionTag, Route};
 use crate::engines::{EngineFailure, Finish};
 use crate::store::Failure;
@@ -200,13 +201,17 @@ impl Arrived {
         self.2.as_deref().cloned()
     }
 
-    /// The context size of the local server it arrived under.
-    pub(crate) fn window(&self) -> crate::context::window::Window {
-        self.2
-            .as_ref()
-            .map_or(crate::context::window::Window::of(None), |local| {
-                local.window
-            })
+    /// The context size of the local server it arrived under; none while that isn't known yet.
+    pub(crate) fn window(&self) -> Option<Window> {
+        let local = self.2.as_ref();
+        local.map_or(Some(Window::of(None)), |local| local.window)
+    }
+
+    /// Takes what the server it arrived under said its context size is, if it said.
+    pub(super) fn sized(&mut self, size: Option<u32>) {
+        if let Some(local) = &mut self.2 {
+            local.window = Some(Window::of(size));
+        }
     }
 
     /// The tag `choice`'s kind had at arrival, which the run's stored rounds carry; `ChatGPT`'s
@@ -431,6 +436,11 @@ impl Coordinator {
     /// with the identity it has at that moment.
     pub(crate) fn set_local_arrival(&mut self, local: Option<super::store_op::LocalArrival>) {
         self.local_arrival = local;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn local_arrival(&self) -> Option<&super::store_op::LocalArrival> {
+        self.local_arrival.as_ref()
     }
 
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn that arrives now: one

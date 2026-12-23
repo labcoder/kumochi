@@ -117,6 +117,27 @@ fn an_answer_for_the_chat_left_behind_changes_nothing_and_the_new_chat_reads_onc
     assert_eq!(choice(&shell), found(4));
 }
 
+/// News of the chat's stored events reads its choice again, since a turn may have tied it to its
+/// local model. Mutation: leave `Runs::events_changed` out of the message's handling.
+#[test]
+fn news_of_the_chats_events_reads_its_choice_again() {
+    let now = Instant::now();
+    let (link, heard) = recording();
+    let mut shell = kumo(link);
+    assert!(shell.chat.runs_mut().select_thread(Some(TASK)));
+    shell.chat_settle(now);
+    let _ = shell.apply(answered(1, 1, TASK, inherit(1)));
+    shell.chat_settle(now);
+    assert_eq!(reads(&heard), [read(1, TASK)]);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::EventsChanged { thread: TASK },
+        bytes: 1,
+    });
+    shell.chat_settle(now);
+    assert_eq!(reads(&heard), [read(2, TASK)]);
+}
+
 /// R3. Mutation: apply `ModelChoice` from any generation in `model_heard`.
 #[test]
 fn an_earlier_pairs_answer_with_the_same_request_is_not_applied() {

@@ -313,8 +313,8 @@ pub struct LocalArrival {
     /// The turn's screen was taken for this server's model, which takes pictures, so a turn for
     /// it may keep it.
     pub(crate) screen: bool,
-    /// The context size it was known to have then.
-    pub(crate) window: crate::context::window::Window,
+    /// Its model's context size; none until a run asks for one its list didn't give.
+    pub(crate) window: Option<crate::context::window::Window>,
 }
 
 /// A store operation: a bounded side read, or a write in one transaction.
@@ -546,9 +546,14 @@ pub enum StoreOp {
     /// Note the user's committed default model in Kumo's conversation; `LineNoted`
     /// answers once it's stored.
     NoteDefaultModel(ModelChoice),
-    /// Say in this thread that older turns don't fit its local model's context, once until its
-    /// model changes; `LineNoted` answers once it's stored.
-    NoteOlderLeftOut(ThreadId),
+    /// Say in this thread that older turns don't fit the context of the local model `run` answers
+    /// on, once until the thread's model changes; `LineNoted` answers once it's stored.
+    NoteOlderLeftOut {
+        /// The run's thread.
+        thread: ThreadId,
+        /// The run whose request left them out.
+        run: RunId,
+    },
     /// Read a thread's committed model choice on the page reader; `ModelRead` answers.
     ReadModel(super::ModelRead),
     /// A tool call's write and its ledger row, in one transaction; answered by `CallCommitted`.
@@ -662,7 +667,7 @@ impl StoreOp {
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
             | Self::NoteDefaultModel(_)
-            | Self::NoteOlderLeftOut(_)
+            | Self::NoteOlderLeftOut { .. }
             | Self::ReadModel(_)
             | Self::Heard { .. }
             | Self::GrantScreen { .. }
@@ -801,7 +806,7 @@ impl StoreOp {
             | Self::SentScreen { .. }
             | Self::ReachedCloud { .. }
             | Self::NoteDefaultModel(_)
-            | Self::NoteOlderLeftOut(_) => return None,
+            | Self::NoteOlderLeftOut { .. } => return None,
         })
     }
 }

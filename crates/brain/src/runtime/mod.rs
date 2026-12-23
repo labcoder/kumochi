@@ -958,7 +958,6 @@ impl Brain {
 
     fn handle(&mut self, input: Input) -> Option<Vec<Effect>> {
         self.hold_fence(&input);
-        self.local_round_completed(&input);
         let input = match input {
             Input::ClearMainChat {
                 request,
@@ -2308,6 +2307,9 @@ impl Brain {
                     let engine = owned.as_deref().unwrap_or(&*self.engine);
                     let cancel = engines::start(engine, request, self.engine_tx.clone(), gate);
                     self.round = Some((run, cancel));
+                }
+                Effect::SizeLocal { key, local } => {
+                    self.round = Some((key.run, self.size_local(key, &local)));
                 }
                 Effect::StartJob { job, kind, request } => self.start_job(job, kind, request),
                 Effect::CancelJob(job) => drop(self.job.take_if(|(held, _)| *held == job)),

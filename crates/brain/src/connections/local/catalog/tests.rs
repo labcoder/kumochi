@@ -8,9 +8,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{
-    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists, loaded,
-};
+use super::{CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists, sized};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
@@ -304,7 +302,7 @@ async fn a_model_is_sized_by_its_own_meta() {
 
 /// Ollama's `/api/ps` in its documented shape: the loaded model's own size, asked for on the same
 /// server under the list's limits. A model that isn't loaded, or a server that isn't Ollama, gives
-/// none.
+/// none; a server that doesn't finish its answer is a failure.
 #[tokio::test]
 async fn ollama_says_what_a_loaded_models_context_is() {
     let documented = r#"{"models":[{"name":"m:latest","model":"m:latest","size":6591830464,"digest":"a2af6cc3eb7f","details":{"parent_model":"","format":"gguf","family":"gemma3","families":["gemma3"],"parameter_size":"4.3B","quantization_level":"Q4_K_M"},"expires_at":"2025-10-17T16:47:07.93355-07:00","size_vram":5333539264,"context_length":32768}]}"#;
@@ -322,22 +320,14 @@ async fn ollama_says_what_a_loaded_models_context_is() {
             Ok(None),
         ),
         (crowd(MAX_LISTED), "m:latest", Ok(Some(7))),
-        (crowd(MAX_LISTED + 1), "m:latest", Err(Failure::Protocol)),
-        (
-            r#"{"models":{}}"#.to_owned(),
-            "m:latest",
-            Err(Failure::Protocol),
-        ),
-        (
-            r#"{"data":[]}"#.to_owned(),
-            "m:latest",
-            Err(Failure::Protocol),
-        ),
-        (String::new(), "m:latest", Err(Failure::Protocol)),
+        (crowd(MAX_LISTED + 1), "m:latest", Ok(None)),
+        (r#"{"models":{}}"#.to_owned(), "m:latest", Ok(None)),
+        (r#"{"data":[]}"#.to_owned(), "m:latest", Ok(None)),
+        (String::new(), "m:latest", Ok(None)),
     ] {
         let (listener, endpoint) = listener().await;
         let server = serve(listener, ok(&body));
-        let found = loaded(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
+        let found = sized(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
         assert_eq!(found, expected, "{model} {}", &body[..body.len().min(80)]);
         let request = timeout(BOUND, server)
             .await
@@ -345,17 +335,22 @@ async fn ollama_says_what_a_loaded_models_context_is() {
             .expect("server");
         assert!(request.starts_with(b"GET /api/ps HTTP/1.1\r\nHost: 127.0.0.1:"));
     }
-    let (listener, endpoint) = listener().await;
-    let server = serve(
-        listener,
-        b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n".to_vec(),
-    );
-    let found = loaded(endpoint, &Fence::default(), &Budget::default(), &id("m")).await;
-    assert_eq!(found, Err(Failure::Refused { status: 404 }));
-    timeout(BOUND, server)
-        .await
-        .expect("served")
-        .expect("server");
+    for (response, expected) in [
+        ("HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n", Ok(None)),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{",
+            Err(Failure::Truncated),
+        ),
+    ] {
+        let (listener, endpoint) = listener().await;
+        let server = serve(listener, response.into());
+        let found = sized(endpoint, &Fence::default(), &Budget::default(), &id("m")).await;
+        assert_eq!(found, expected, "{response}");
+        timeout(BOUND, server)
+            .await
+            .expect("served")
+            .expect("server");
+    }
 }
 
 /// Only the saved model's own modalities, when given and naming no `image` exactly, list it as

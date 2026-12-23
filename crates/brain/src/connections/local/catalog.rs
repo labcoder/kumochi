@@ -1,8 +1,8 @@
 //! The local server's model list: one bounded `GET /v1/models` to the loopback endpoint, read
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
-//! how large its context is; and Ollama's `GET /api/ps`, which says that size once it's loaded.
-//! No credential is sent, and no id, byte or status text is logged or kept past the check. See docs/development/engines.md, "The local
-//! server's check".
+//! how large its context is. For a server whose list gives no size, also Ollama's `GET /api/ps`,
+//! which says it for a loaded model. No credential is sent, and no id, byte or status text is
+//! logged or kept. See docs/development/engines.md, "The local server's check".
 
 use std::fmt;
 use std::future::poll_fn;
@@ -17,7 +17,7 @@ use serde_json::value::RawValue;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::endpoint::LoopbackEndpoint;
-use super::{CONNECT_DEADLINE, Failure, refused};
+use super::{CONNECT_DEADLINE, FIRST_OUTPUT, Failure, refused};
 use crate::config::tuning::ModelTuning;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelConn, Upload};
@@ -64,21 +64,26 @@ pub(crate) async fn lists(
     )
 }
 
-/// The context size `model` is loaded with, as Ollama's `/api/ps` reports it, under the list's
-/// limits; `None` when it isn't loaded or no size is given.
+/// The context size the server at `endpoint` runs `model` with, for a server whose list gives none:
+/// what Ollama's `/api/ps` says while the model is loaded. `None` when it isn't loaded, or from a
+/// server that doesn't know `/api/ps` or gives no size there. A busy server has as long to answer as
+/// it has for the turn itself, [`FIRST_OUTPUT`].
 ///
 /// # Errors
-/// As [`lists`]; a server that isn't Ollama has no such answer.
-pub(crate) async fn loaded(
+/// As [`lists`], when the server wasn't reached or didn't finish its answer.
+pub(crate) async fn sized(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     model: &LocalModelId,
 ) -> Result<Option<u32>, Failure> {
-    let by = Instant::now() + CATALOG_DEADLINE;
-    let running: Running = asked(endpoint, fence, budget, by, "/api/ps").await?;
+    let by = Instant::now() + FIRST_OUTPUT;
+    let running: Running = match asked(endpoint, fence, budget, by, "/api/ps").await {
+        Err(Failure::Refused { .. } | Failure::Protocol) => return Ok(None),
+        answered => answered?,
+    };
     if running.models.len() > MAX_LISTED {
-        return Err(Failure::Protocol);
+        return Ok(None);
     }
     Ok(running
         .models
@@ -173,7 +178,11 @@ async fn read(
     let head = match uploaded {
         Err(_) if Instant::now() >= by => return Err(Failure::Deadline),
         Err(failure) => return Err(failure.into()),
-        Ok(Upload::Flushed) => conn.head(idle).await?,
+        // A server can be busy with another answer, so only `by` ends this wait.
+        Ok(Upload::Flushed) => {
+            let left = by.saturating_duration_since(Instant::now());
+            conn.head(left).await?
+        }
         Ok(Upload::Refused(head)) => head,
     };
     if head.status != 200 {

@@ -191,10 +191,11 @@ The default 10-second startup and 2-second final-PCM drain bounds can be shorten
 connection's tuning. Expiry is terminal but never releases an unconfirmed device owner.
 
 `EventsChanged { thread }` (data tag 24) says a thread's stored events changed with no run frame,
-such as a held turn's picture marked sent. The brain sends it only on the hold's own connection,
-after queuing the write, so any page read that follows it waits for that write attempt to finish,
-which doesn't prove it succeeded. The shell gives it to
-both the panel and the chat; each rereads its newest page only if that thread is open, replacing
+such as a held turn's picture marked sent, or that a stored turn tied a task to its local model. The
+brain sends a picture's only on the hold's own connection, after queuing the write, so any page read
+that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
+tied task's once the turn is stored. The shell gives it to both the panel and the chat; each rereads
+its newest page only if that thread is open, replacing
 its cached rows so older ones reload through pagination, and the frame's credit comes back once.
 
 The appended data frames `HoldWords { gesture, words }` (tag 22) and
@@ -1153,10 +1154,11 @@ database row or a pending shell turn.
 
   The shell's `Runs` keys the answer on the connection, the selection and the thread, so focus, a
   New chat's promotion, Kumo's id arriving, a confirmed delete and a reconnect each forget the answer
-  and make a read due on the next `Runs::model_read` call, whether or not a panel is open. A selected
-  task's new run makes one due too while its choice is `Inherit` or a local `Chosen`, since that turn
-  may have made it `Kept`; the last answer shows until then. It keeps one read and one write outstanding, matches answers by request, kind and
-  thread, and takes a found choice only at a revision at least the newest it saw. It writes only over
+  and make a read due on the next `Runs::model_read` call, whether or not a panel is open.
+  `EventsChanged` for that chat makes one due too, after any read in flight; the last answer shows
+  until then. The brain sends one when a stored turn has just made a task's choice `Kept`. It keeps
+  one read and one write outstanding, matches answers by request, kind and thread, and takes a found
+  choice only at a revision at least the newest it saw. It writes only over
   a current found answer; a write that fails, isn't sent or goes unanswered for `MODEL_WRITE_TIME` leaves
   the choice unknown until a read sent after it answers. A failed read is asked again after
   `MODEL_READ_RETRY`, and a read unanswered for `MODEL_READ_TIME` is asked again, its late answer

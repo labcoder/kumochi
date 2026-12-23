@@ -793,6 +793,9 @@ pub(crate) enum BuildError {
         /// Bytes left for a summary; `None` when the current run alone doesn't fit.
         room: Option<usize>,
     },
+    /// The local server's context size isn't known yet.
+    #[error("the local server's context size isn't known yet")]
+    Unsized,
     /// The thread isn't a task whose own saved route is local, so no local request is built.
     #[error("the thread isn't a local task")]
     Unbound,

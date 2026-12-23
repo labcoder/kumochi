@@ -129,7 +129,13 @@ async fn settle(brain: &mut Brain) {
 
 fn answer(brain: &mut Brain, generation: u64, result: Result<Listed, Failure>) {
     brain
-        .account_input(Event::LocalChecked { generation, result }, None)
+        .account_input(
+            Event::LocalChecked {
+                generation,
+                result: result.map(|listed| (listed, None)),
+            },
+            None,
+        )
         .expect("handled");
 }
 
@@ -406,12 +412,10 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     brain.close().await;
 }
 
-/// The size a server's list gives reaches the turns that arrive after it; a late answer about an
-/// earlier check's server changes nothing.
+/// The size a server's list gives counts from the moment the server is Ready, and a later check of
+/// the same server replaces it, whether or not anything else about it changed.
 #[tokio::test]
-async fn a_size_counts_only_for_the_server_that_was_asked() {
-    use super::ContextSize::Listed;
-
+async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
     let scratch = Scratch::new("local-size");
     let (listener, endpoint) = bound().await;
     serve_list(listener, LLAMA_VISION, 1);
@@ -419,18 +423,25 @@ async fn a_size_counts_only_for_the_server_that_was_asked() {
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     brain.check_saved_server(None).expect("checking");
     settle(&mut brain).await;
-    let event = timeout(BOUND, brain.account.next()).await.expect("a size");
-    brain.account_input(event, None).expect("handled");
-    let size = |brain: &Brain| brain.local.server.as_ref().expect("a server").size;
-    assert_eq!(size(&brain), Listed(16_384));
-    let checked = brain.local.generation;
-    for (generation, expected) in [(checked - 1, 16_384), (checked, 32_768)] {
-        let late = Event::LocalSized {
-            generation,
-            size: Listed(32_768),
+    let size = |brain: &Brain| brain.local.server.as_ref().expect("a server").context;
+    assert_eq!(
+        (now(&brain), size(&brain)),
+        (seeing(endpoint), Some(16_384))
+    );
+    for (listed, context) in [
+        (Listed::Yes, Some(8_192)),
+        (Listed::TextOnly, Some(4_096)),
+        (Listed::TextOnly, None),
+    ] {
+        brain.check_saved_server(None).expect("checking");
+        let checked = Event::LocalChecked {
+            generation: brain.local.generation,
+            result: Ok((listed, context)),
         };
-        brain.account_input(late, None).expect("handled");
-        assert_eq!(size(&brain), Listed(expected), "{generation}");
+        brain.account_input(checked, None).expect("handled");
+        assert_eq!(size(&brain), context);
+        let arrival = brain.local.server.as_ref().expect("a server").arrival();
+        assert_eq!(brain.coordinator.local_arrival(), Some(&arrival));
     }
     brain.close().await;
 }
@@ -733,7 +744,7 @@ fn arrival(
         endpoint,
         model: model.clone(),
         screen: false,
-        window: crate::context::window::Window::of(Some(32_768)),
+        window: Some(crate::context::window::Window::of(Some(32_768))),
     }
 }
 

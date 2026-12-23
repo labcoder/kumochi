@@ -909,8 +909,10 @@ instructions, those runs, and at most `draw` as the offer, keeping the newest wh
 (below); nothing summarizes for a local model. Its only source is the thread.
 Kumo's chat gets a role of its own (`prompts/kumo-local.md`), which says it can't reach the tasks.
 
-**What fits.** `context::window::Window` shares the server's context size, frozen on the turn as it
-arrives (`LocalArrival`), between the request and its answer:
+**What fits.** `context::window::Window` shares the server's context size between the request and
+its answer. Every round of a run uses one size: the list's, frozen on the turn as it arrives
+(`LocalArrival`), or the answer to the run's own question
+([the context size](#the-local-servers-check)):
 
 | Context | Answer (`max_tokens`) | Request, at 3 bytes a token | Drawing |
 | --- | --- | --- | --- |
@@ -924,7 +926,10 @@ arrives (`LocalArrival`), between the request and its answer:
   none when its description would take over half the request. The request then says nothing of
   drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't draw here and why.
 - Older whole runs go first. The first request that leaves one out stores an `older_left_out` line
-  ([store.md](store.md)), which the chat shows once until the thread's model changes.
+  ([store.md](store.md)), which the chat shows once until the thread's model changes. A run whose
+  turn came before such a change stores none after it. The read of the history stops at a run
+  boundary past the request's size and says when it did, since what it counted can be more than what
+  the request would carry.
 - A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
   that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 
@@ -1077,12 +1082,7 @@ sequenceDiagram
     B->>P: spawn under the check's own fence
     P->>L: GET /v1/models (loopback, no credential)
     L-->>P: { "data": [ { "id": … } ] }
-    P-->>B: LocalChecked { generation, listed }
-    opt the list gives no context size
-        P->>L: GET /api/ps
-        L-->>P: { "models": [ { "model": …, "context_length": … } ] }
-    end
-    P-->>B: LocalSized { generation, size }
+    P-->>B: LocalChecked { generation, listed, size if the list gives one }
     B->>B: listed: Ready under the tag, the check's fence now the server's
 ```
 
@@ -1114,23 +1114,30 @@ sequenceDiagram
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
-- **The context size.** After a list that serves the model, the task sends `LocalSized` with the
-  list's size. Ollama's list has none, so the task then asks the same address for
-  [`GET /api/ps`](https://docs.ollama.com/api/ps) under the same limits, and reads the model's
-  `context_length` there. Ollama reports it only while the model is loaded, so such a server is
-  asked again each time a local round completes, and the next turn uses the answer. A server that
-  gives no size, or doesn't know `/api/ps`, is taken to have 4,096 tokens, Ollama's default on a
-  computer with under 24 GiB of graphics memory. A failed answer never makes a server unready.
+- **The context size.** A list that gives it makes the server Ready with it, and the next check of
+  the same server replaces it. Ollama's list has none, so each run asks for it instead, and nothing
+  keeps the answer past the run. Its first build finds the size unknown (`Unbuilt::Unsized`) and
+  builds nothing. The coordinator, once it has accepted that build, has the runtime ask
+  (`Effect::SizeLocal`) for the loaded model's `context_length` in
+  [`GET /api/ps`](https://docs.ollama.com/api/ps), and the answer (`LocalSized`) builds the run's
+  request.
+  - The question carries its build's key, so an answer to another build is stale. It holds the run's
+    engine slot and the server's own fence, so it ends, its connection closed, with a stopped or
+    replaced run and with a retired server.
+  - A server that doesn't know `/api/ps`, or gives no size there, is taken to have 4,096 tokens,
+    Ollama's default on a computer with under 24 GiB of graphics memory. One that can't be reached
+    or doesn't finish its answer fails the run with that reason, before anything of the turn is sent
+    or left out. It has `FIRST_OUTPUT` to answer, as it has for the turn itself.
 - **One slot's size.** `llama-server`'s `meta.n_ctx` is already a single slot's, not the whole
   context divided among several, and never over the model's training size, which is `n_ctx_train`
   beside it. Read in llama.cpp's `tools/server/server-context.cpp` at b12774 and v1.2.0:
   `get_res_model_info` fills it from `slot_n_ctx`, which is `n_ctx_slot()`. With a unified cache,
   the default when no slot count is given, the slots share one pool and each reports all of it.
   Kumochi sends one request at a time, so only another program using the server could crowd it.
-- **Known limit.** Until Ollama loads the model its size is unknown, and it's asked for only after a
-  finished round. So a first message over about 9 KB is refused as `LocalTooLong` each time, whatever
-  the model's real context, and a first answer can leave older turns out, with the line that says so,
-  though later answers read them. To be fixed before `LOCAL_CHAT` turns on.
+- **Known limit.** Ollama gives a size only for a loaded model. So a first message over about 9 KB
+  to one that isn't loaded is refused as `LocalTooLong` each time, whatever the model's real context,
+  and a first answer can leave older turns out, with the line that says so, though later answers
+  read them. To be fixed before `LOCAL_CHAT` turns on.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.

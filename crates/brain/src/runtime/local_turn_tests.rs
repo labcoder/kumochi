@@ -73,7 +73,12 @@ async fn refused_text(mut brain: Brain, thread: Option<ThreadId>, text: &str) ->
         let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
         shell.data_out.write_all(&turn).await.expect("sent");
         assert_eq!(shell.notice().await, (RunId(1), Phase::Thinking, None));
-        let (run, phase, error) = shell.notice().await;
+        let (run, phase, error) = loop {
+            let told = shell.notice().await;
+            if told.1 != Phase::Answering {
+                break told;
+            }
+        };
         assert_eq!((run, phase), (RunId(1), Phase::Failed));
         drop(shell);
         error.map(|error| error.key())
@@ -175,6 +180,15 @@ async fn stopping_a_model_that_is_still_loading_lets_an_erase_go_ahead() {
     brain.close().await;
 }
 
+/// A request without a body, through its blank line.
+async fn read_head(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.expect("read"));
+    }
+    head
+}
+
 /// A server like Ollama: it lists `m` with no context size, says in `/api/ps` that it's loaded with
 /// `loaded` tokens once it has answered a turn, and answers every turn with the same text. Each
 /// request it gets is kept, in order.
@@ -190,11 +204,7 @@ fn ollama(listener: TcpListener, loaded: u32) -> Arc<Mutex<Vec<String>>> {
             let request = if start.starts_with(b"POST") {
                 read_request(&mut stream).await
             } else {
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") {
-                    head.push(stream.read_u8().await.expect("read"));
-                }
-                head
+                read_head(&mut stream).await
             };
             let request = String::from_utf8(request).expect("utf-8");
             let turns = turns(&kept).len();
@@ -235,19 +245,19 @@ async fn on_ollama(scratch: &Scratch, loaded: u32) -> (Brain, Arc<Mutex<Vec<Stri
     let mut brain = started(scratch, server, ["m", "m"], "");
     brain.local.endpoint = LoopbackEndpoint::switched_on;
     brain.check_saved_server(None).expect("checking");
-    sized(&mut brain).await;
+    checked(&mut brain).await;
     (brain, asked)
 }
 
-/// Runs `brain` until it's told a size for its server.
-async fn sized(brain: &mut Brain) {
+/// Runs `brain` until its server's check has answered.
+async fn checked(brain: &mut Brain) {
     timeout(PATIENCE, async {
         loop {
             tokio::select! {
                 event = brain.account.next() => {
-                    let sized = matches!(event, Event::LocalSized { .. });
+                    let checked = matches!(event, Event::LocalChecked { .. });
                     brain.account_input(event, None).expect("handled");
-                    if sized {
+                    if checked {
                         return;
                     }
                 }
@@ -255,7 +265,7 @@ async fn sized(brain: &mut Brain) {
         }
     })
     .await
-    .expect("a size");
+    .expect("checked");
 }
 
 /// Sends `text` as turn `turn` of the task and runs `brain` until its answer is stored.
@@ -282,25 +292,26 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
 }
 
 /// A server that reports no context size is taken to have a small one, so its model isn't offered
-/// drawing and is told to say so. Once a turn has loaded the model, the server says how large its
-/// context really is, and the next turn may draw.
+/// drawing and is told to say so. Each turn asks first, so once one has loaded the model, the next
+/// is told how large its context really is and may draw.
 #[tokio::test]
 async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
     let scratch = Scratch::new("local-turn-sized");
     let (mut brain, asked) = on_ollama(&scratch, 32_768).await;
     answered(&mut brain, &scratch, 1, "first").await;
-    timeout(PATIENCE, async {
-        while asked.lock().expect("kept").len() < 4 {
-            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
-            settling.await.expect_err("idle never ends");
-        }
-        timeout(QUIET, brain.idle())
-            .await
-            .expect_err("idle never ends");
-    })
-    .await
-    .expect("asked for its size again");
     answered(&mut brain, &scratch, 2, "second").await;
+    let order = asked.lock().expect("kept").clone();
+    let order = order.iter().map(|request| request.lines().next());
+    assert_eq!(
+        order.collect::<Option<Vec<_>>>().expect("requests"),
+        [
+            "GET /v1/models HTTP/1.1",
+            "GET /api/ps HTTP/1.1",
+            "POST /v1/chat/completions HTTP/1.1",
+            "GET /api/ps HTTP/1.1",
+            "POST /v1/chat/completions HTTP/1.1",
+        ]
+    );
     let sent = turns(&asked).into_iter().map(|turn| {
         let (_, body) = turn.split_once("\r\n\r\n").expect("a body");
         let body: serde_json::Value = serde_json::from_str(body).expect("json");
@@ -361,6 +372,121 @@ async fn a_message_longer_than_the_context_is_refused_unsent() {
         Some(ErrorKey::LocalTooLong)
     );
     assert_eq!(turns(&asked), Vec::<String>::new());
+}
+
+/// A turn waiting to hear its server's context size has one question out, which ends with the turn or
+/// with the server: its connection closes, nothing of the turn is sent, and a removed server's turn
+/// fails as moved.
+#[tokio::test]
+async fn a_question_about_the_context_size_ends_with_its_turn_and_its_server() {
+    for (name, ended) in [
+        ("stopped", "interrupted"),
+        ("removed", "failed"),
+        ("away", "failed"),
+    ] {
+        let scratch = Scratch::new(&format!("local-turn-size-{name}"));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+        let mut brain = started(&scratch, server, ["m", "m"], "");
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        brain.check_saved_server(None).expect("checking");
+        let listing = async {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            read_head(&mut stream).await;
+            let list = b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"data\":[{\"id\":\"m\"}]}";
+            stream.write_all(list).await.expect("write");
+        };
+        tokio::join!(listing, checked(&mut brain));
+        brain.offline(Input::Turn {
+            turn: 1,
+            thread: Some(TASK),
+            text: "words".into(),
+        });
+        let asking = async {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            assert!(read_head(&mut stream).await.starts_with(b"GET /api/ps "));
+            stream
+        };
+        let mut stream = timeout(PATIENCE, async {
+            tokio::select! {
+                () = brain.idle() => panic!("idle never ends"),
+                stream = asking => stream,
+            }
+        })
+        .await
+        .expect("the server is asked");
+        match name {
+            "stopped" => brain.offline(Input::Stop {
+                run: RunId(1),
+                revealed: Vec::new(),
+            }),
+            "removed" => brain.set_local_server(None).expect("removed"),
+            _ => stream.shutdown().await.expect("closed"),
+        }
+        let done = format!("SELECT count(*) FROM runs WHERE state = '{ended}'");
+        timeout(PATIENCE, async {
+            while count(&scratch, &done) == 0 {
+                let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+                settling.await.expect_err("idle never ends");
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name}: the turn ends"));
+        let closed = timeout(PATIENCE, stream.read(&mut [0; 1])).await;
+        assert!(
+            matches!(closed.expect("closed"), Ok(0) | Err(_)),
+            "{name}: the question's connection closes"
+        );
+        let more = timeout(QUIET, listener.accept()).await;
+        assert!(more.is_err(), "{name}: nothing of the turn is sent");
+        brain.close().await;
+    }
+}
+
+/// A round's answer can leave its follow-up too long for the context: the run ends as incomplete,
+/// with nothing more sent, and the text it already showed stays in the chat.
+#[tokio::test]
+async fn a_second_round_that_no_longer_fits_ends_the_turn_and_keeps_its_text() {
+    const CALL: &str = include_str!("../../fixtures/local/synthetic-whole-tool-call.sse");
+    let scratch = Scratch::new("local-turn-second-round");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    let mut brain = started(&scratch, server, ["m", "m"], "");
+    brain
+        .set_local_server(Some((server, id("m"))))
+        .expect("serving");
+    // The test brain's own stand-in would draw the call without an answer to follow up on.
+    brain.fixture = None;
+    brain.offline(Input::Engines(
+        ConnectionKind::ChatGpt,
+        Availability::Unavailable(ErrorKey::SignInNeeded.into()),
+    ));
+    let said = "x".repeat(30_000);
+    let chunk = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{said}\"}},\"finish_reason\":null,\"index\":0}}],\"object\":\"chat.completion.chunk\"}}\n\n"
+    );
+    let serving = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        let head =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let answer = [head, &chunk, &chunk, &chunk, CALL].concat();
+        stream.write_all(answer.as_bytes()).await.expect("write");
+        drop(stream);
+        listener
+    });
+    let told = Box::pin(refused(brain, Some(TASK))).await;
+    assert_eq!(told, Some(ErrorKey::LocalIncomplete));
+    let listener = timeout(PATIENCE, serving)
+        .await
+        .expect("served")
+        .expect("server");
+    let more = timeout(QUIET, listener.accept()).await;
+    assert!(more.is_err(), "no second request is sent");
+    let kept = "SELECT coalesce(sum(length(text)), 0) FROM events WHERE kind = 'assistant_text'";
+    assert_eq!(count(&scratch, kept), 90_000);
 }
 
 /// Nothing of a refused turn is stored, and the task is bound to no server.

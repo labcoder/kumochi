@@ -799,7 +799,10 @@ pub enum Refused {
 pub struct Cancel(AbortHandle, Arc<crate::platform::ConnectCut>);
 
 impl Cancel {
-    fn spawn(by: Option<Instant>, work: impl Future<Output = ()> + Send + 'static) -> Self {
+    pub(crate) fn spawn(
+        by: Option<Instant>,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
         let stop = Arc::default();
         let work = crate::platform::connect_owned_scope(by, &stop, work);
         Self(tokio::spawn(work).abort_handle(), stop)

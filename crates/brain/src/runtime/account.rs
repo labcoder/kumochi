@@ -126,16 +126,13 @@ pub(crate) enum Event {
         proof: Proof,
     },
     /// The local server check started under `generation` answered: what its list says of its
-    /// model.
+    /// model, and the context size it gives, if any.
     LocalChecked {
         generation: u64,
-        result:
-            Result<crate::connections::local::catalog::Listed, crate::connections::local::Failure>,
-    },
-    /// The context size of the local server checked under `generation`.
-    LocalSized {
-        generation: u64,
-        size: super::local::ContextSize,
+        result: Result<
+            (crate::connections::local::catalog::Listed, Option<u32>),
+            crate::connections::local::Failure,
+        >,
     },
 }
 
@@ -504,7 +501,7 @@ impl Accounts {
             }
             Event::Connection(event) => return self.connection_event(event),
             // The brain takes these first; one drained here, at shutdown, counts for nothing.
-            Event::LocalChecked { .. } | Event::LocalSized { .. } => return Vec::new(),
+            Event::LocalChecked { .. } => return Vec::new(),
             Event::Machine(input) => input,
             Event::AudioRepaired => {
                 self.catalog.unsent |= self.catalog.listing.is_some();
@@ -993,10 +990,6 @@ impl Brain {
         let event = input.into();
         if let Event::LocalChecked { generation, result } = event {
             return self.local_checked(generation, result, link);
-        }
-        if let Event::LocalSized { generation, size } = event {
-            self.local_sized(generation, size);
-            return Ok(());
         }
         // A stale check's answer reaches neither the account nor anything after it here.
         if let Event::Proof {

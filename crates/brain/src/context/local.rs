@@ -85,7 +85,7 @@ fn assemble(
     if !snapshot.stored_for(current, run.connection)? {
         return Err(BuildError::NoTurn);
     }
-    let items = snapshot.conversation(thread, Reader::Local(run.connection), None, bound)?;
+    let (items, stopped) = snapshot.newest(thread, Reader::Local(run.connection), None, bound)?;
     if !items.iter().all(|item| holds(&item.body, run.connection)) {
         return Err(BuildError::LocalContent);
     }
@@ -111,7 +111,7 @@ fn assemble(
         total += bytes;
         kept.push(input);
     }
-    let left_out = kept.len() < segments.len();
+    let left_out = stopped || kept.len() < segments.len();
     Ok(Built {
         request: ModelRequest {
             choice: run.choice.clone(),

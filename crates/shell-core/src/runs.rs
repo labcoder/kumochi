@@ -581,9 +581,16 @@ impl Runs {
         self.choice.asked(self.revision, self.thread())
     }
 
+    /// `EventsChanged`: a turn may have tied `thread` to its local model for good, so its choice is
+    /// read again while it's the target; the last answer shows until then.
+    pub fn events_changed(&mut self, thread: ThreadId) {
+        self.choice.sync(self.revision, self.thread());
+        self.choice.changed(thread);
+    }
+
     /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,
-    /// reconnect, a turn that may have tied the task to its local model, or a write whose answer was
-    /// lost. Send it on the control pipe.
+    /// reconnect, a change to the chat's stored events, or a write whose answer was lost. Send it on
+    /// the control pipe.
     pub fn model_read(&mut self, now: Instant) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
         // A read, and a read's retry, move no screen target: only an answer does. Counting
@@ -1712,7 +1719,6 @@ impl Runs {
             }
             if self.target == Target::Task(thread) && !deleted {
                 self.selected_admission = Some(run);
-                self.choice.turned(thread);
             }
             applied.registration =
                 Registration::Named(if stopped || applied.stop.is_some() || deleted {

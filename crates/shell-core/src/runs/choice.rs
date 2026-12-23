@@ -10,8 +10,8 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ConnectionKind, ControlToBrain, ControlToShell, ModelChoice,
-    SavedChoice, ThreadId, ThreadOp,
+    ChoiceRead, ChoiceRev, ControlToBrain, ControlToShell, ModelChoice, SavedChoice, ThreadId,
+    ThreadOp,
 };
 
 /// How long a model write may go unanswered before the shell stops waiting for it and reads
@@ -105,18 +105,9 @@ impl Tracker {
         self.wanted = key.is_some();
     }
 
-    /// `thread`, a task, took a turn. Its first one for a local model saves that model for good, so
-    /// a choice that could still change is read again; the last answer shows until then.
-    pub(super) fn turned(&mut self, thread: ThreadId) {
-        let open = match &self.known {
-            Some(Choice::Found { choice, .. }) => match choice {
-                SavedChoice::Inherit => true,
-                SavedChoice::Chosen(own) => own.connection == ConnectionKind::LocalChat,
-                SavedChoice::Kept(_) | SavedChoice::Unavailable => false,
-            },
-            _ => false,
-        };
-        self.wanted |= open && self.key.is_some_and(|key| key.thread == thread);
+    /// `thread`'s stored events changed, so its choice is read again, after any read in flight.
+    pub(super) fn changed(&mut self, thread: ThreadId) {
+        self.wanted |= self.key.is_some_and(|key| key.thread == thread);
     }
 
     fn follows(&self, selection: u64, thread: ThreadId) -> bool {

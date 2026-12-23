@@ -1404,6 +1404,7 @@ impl Shell {
             DataToShell::EventsChanged { thread } => {
                 m.threads.events_changed(thread);
                 m.browse.events_changed(thread);
+                m.runs.events_changed(thread);
                 m.refresh();
                 bytes
             }

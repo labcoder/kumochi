@@ -574,6 +574,50 @@ Drawings on screen: [{"begin":{"name":"box"},"objects":[]}]"#,
     }
 }
 
+/// The store stops reading at a run boundary by what it holds, which counts what a narration's row
+/// keeps beside its text though no request carries that: older runs left unread are left out, even
+/// when all that was read fits.
+#[test]
+fn a_history_read_that_stopped_early_left_older_turns_out() {
+    let mut world = world("ctx-local-stopped");
+    let (task, _) = world.run(None, "older", None);
+    on_local(&mut world, task);
+    let (_, narrated) = world.run(Some(task), "a drawing", None);
+    let call = format!(r#"{{"draw_call":"{}"}}"#, "c".repeat(48));
+    for _ in 0..64 {
+        world
+            .store
+            .conn_for_tests()
+            .execute(
+                "INSERT INTO events (thread, run, kind, text, body, created_ms)
+                 VALUES (?1, ?2, 'assistant_text', 'ok', ?3, 1)",
+                rusqlite::params![
+                    i64::try_from(task.0).expect("small"),
+                    i64::try_from(narrated.0).expect("small"),
+                    call
+                ],
+            )
+            .expect("narrated");
+    }
+    let (_, current) = local_run(&mut world, task, "current", None);
+    let run = local_snapshot(task);
+    let all = built(&world, &run, (task, current), BOUND).expect("built");
+    assert!(!all.left_out);
+    let limits = Window::of(None).limits(run.origin);
+    let raw = 64 * (call.len() + "ok".len());
+    let limits = Limits {
+        bound: raw - 1,
+        ..limits
+    };
+    let none = crate::drawing::Digest::default();
+    let built = limited(&world, &run, (task, current), &none, limits).expect("built");
+    let oldest = built.request.input.first().map(said);
+    assert_eq!(
+        (oldest.as_deref(), built.left_out),
+        (Some("a drawing"), true)
+    );
+}
+
 /// A run too big for the room ends the history there: no older run fills in behind it.
 #[test]
 fn no_older_run_is_kept_past_one_that_did_not_fit() {

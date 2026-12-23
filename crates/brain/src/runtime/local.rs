@@ -20,9 +20,9 @@ use crate::connections::local::{Failure, Named, named};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 use crate::context::window::Window;
-use crate::coordinator::{Availability, Input, LocalArrival, Ready};
+use crate::coordinator::{Availability, BuildKey, Input, LocalArrival, Ready};
 use crate::engines::local::LocalEngine;
-use crate::engines::{self, Engine, RunRequest};
+use crate::engines::{self, Cancel, Engine, RunRequest};
 
 /// One configured local server. A new endpoint or model is a new server with another name.
 #[derive(Debug)]
@@ -31,7 +31,8 @@ pub(super) struct LocalServer {
     model: LocalModelId,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
-    size: ContextSize,
+    /// Its model's context size, when its list gives one; a turn asks for it otherwise.
+    context: Option<u32>,
     pub(super) fence: Fence,
 }
 
@@ -54,7 +55,7 @@ impl LocalServer {
             endpoint: self.endpoint,
             model: self.model.clone(),
             screen: false,
-            window: self.size.window(),
+            window: self.context.map(|size| Window::of(Some(size))),
         }
     }
 
@@ -75,24 +76,6 @@ impl LocalServer {
             images: Some(self.pictures.then_some(slug).into_iter().collect()),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
-        }
-    }
-}
-
-/// What a server says its model's context size is, in tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ContextSize {
-    /// From its model list.
-    Listed(u32),
-    /// Its list gives none, so this is what the model was last found loaded with, if it was.
-    Loaded(Option<u32>),
-}
-
-impl ContextSize {
-    fn window(self) -> Window {
-        match self {
-            Self::Listed(size) => Window::of(Some(size)),
-            Self::Loaded(size) => Window::of(size),
         }
     }
 }
@@ -212,7 +195,7 @@ impl Brain {
                 server.endpoint,
                 server.name().slug,
                 server.model.clone(),
-                local.window.answer(),
+                local.window.unwrap_or(Window::of(None)).answer(),
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -315,21 +298,8 @@ impl Brain {
         let (endpoint, model) = (saved.endpoint, saved.model.clone());
         let task = tokio::spawn(async move {
             let budget = Budget::default();
-            let found = catalog::lists(endpoint, &probe, &budget, &model).await;
-            let result = found.map(|(listed, _)| listed);
-            let serves = matches!(result, Ok(Listed::TextOnly | Listed::Yes));
+            let result = catalog::lists(endpoint, &probe, &budget, &model).await;
             events.send(Event::LocalChecked { generation, result }).ok();
-            if let (true, Ok((_, listed))) = (serves, found) {
-                let size = match listed {
-                    Some(size) => ContextSize::Listed(size),
-                    None => ContextSize::Loaded(
-                        catalog::loaded(endpoint, &probe, &budget, &model)
-                            .await
-                            .unwrap_or(None),
-                    ),
-                };
-                events.send(Event::LocalSized { generation, size }).ok();
-            }
         });
         self.local.check = Some(LocalCheck {
             generation,
@@ -352,12 +322,13 @@ impl Brain {
     }
 
     /// A check's answer, taken once: an answer for a check that ended or was replaced changes
-    /// nothing. A listed model makes the server Ready, taking pictures only when its saver says
-    /// so and its list doesn't say it reads text alone; anything else retires it.
+    /// nothing. A listed model makes the server Ready with the context size its list gives, taking
+    /// pictures only when its saver says so and its list doesn't say it reads text alone; anything
+    /// else retires it.
     pub(super) fn local_checked(
         &mut self,
         generation: u64,
-        result: Result<Listed, Failure>,
+        result: Result<(Listed, Option<u32>), Failure>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let Some(check) = self
@@ -374,12 +345,12 @@ impl Brain {
     fn settle_check(
         &mut self,
         LocalCheck { saved, fence, .. }: LocalCheck,
-        result: Result<Listed, Failure>,
+        result: Result<(Listed, Option<u32>), Failure>,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let reason = match result {
-            Ok(Listed::No) => ErrorKey::LocalModelGone.into(),
-            Ok(listed) => {
+            Ok((Listed::No, _)) => ErrorKey::LocalModelGone.into(),
+            Ok((listed, context)) => {
                 let pictures = saved.pictures && listed == Listed::Yes;
                 let server = match self
                     .local
@@ -387,16 +358,21 @@ impl Brain {
                     .as_mut()
                     .filter(|server| server.is(&saved))
                 {
-                    Some(server) if server.pictures == pictures => return Ok(()),
+                    Some(server) if server.pictures == pictures => {
+                        server.context = context;
+                        let arrival = server.arrival();
+                        self.coordinator.set_local_arrival(Some(arrival));
+                        return Ok(());
+                    }
                     Some(server) => {
-                        server.pictures = pictures;
+                        (server.pictures, server.context) = (pictures, context);
                         server
                     }
                     None => self.local.server.insert(LocalServer {
                         endpoint: saved.endpoint,
                         model: saved.model,
                         pictures,
-                        size: ContextSize::Loaded(None),
+                        context,
                         fence,
                     }),
                 };
@@ -409,46 +385,24 @@ impl Brain {
         self.report_local(Availability::Unavailable(reason), link)
     }
 
-    /// The context size of the server checked under `generation`, for every turn that arrives from
-    /// now on; a run keeps the size it arrived with.
-    pub(super) fn local_sized(&mut self, generation: u64, size: ContextSize) {
-        if generation != self.local.generation {
-            return;
-        }
-        if let Some(server) = &mut self.local.server {
-            server.size = size;
-            let arrival = server.arrival();
-            self.coordinator.set_local_arrival(Some(arrival));
-        }
-    }
-
-    /// Asks a server whose list gives no context size what its model is loaded with, once `input`
-    /// completes a round that had it loaded. A server that doesn't answer keeps the size it had.
-    pub(super) fn local_round_completed(&self, input: &Input) {
-        let completed = matches!(
-            input,
-            Input::Engine {
-                event: engines::TurnEvent::Finished(engines::Finish::Completed),
-                ..
-            }
-        );
+    /// Asks the server `local` names for its model's context size, which its list doesn't give, for
+    /// the build `key`, and answers [`Input::LocalSized`]. Dropping the [`Cancel`] ends the question
+    /// and closes its connection.
+    pub(super) fn size_local(&self, key: BuildKey, local: &LocalArrival) -> Cancel {
         let server = self.local.server.as_ref();
-        let Some(server) = server.filter(|server| {
-            completed
-                && matches!(server.size, ContextSize::Loaded(_))
-                && self.coordinator.answers_locally()
-        }) else {
-            return;
-        };
-        let (endpoint, fence, model) =
-            (server.endpoint, server.fence.clone(), server.model.clone());
-        let (generation, events) = (self.local.generation, self.account.reads_tx.clone());
-        tokio::spawn(async move {
-            if let Ok(size) = catalog::loaded(endpoint, &fence, &Budget::default(), &model).await {
-                let size = ContextSize::Loaded(size);
-                events.send(Event::LocalSized { generation, size }).ok();
-            }
-        });
+        let server = server.filter(|server| server.matches(local));
+        let asked = server.map(|server| (server.endpoint, server.fence.clone()));
+        let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
+        Cancel::spawn(None, async move {
+            let size = match asked {
+                Some((endpoint, fence)) => {
+                    catalog::sized(endpoint, &fence, &Budget::default(), &model).await
+                }
+                None => Err(Failure::Retired),
+            };
+            let size = size.map_err(Failure::user_error);
+            inputs.send(Input::LocalSized { key, size }).ok();
+        })
     }
 
     /// Tells the coordinator what the local route can do now, its hold fence applied first.
@@ -498,7 +452,7 @@ impl Brain {
                 endpoint,
                 model,
                 pictures: false,
-                size: ContextSize::Listed(32_768),
+                context: Some(32_768),
                 fence: Fence::default(),
             })
             .ready();
