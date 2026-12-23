@@ -21,7 +21,29 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
     let Some(cause) = cause(failure) else {
         return Failure::Engine;
     };
-    from_evidence(run, cause, delivery(key, run, failure))
+    let first = delivery(key, run, failure).or_else(|| turned_down(key, run, failure));
+    from_evidence(run, cause, first)
+}
+
+/// What history keeps for a 4xx that answered the whole upload but isn't a proven refusal: its
+/// status says the message needs a fix before it goes again, whatever became of its body.
+fn turned_down(key: BuildKey, run: &Run, failure: &EngineFailure) -> Option<DeliveryProof> {
+    let (status, origin) = refusal(failure)?;
+    (key.round == 1
+        && run.progress.first_grant == Some(key)
+        && (400..500).contains(&status)
+        && origin == RejectionOrigin::AfterUpload)
+        .then_some(DeliveryProof::NotAccepted)
+}
+
+fn refusal(failure: &EngineFailure) -> Option<(u16, RejectionOrigin)> {
+    match failure {
+        EngineFailure::Stream(Responses::Provider(error)) => Some((error.status, error.origin)),
+        EngineFailure::Anthropic(Anthropic::Provider(error)) => {
+            Some((error.status(), error.origin))
+        }
+        _ => None,
+    }
 }
 
 /// What `failure`, which ended the round `key` started, proves became of the request that first
@@ -38,14 +60,7 @@ pub(super) fn delivery(key: BuildKey, run: &Run, failure: &EngineFailure) -> Opt
         | EngineFailure::Local(Local::Spent) => (DeliveryProof::NotSent, None),
         EngineFailure::Stream(Responses::Unreachable)
         | EngineFailure::Anthropic(Anthropic::Unreachable) => (DeliveryProof::NotSent, Some(key)),
-        EngineFailure::Stream(Responses::Provider(error))
-            if error.origin == RejectionOrigin::AfterUpload =>
-        {
-            (DeliveryProof::NotAccepted, Some(key))
-        }
-        EngineFailure::Anthropic(Anthropic::Provider(error))
-            if error.origin == RejectionOrigin::AfterUpload =>
-        {
+        _ if refusal(failure).is_some_and(|(_, origin)| origin == RejectionOrigin::Whole) => {
             (DeliveryProof::NotAccepted, Some(key))
         }
         _ => return None,
@@ -102,7 +117,7 @@ pub(super) fn cause(failure: &EngineFailure) -> Option<HistoryFailureCause> {
 }
 
 fn belongs_to_attempt(status: u16, origin: RejectionOrigin) -> bool {
-    status == 200 || origin == RejectionOrigin::AfterUpload
+    status == 200 || origin != RejectionOrigin::Unproven
 }
 
 pub(super) fn from_evidence(

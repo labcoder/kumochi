@@ -59,6 +59,14 @@ stay under the coordinator's own send deadline. After settlement, each read wait
 that arrives before the upload finishes can use only what remains of the upload deadline, even
 if its body budget would otherwise run longer.
 
+**What a refusal proves.** The status and code always decide the notice. Whether the refusal
+also proves that no answer began is a separate question, which `RejectionOrigin` answers for both
+cloud transports. `Unproven` came before the upload finished, or inside a stream. `AfterUpload`
+was read after the flush, but its final head had begun before it, or its body was cut, unreadable
+or not the provider's error. `Whole` began after the flush and carried the provider's whole error
+object: here an `error` with a message or direct admission's `detail`, with no `output` beside it.
+Interim heads count for nothing. A gateway's own page, or an empty body, is `AfterUpload`.
+
 **No replay.** Once any request byte has been written, a write, flush or read failure ends the
 request as `Transport`: it may have arrived, so it's never sent again on its own. The one
 reconnect is before the write. An idle connection is checked with a single non-blocking read

@@ -69,6 +69,13 @@ impl ProviderFailure {
         })
     }
 
+    /// Whether the body is a whole Messages error object, not an answer, a gateway's page or bytes
+    /// that stop early.
+    pub(super) fn is_whole(&self) -> bool {
+        serde_json::from_slice::<Value>(self.body.expose())
+            .is_ok_and(|value| named(&value).is_some())
+    }
+
     /// The HTTP status, or 200 for an SSE refusal.
     #[must_use]
     pub fn status(&self) -> u16 {
@@ -108,11 +115,16 @@ impl ProviderFailure {
     }
 }
 
+/// The type a Messages error object names, or `None` when `value` isn't one.
+fn named(value: &Value) -> Option<&str> {
+    (value["type"] == "error" && value["error"]["message"].is_string())
+        .then(|| value["error"]["type"].as_str())
+        .flatten()
+}
+
 /// The closed category for a refusal's status and, when it parsed, its JSON.
 fn classify(status: u16, value: Option<&Value>) -> Kind {
-    let kind = value
-        .filter(|value| value["type"] == "error" && value["error"]["message"].is_string())
-        .and_then(|value| value["error"]["type"].as_str());
+    let kind = value.and_then(named);
     match (status, kind) {
         (401, _) | (_, Some("authentication_error")) => Kind::Authentication,
         (403, _) | (_, Some("permission_error")) => Kind::Permission,

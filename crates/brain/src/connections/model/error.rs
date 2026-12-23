@@ -82,13 +82,17 @@ impl Param {
     }
 }
 
-/// Whether the refusal answered a completed upload.
+/// What a refusal's transport saw of it, from the least evidence to the most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectionOrigin {
     /// A response before upload completed, or an error inside an event stream.
     Unproven,
-    /// A final HTTP rejection read after the request was flushed.
+    /// A final HTTP rejection read after the request was flushed. Its status says what went wrong,
+    /// but its head began before the flush, or its body was cut or isn't the provider's error, so
+    /// it doesn't prove that no answer began.
     AfterUpload,
+    /// The provider's whole error object, in a response that began after the request was flushed.
+    Whole,
 }
 
 /// A provider's refusal: its status, and its code and parameter when this build knows them.
@@ -112,6 +116,15 @@ impl ProviderError {
         let body = serde_json::from_slice::<Value>(body).ok();
         let error = body.as_ref().map_or(&Value::Null, |body| &body["error"]);
         Self::from_object(status, error)
+    }
+
+    /// Whether `body` is a whole Responses error object or direct admission's `{"detail": …}`, and
+    /// no response that also holds output.
+    pub(super) fn is_whole(body: &[u8]) -> bool {
+        serde_json::from_slice::<Value>(body).is_ok_and(|body| {
+            (body["error"]["message"].is_string() || body["detail"].is_string())
+                && body.get("output").is_none()
+        })
     }
 
     /// A refusal inside the event stream: an `error` event, or a failed response's `error`.

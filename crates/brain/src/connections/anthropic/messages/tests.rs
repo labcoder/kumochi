@@ -736,17 +736,23 @@ async fn early_provider_refusal_closes_before_lease_and_recovery_stays_closed() 
 }
 
 /// A 401 is the key's own refusal whatever its body does: one cut short still reports it, at the
-/// early refusal and at the final head alike.
-#[tokio::test]
+/// early refusal and at the final head alike, but as no proof that the message was turned down.
+/// Mutation: answer a 401 from its head as a whole refusal.
+#[tokio::test(start_paused = true)]
 async fn a_401_head_with_a_cut_body_is_still_the_keys_refusal() {
-    for early in [false, true] {
+    for (early, eof) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut cut = response(
             401,
             br#"{"type":"error","error":{"type":"authentication_error","message":"SYNTHETIC"}}"#,
         );
         cut.truncate(cut.len() - 10);
         let harness = Harness::new(cut);
-        harness.state.lock().expect("peer state").early = early;
+        {
+            let mut state = harness.state.lock().expect("peer state");
+            state.early = early;
+            state.eof = eof;
+        }
+        let since = Instant::now();
         let Err(Failure::Provider(error)) =
             harness.call(&Budget::default(), &Budget::default()).await
         else {
@@ -756,6 +762,115 @@ async fn a_401_head_with_a_cut_body_is_still_the_keys_refusal() {
             (error.status(), error.kind()),
             (401, super::super::error::Kind::Authentication)
         );
+        let (origin, waited) = match (early, eof) {
+            (true, _) => (RejectionOrigin::Unproven, 0),
+            (false, true) => (RejectionOrigin::AfterUpload, 0),
+            (false, false) => (RejectionOrigin::AfterUpload, 1),
+        };
+        assert_eq!(error.origin, origin, "early {early}, eof {eof}");
+        assert_eq!(
+            since.elapsed().as_secs(),
+            waited,
+            "early {early}, eof {eof}"
+        );
+    }
+}
+
+const REFUSED: &[u8] =
+    br#"{"type":"error","error":{"type":"overloaded_error","message":"SYNTHETIC"}}"#;
+
+/// Only the provider's own error object proves a refusal; the status still names what went wrong
+/// for any other body. Mutation: take every framed body as whole.
+#[tokio::test]
+async fn only_a_whole_error_object_proves_the_message_was_refused() {
+    use super::super::error::Kind;
+    use RejectionOrigin::{AfterUpload, Whole};
+
+    let answer = b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n";
+    let trailed = [REFUSED, b"{"].concat();
+    for (status, body, kind, origin) in [
+        (529, REFUSED, Kind::Overloaded, Whole),
+        (503, REFUSED, Kind::Overloaded, Whole),
+        (
+            401,
+            br#"{"type":"error","error":{"type":"authentication_error","message":"SYNTHETIC"}}"#,
+            Kind::Authentication,
+            Whole,
+        ),
+        (401, b"{", Kind::Authentication, AfterUpload),
+        (402, b"", Kind::Credit, AfterUpload),
+        (503, b"{", Kind::Api, AfterUpload),
+        (503, b"", Kind::Api, AfterUpload),
+        (503, b"{}", Kind::Api, AfterUpload),
+        (503, answer, Kind::Api, AfterUpload),
+        (503, &trailed, Kind::Api, AfterUpload),
+        (502, b"<html>bad gateway</html>", Kind::Api, AfterUpload),
+        (
+            503,
+            br#"{"type":"message","content":[{"type":"text","text":"Hi"}]}"#,
+            Kind::Api,
+            AfterUpload,
+        ),
+        (
+            503,
+            br#"{"type":"error","error":{"type":"api_error"}}"#,
+            Kind::Api,
+            AfterUpload,
+        ),
+    ] {
+        let harness = Harness::new(response(status, body));
+        let result = harness.call(&Budget::default(), &Budget::default()).await;
+        let shown = String::from_utf8_lossy(body);
+        let Err(Failure::Provider(error)) = result else {
+            panic!("{status} {shown}: {result:?}");
+        };
+        assert_eq!(
+            (error.status(), error.kind(), error.origin),
+            (status, kind, origin),
+            "{status} {shown}"
+        );
+    }
+}
+
+/// A final head that began before the flush can't prove that the whole message was refused, and
+/// interim heads before it change nothing. Mutation: forget what was buffered at the flush.
+#[tokio::test]
+async fn a_final_head_begun_during_the_upload_proves_no_late_refusal() {
+    use RejectionOrigin::{AfterUpload, Whole};
+
+    let interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n";
+    let whole = [interim.as_bytes(), &response(529, REFUSED)].concat();
+    for (sent, origin) in [
+        (0, Whole),
+        (12, Whole),
+        (interim.len(), Whole),
+        (interim.len() + 1, AfterUpload),
+        (
+            interim.len() + "HTTP/1.1 529 Synthetic\r\n".len(),
+            AfterUpload,
+        ),
+    ] {
+        let harness = Harness::new(whole[..sent].to_vec());
+        {
+            let mut state = harness.state.lock().expect("peer state");
+            state.early = true;
+            state.room = Some(8);
+        }
+        let (run, live) = (Budget::default(), Budget::default());
+        let mut call = Box::pin(harness.call(&run, &live));
+        assert!(poll(call.as_mut()).is_pending());
+        assert_eq!(harness.state.lock().expect("peer state").read, sent);
+        harness.state.lock().expect("peer state").room = None;
+        assert!(poll(call.as_mut()).is_pending());
+        {
+            let mut state = harness.state.lock().expect("peer state");
+            assert!(state.flushed, "{sent}");
+            state.response.extend_from_slice(&whole[sent..]);
+        }
+        let Poll::Ready(Err(Failure::Provider(error))) = poll(call.as_mut()) else {
+            panic!("{sent}: the refusal wasn't read");
+        };
+        assert_eq!((error.status(), error.origin), (529, origin), "{sent}");
     }
 }
 

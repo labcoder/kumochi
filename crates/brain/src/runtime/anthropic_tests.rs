@@ -759,6 +759,15 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             Some(HistoryFailureCause::AnthropicCredit),
         ),
         (
+            503,
+            include_str!("../../fixtures/anthropic/billing-error.json"),
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicCredit,
+            ErrorKey::AnthropicCredit,
+            Some(HistoryFailureCause::AnthropicCredit),
+        ),
+        (
             400,
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"In order to access this model, your organization or workspace must have data retention enabled."}}"#,
             KeyView::Ready,
@@ -876,7 +885,7 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         assert_eq!(
             rows[0].kind,
             match status {
-                400 | 402 => kind,
+                400 | 402 | 503 => kind,
                 // The rejected key's next ask is refused before any post, so it's saved as not sent.
                 401 => PageEventKind::ConnectionFailed {
                     failure: HistoryFailure {

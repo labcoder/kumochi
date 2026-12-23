@@ -165,12 +165,12 @@ fn responses(status: u16, origin: RejectionOrigin) -> EngineFailure {
     }))
 }
 
-/// Mutations: take a refusal that came before the upload ended; take `Transport` as not sent.
+/// Mutations: take a refusal that isn't whole; take `Transport` as not sent.
 #[test]
 fn only_a_finished_refusal_or_an_unopened_connection_proves_a_granted_request_undelivered() {
     use crate::connections::anthropic::error::Failure as Anthropic;
     use DeliveryProof::{NotAccepted, NotSent};
-    use RejectionOrigin::{AfterUpload, Unproven};
+    use RejectionOrigin::{AfterUpload, Unproven, Whole};
 
     let mut core = started();
     grant(&mut core);
@@ -198,10 +198,12 @@ fn only_a_finished_refusal_or_an_unopened_connection_proves_a_granted_request_un
         (anthropic(200, Unproven), None),
     ];
     for status in [401, 402, 403, 429, 500, 502, 503, 504, 529] {
-        cases.push((responses(status, AfterUpload), Some(NotAccepted)));
-        cases.push((anthropic(status, AfterUpload), Some(NotAccepted)));
-        cases.push((responses(status, Unproven), None));
-        cases.push((anthropic(status, Unproven), None));
+        cases.push((responses(status, Whole), Some(NotAccepted)));
+        cases.push((anthropic(status, Whole), Some(NotAccepted)));
+        for origin in [AfterUpload, Unproven] {
+            cases.push((responses(status, origin), None));
+            cases.push((anthropic(status, origin), None));
+        }
     }
     for (failure, proof) in cases {
         let run = core.current.live().unwrap();
@@ -234,12 +236,50 @@ fn before_any_grant_only_a_send_that_never_started_proves_not_sent() {
             EngineFailure::Stream(Responses::Spent),
             Some(DeliveryProof::NotSent),
         ),
-        (responses(429, RejectionOrigin::AfterUpload), None),
+        (responses(429, RejectionOrigin::Whole), None),
         (EngineFailure::Stream(Responses::Transport), None),
     ] {
         assert_eq!(delivery(key, run, &failure), proof, "{failure:?}");
         let later = BuildKey { round: 2, ..key };
         assert_eq!(delivery(later, run, &failure), None, "{failure:?}");
+    }
+}
+
+/// History keeps a 4xx's cause as not accepted whatever its body was, as it always has, and a 5xx
+/// that names one only when the refusal is whole. Mutations: save only whole refusals; save every
+/// status.
+#[test]
+fn a_4xx_keeps_its_cause_without_a_whole_body_and_a_5xx_needs_one() {
+    use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
+    use RejectionOrigin::{AfterUpload, Unproven, Whole};
+    use kumochi_protocol::Secret;
+    use zeroize::Zeroizing;
+
+    const BILLING: &[u8] = include_bytes!("../../fixtures/anthropic/billing-error.json");
+    let kept = saved(
+        HistoryFailureCause::AnthropicCredit,
+        DeliveryProof::NotAccepted,
+    );
+    let generic = RunEnd::Failed(Failure::Engine);
+    for (status, origin, end) in [
+        (402, Whole, kept),
+        (402, AfterUpload, kept),
+        (402, Unproven, generic),
+        (503, Whole, kept),
+        (503, AfterUpload, generic),
+        (503, Unproven, generic),
+    ] {
+        let mut core = started();
+        grant(&mut core);
+        let body = Secret::new(Zeroizing::new(BILLING.to_vec()));
+        let mut refusal = ProviderFailure::answered(status, body).unwrap();
+        refusal.origin = origin;
+        let failure = EngineFailure::Anthropic(Anthropic::Provider(refusal));
+        let effects = finish(&mut core, failure);
+        assert!(
+            effects.contains(&end_run(None, None, end)),
+            "{status} {origin:?}: {effects:?}"
+        );
     }
 }
 

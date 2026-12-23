@@ -12,6 +12,7 @@ use crate::config::tuning::ModelTuning;
 use crate::connections::http_client::MAX_BODY_BYTES;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelClient, ModelConn, Upload};
+use crate::connections::model::error::RejectionOrigin;
 use crate::connections::model::sse::Progress;
 use crate::connections::model::wire::{Body, Head, Media};
 use crate::connections::model::{Events, Lease};
@@ -129,9 +130,7 @@ pub async fn stream<C: AnthropicConnect, L: Lease>(
         .await
         .map_err(|_| Failure::Transport)??;
     if head.status != 200 {
-        let mut error = refusal(conn, head, tuning).await?;
-        error.origin = crate::connections::model::error::RejectionOrigin::AfterUpload;
-        return Err(Failure::Provider(error));
+        return Err(Failure::Provider(refusal(conn, head, tuning).await?));
     }
     if head.media != Media::EventStream {
         return Err(Failure::Protocol);
@@ -201,6 +200,9 @@ fn request(key: &str, body: &[u8]) -> Result<Secret<Zeroizing<Vec<u8>>>, Failure
     Ok(Secret::new(bytes))
 }
 
+/// A refusal's bounded body, read to the end of its framing. A 401's status alone decides what it
+/// means, so a body that's cut or slower than a drain only leaves the refusal unproven, and one that
+/// comes during the upload isn't waited for.
 async fn refusal<Io>(
     conn: &mut ModelConn<Io>,
     head: Head,
@@ -212,11 +214,13 @@ where
     if head.status < 400 {
         return Err(Failure::Protocol);
     }
-    // The status alone decides a 401, so a cut body can't hide it; the body would only travel.
-    if head.status == 401 {
-        return ProviderFailure::answered(401, Secret::new(Zeroizing::new(Vec::new())));
-    }
-    timeout(tuning.error_body, async {
+    let key_refused = head.status == 401;
+    let by = match conn.rejection(true) {
+        RejectionOrigin::Unproven if key_refused => Duration::ZERO,
+        _ if key_refused => tuning.drain,
+        _ => tuning.error_body,
+    };
+    let read = timeout(by, async {
         let mut body = Body::new(head.framing);
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(length) = conn.next(&mut body, tuning.idle).await? {
@@ -226,10 +230,17 @@ where
             bytes.extend_from_slice(&conn.buf[..length]);
             conn.buf.drain(..length);
         }
-        ProviderFailure::answered(head.status, Secret::new(bytes))
+        Ok(bytes)
     })
     .await
-    .map_err(|_| Failure::Transport)?
+    .unwrap_or(Err(Failure::Transport));
+    let bytes = match read {
+        Err(_) if key_refused => Zeroizing::new(Vec::new()),
+        read => read?,
+    };
+    let mut refused = ProviderFailure::answered(head.status, Secret::new(bytes))?;
+    refused.origin = conn.rejection(refused.is_whole());
+    Ok(refused)
 }
 
 #[cfg(test)]

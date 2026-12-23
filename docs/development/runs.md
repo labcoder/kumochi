@@ -561,9 +561,13 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   grant, separate from inline compaction. A closed connection failure and accepted answer
   text prove a partial answer. Without text, a pre-seed sign-out or failed bearer admission
   can prove the user-turn request never went out, and so does a cloud host that couldn't be reached
-  before a write; a final HTTP rejection after its first upload, whatever its status, proves it
+  before a write; a `Whole` HTTP refusal of its first upload
+  ([responses.md](responses.md), "What a refusal proves"), whatever its status, proves it
   wasn't accepted. `history_failure::delivery` works this out apart from the cause, and a failure
-  with no cause to save, such as an unreachable host, is still saved as the generic one. An early
+  with no cause to save, such as an unreachable host, is still saved as the generic one. History
+  asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
+  accepted even when its body was cut or unreadable, because its status says the message needs a
+  fix first. An early
   response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
   attempt makes no delivery claim. A usage limit is the account's state whatever became of the

@@ -127,7 +127,10 @@ approved live gap measurements. Each downstream-capacity wait has its own 60-sec
 unread pings cannot extend it. If content-idle expires during a capacity wait, the failure
 remains Transport rather than BackpressureTimeout. Receiver closure stops the attempt, and dropping the attempt
 cancels all its owned I/O without a producer task. Refusal bodies are bounded to 1 MiB and
-10 seconds. Closed errors expose no provider text or request/key material.
+10 seconds. A 401 is the key's refusal from its status alone, so its body gets only `drain_ms`
+(1 second by default) and may be cut; one during the upload isn't waited for. Only a whole
+Messages error object in a response that began after the flush is `RejectionOrigin::Whole`
+([responses.md](responses.md), "What a refusal proves"). Closed errors expose no provider text or request/key material.
 
 Request/error fixtures are explicitly synthetic public-reference shapes, not provider
 recordings. Bounds, redaction, invalid envelopes and narrow credit recognition are tested
