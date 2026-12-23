@@ -500,6 +500,46 @@ async fn a_switch_still_going_off_offers_typed_messages_nothing_until_it_is_save
     desk.brain.close().await;
 }
 
+/// A saved Off with an On and another Off waiting behind it offers typed messages nothing: that
+/// last Off's commit withdraws every picture, one captured meanwhile too. Mutation: go by the
+/// saved Off alone.
+#[tokio::test]
+async fn a_switch_turned_on_and_off_again_offers_typed_messages_nothing_until_both_are_saved() {
+    use crate::runtime::settings::{Gate, written};
+    use kumochi_protocol::message::ScreenOff;
+
+    let scratch = Scratch::new("typed-screen-on-and-off");
+    let mut desk = Desk::new(&scratch);
+    set(&mut desk.brain, SettingsOp::SetShowScreen(false));
+    let on = desk.brain.hold_config_write();
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    assert!(matches!(
+        gates(&mut desk.output).last(),
+        Some(ScreenHolds::TypedOnly { .. })
+    ));
+    screen_hold::taken(&mut desk.brain, &mut link, SettingsOp::SetShowScreen(true));
+    screen_hold::taken(&mut desk.brain, &mut link, SettingsOp::SetShowScreen(false));
+    assert_eq!(
+        gates(&mut desk.output),
+        [ScreenHolds::Off(ScreenOff::TurnedOff)]
+    );
+    on.send(Gate::Write).unwrap();
+    for offered in [false, true] {
+        let done = written(&mut desk.brain.config_write).await;
+        desk.brain.settings_done(done, Some(&mut link)).unwrap();
+        desk.brain.screen_holds_changed(&mut link).unwrap();
+        let sent = gates(&mut desk.output);
+        assert_eq!(
+            matches!(sent[..], [ScreenHolds::TypedOnly { .. }]),
+            offered,
+            "{sent:?}"
+        );
+    }
+    drop(link);
+    desk.brain.close().await;
+}
+
 /// A settings file that can't be read shows the switch off without anyone turning it off, so typed
 /// messages are offered nothing, by a task's own model too. Mutation: offer it on any switch off.
 #[tokio::test]
