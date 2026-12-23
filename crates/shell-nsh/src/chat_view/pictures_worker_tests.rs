@@ -16,17 +16,18 @@ const MARK: &str = "without-a-worker";
 const TITLED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\">\
     <title>How it travels</title><rect width=\"40\" height=\"20\"/></svg>";
 
-/// The brain, which cargo puts a folder above its tests.
+/// The brain, which cargo puts in a folder somewhere above its tests'.
 fn brain() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable");
-    let built = exe.parent().and_then(|deps| deps.parent());
-    built.expect("cargo's folder").join(BRAIN_EXE)
+    let mut above = exe.ancestors().map(|folder| folder.join(BRAIN_EXE));
+    above
+        .find(|brain| brain.exists())
+        .expect("build kumochid first")
 }
 
 /// An answer with an SVG and a chart, once chat has a picture or a refusal for each, and how long
 /// that took.
 fn answered() -> (Mounted, Duration) {
-    assert!(brain().exists(), "build kumochid first");
     let answer = format!("{}\n\n{}", fenced(TITLED), charted(CHART));
     let mut m = Mounted::drawing(&[&answer], |_| Some(drawing(brain())));
     let started = Instant::now();
@@ -42,10 +43,10 @@ fn answered() -> (Mounted, Duration) {
 }
 
 #[test]
-#[ignore = "needs kumochid beside it; see the top of this file"]
+#[ignore = "needs kumochid built; see the top of this file"]
 fn the_real_worker_turns_an_svg_and_a_chart_into_pictures() {
     let (m, took) = answered();
-    println!("both settled in {took:?}");
+    println!("settled in {took:?}: {:?}", m.images.values());
     assert_eq!(m.images.len(), 2);
     let named = |name| {
         let image = m.named(AccessibilityRole::Image, name);
@@ -60,7 +61,7 @@ fn the_real_worker_turns_an_svg_and_a_chart_into_pictures() {
 /// Windows refuses a worker's start inside a job that restricts the desktop itself, and nothing
 /// draws in its place.
 #[test]
-#[ignore = "needs kumochid beside it; see the top of this file"]
+#[ignore = "needs kumochid built; see the top of this file"]
 fn the_real_worker_refused_its_start_leaves_the_code() {
     let outer = Job::capped(8, 2 * 1024 * 1024 * 1024).expect("the outer job");
     let exe = std::env::current_exe().expect("test executable");
