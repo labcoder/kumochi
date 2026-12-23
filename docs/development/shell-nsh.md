@@ -2548,6 +2548,13 @@ sequenceDiagram
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
+  A redraw that lost the old drawing uses this same line and the peek's glance, only on
+  the connection and task that received the failure. When the presenter rejects saved stills
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
+  priority refusals, questions and Stop or Retry controls still take their places. Ordinary
+  reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -3410,7 +3417,8 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
+- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
+  [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued

@@ -167,6 +167,7 @@ pub(crate) use app::shortcut_section;
 
 use crate::launch::{Launch, LaunchError};
 use capture::{Held, Op, Reply};
+use kumochi_shell_core::platform::host::HostId;
 use panel::{Location, Placement, Shaped};
 use shell::tray::Ticket;
 use shell::voice_settings::Work;
@@ -365,8 +366,23 @@ pub(crate) trait Dock {
         false
     }
 
+    /// Shows Kumo's own window directly above `host`'s in the stacking order, or above every
+    /// window with none, and never takes the keyboard; whether it's there. On the UI thread.
+    fn stand_kumo(_host: Option<HostId>) -> bool {
+        false
+    }
+
+    /// Hides Kumo's own window until it next stands somewhere. On the UI thread.
+    fn hide_kumo() {}
+
     /// Tells the pump `event` from the UI thread.
     fn tell(_event: NativeEvent) {}
+
+    /// Puts the puffs' sheet at `frame` as [`Self::place_kumo`] does his window, and directly
+    /// behind that window while it is there.
+    fn place_puffs(_frame: [i32; 4], _scale: f32) -> bool {
+        false
+    }
 
     /// Gives back the foreground the tray menu kept for a pick's window, unless a window took
     /// it. Only Windows lends the menu's foreground to the window a pick opens.
@@ -654,6 +670,9 @@ fn dismiss_escape_owner() -> Option<u64> {
 
 /// The marker of Kumo's own window, which its content mounts.
 pub(crate) const KUMO_MARKER: &str = "shell/kumo-marker";
+
+/// The marker of the sheet Kumo's puffs show on.
+pub(crate) const PUFF_MARKER: &str = "shell/puff-marker";
 
 /// The dock's marker, which the root's dock window mounts.
 pub(crate) const DOCK_MARKER: &str = "shell/marker";

@@ -685,6 +685,7 @@ fn live_frames_wait_for_recovery_and_then_apply_in_arrival_order() {
     let effects = presenter
         .completed(job.run(&mut Shaper), ms(now, 20))
         .expect("the batch");
+    assert_eq!(rejection_count(&effects), 0);
     let effects = settle(&mut presenter, effects, ms(now, 20)).expect("the held step");
     assert_eq!(credit(&effects), 2 * FRAME);
     assert_eq!(only_job(effects).scene(), LIVE);
@@ -701,13 +702,17 @@ fn live_frames_wait_for_recovery_and_then_apply_in_arrival_order() {
 
 #[test]
 fn a_recovered_scene_that_fails_is_cleared_while_the_others_recover() {
-    let (good, bad) = (SceneId(10), SceneId(11));
-    let (mut presenter, now, job) =
-        recovering(vec![(good, rect("r")), (bad, label("t", "unshapeable"))]);
+    let (good, bad, other) = (SceneId(10), SceneId(11), SceneId(12));
+    let (mut presenter, now, job) = recovering(vec![
+        (good, rect("r")),
+        (bad, label("t", "unshapeable")),
+        (other, label("u", "unshapeable")),
+    ]);
     let effects = presenter
         .completed(job.run(&mut Shaper), ms(now, 20))
         .expect("the batch");
-    assert_eq!(controls(&effects), [&clear_scenes(vec![bad])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![bad, other])]);
+    assert_eq!(rejection_count(&effects), 1);
     let effects = presenter.stop(RUN, ms(now, 30)).expect("a stop");
     assert_eq!(controls(&effects), [&stop_scenes(vec![kept(good)])]);
 }
@@ -719,6 +724,7 @@ fn the_recovery_deadline_clears_the_batch_and_its_late_answer_installs_nothing()
     assert_eq!(presenter.deadline(), Some(ms(now, 2_000)));
     let effects = presenter.tick(ms(now, 2_000)).expect("a tick");
     assert_eq!(controls(&effects), [&clear_scenes(vec![recovered])]);
+    assert_eq!(rejection_count(&effects), 1);
     assert!(job.cancelled());
     let late = presenter
         .completed(job.run(&mut Shaper), ms(now, 2_500))
@@ -738,6 +744,27 @@ fn stop_clears_an_incomplete_recovery_before_it_cuts() {
         controls(&effects),
         [&clear_drawing(vec![recovering]), &stop_scenes(Vec::new())]
     );
+    assert_eq!(rejection_count(&effects), 0);
+}
+
+#[test]
+fn clearing_an_active_recovery_does_not_report_its_late_rejection() {
+    let scene = SceneId(10);
+    let (mut presenter, now, job) = recovering(vec![(scene, label("t", "unshapeable"))]);
+    let effects = presenter.clear(ms(now, 1)).expect("a clear");
+    assert_eq!(controls(&effects), [&clear_drawing(vec![scene])]);
+    assert_eq!(rejection_count(&effects), 0);
+    let late = presenter
+        .completed(job.run(&mut Shaper), ms(now, 2))
+        .expect("a stale batch");
+    assert!(late.is_empty());
+}
+
+fn rejection_count(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::RecoveryRejected))
+        .count()
 }
 
 /// Eight cleared scenes whose cancelled workers never answer, holding every worker slot.

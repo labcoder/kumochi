@@ -200,12 +200,12 @@ pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
     };
     let canonical = if records
         .iter()
-        .any(|input| input.step_position.is_some() || !input.edge_positions().is_empty())
+        .any(|input| input.step_position.is_some() || !input.omitted_ids().is_empty())
     {
         serde_json::to_vec(
             &records
                 .iter()
-                .map(|input| (&input.record, input.step_position, input.edge_positions()))
+                .map(|input| (&input.record, input.step_position, input.omitted_ids()))
                 .collect::<Vec<_>>(),
         )
     } else {

@@ -21,6 +21,7 @@ pub(crate) struct PeekCopy {
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
     pub second: String,
+    pub drawing_notice: bool,
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
@@ -332,13 +333,13 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// A screen `line`, such as marks skipped for the answer on screen, takes the glance's place
-    /// on the second line, though never a failure's or a hold's warning that a task still runs.
-    pub(super) fn marks(self, line: Option<Text>) -> Self {
+    pub(super) fn glance_line(self, drawing: Option<Text>, marks: Option<Text>) -> Self {
+        let line = drawing.or(marks);
         if line.is_none() || self.destructive || self.second == Some(Text::PeekTaskRunning) {
             return self;
         }
         Self {
+            hint: if drawing.is_some() { None } else { self.hint },
             second: line,
             model: Cow::Borrowed(""),
             ..self
@@ -427,6 +428,10 @@ impl<'a> Key<'a> {
                     Some(task) => words.with_task(Text::PeekHoldStops, task),
                     None => self.second.map_or_else(String::new, |word| words.get(word)),
                 },
+                drawing_notice: matches!(
+                    self.second,
+                    Some(Text::DrawingReplacementFailed | Text::SavedDrawingRejected)
+                ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: self.model.clone().into_owned(),
                 action: self.action,

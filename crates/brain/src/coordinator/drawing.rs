@@ -147,13 +147,14 @@ impl Coordinator {
         if let Some(canvas) = self.canvas() {
             self.drawing.canvas(key.run, canvas, recipient.as_ref());
         }
-        if route.is_some_and(|route| route.kind != ConnectionKind::LocalChat)
-            && matches!(
-                key.route,
-                dispatch::Route::Model | dispatch::Route::ModelRound(_)
-            )
-        {
-            RedrawPolicy::Cloud
+        let after_paint = route.is_some_and(|route| match key.route {
+            dispatch::Route::Model | dispatch::Route::ModelRound(_) => {
+                route.kind != ConnectionKind::LocalChat
+            }
+            dispatch::Route::Mcp(_) => route.kind == ConnectionKind::ClaudeCode,
+        });
+        if after_paint {
+            RedrawPolicy::AfterPaint
         } else {
             RedrawPolicy::Legacy
         }
