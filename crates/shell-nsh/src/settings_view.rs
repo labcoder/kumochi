@@ -27,7 +27,7 @@ use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
-use crate::ui::setting::{self, title};
+use crate::ui::setting::{self, large_text, title};
 use crate::ui::tab::section_tab;
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
@@ -386,7 +386,8 @@ fn section_tabs(
     );
     scroll()
         .keep_content_mounted()
-        .w(width)
+        // Wider than `width` where larger text needs it: a name never breaks inside a word.
+        .min_w(width)
         .min_h(px(0.0))
         .flex_shrink_0()
         .child(sections)
@@ -585,6 +586,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
+                .style_when(large_text, Styled::flex_wrap)
                 .gap(px(12.0))
                 .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();
