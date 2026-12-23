@@ -2279,6 +2279,7 @@ fn fell_back(id: u64, run: u64) -> PageEvent {
             why: FallbackReason::PlanUsedUp,
             from: ConnectionKind::ChatGpt,
             model: ModelName::new("Qwen3 8B").expect("name"),
+            without_screen: false,
         },
         text: String::new(),
         ..event(id, 0)
@@ -2472,10 +2473,20 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
         (Unavailable, AnthropicKey, "Anthropic wasn't available."),
         (PlanUsedUp, ClaudeCode, "Claude Code wasn't available."),
     ] {
-        assert_eq!(
-            fell_back_line(&strings, why, from, &model),
-            format!("{sentence} I moved this one to Qwen3 8B on this computer."),
-            "{why:?} {from:?}"
-        );
+        for (without_screen, end) in [(false, "."), (true, ", without your screenshot.")] {
+            let line = PageEventKind::FellBack {
+                why,
+                from,
+                model: model.clone(),
+                without_screen,
+            };
+            assert_eq!(
+                fell_back_line(&strings, &line),
+                Some(format!(
+                    "{sentence} I moved this one to Qwen3 8B on this computer{end}"
+                )),
+                "{why:?} {from:?}"
+            );
+        }
     }
 }

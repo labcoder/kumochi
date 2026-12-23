@@ -262,6 +262,10 @@ jobs:
       # main-thread target with a small window.
       - name: NativeShell macOS backend scroll range test
         run: cargo test --locked --offline -p nsh-platform-macos --test scroll_range
+      # A changed text in a live region is announced, once, from the window on the screen (OSC-1949).
+      # Also a main-thread target with small windows.
+      - name: NativeShell macOS backend live region test
+        run: cargo test --locked --offline -p nsh-platform-macos --test live_regions
       - name: Mac bundle task tests (offline, ad-hoc signing only)
         run: |
           set -o pipefail

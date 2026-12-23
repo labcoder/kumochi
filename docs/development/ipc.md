@@ -1017,9 +1017,11 @@ which were for a model on this computer ([store.md](store.md#who-a-run-is-for)).
 this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
 as a centred caption.
 
-`FellBack { why, from, model }` (tag 18) is the line between a turn its cloud model couldn't take and
+`FellBack { why, from, model, without_screen }` (tag 18) is the line between a turn its cloud model couldn't take and
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
 `FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
+`without_screen` says a spoken message went on without its screenshot, which the cloud model may or may
+not have had.
 A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line under its turn
 ([shell-nsh.md](shell-nsh.md#chat)); the GPUI shell reads it and shows nothing.
 
@@ -1097,7 +1099,14 @@ U+200D are allowed. It's checked on both sides, and its `Debug` prints only a le
   turn queue.
 - It permits nothing: no capture, control or microphone.
 
-Kumochi's shell sends it for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
+`ControlToBrain::HoldApp { gesture, app }` appends control tag 52 and does the same for a hold's words.
+The shell sends it as the keys come up, before that hold's `KeyUp`, and a name that can't be queued fails
+the hold. The brain keeps it with the pending hold only: another gesture's name is dropped, a second one
+replaces the first, and a hold that ends takes it along. A hold for an open task never uses it. The brain
+takes a name only once it has admitted the hold. The shell can't send one with words sooner, because the
+microphone starts after that.
+
+Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
 links one yet.
 
 ### Repeating a message
@@ -1789,6 +1798,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `HoldRecognized` | `gesture`, optional `thread`, `selection`, `pointer`, `lease`, `t_qpc`, optional `notice` |
 | Shell to brain | `KeyDown` | `gesture`, `t_qpc`; it only warms speech input, never starts a run |
 | Shell to brain | `KeyUp` | `gesture`, `t_qpc`, `chunks`: the `MicPcm` chunks the hold sent |
+| Shell to brain | `HoldApp` | `gesture`, `app`: the app its new task is linked to, sent before `KeyUp` ([the app a task is linked to](#the-app-a-task-is-linked-to)) |
 | Shell to brain | `GestureCancel` | `gesture` |
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |
@@ -2137,6 +2147,7 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Data, brain to shell | `SceneEnd` | A call completed or ended incomplete; already committed history remains. |
 | Data, brain to shell | `ScenesReplaced` | One to four unique removed ids and a distinct successor, before its begin/first step; a bounded presentation bridge, not a transaction acknowledgement. |
 | Control, brain to shell | `DrawingReplacementFailed` | Fixed localized loss feedback for the original thread/run, including after its tool result ended. |
+| Control, brain to shell | `MovedToLocal { run, model }` | Appended as tag 53. A live run's move to the model on this computer is stored, and `model` names who answers it now ([runs.md](runs.md#falling-back)). |
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |

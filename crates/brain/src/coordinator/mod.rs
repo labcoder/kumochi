@@ -2153,12 +2153,14 @@ impl Coordinator {
         )
     }
 
-    /// The thread a turn goes in. A new one comes with its title and the app named for this turn.
+    /// The thread a turn goes in. A new one comes with its title and the app named for this turn,
+    /// which a hold brings as `held_app`.
     fn place(
         &mut self,
         thread: Option<ThreadId>,
         words: &Words,
         origin: RunOrigin,
+        held_app: Option<AppName>,
     ) -> (ThreadId, Option<Content>, Option<AppName>) {
         if let Some(thread) = thread {
             return (thread, None, None);
@@ -2170,7 +2172,8 @@ impl Coordinator {
         let app = self
             .task_app
             .take_if(|(turn, _)| origin == RunOrigin::Typed { turn: *turn })
-            .map(|(_, app)| app);
+            .map(|(_, app)| app)
+            .or(held_app);
         (self.last_thread, Some(title(text).into()), app)
     }
 
@@ -2205,7 +2208,8 @@ impl Coordinator {
         });
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
-        let (thread, title, app) = self.place(thread, &words, origin);
+        let held_app = hold.as_mut().and_then(|hold| hold.app.take());
+        let (thread, title, app) = self.place(thread, &words, origin, held_app);
         if let Some(hold) = &mut hold {
             hold.defaults.origin = admission::origin(thread, self.main_thread);
         }
