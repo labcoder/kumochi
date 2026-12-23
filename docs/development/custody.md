@@ -92,7 +92,8 @@ a composition's edits gives no range the rest can't join it, so what each range 
 then is recorded at once, checked against its own two texts. A field reports a composition's
 range when it commits; a cancelled composition reports none. The box
 keeps a record for every source it sent from until a write lands, which changes the words under
-every range and ends them. An erase is known apart from the ranges, as before them: the source
+every range and ends them, all but the records of sent words already replaced: those are gone
+from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
 of the last edit that emptied the field, which a write doesn't end. Neither desktop's field
 says its ranges yet (OSC-1852), so every edit is unknown today.
 

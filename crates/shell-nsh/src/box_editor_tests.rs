@@ -620,6 +620,44 @@ fn a_clear_follows_what_each_edit_replaced() {
     }
 }
 
+/// Sent words an edit typed over stay gone for their clear when another write reaches the field
+/// first: the words that write brought are kept whole, though they begin with the sent ones.
+/// Mutation: forget what the edits replaced once a write lands.
+#[test]
+fn a_clear_keeps_words_written_after_the_sent_ones_were_typed_over() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("a"));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    let over = InputSplice {
+        start: 0,
+        end: 1,
+        inserted: 4,
+    };
+    assert!(field.edited_by("pear", field.stamp(), Some(over)));
+    let clear = desk.custody.sent(permit, 1, "a".into()).clear;
+    let clear = clear.expect("the field is cleared");
+    let write = Write {
+        if_at: None,
+        words: "apple".into(),
+        ..clear
+    };
+    assert_eq!(desk.editors.told(BoxTold::Write(write)), None);
+    let told = BoxTold::Clear {
+        write: clear,
+        sent: "a".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "apple");
+}
+
 /// A range that isn't the edit between the two texts says nothing, and until both desktops'
 /// fields say their ranges such an edit is decided as before them: a draft that begins with the
 /// sent words loses them. Mutation: trust a range that claims more than the text changed.
