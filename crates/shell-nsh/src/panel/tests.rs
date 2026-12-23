@@ -29,6 +29,7 @@ use crate::platform::settings_view::{
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::tray::QuitAction;
+use crate::ui::control::RING_REACH;
 use crate::words::catalog;
 
 #[test]
@@ -3232,7 +3233,7 @@ fn pressable(items: &[MountItem], label: &str) -> NodeId {
     path[path.len() - 2]
 }
 
-/// Mutation: let the page follow its end while the name is edited.
+/// Mutation: let the page follow its end while the name is edited, or reveal the field alone.
 #[test]
 fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
     let title = "Focus check task";
@@ -3279,9 +3280,10 @@ fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
         );
         let in_view = |core: &Core<TextEngine>| {
             let (editor, view) = (visible_frame(core, field), visible_frame(core, page));
+            let ring = px(RING_REACH);
             assert!(
-                editor.top() >= view.top() && editor.bottom() <= view.bottom(),
-                "{height}, card {card}: {editor:?} is out of {view:?}"
+                editor.top() - ring >= view.top() && editor.bottom() + ring <= view.bottom(),
+                "{height}, card {card}: {editor:?} and its ring are out of {view:?}"
             );
         };
         in_view(&core);
@@ -3744,16 +3746,13 @@ fn assert_visible_warning_start(
     footer: NodeId,
     reminder: NodeId,
 ) {
-    let position = shown
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            MountItem::Command {
-                id,
-                command: Command::ScrollTo { y, .. },
-            } if *id == footer => Some(*y),
-            _ => None,
-        });
+    let position = shown.iter().rev().find_map(|item| match item {
+        MountItem::Command {
+            id,
+            command: Command::ScrollTo { y, .. },
+        } if *id == footer => Some(*y),
+        _ => None,
+    });
     // Without a command the core's own offset stands, which follows words that wrap again above it.
     if let Some(position) = position {
         core.set_scroll_offset(footer, point(px(0.0), position), u32::MAX);

@@ -3275,7 +3275,7 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   hands Rename the focus: the rename went, or nothing changed. A reason keeps it open with the text
   under the field in a polite live region: the title's rule, offline, or a full control queue. In
   a short dock the heading stays where it is while the field is open, and the field is revealed as
-  it opens. The
+  it opens, with room above it for its focus ring. The
   brain doesn't answer a rename; Browse reads its list again until the new title shows.
 
 ```mermaid

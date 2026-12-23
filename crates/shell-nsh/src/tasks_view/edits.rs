@@ -16,7 +16,7 @@ use nsh_core::{EllipsizeMode, LiveRegion, RevealOptions, SubmitBehavior};
 use super::{Face, TasksState, caption};
 use crate::platform::shell::chat::TasksInput;
 use crate::ui::button::{Kind, compact};
-use crate::ui::control::focus_ring;
+use crate::ui::control::{RING_REACH, focus_ring};
 use crate::ui::focus;
 use crate::ui::question::question;
 use crate::ui::text::{self, before_buttons, body, heading, muted_on_card};
@@ -136,11 +136,11 @@ fn editor(
 ) -> impl IntoElement {
     let strings = catalog();
     let TasksState { renaming, name, .. } = state;
-    let field = element_ref();
+    let (row, field) = (element_ref(), element_ref());
     drop(request_animation_frame(move |_| {
         field.focus();
         field.select_all();
-        field.reveal(RevealOptions::default().animated(false));
+        row.reveal(RevealOptions::default().animated(false));
     }));
     let escape = use_context::<focus::Escape>();
     let ended = send.clone();
@@ -158,6 +158,9 @@ fn editor(
         .gap(px(4.0))
         .child(
             view()
+                .element_ref(&row)
+                .mt(px(-RING_REACH))
+                .pt(px(RING_REACH))
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
