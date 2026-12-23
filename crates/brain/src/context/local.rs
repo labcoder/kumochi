@@ -8,23 +8,23 @@ use std::collections::BTreeSet;
 use kumochi_protocol::message::{ConnectionKind, RunId, ThreadId, ThreadKind};
 
 use super::bound::{fixed_bytes, item_bytes};
-use super::build::{append_drawings, instructions, render, runs};
+use super::build::{append_drawings, local_instructions, render, runs};
 use super::{
     Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, PictureRecipient,
-    RunSnapshot, ToolSchema,
+    RunSnapshot,
 };
+use crate::context::window::Limits;
 use crate::drawing::Digest;
-use crate::engines::DRAW;
 use crate::store::choice::StoredChoice;
 use crate::store::context::Snapshot;
 use crate::store::{Reader, StoreError};
 
-/// Builds the next request of local `run` in `thread` within `bound` bytes, keeping the newest
-/// whole runs that fit, then ends `snapshot`. It reads the runs stored for this server, and what
-/// was said in cloud ones; another local server's are left out. The model is offered `draw` alone.
-/// The
-/// current run's turn says which `drawings` are on screen: those `picture`, this run's own route
-/// and model when it may be sent the screen, sees, or the ones off the screen.
+/// Builds the next request of local `run` in `thread` within `limits`, keeping the newest whole
+/// runs that fit, then ends `snapshot`. It reads the runs stored for this server, and what was said
+/// in cloud ones; another local server's are left out. The model is offered `draw` alone, or no
+/// tool and an instruction saying it can't draw. When it may, the current run's turn says which
+/// `drawings` are on screen: those `picture`, this run's own route and model when it may be sent
+/// the screen, sees, or the ones off the screen.
 ///
 /// # Errors
 /// [`BuildError::Unbound`] for a task whose own saved route isn't local and bound to this server;
@@ -39,14 +39,14 @@ pub(crate) fn build_local(
     current: RunId,
     picture: Option<&PictureRecipient>,
     drawings: &Digest,
-    bound: usize,
+    limits: Limits,
 ) -> Result<Built, BuildError> {
     let built = assemble(
         &snapshot,
         run,
         (thread, current),
         (picture, drawings),
-        bound,
+        limits,
     )?;
     snapshot.end()?;
     Ok(built)
@@ -57,7 +57,7 @@ fn assemble(
     run: &RunSnapshot,
     (thread, current): (ThreadId, RunId),
     (picture, drawings): (Option<&PictureRecipient>, &Digest),
-    bound: usize,
+    Limits { bound, draw }: Limits,
 ) -> Result<Built, BuildError> {
     let source = snapshot
         .source(thread)?
@@ -85,23 +85,19 @@ fn assemble(
     if !snapshot.stored_for(current, run.connection)? {
         return Err(BuildError::NoTurn);
     }
-    let items = snapshot.conversation(thread, Reader::Local(run.connection), None, bound)?;
+    let (items, stopped) = snapshot.newest(thread, Reader::Local(run.connection), None, bound)?;
     if !items.iter().all(|item| holds(&item.body, run.connection)) {
         return Err(BuildError::LocalContent);
     }
-    let tools = vec![ToolSchema {
-        name: DRAW,
-        description: include_str!("../../prompts/draw-local.md"),
-        parameters: serde_json::from_str(include_str!("../../prompts/draw-local.json"))
-            .expect("the local draw schema is valid JSON"),
-    }];
-    let instructions = instructions(run);
+    let instructions = local_instructions(run, draw.as_ref());
+    let tools = Vec::from_iter(draw);
     let mut total = fixed_bytes(&instructions, &tools);
     let mut kept: Vec<Vec<InputItem>> = Vec::new();
     let mut reached = BTreeSet::new();
-    for (at, segment) in runs(snapshot, items, current)?.iter().rev().enumerate() {
+    let segments = runs(snapshot, items, current)?;
+    for (at, segment) in segments.iter().rev().enumerate() {
         let mut input = render(snapshot, run, segment, None, picture, &[], &mut reached)?;
-        if at == 0 {
+        if at == 0 && !tools.is_empty() {
             let unseen = drawings.line_on(run.connection);
             append_drawings(&mut input, drawings, picture, unseen);
         }
@@ -115,6 +111,7 @@ fn assemble(
         total += bytes;
         kept.push(input);
     }
+    let left_out = stopped || kept.len() < segments.len();
     Ok(Built {
         request: ModelRequest {
             choice: run.choice.clone(),
@@ -123,6 +120,7 @@ fn assemble(
             tools,
         },
         sources: vec![thread],
+        left_out,
     })
 }
 

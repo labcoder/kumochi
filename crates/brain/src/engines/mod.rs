@@ -603,6 +603,7 @@ fn stream_kind(failure: crate::connections::model::error::Failure) -> &'static s
         Failure::Protocol => "protocol",
         Failure::Rebuild => "rebuild",
         Failure::Spent => "spent",
+        Failure::Unreachable => "unreachable",
         Failure::Transport => "transport",
         Failure::Withheld => "withheld",
         Failure::Request => "request",
@@ -799,7 +800,10 @@ pub enum Refused {
 pub struct Cancel(AbortHandle, Arc<crate::platform::ConnectCut>);
 
 impl Cancel {
-    fn spawn(by: Option<Instant>, work: impl Future<Output = ()> + Send + 'static) -> Self {
+    pub(crate) fn spawn(
+        by: Option<Instant>,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
         let stop = Arc::default();
         let work = crate::platform::connect_owned_scope(by, &stop, work);
         Self(tokio::spawn(work).abort_handle(), stop)
@@ -1389,6 +1393,7 @@ more"
         for (failure, name) in [
             (Failure::Protocol, "protocol"),
             (Failure::Truncated, "truncated"),
+            (Failure::Unreachable, "unreachable"),
             (Failure::Transport, "transport"),
             (Failure::Request, "request"),
             (Failure::Incomplete, "incomplete"),

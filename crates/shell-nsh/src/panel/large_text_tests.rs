@@ -1,0 +1,894 @@
+//! Settings in the dock and the window at larger text: nothing is cut and nothing overlaps.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use kumochi_protocol::message::{
+    AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, Effort, GitHubView,
+    KeyView,
+};
+use kumochi_shell_core::connections::{Connections, Surface};
+use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+use kumochi_shell_core::link::{LinkEvent, LinkState};
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
+use kumochi_shell_core::runs::EraseStatus;
+use kumochi_shell_core::settings::TaskbarChoice;
+use kumochi_shell_core::strings::Text;
+use nsh_core::desktop::DesktopCommand;
+use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::{
+    AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, MountItem, NodeId, Points,
+    Size, ViewKind,
+};
+
+use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
+use super::*;
+use crate::platform::TextEngine;
+use crate::platform::erase::Screen;
+use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+use crate::platform::quit_question::QuitQuestion;
+use crate::platform::settings_view::{
+    AboutDisplay, GeneralDisplay, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
+    TaskbarDisplay, VoiceDisplay,
+};
+use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
+use crate::platform::shell::connections::{Inline, Projection};
+use crate::platform::shell::tray::{Ask, Ticket};
+use crate::ui::control::RING_REACH;
+use crate::ui::motion::ComposerFrame;
+use crate::words::catalog;
+
+const SECTIONS: [(Section, &str); 8] = [
+    (Section::General, "General"),
+    (Section::Appearance, "Appearance"),
+    (Section::Connections, "Connections"),
+    (Section::Models, "Models"),
+    (Section::Voice, "Voice"),
+    (Section::Shortcut, "Shortcut"),
+    (Section::Privacy, "Privacy"),
+    (Section::About, "About"),
+];
+
+thread_local! {
+    /// The section shown, and whether it takes its other form: the key's own entry, the model
+    /// picker open, no voice models.
+    static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
+    /// Whether the next Settings mounted has a stored key, whose row offers Disconnect.
+    static KEYED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The panel open on one Settings section with every row that section can show.
+struct FullSettings;
+
+impl Component for FullSettings {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (section, _) = SHOWN.get();
+        let (send, _reports) = async_channel::unbounded();
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(settings()),
+            ViewState::new(),
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        let header = panel.header.get().expect("the mounted header");
+        header.navigate(None, panel.view, |n| {
+            n.settings(Some(SettingsTarget::Section(section)))
+        });
+        // The panel's own clip, as `Panel::content` puts it around them.
+        crate::platform::typing_view::composer_layer(
+            || {
+                let Size { width, height } = nsh_core::element::window();
+                Some(ComposerFrame {
+                    glass: [0.0, 0.0, width.0, height.0, 22.0],
+                    panel: [0.0, 0.0, width.0, height.0, 22.0],
+                    opacity: 1.0,
+                })
+            },
+            bodies,
+        )
+    }
+}
+
+fn settings() -> Settings {
+    const BYTES: [u64; 2] = [670_478_772, 65_051_089];
+    let (_, other) = SHOWN.get();
+    let on = || Preference {
+        choice: Some(true),
+        ..Preference::default()
+    };
+    let name = |value: &str| NameDisplay {
+        value: value.to_owned(),
+        ..NameDisplay::default()
+    };
+    let settings = Settings::new(crate::platform::shortcut_section);
+    settings.appearance.drawable.set(Backdrop::Blurred);
+    settings.connections.set(Projection {
+        rows: rows(if KEYED.take() {
+            KeyView::Ready
+        } else {
+            KeyView::Missing
+        }),
+        inline: other.then_some(Inline {
+            verified: false,
+            busy: false,
+        }),
+        ..Projection::default()
+    });
+    settings.screen.set(Screen {
+        status: EraseStatus::Available,
+        link: LinkState::Connected,
+        offered: true,
+        opening: Some(1),
+        appearance_generation: Some(1),
+        models: Arc::new(ChipShown {
+            picker: other.then(open_picker),
+            ..ChipShown::default()
+        }),
+        assistant: "Kumo".to_owned(),
+        general: Arc::new(GeneralDisplay {
+            assistant: name("Kumo"),
+            user: name("Sam"),
+            assistant_saved: "Kumo".to_owned(),
+            position: Some(0),
+            quit_warning: on(),
+            login: LoginDisplay {
+                offered: true,
+                ..LoginDisplay::default()
+            },
+            taskbar: Some(TaskbarDisplay {
+                choice: Some(TaskbarChoice::Hidden),
+                ..TaskbarDisplay::default()
+            }),
+            ..GeneralDisplay::default()
+        }),
+        voice: Some(Arc::new(if other {
+            VoiceDisplay::not_installed(BYTES)
+        } else {
+            VoiceDisplay::installed(BYTES)
+        })),
+        privacy: Arc::new(PrivacyDisplay {
+            show_screen: on(),
+            ..PrivacyDisplay::default()
+        }),
+        about: AboutDisplay {
+            shipped: [true; 2],
+            failed: false,
+        },
+        grants: Arc::new(GrantsDisplay {
+            rows: vec![GrantRow {
+                grant: Grant::Keys,
+                state: RowState {
+                    seen: Seen {
+                        access: Access::Off,
+                        offer: Offer::Settings,
+                    },
+                    failed: false,
+                    revision: 1,
+                    prompt: false,
+                    open: None,
+                },
+                reopen: false,
+            }],
+            ..GrantsDisplay::default()
+        }),
+        ..Screen::default()
+    });
+    settings
+}
+
+/// The model picker open on a model with every level.
+fn open_picker() -> PickerShown {
+    PickerShown {
+        query: String::new(),
+        groups: vec![(
+            ConnectionKind::ChatGpt,
+            ["GPT-6.2 Sol", "GPT-6.2 Astra"]
+                .into_iter()
+                .enumerate()
+                .map(|(place, name)| ModelRow {
+                    place,
+                    name: name.to_owned(),
+                    picked: place == 0,
+                })
+                .collect(),
+        )],
+        highlight: Some(0),
+        levels: Effort::ALL.to_vec(),
+        level: Some(Effort::XHigh),
+        level_highlight: None,
+        default: None,
+    }
+}
+
+/// Every provider's row before anyone signs in, each with its button, and the key's in `key`.
+fn rows(key: KeyView) -> [kumochi_shell_core::connections::Row; 4] {
+    let now = Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(1));
+    model.admit_key_paste();
+    model.open(Surface::Settings, |_| false);
+    for event in [
+        LinkEvent::Account {
+            generation: 1,
+            view: AccountView::SignedOut {
+                revocation_unconfirmed: false,
+            },
+        },
+        LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic: key,
+                anthropic_revision: Some(1),
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        },
+        LinkEvent::GitHub {
+            generation: 1,
+            view: GitHubView::SignedOut { cleanup: None },
+            received_at: now,
+        },
+    ] {
+        model.receive(&event, now, |_| false);
+    }
+    model.rows(now)
+}
+
+/// Settings on one section, laid out in a host of one width and text size.
+struct Page {
+    core: Core<TextEngine>,
+    items: Vec<MountItem>,
+    extent: Size<Points>,
+}
+
+impl Page {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the test names both directions and forms"
+    )]
+    fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
+        SHOWN.set(shown);
+        Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl)
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
+    fn of<C: Component<Props = ()>>(extent: Size<Points>, scale: f32, rtl: bool) -> Self {
+        let mut core = Core::new(TextEngine::default(), extent);
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(Environment {
+            window: extent,
+            font_scale: scale,
+            rtl,
+            os: nsh_core::platform::Os::Windows,
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<C>(|| ()));
+        let items = core.commit().expect("mounted").items;
+        let mut page = Self {
+            core,
+            items,
+            extent,
+        };
+        page.settle();
+        page
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.core.run_component_tasks();
+            self.items
+                .extend(self.core.commit().map_or_default(|batch| batch.items));
+        }
+    }
+
+    /// Where `id` shows; none while it is gone or takes no room.
+    fn bounds(&self, id: NodeId) -> Option<Bounds<Points>> {
+        let node = self.core.measure(id)?;
+        let shown = Bounds::new(node.page, node.frame.size);
+        (shown.size.width > Points::ZERO && shown.size.height > Points::ZERO).then_some(shown)
+    }
+
+    /// The scroll views that hold the section list and the section beside it.
+    fn scrolls(&self) -> [NodeId; 2] {
+        let tab = path_from_root(&self.items, tab_node(&self.items, "General"));
+        let shown: Vec<_> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: ViewKind::Scroll,
+                } if self.bounds(*id).is_some() => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let list = *tab
+            .iter()
+            .rev()
+            .find(|id| shown.contains(id))
+            .expect("the section list scrolls");
+        let section = tab
+            .iter()
+            .rev()
+            .skip_while(|id| **id != list)
+            .skip(1)
+            .find_map(|around| {
+                shown.iter().find(|id| {
+                    !tab.contains(id) && path_from_root(&self.items, **id).contains(around)
+                })
+            })
+            .expect("the section scrolls");
+        [list, *section]
+    }
+
+    /// The scroll view that holds the section.
+    fn scroll(&self) -> NodeId {
+        self.scrolls()[1]
+    }
+
+    /// Every text that shows words, where it is, and its words.
+    fn texts(&self) -> Vec<(NodeId, Bounds<Points>, String)> {
+        let mut seen = BTreeSet::new();
+        self.items
+            .iter()
+            .rev()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if seen.insert(*id) && !text.text.is_empty() => {
+                    Some((*id, self.bounds(*id)?, text.text.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether `id` ends in an ellipsis once its lines run out, instead of wrapping.
+    fn keeps_to_lines(&self, id: NodeId) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Text { id: of, text, .. } if *of == id => Some(text.max_lines > 0),
+                _ => None,
+            })
+            .is_some_and(|limited| limited)
+    }
+
+    /// Every control a person can press or type in, and where it is.
+    fn controls(&self) -> Vec<(NodeId, Bounds<Points>)> {
+        let mut seen = BTreeSet::new();
+        self.items
+            .iter()
+            .rev()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if seen.insert(*id)
+                        && (self.core.listens(*id, EventKind::Press)
+                            || props.accessibility.role == AccessibilityRole::Radio) =>
+                {
+                    Some((*id, self.bounds(*id)?))
+                }
+                MountItem::Input { id, .. } if seen.insert(*id) => Some((*id, self.bounds(*id)?)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the keyboard can reach `id`, by Tab or by an arrow key in its group.
+    fn takes_focus(&self, id: NodeId) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id: of, props } if *of == id => Some(
+                    matches!(
+                        props.accessibility.role,
+                        AccessibilityRole::Radio | AccessibilityRole::Tab
+                    ) || props.focus_stop(self.core.listens(id, EventKind::Press)),
+                ),
+                MountItem::Input { id: of, .. } if *of == id => Some(true),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    /// Whether the panel's own edge cuts `id`, which no scroll brings back. The narrowest panel's
+    /// header and a list longer than the panel do this at larger text.
+    fn cut_by_the_panel(&self, id: NodeId, at: Bounds<Points>) -> bool {
+        let extent = Bounds::new(nsh_core::Point::default(), self.extent);
+        let scrolls = self.items.iter().any(|item| {
+            matches!(item, MountItem::Create { id: scroll, kind: ViewKind::Scroll }
+                if path_from_root(&self.items, id).contains(scroll))
+        });
+        !scrolls && !within(at, extent)
+    }
+
+    /// What is wrong with the focus ring of `id`: hidden, or past a side of the window.
+    fn ring_fault(&mut self, id: NodeId) -> Option<String> {
+        let at = self.bounds(id)?;
+        let reach = px(RING_REACH);
+        ring_fault(&mut self.core, id).or_else(|| {
+            (at.left() < reach || at.right() + reach > self.extent.width)
+                .then(|| "past the window's side".to_owned())
+        })
+    }
+
+    /// Every control Tab or an arrow key can reach whose focus ring isn't whole and outside it.
+    fn hidden_rings(&mut self) -> Vec<String> {
+        let words = self.texts();
+        // The picker's search keeps the focus: Tab and the arrows tint its rows instead.
+        let rows = self.picker().split_off(1.min(self.picker().len()));
+        self.controls()
+            .into_iter()
+            .filter(|&(id, at)| self.takes_focus(id) && !self.cut_by_the_panel(id, at))
+            .filter(|&(id, _)| {
+                !path_from_root(&self.items, id)
+                    .iter()
+                    .any(|around| rows.contains(around))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|(id, at)| {
+                let fault = self.ring_fault(id)?;
+                let label = words
+                    .iter()
+                    .find(|(text, ..)| path_from_root(&self.items, *text).contains(&id))
+                    .map(|(.., words)| words.as_str());
+                Some(format!("{label:?} at {at:?}: {fault}"))
+            })
+            .collect()
+    }
+
+    /// The open model picker, and its two lists, which scroll.
+    fn picker(&self) -> Vec<NodeId> {
+        let search = catalog().get(Text::ModelSearch);
+        let Some(field) = self.items.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(&*search) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        let path = path_from_root(&self.items, field);
+        let card = path[path.len() - 2];
+        let lists = self.items.iter().filter_map(|item| match item {
+            MountItem::Create {
+                id,
+                kind: ViewKind::Scroll,
+            } if path_from_root(&self.items, *id).contains(&card) => Some(*id),
+            _ => None,
+        });
+        std::iter::once(card).chain(lists).collect()
+    }
+
+    /// The part of `at`, in `id`, that the views around it cut off for good. A scroll view brings
+    /// back what is past its end.
+    fn clipped(&self, id: NodeId, at: Bounds<Points>) -> Option<String> {
+        for around in path_from_root(&self.items, id).into_iter().rev().skip(1) {
+            let kind = self.items.iter().find_map(|item| match item {
+                MountItem::Create { id, kind } if *id == around => Some(*kind),
+                _ => None,
+            });
+            if kind == Some(ViewKind::Scroll) {
+                return self.clipped(around, self.bounds(around)?);
+            }
+            let clips = self
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::ViewStyle { id, style } if *id == around => {
+                        Some(style.overflow_hidden)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+            if clips
+                && let Some(clip) = self.bounds(around)
+                && !within(at, clip)
+            {
+                return Some(format!("{at:?} in {clip:?}"));
+            }
+        }
+        let window = Bounds::new(nsh_core::Point::default(), self.extent);
+        (!within(at, window)).then(|| format!("{at:?} in the window"))
+    }
+
+    /// Every way the section, the list beside it or an open picker is cut or overlaps.
+    fn faults(&self) -> Vec<String> {
+        self.scrolls()
+            .into_iter()
+            .chain(self.picker())
+            .flat_map(|region| self.faults_in(region))
+            .collect()
+    }
+
+    /// Presses the button reading `words`.
+    fn press(&mut self, words: &str) {
+        let (label, ..) = self
+            .texts()
+            .into_iter()
+            .find(|(.., text)| text == words)
+            .expect("the button's label");
+        let path = path_from_root(&self.items, label);
+        let (button, _) = self
+            .controls()
+            .into_iter()
+            .find(|(id, _)| path.contains(id))
+            .expect("the button");
+        activate_tab(&mut self.core, button);
+        self.settle();
+    }
+
+    /// The card of the open question titled `title`, and its body, which scrolls.
+    fn question(&self, title: &str) -> [NodeId; 2] {
+        let (heading, ..) = self
+            .texts()
+            .into_iter()
+            .find(|(.., text)| text == title)
+            .expect("the question's title");
+        let path = path_from_root(&self.items, heading);
+        let card = path[path.len() - 2];
+        let body = self
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: ViewKind::Scroll,
+                } if path_from_root(&self.items, *id).contains(&card) => Some(*id),
+                _ => None,
+            })
+            .expect("the question's body scrolls");
+        [card, body]
+    }
+
+    /// Every way what `region` holds is cut or overlaps, leaving out what scrolls on its own in it.
+    fn faults_in(&self, region: NodeId) -> Vec<String> {
+        let viewport = self.bounds(region).expect("the region shows");
+        let scrolls: BTreeSet<_> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: ViewKind::Scroll,
+                } if *id != region => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let inside = |id| {
+            path_from_root(&self.items, id)
+                .into_iter()
+                .rev()
+                .take_while(|step| !scrolls.contains(step))
+                .any(|step| step == region)
+        };
+        let mut texts = self.texts();
+        texts.retain(|(id, ..)| inside(*id));
+        let mut controls = self.controls();
+        controls.retain(|(id, _)| inside(*id));
+        assert!(
+            !texts.is_empty() || !controls.is_empty(),
+            "the region shows something"
+        );
+        let mut faults = Vec::new();
+        for (place, (id, at, words)) in texts.iter().enumerate() {
+            if self.keeps_to_lines(*id) {
+                faults.push(format!("{words:?} is shortened where it doesn't fit"));
+            }
+            if !beside(*at, viewport) {
+                faults.push(format!("{words:?} is cut: {at:?} in {viewport:?}"));
+            }
+            if let Some(cut) = self.clipped(*id, *at) {
+                faults.push(format!("{words:?} is clipped: {cut}"));
+            }
+            let path = path_from_root(&self.items, *id);
+            for (control, frame) in &controls {
+                if path.contains(control) {
+                    if !within(*at, *frame) {
+                        faults.push(format!("{words:?} leaves its control: {at:?} in {frame:?}"));
+                    }
+                } else if overlap(*at, *frame) {
+                    faults.push(format!("{words:?} meets a control: {at:?}, {frame:?}"));
+                }
+            }
+            for (_, other, over) in &texts[place + 1..] {
+                if overlap(*at, *other) {
+                    faults.push(format!("{words:?} runs over {over:?}: {at:?}, {other:?}"));
+                }
+            }
+        }
+        for (id, at) in &controls {
+            if !beside(*at, viewport) {
+                faults.push(format!("a control is cut: {at:?} in {viewport:?}"));
+            }
+            if let Some(cut) = self.clipped(*id, *at) {
+                faults.push(format!("a control is clipped: {cut}"));
+            }
+        }
+        faults
+    }
+}
+
+/// What rounding to whole pixels may move an edge by.
+const SLACK: Points = Points(1.0);
+
+/// Whether `inner` stays inside `outer`.
+fn within(inner: Bounds<Points>, outer: Bounds<Points>) -> bool {
+    beside(inner, outer)
+        && inner.origin.y >= outer.origin.y - SLACK
+        && inner.bottom() <= outer.bottom() + SLACK
+}
+
+/// Whether `inner` stays between the left and right of `outer`, which may scroll.
+fn beside(inner: Bounds<Points>, outer: Bounds<Points>) -> bool {
+    inner.origin.x >= outer.origin.x - SLACK && inner.right() <= outer.right() + SLACK
+}
+
+fn overlap(a: Bounds<Points>, b: Bounds<Points>) -> bool {
+    a.origin.x + SLACK < b.right()
+        && b.origin.x + SLACK < a.right()
+        && a.origin.y + SLACK < b.bottom()
+        && b.origin.y + SLACK < a.bottom()
+}
+
+/// The panel on a display 1280 pixels wide at 300%, the panel anywhere else, and the window.
+const WIDTHS: [f32; 3] = [426.0, 520.0, 920.0];
+
+#[test]
+fn no_settings_section_is_cut_or_overlaps_at_any_text_size() {
+    let mut found = Vec::new();
+    for width in WIDTHS {
+        for scale in [1.25, 1.5, 1.75, 2.0, 2.25] {
+            for rtl in [false, true] {
+                for (section, name) in SECTIONS {
+                    for other in [false, true] {
+                        let page = Page::mount((section, other), width, scale, rtl);
+                        found.extend(page.faults().into_iter().map(|fault| {
+                            format!("{name} in {width} at {scale}×, rtl={rtl}: {fault}")
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn no_question_settings_asks_is_cut_at_any_text_size() {
+    let mut found = Vec::new();
+    for width in WIDTHS {
+        for scale in [1.25, 1.75, 2.25] {
+            for (open, title) in [
+                ("Clear…", "Clear Kumo’s chat?"),
+                ("Delete…", "Delete everything in this profile?"),
+            ] {
+                let mut page = Page::mount((Section::Privacy, false), width, scale, false);
+                page.press(open);
+                for region in page.question(title) {
+                    found.extend(
+                        page.faults_in(region)
+                            .into_iter()
+                            .map(|fault| format!("{title} in {width} at {scale}×: {fault}")),
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// The dock's height on a display 1280 by 720 pixels at 200%, whose work area is 640 by 312 points.
+const SHORT_DOCK: f32 = 264.0;
+
+#[test]
+fn the_disconnect_question_keeps_its_title_and_buttons_in_a_short_dock() {
+    let title = "Disconnect this connection?";
+    let mut found = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        for rtl in [false, true] {
+            SHOWN.set((Section::Connections, false));
+            KEYED.set(true);
+            let dock = size(px(520.0), px(SHORT_DOCK));
+            let mut page = Page::of::<FullSettings>(dock, scale, rtl);
+            page.press("Disconnect");
+            for region in page.question(title) {
+                found.extend(
+                    page.faults_in(region)
+                        .into_iter()
+                        .map(|fault| format!("at {scale}×, rtl={rtl}: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// A root that asks before quitting, with every line the question can show.
+struct AsksToQuit;
+
+impl Component for AsksToQuit {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, _) = async_channel::unbounded();
+        let question = QuitQuestion::new(Owner::current(), natives);
+        question.ask(Ask::Question(Ticket::new(3)));
+        question.ask(Ask::SaveFailed(Ticket::new(3)));
+        view()
+    }
+}
+
+#[test]
+fn the_quit_question_grows_with_its_text_and_keeps_its_buttons_on_a_short_display() {
+    let mut found = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        // The work area less a title bar, which grows with the text too.
+        for (room, whole) in [([2560.0, 1392.0], true), ([640.0, 312.0], false)] {
+            for rtl in [false, true] {
+                let room = size(px(room[0]), px(room[1] - 32.0 * scale));
+                let mut page = Page::of::<AsksToQuit>(room, scale, rtl);
+                let (window, asked) = page
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Command {
+                            id,
+                            command: Command::Desktop(command),
+                        } => match &**command {
+                            DesktopCommand::OpenWindow(open) => {
+                                Some((*id, open.options.default_size.expect("a size")))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .expect("the question's window");
+                // The system keeps an opening window inside its display.
+                page.extent = size(asked.width.min(room.width), asked.height.min(room.height));
+                page.core
+                    .set_root_size(window, page.extent, EdgeInsets::default());
+                page.settle();
+                let [card, body] = page.question(&catalog().with_app(Text::QuitQuestion));
+                let mut faults = page.faults_in(card);
+                faults.extend(page.faults_in(body));
+                let viewport = page.bounds(body).expect("the body shows");
+                assert!(
+                    viewport.size.height >= px(20.0 * scale),
+                    "a line of it shows"
+                );
+                if whole {
+                    faults.extend(page.texts().into_iter().filter_map(|(id, at, words)| {
+                        (path_from_root(&page.items, id).contains(&body) && !within(at, viewport))
+                            .then(|| format!("{words:?} needs a scroll"))
+                    }));
+                }
+                found.extend(
+                    faults
+                        .into_iter()
+                        .map(|fault| format!("in {room:?} at {scale}×, rtl={rtl}: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// In the narrowest panel the longest titles still break.
+#[test]
+fn a_section_title_keeps_to_one_line_beside_the_list() {
+    for width in [520.0, 920.0] {
+        for scale in [1.0, 1.5, 2.25] {
+            for (section, name) in SECTIONS.into_iter().filter(|(_, name)| *name != "About") {
+                let page = Page::mount((section, false), width, scale, false);
+                let scroll = page.scroll();
+                let (_, at, _) = page
+                    .texts()
+                    .into_iter()
+                    .find(|(id, _, words)| {
+                        words == name && path_from_root(&page.items, *id).contains(&scroll)
+                    })
+                    .expect("the section's title");
+                assert!(
+                    at.size.height <= Points(26.0 * scale) + SLACK,
+                    "{name} breaks in {width} at {scale}×: {at:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_section_list_keeps_each_name_on_one_line() {
+    for width in WIDTHS {
+        for scale in [1.0, 1.5, 2.25] {
+            let page = Page::mount((Section::General, false), width, scale, false);
+            let texts = page.texts();
+            for (_, name) in SECTIONS {
+                let tab = tab_node(&page.items, name);
+                let (_, at, _) = texts
+                    .iter()
+                    .find(|(id, ..)| path_from_root(&page.items, *id).contains(&tab))
+                    .expect("the tab's name");
+                assert!(
+                    at.size.height <= Points(20.0 * scale) + SLACK,
+                    "{name} breaks in {width} at {scale}×: {at:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_settings_control_shows_its_focus_ring_outside_it() {
+    let mut found = Vec::new();
+    for width in WIDTHS {
+        for scale in [1.0, 2.25] {
+            for (section, name) in SECTIONS {
+                for other in [false, true] {
+                    let mut page = Page::mount((section, other), width, scale, false);
+                    found.extend(
+                        page.hidden_rings()
+                            .into_iter()
+                            .map(|fault| format!("{name} in {width} at {scale}×: {fault}")),
+                    );
+                }
+            }
+            for (open, title) in [
+                ("Clear…", "Clear Kumo’s chat?"),
+                ("Delete…", "Delete everything in this profile?"),
+            ] {
+                let mut page = Page::mount((Section::Privacy, false), width, scale, false);
+                page.press(open);
+                let [_, body] = page.question(title);
+                if page.takes_focus(body)
+                    && let Some(fault) = page.ring_fault(body)
+                {
+                    found.push(format!("{title} in {width} at {scale}×: its text: {fault}"));
+                }
+                found.extend(
+                    page.hidden_rings()
+                        .into_iter()
+                        .map(|fault| format!("{open} in {width} at {scale}×: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}

@@ -131,8 +131,8 @@ pub(crate) enum Refusal {
     /// The system hasn't granted Kumochi screen capture, or the user declined it. Unlike
     /// `Unsupported`, a grant can come later. Appended.
     NotPermitted,
-    /// The displays' arrangement can't be mapped to physical pixels exactly, such as mixed
-    /// scales or mirroring. Appended.
+    /// No display a capture may sample holds the point: it's on none that maps to physical
+    /// pixels exactly, or on a mirrored one. Appended.
     Layout,
 }
 

@@ -9,13 +9,15 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::ShortcutChord;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    MOD_WIN,
 };
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
@@ -182,7 +184,8 @@ impl Keys {
         let mut id = None;
         let event = match message {
             _ if self.plain_escape(message, wparam)
-                || hotkey::fired(message, wparam, self.escapes.talk.get()) =>
+                || hotkey::fired(message, wparam, self.escapes.talk.get())
+                || hotkey::fired(message, wparam, self.escapes.custom.get()) =>
             {
                 let plain = self.plain_escape(message, wparam);
                 if !hwnd.is_invalid() && (self.owns_escape)() {
@@ -212,6 +215,7 @@ impl Keys {
                     focused.read(raw, decoded, &self.physical, at.instant);
                 }
                 let Some((event, physical)) = decoded else {
+                    self.rearm_shortcut();
                     return false;
                 };
                 if matches!(
@@ -237,6 +241,7 @@ impl Keys {
             }
             WM_TIMER if wparam.0 == focused::PRACTICE_TIMER => {
                 self.focused_deadline(at.instant);
+                self.rearm_shortcut();
                 return true;
             }
             WM_INPUT_DEVICE_CHANGE => {
@@ -270,6 +275,8 @@ impl Keys {
         };
         self.observe_continuity(event, at.instant);
         self.forward(hwnd, event, id, at);
+        // Last, so a reset in this message can't end what the proof arms.
+        self.rearm_shortcut();
         message == WM_TIMER
             || message == DESKTOP_SWITCHED
             || (message == WM_HOTKEY && self.deliver.get().is_some())
@@ -684,12 +691,16 @@ pub struct EscapeHotkey(HWND, i32, Rc<Escapes>, EscapeKind);
 enum EscapeKind {
     Plain,
     Talk,
+    Custom,
 }
 
 #[derive(Default)]
 struct Escapes {
     plain: Cell<i32>,
     talk: Cell<i32>,
+    /// A saved custom chord's. Only its hold's end gives it back: the edges that retire `talk` are
+    /// the default chord's, and a held function key's repeat is one of them.
+    custom: Cell<i32>,
     uncertain: Cell<bool>,
     /// The one id plain Esc takes, every time, for these keys' life. A press Windows queued
     /// before a give-back still matches it, and no hold spends a new id. A talk id is never
@@ -700,7 +711,7 @@ struct Escapes {
 impl Escapes {
     fn id(&self, kind: EscapeKind) -> Option<i32> {
         match kind {
-            EscapeKind::Talk => hotkey::next_id(),
+            EscapeKind::Talk | EscapeKind::Custom => hotkey::next_id(),
             EscapeKind::Plain if self.plain_id.get() != 0 => Some(self.plain_id.get()),
             EscapeKind::Plain => {
                 let id = hotkey::next_id()?;
@@ -714,6 +725,7 @@ impl Escapes {
         match kind {
             EscapeKind::Plain => &self.plain,
             EscapeKind::Talk => &self.talk,
+            EscapeKind::Custom => &self.custom,
         }
     }
 
@@ -773,6 +785,19 @@ impl EscapeHotkey {
         )
     }
 
+    /// Esc with the saved custom `chord`'s modifiers down, on either side.
+    ///
+    /// # Errors
+    /// Fails when another app, this one or Windows itself already holds that combination, as
+    /// Windows holds Ctrl+Esc for Start.
+    pub fn register_with_chord(
+        hwnd: HWND,
+        keys: &Keys,
+        chord: ShortcutChord,
+    ) -> Result<Self, KeysError> {
+        Self::hold(hwnd, keys, EscapeKind::Custom, modifiers(chord))
+    }
+
     fn hold(
         hwnd: HWND,
         keys: &Keys,
@@ -796,6 +821,15 @@ impl EscapeHotkey {
         slot.set(id);
         Ok(Self(hwnd, id, Rc::clone(&keys.escapes), kind))
     }
+}
+
+/// `chord`'s modifiers as a hotkey names them, which doesn't tell the sides apart.
+fn modifiers(chord: ShortcutChord) -> HOT_KEY_MODIFIERS {
+    [MOD_CONTROL, MOD_ALT, MOD_SHIFT, MOD_WIN]
+        .into_iter()
+        .enumerate()
+        .filter(|(family, _)| chord.modifiers() >> (2 * family) & 0b11 != 0)
+        .fold(MOD_NOREPEAT, |held, (_, modifier)| held | modifier)
 }
 
 impl Drop for EscapeHotkey {

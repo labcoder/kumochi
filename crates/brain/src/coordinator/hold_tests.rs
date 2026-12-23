@@ -51,7 +51,7 @@ fn read(core: &Coordinator, thread: Option<ThreadId>) -> HoldRead {
     read
 }
 
-fn prepared(core: &Coordinator, thread: Option<ThreadId>) -> HoldSnapshot {
+pub(super) fn prepared(core: &Coordinator, thread: Option<ThreadId>) -> HoldSnapshot {
     let mut snapshot = read(core, thread).snapshot;
     snapshot.generation = thread.map(|_| Generation(0));
     snapshot
@@ -521,6 +521,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
             unreachable!()
         };
         done.result = Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: Some(ModelChoice {
                     connection,
@@ -598,6 +599,7 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
                 JobAsk {
                     generation: Generation(5),
                     built: Built {
+                        left_out: false,
                         request: request(summary.clone()),
                         sources: vec![T],
                     },
@@ -634,6 +636,7 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
             key: rebuilt,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: request(vec![note.clone(), user.clone()]),
                 sources: vec![T],
             }),
@@ -657,6 +660,7 @@ fn screened(key: BuildKey, sources: &[ThreadId]) -> Input {
         key,
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: Some(choice("captured", Effort::High)),
                 instructions: String::new(),
@@ -1023,6 +1027,7 @@ fn local_arrived(core: &mut Coordinator, tag: u64) {
         endpoint: endpoint(),
         model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
         screen: false,
+        window: Some(crate::context::window::Window::of(Some(32_768))),
     }));
 }
 
@@ -1151,6 +1156,7 @@ fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
             endpoint: endpoint(),
             model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
+            window: Some(crate::context::window::Window::of(Some(32_768))),
         };
         let case = format!("{switch} {listed} {pictured}");
         assert_eq!(local_arrival(&submitted), kept, "{case}");
@@ -1223,6 +1229,7 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
             endpoint: endpoint(),
             model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
+            window: Some(crate::context::window::Window::of(Some(32_768))),
         };
         assert_eq!(local_arrival(&effects), kept, "{kind:?} {tag}");
     }
@@ -1802,6 +1809,7 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
                     JobAsk {
                         generation: Generation(5),
                         built: crate::context::Built {
+                            left_out: false,
                             request: request(),
                             sources: vec![T],
                         },

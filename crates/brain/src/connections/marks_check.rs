@@ -68,11 +68,11 @@ const ARGUMENTS: usize = 64 * 1024;
 const INSTRUCTIONS: &str = "You are Kumo, a desktop assistant. Answer the user's question about \
                             their screen, and use the draw tool to point at what they ask about.";
 /// The draw prompt with the marking paragraph pull request 4 adds to it, both unchanged.
-const DESCRIPTION: &str = concat!(
+const DESCRIPTION: &str = crate::dispatch::sent(concat!(
     include_str!("../../prompts/draw.md"),
     "\n\n",
     include_str!("marks_check/marking.md")
-);
+));
 const DRAWN: &str = "Drawn.";
 const FOLLOW_UP: &str = "Thanks. Which one did you mark first?";
 /// Which of a layout's ten things each version names.
@@ -223,7 +223,8 @@ enum Verdict {
 }
 
 /// Checks a `draw` call's arguments as the screen surface will: the format's parser, the
-/// brain's stamp for a picture of `size`, and admission and authored style of each new step.
+/// brain's stamp for a picture of `size`, and admission of each step without the style Kumochi
+/// chooses.
 fn check(arguments: &str, size: [u32; 2]) -> Verdict {
     let Ok(value) = serde_json::from_str::<Value>(arguments) else {
         return Verdict::Malformed;
@@ -267,12 +268,10 @@ fn check_records(
                     Err(error) => return refused(error),
                 }
             }
-            (Ok(Record::Step(step)), Some(scene)) => {
+            (Ok(Record::Step(mut step)), Some(scene)) => {
+                screen::drop_authored_style(&mut step);
                 match scene.admit(&step, &budget) {
                     Ok(Admission::New(candidate)) => {
-                        if let Err(error) = screen::check_authored_style(&step) {
-                            return refused(error);
-                        }
                         if scene.commit(candidate, &mut budget).is_err() {
                             return Verdict::Malformed;
                         }

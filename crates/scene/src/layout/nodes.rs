@@ -1,6 +1,6 @@
 use super::{
     Glide, PrepareError, SurfaceGeometry, compound, diagram, edges,
-    primitives::{Build, ellipse, layout_error, rect, text_origin},
+    primitives::{Build, ellipse, label_plate, layout_error, plate_bounds, rect, text_origin},
     state::{LayoutState, Placed, Rest},
 };
 use crate::{
@@ -435,6 +435,7 @@ pub(super) fn place(
                     transform: Affine::default(),
                     opacity: node.opacity.map_or(1.0, crate::Finite::get),
                     halo: false,
+                    grounded: true,
                 },
                 Arc::clone(source),
                 previous.as_ref(),
@@ -535,7 +536,7 @@ pub(super) fn place(
                     origin: if cluster { Vec2::default() } else { translate },
                     size: Vec2::default(),
                 });
-                let (bounds, origin) = compound::banded(contents, size);
+                let (bounds, ink) = compound::banded(contents, size);
                 group.item.bounds = bounds;
                 group.item.primitives = Arc::from([
                     Prim::Rect {
@@ -544,8 +545,9 @@ pub(super) fn place(
                         fill: None,
                         border: Some((build.theme.line.into(), 1.0)),
                     },
+                    label_plate(plate_bounds(ink), build.theme.surface.into()),
                     Prim::Text {
-                        origin,
+                        origin: text_origin(ink, Some(180.0), Align::Center),
                         text,
                         style,
                         color: build.theme.fg.into(),

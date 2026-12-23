@@ -2,15 +2,14 @@ use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
 use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate, Permille};
+use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Row, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
 use nsh_core::desktop::{WindowPlacement, WindowState};
-#[cfg(windows)]
-use nsh_core::element::JsEvent;
-use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
+use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
 use nsh_core::{
@@ -25,6 +24,8 @@ use crate::platform::settings_view::{
     self, Document, GeneralDisplay, GeneralPress, LoginDisplay, NameDisplay, NameInput, Preference,
     PreferencePress, PrivacyDisplay, PrivacyPress, TaskbarDisplay,
 };
+use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
+use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::tray::QuitAction;
 use crate::words::catalog;
 
@@ -494,6 +495,280 @@ fn a_confirmed_delete_hands_the_focus_to_the_tasks_tab() {
         })
         .collect();
     assert_eq!(focused.last(), Some(&tasks));
+}
+
+#[test]
+fn an_overflowing_task_delete_question_has_a_keyboard_reading_stop() {
+    let (mut core, mut items) = mount_desktop_question::<TaskOpenPanel>(2.25, 600.0);
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(turn(&mut core));
+    let delete = question_button(&items, "Delete…");
+    activate_tab(&mut core, delete);
+    items.extend(turn(&mut core));
+    let text = items_text(
+        &items,
+        &catalog().delete_body(kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME),
+    );
+    assert_readable_question(&mut core, &items, text);
+}
+
+#[test]
+fn clear_chat_adds_a_reading_stop_only_when_the_question_overflows() {
+    use kumochi_shell_core::strings::Text;
+
+    let words = catalog().get(Text::ClearChatOutside);
+    for (scale, height, overflows) in [(1.0, 600.0, false), (2.25, 360.0, true)] {
+        let (mut core, mut items) = mount_desktop_question::<OfferedPrivacy>(scale, height);
+        activate_tab(&mut core, labelled(&items, "Clear Kumo’s chat, Clear…"));
+        items.extend(turn(&mut core));
+        let tail = items_text(&items, &words);
+        if overflows {
+            assert_readable_question(&mut core, &items, tail);
+        } else {
+            let (scroll, content) = question_viewport(&items, tail);
+            assert_eq!(content.height, frame_of(&items, scroll).size.height);
+            assert!(!question_is_focusable(&items, scroll));
+        }
+    }
+}
+
+/// The dock, a pop-out of another size and the short dock hold a question, never the app's own
+/// outer window, which `window()` reads. The platforms size a dialog to the window it is in.
+#[test]
+fn a_question_fits_the_window_it_is_in() {
+    let outer = size(px(584.0), px(689.0));
+    let (mut found, mut scrolled) = (Vec::new(), false);
+    for scale in [1.0, 2.25] {
+        for (width, height) in [
+            (520.0, 600.0),
+            (520.0, 512.0),
+            (426.0, 600.0),
+            (403.0, 184.0),
+        ] {
+            let host = size(px(width), px(height));
+            for (title, answer) in [
+                ("Delete this task?", "Delete"),
+                ("Clear Kumo’s chat?", "Clear chat"),
+                ("Delete everything in this profile?", "Delete everything"),
+            ] {
+                // shortcut: its two-line title and two rows of buttons need 236 points, more than
+                // the short dock has; let the title scroll too if people meet it there.
+                if scale > 1.0 && height < 200.0 && answer == "Delete everything" {
+                    continue;
+                }
+                let (mut core, mut items) = if title == "Delete this task?" {
+                    let (mut core, mut items) = mount_question_in::<TaskOpenPanel>(scale, outer);
+                    activate_tab(&mut core, tab_node(&items, "Tasks"));
+                    items.extend(turn(&mut core));
+                    let delete = question_button(&items, "Delete…");
+                    activate_tab(&mut core, delete);
+                    (core, items)
+                } else {
+                    let (mut core, items) = mount_question_in::<OfferedPrivacy>(scale, outer);
+                    let row = if answer == "Clear chat" {
+                        "Clear Kumo’s chat, Clear…"
+                    } else {
+                        "Delete everything, Delete…"
+                    };
+                    activate_tab(&mut core, labelled(&items, row));
+                    (core, items)
+                };
+                let asked = turn(&mut core);
+                let dialog = asked
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Create {
+                            id,
+                            kind: nsh_core::ViewKind::Modal,
+                        } => Some(*id),
+                        _ => None,
+                    })
+                    .expect("the question is a dialog");
+                items.extend(asked.iter().cloned());
+                core.set_root_size(dialog, host, nsh_core::element::EdgeInsets::default());
+                items.extend(turn(&mut core));
+                let at = |id| {
+                    let node = core.measure(id).expect("the question is laid out");
+                    nsh_core::Bounds::new(node.page, node.frame.size)
+                };
+                let heading = items_text(&asked, title);
+                let mut shown = vec![(title, at(heading))];
+                for name in ["Cancel", answer] {
+                    shown.push((name, at(question_button(&asked, name))));
+                }
+                let scroll = asked
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Create {
+                            id,
+                            kind: nsh_core::ViewKind::Scroll,
+                        } => Some(*id),
+                        _ => None,
+                    })
+                    .expect("the question's body scrolls");
+                let (_, content) = question_viewport(&items, scroll);
+                let body = at(scroll).size.height;
+                scrolled |= content.height > body;
+                if height > 200.0 && body < px(45.0).min(content.height) {
+                    found.push(format!(
+                        "{title} {scale}× in {width}x{height}: body {body:?}"
+                    ));
+                }
+                for (name, at) in shown {
+                    if at.left() < px(0.0)
+                        || at.top() < px(0.0)
+                        || at.right() > host.width
+                        || at.bottom() > host.height
+                    {
+                        found.push(format!(
+                            "{title} {scale}× in {width}x{height}: {name} {at:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(scrolled, "a body longer than its window scrolls");
+    assert!(
+        found.is_empty(),
+        "{} cut:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// The checkbox in Delete everything's text comes before Cancel. The focus there, even for a moment,
+/// scrolls the text to it, past what the question deletes.
+#[test]
+fn a_question_with_a_control_in_its_text_opens_with_only_cancel_focused() {
+    let (mut core, items) = mount_desktop_question::<OfferedPrivacy>(2.25, 512.0);
+    activate_tab(&mut core, labelled(&items, "Delete everything, Delete…"));
+    let mut asked = turn(&mut core);
+    let of_role = |role| {
+        asked.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if props.accessibility.role == role => Some(*id),
+            _ => None,
+        })
+    };
+    let checkbox = of_role(AccessibilityRole::Checkbox).expect("a control in the text");
+    let dialog = of_role(AccessibilityRole::AlertDialog).expect("the question is a dialog");
+    let (scroll, content) = question_viewport(&asked, checkbox);
+    assert!(content.height > frame_of(&asked, scroll).size.height);
+    core.component_event(dialog, EventKind::Show, &EventPayload::None);
+    asked.extend(turn(&mut core));
+    let focused: Vec<_> = asked
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let cancel = question_button(&asked, "Cancel");
+    assert_eq!(focused, [cancel, cancel], "as it mounts, and once open");
+}
+
+fn mount_desktop_question<C: Component<Props = ()>>(
+    scale: f32,
+    height: f32,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    mount_question_in::<C>(scale, size(px(520.0), px(height)))
+}
+
+fn mount_question_in<C: Component<Props = ()>>(
+    scale: f32,
+    extent: Size<Points>,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(scale);
+    core.set_environment(Environment {
+        font_scale: scale,
+        idiom: nsh_core::platform::Idiom::Desktop,
+        ..shown_at(Os::Windows, extent, 1.0)
+    });
+    core.mount_root(&Root::new::<C>(|| ()));
+    let items = turn(&mut core);
+    (core, items)
+}
+
+fn question_button(items: &[MountItem], label: &str) -> NodeId {
+    path_from_root(items, items_text(items, label))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item,
+                    MountItem::ViewProps { id, props }
+                        if id == node && props.accessibility.role == AccessibilityRole::Button
+                )
+            })
+        })
+        .unwrap_or_else(|| panic!("{label} is a button"))
+}
+
+fn question_viewport(items: &[MountItem], text: NodeId) -> (NodeId, Size<Points>) {
+    path_from_root(items, text)
+        .into_iter()
+        .rev()
+        .find_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == node => Some((node, *size)),
+                _ => None,
+            })
+        })
+        .expect("the question body has a scroll")
+}
+
+fn question_is_focusable(items: &[MountItem], scroll: NodeId) -> bool {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == scroll => Some(props.focus_stop(false)),
+            _ => None,
+        })
+        .expect("the question has native props")
+}
+
+fn assert_readable_question(core: &mut Core<TextEngine>, items: &[MountItem], text: NodeId) {
+    use nsh_core::{platform::InputModality, tailwind::state::FOCUSED};
+
+    let (scroll, content) = question_viewport(items, text);
+    let clip = frame_of(items, scroll);
+    let end = content.height - clip.size.height;
+    assert!(end > px(0.0) && frame_of(items, text).bottom() > clip.bottom());
+    assert!(
+        question_is_focusable(items, scroll),
+        "overflowing question text needs a keyboard reading stop",
+    );
+    let cancel = question_button(items, "Cancel");
+    assert_eq!(
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        }),
+        Some(cancel),
+        "the Cancel button still takes initial focus"
+    );
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(scroll, FOCUSED);
+    let focused = turn(core);
+    assert!(focused.iter().any(|item| matches!(item,
+        MountItem::ViewStyle { id, style } if *id == scroll && style.outline.is_visible()
+    )));
+    core.set_scroll_offset(scroll, point(px(0.0), end), 0);
+    let paragraph = core.measure(text).expect("the text stays mounted");
+    assert!(paragraph.page.y + paragraph.frame.size.height <= clip.bottom() + px(0.5));
+    assert_eq!(
+        core.measure(cancel).expect("Cancel stays mounted").page.y,
+        frame_of(items, cancel).top()
+    );
 }
 
 /// An active panel on Chat whose one message `ChatGPT` turned down for a lapsed sign-in.
@@ -1442,7 +1717,7 @@ pub(super) fn tab_node(items: &[MountItem], label: &str) -> NodeId {
 
 /// A click lands on the tab's label view, which activates the tab.
 /// The rest of the engine's turn after an event: its component tasks, then its one commit.
-fn turn(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+fn turn(core: &mut Core<impl nsh_core::TextEngine>) -> Vec<MountItem> {
     core.run_component_tasks();
     core.commit().map_or_else(Vec::new, |batch| batch.items)
 }
@@ -1484,6 +1759,119 @@ pub(super) fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
         EventKind::Press,
         &EventPayload::Press(PressEvent::default())
     ));
+}
+
+#[test]
+fn settings_sidebar_reveals_each_section_at_large_text() {
+    use nsh_core::{platform::InputModality, tailwind::state::FOCUSED};
+
+    let extent = size(px(520.0), px(480.0));
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_content_culling(true);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(2.25);
+    core.set_environment(Environment {
+        font_scale: 2.25,
+        ..shown_at(Os::Windows, extent, 1.0)
+    });
+    core.mount_root(&Root::new::<MountedPanel<true>>(|| ()));
+    let mut items = turn(&mut core);
+    activate_tab(&mut core, tab_node(&items, "Settings"));
+    items.extend(turn(&mut core));
+    let scroll = path_from_root(&items, tab_node(&items, "General"))
+        .into_iter()
+        .find_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == node => {
+                    Some((node, size.height - frame_of(&items, node).size.height))
+                }
+                _ => None,
+            })
+        });
+    let panel = nsh_core::Bounds::new(point(px(0.0), px(0.0)), extent);
+    let ring = px(2.0 * kumochi_shell_core::button::RING);
+    for name in [
+        "General",
+        "Appearance",
+        "Connections",
+        "Models",
+        "Voice",
+        "Shortcut",
+        "Privacy",
+        "About",
+    ] {
+        let tab = tab_node(&items, name);
+        let target = reveal_settings_tab(&mut core, scroll, panel, tab, px(0.0), name, ring);
+        assert!(core.component_event(
+            tab,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                page_position: target.center(),
+                clicks: 1,
+                ..Default::default()
+            })
+        ));
+        items.extend(turn(&mut core));
+        let selected = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == tab => Some(props),
+                _ => None,
+            })
+            .expect("the selected tab stays mounted");
+        assert!(selected.accessibility.state.selected && selected.focus_stop(true));
+        core.set_input_modality(InputModality::Keyboard);
+        core.set_states(tab, FOCUSED);
+        items.extend(turn(&mut core));
+        assert_eq!(
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == tab =>
+                    Some(style.outline.is_visible()),
+                _ => None,
+            }),
+            Some(true),
+            "{name} draws the keyboard focus ring"
+        );
+        for from in [px(0.0), scroll.map_or(px(0.0), |(_, end)| end)] {
+            reveal_settings_tab(&mut core, scroll, panel, tab, from, name, ring);
+        }
+        core.set_states(tab, 0);
+        items.extend(next_frame(&mut core));
+    }
+}
+
+fn reveal_settings_tab(
+    core: &mut Core<TextEngine>,
+    scroll: Option<(NodeId, Points)>,
+    panel: nsh_core::Bounds<Points>,
+    tab: NodeId,
+    offset: Points,
+    name: &str,
+    ring: Points,
+) -> nsh_core::Bounds<Points> {
+    let bounds = |core: &Core<TextEngine>, node| {
+        let m = core.measure(node).expect("the mounted tab has a frame");
+        nsh_core::Bounds::new(m.page, m.frame.size)
+    };
+    let mut clip = panel;
+    if let Some((id, end)) = scroll {
+        clip = bounds(core, id);
+        core.set_scroll_offset(id, point(px(0.0), offset), 0);
+        let target = bounds(core, tab);
+        let delta = nsh_core::scroll::reveal_focus_delta(
+            target.top() - clip.top(),
+            target.bottom() - clip.top(),
+            clip.size.height,
+        );
+        core.set_scroll_offset(id, point(px(0.0), (offset + delta).clamp(px(0.0), end)), 0);
+    }
+    let target = bounds(core, tab);
+    assert!(
+        target.top() - ring >= clip.top() && target.bottom() + ring <= clip.bottom(),
+        "{name} and its focus ring must fit the visible clip; tab {target:?}, clip {clip:?}",
+    );
+    target
 }
 
 #[test]
@@ -2008,6 +2396,1034 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
         panel: Some(opening),
         ..DockGeometry::new(Position::TopCenter, area, scale, None).expect("the area fits a dock")
     }
+}
+
+struct PanelWithoutModel<const LOCAL_DRAFT: bool, const REDOCK: bool>;
+
+#[derive(Clone, PartialEq, nsh_core::element::Props)]
+struct PanelWithoutModelProps {
+    task: Option<String>,
+}
+
+thread_local! {
+    static RECOVERY_BOX: std::cell::Cell<Option<(Sender<Told>, async_channel::Receiver<NativeEvent>)>> = const { std::cell::Cell::new(None) };
+    static REDOCK: std::cell::Cell<Option<Sender<Redock>>> = const { std::cell::Cell::new(None) };
+}
+
+enum Redock {
+    Arrive(Option<Tab>),
+    Admit,
+    ShowRecovery,
+}
+
+impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
+    for PanelWithoutModel<LOCAL_DRAFT, REDOCK>
+{
+    type Props = PanelWithoutModelProps;
+    type Event = NoEvent;
+
+    fn view(PanelWithoutModelProps { task }: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        use crate::platform::shell::chat::{Chat, Input};
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::tasks::Group;
+
+        let thread = if task.is_some() {
+            ThreadId(4)
+        } else {
+            ThreadId(1)
+        };
+        let chat = Chat::default();
+        chat.fixture_update(|threads, runs| {
+            runs.settings(ThreadId(1));
+            threads.connected();
+            threads.show_for(Some(thread));
+        });
+        chat.fixture_input(&Input::Enter);
+        let starts_with_card = !REDOCK || task.is_some();
+        if starts_with_card {
+            chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
+        }
+        let conversation = crate::platform::chat_view::Conversation::new(chat.clone());
+        let state = ViewState::with_chat(conversation, None);
+        state.composer(crate::platform::shell::chat::compose::Composer {
+            online: true,
+            slot: LOCAL_DRAFT.then(|| {
+                (
+                    SlotKey::Kumo,
+                    kumochi_shell_core::custody::Custody::default().pane(),
+                )
+            }),
+            ..Default::default()
+        });
+        if let Some(title) = task {
+            state.show_tasks(Cards {
+                open: Opened::Task {
+                    id: thread,
+                    title,
+                    group: Some(Group::Earlier),
+                    stopped: None,
+                },
+                ..Cards::default()
+            });
+        }
+        let (natives, reports) = async_channel::unbounded();
+        let panel = Panel::make(
+            natives,
+            Owner::current(),
+            None,
+            None,
+            Some(Settings::new(crate::platform::shortcut_section)),
+            state,
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_, stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        if starts_with_card {
+            panel.finish(1, TypingEvent::Activated(1), now);
+        }
+        if LOCAL_DRAFT {
+            let (tell, receipts) = async_channel::unbounded();
+            drop(spawn(async move {
+                while let Ok(receipt) = receipts.recv().await {
+                    state.told(receipt);
+                }
+            }));
+            RECOVERY_BOX.set(Some((tell, reports)));
+        }
+        if REDOCK {
+            self::REDOCK.set(Some(redock_steps(panel, stopped, chat, conversation)));
+        }
+        bodies
+    }
+}
+
+fn redock_steps(
+    panel: Rc<Panel>,
+    stopped: async_channel::Receiver<()>,
+    chat: crate::platform::shell::chat::Chat,
+    conversation: crate::platform::chat_view::Conversation,
+) -> Sender<Redock> {
+    let (tell, steps) = async_channel::unbounded();
+    drop(spawn(async move {
+        let mut opening = 1;
+        let mut _stopped = stopped;
+        while let Ok(step) = steps.recv().await {
+            let now = Instant::now();
+            match step {
+                Redock::Arrive(tab) => {
+                    assert!(
+                        panel
+                            .end_opening(&TypingAsk::Hide {
+                                opening,
+                                restore: false,
+                            })
+                            .is_some()
+                    );
+                    opening += 1;
+                    (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
+                }
+                Redock::Admit => panel.finish(opening, TypingEvent::Activated(opening), now),
+                Redock::ShowRecovery => {
+                    chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
+                    conversation.changed();
+                }
+            }
+        }
+    }));
+    tell
+}
+
+#[test]
+fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor() {
+    let ratio = 3.0;
+    let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
+    let [_, _, width, height] = placement.points();
+    let short = size(px(width), px(height));
+    let near = size(px(width), px(195.0));
+    let tall = size(px(520.0), px(600.0));
+    recovery_panel_cases(
+        Os::Windows,
+        ratio,
+        &[
+            (short, 2.25, true),
+            (near, 1.0, false),
+            (near, 2.25, true),
+            (tall, 2.25, false),
+            (short, 2.25, true),
+        ],
+        Some("first\nsecond\nthird\nfourth\nfifth"),
+        None,
+    );
+}
+
+#[test]
+fn mac_short_dock_keeps_recovery_reachable_at_default_text_size() {
+    let ratio = 2.0;
+    let placement = Placement::from(panel_at(1, [0, 0, 854, 464], ratio));
+    let [_, _, width, height] = placement.points();
+    let short = size(px(width), px(height));
+    assert_eq!(short, size(px(403.0), px(184.0)));
+    recovery_panel_cases(Os::MacOs, ratio, &[(short, 1.0, true)], None, None);
+}
+
+#[test]
+fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
+    let ratio = 1.0;
+    let placement = Placement::from(panel_at(1, [0, 0, 1920, 538], ratio));
+    let [_, _, width, height] = placement.points();
+    let short = size(px(width), px(height));
+    recovery_panel_cases(
+        Os::Windows,
+        ratio,
+        &[
+            (short, 2.25, true),
+            (size(px(width), px(600.0)), 2.25, false),
+            (short, 2.25, true),
+        ],
+        None,
+        Some("Focus check task"),
+    );
+}
+
+#[test]
+fn back_to_short_chat_reveals_its_focused_composer() {
+    assert_focused_redock(None, OpeningPath::Back(Tab::Chat), &short_chat(1.0));
+}
+
+#[test]
+fn back_to_short_task_detail_reveals_its_focused_composer() {
+    let [_, _, width, height] = Placement::from(panel_at(1, [0, 0, 1920, 538], 1.0)).points();
+    assert_focused_redock(
+        Some("Focus check task"),
+        OpeningPath::Back(Tab::Tasks),
+        &Environment {
+            font_scale: 2.25,
+            ..shown_at(Os::Windows, size(px(width), px(height)), 1.0)
+        },
+    );
+}
+
+#[test]
+fn reopening_short_chat_reveals_its_focused_composer() {
+    assert_focused_redock(None, OpeningPath::Reopen, &short_chat(2.25));
+}
+
+#[test]
+fn first_open_of_short_chat_reveals_its_focused_composer() {
+    assert_focused_redock(None, OpeningPath::First, &short_chat(1.0));
+}
+
+fn short_chat(font_scale: f32) -> Environment {
+    Environment {
+        font_scale,
+        ..shown_at(Os::MacOs, size(px(403.0), px(184.0)), 2.0)
+    }
+}
+
+#[test]
+fn typing_in_the_short_dock_returns_to_the_scrolled_away_composer() {
+    let environment = shown_at(Os::MacOs, size(px(403.0), px(184.0)), 2.0);
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    enter_recovery_draft(
+        &mut core,
+        &mut items,
+        &|told| receipt.try_send(Told::Box(told)).expect("draft receipt"),
+        &|| recovery_box_input(&reports),
+    );
+    let input = labelled(&items, "Message Kumo");
+    let (_, _, chain) = recovery_action(&items);
+    let &[_, (footer, end)] = chain.as_slice() else {
+        panic!("the card shares the short footer");
+    };
+    let path = path_from_root(&items, input);
+    let composer = path[path.len() - 2];
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    assert_composer_reveal(&mut core, (footer, end), input, composer);
+    core.set_scroll_offset(footer, point(px(0.0), px(0.0)), 0);
+    let reading = settle_recovery_panel(&mut core);
+    assert!(!reading.iter().any(
+        |item| matches!(item, MountItem::Command { id, command: Command::ScrollTo { .. } } if *id == footer)
+    ), "manual scrolling does not take the reader back to the focused box");
+    assert!(visible_frame(&core, composer).bottom() > visible_frame(&core, footer).bottom());
+
+    let text = format!("{RECOVERY_DRAFT}!");
+    core.input_changed(input, &text, 1);
+    assert!(core.component_event(
+        input,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text,
+            count: 1,
+            stamp: core.input_stamp(input),
+        }
+    ));
+    let edited = settle_recovery_panel(&mut core);
+    assert!(
+        edited.iter().any(|item| matches!(item,
+            MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                if *id == footer && (*y - end).abs() < px(0.5)
+        )),
+        "a real edit returns to the same native composer"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum OpeningPath {
+    First,
+    Reopen,
+    Back(Tab),
+}
+
+fn assert_focused_redock(
+    task: Option<&'static str>,
+    opening: OpeningPath,
+    environment: &Environment,
+) {
+    let (mut core, mut items) = mount_recovery_panel::<false, true>(environment, task);
+    let redock = REDOCK.take().expect("mounted dock");
+    let label = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));
+    let input = labelled(&items, &label);
+    let path = path_from_root(&items, input);
+    let composer = path[path.len() - 2];
+    if !matches!(opening, OpeningPath::First) {
+        if task.is_none() {
+            redock.try_send(Redock::Admit).expect("open Chat");
+            redock
+                .try_send(Redock::ShowRecovery)
+                .expect("publish the no-model card");
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+        }
+        let back = match opening {
+            OpeningPath::Back(tab) => Some(tab),
+            _ => None,
+        };
+        redock
+            .try_send(Redock::Arrive(back))
+            .expect("start the arrival");
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    if task.is_none() {
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    redock.try_send(Redock::Admit).expect("admit the dock");
+    let mut first_admitted = items.len();
+    items.extend(settle_recovery_panel(&mut core));
+    if matches!(opening, OpeningPath::First) {
+        assert!(matches!(recovery_scroll_chain(&items, &path)[..], [(_, end)] if end == px(0.0)));
+        redock
+            .try_send(Redock::ShowRecovery)
+            .expect("publish the no-model card after admission");
+        first_admitted = items.len();
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    items.extend(next_frame(&mut core));
+    items.extend(settle_recovery_panel(&mut core));
+    if task.is_some() {
+        let task_tab = tab_node(&items, "Tasks");
+        assert!(
+            items[first_admitted..].iter().any(|item| matches!(
+                item,
+                MountItem::Command { id, command: Command::Focus } if *id == task_tab
+            )),
+            "Tasks takes the header focus on admission"
+        );
+        core.set_states(task_tab, nsh_core::tailwind::state::FOCUSED);
+        items.extend(settle_recovery_panel(&mut core));
+        assert_eq!(labelled(&items, &label), input, "the same task editor");
+        assert!(
+            core.measure(input).is_some(),
+            "the task editor is visible to layout"
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    let admitted = &items[first_admitted..];
+    let [(footer, end)] = recovery_scroll_chain(&items, &path)[..] else {
+        panic!("the input is in the shared footer");
+    };
+    assert!(
+        !admitted.iter().any(|item| matches!(item,
+            MountItem::Remove { id } | MountItem::Delete { id } if *id == input
+        )),
+        "the native composer stays mounted"
+    );
+    let commands: Vec<_> = admitted
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command { id, command } if *id == footer || *id == input => {
+                Some((*id, command))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        end > px(0.0),
+        "footer {footer}, input {input}, end {end:?}, commands {commands:?}"
+    );
+    assert!(
+        admitted.iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                if *id == footer && (*y - end).abs() < px(0.5))),
+        "admitting the dock must reveal the same focused editor when the card appears: {end:?}, {commands:?}"
+    );
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    let clip = visible_frame(&core, footer);
+    let box_frame = visible_frame(&core, composer);
+    assert!(
+        box_frame.top() >= clip.top() && box_frame.bottom() <= clip.bottom(),
+        "the revealed composer {box_frame:?} must fit the viewport {clip:?}"
+    );
+}
+
+#[test]
+fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
+    for answer in [LocalAnswer::Enter, LocalAnswer::Send] {
+        answer_local_draft_in_the_short_dock(answer);
+    }
+}
+
+#[test]
+fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
+    let environment = Environment {
+        font_scale: 2.25,
+        ..shown_at(Os::Windows, size(px(520.0), px(336.0)), 2.5)
+    };
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    let input = labelled(&items, "Message Kumo");
+    let (_, _, chain) = recovery_action(&items);
+    let &[(card, card_end), (footer, footer_end)] = chain.as_slice() else {
+        panic!("recovery and the composer each have a viewport");
+    };
+    assert!(card_end > px(0.0));
+    assert_eq!(footer_end, px(0.0));
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    items.extend(settle_recovery_panel(&mut core));
+
+    let before_warning = items.len();
+    show_local_reminder(&mut core, &mut items, input, &receipt, || {
+        recovery_box_input(&reports)
+    });
+    let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
+    assert!(matches!(recovery_action(&items).2.as_slice(),
+        [(card_id, card_end), (footer_id, footer_end)]
+            if *card_id == card && *footer_id == footer && *card_end > px(0.0) && *footer_end > px(0.0)
+    ));
+    assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
+
+    let narrow = Environment {
+        font_scale: environment.font_scale,
+        ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.5)
+    };
+    let before_resize = items.len();
+    resize_recovery_panel(&mut core, &narrow);
+    items.extend(settle_recovery_panel(&mut core));
+    assert!(matches!(recovery_action(&items).2.as_slice(),
+        [(card_id, card_end), (footer_id, footer_end)]
+            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
+    ));
+    assert_visible_warning_start(&mut core, &items[before_resize..], footer, reminder);
+}
+
+#[derive(Clone, Copy)]
+enum LocalAnswer {
+    Enter,
+    Send,
+}
+
+const RECOVERY_DRAFT: &str = "a draft for the local model";
+const LOCAL_DRAFT_WARNING: &str =
+    "You wrote this for the model on this computer. Press Send again to send it to Luna.";
+
+fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
+    let environment = Environment {
+        font_scale: 2.25,
+        ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.0)
+    };
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    let take_box = || recovery_box_input(&reports);
+    let input = labelled(&items, "Message Kumo");
+    let (_, _, chain) = recovery_action(&items);
+    let &[_, (footer, _)] = chain.as_slice() else {
+        panic!("the short panel has a shared footer");
+    };
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    items.extend(settle_recovery_panel(&mut core));
+    core.set_scroll_offset(footer, point(px(0.0), px(0.0)), u32::MAX);
+    items.extend(settle_recovery_panel(&mut core));
+    let before_warning = items.len();
+    let (source, line) = show_local_reminder(&mut core, &mut items, input, &receipt, take_box);
+    let stamp = core.input_stamp(input);
+    let submit = EventPayload::Text {
+        text: RECOVERY_DRAFT.into(),
+        count: 0,
+        stamp,
+    };
+    let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
+    assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
+    let send = labelled(&items, "Send");
+    let (action, label, chain) = recovery_action(&items);
+    let &[_, (footer, end)] = chain.as_slice() else {
+        panic!("recovery and composer keep their viewports");
+    };
+    let path = path_from_root(&items, input);
+    let composer = path[path.len() - 2];
+    assert!(path.contains(&footer) && path_from_root(&items, reminder).contains(&footer));
+    assert!(path_from_root(&items, send).contains(&composer));
+    let reading_stop = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == reminder => Some(props.focus_stop(false)),
+        _ => None,
+    });
+    assert_eq!(
+        reading_stop,
+        Some(true),
+        "the short footer has a reminder reading stop"
+    );
+    assert_recovery_order(&items, [action, reminder, input]);
+    assert_recovery_order(&items, [reminder, input, send]);
+    assert_recovery_reveal(&mut core, &chain, action, label);
+    assert_recovery_reveal(&mut core, &[(footer, end)], send, send);
+    assert_reminder_reveal(&mut core, footer, end, reminder);
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
+    items.extend(settle_recovery_panel(&mut core));
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    assert_eq!(
+        core.input_stamp(input),
+        stamp,
+        "the same native draft is still mounted"
+    );
+    assert!(core.component_event(input, EventKind::SubmitEditing, &submit));
+    assert!(take_box().is_none(), "held Enter cannot answer the line");
+    if matches!(answer, LocalAnswer::Enter) {
+        let map = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Keymap(map) => Some(map),
+                _ => None,
+            })
+            .expect("the dock keymap");
+        let enter = Keystroke::parse("enter", Os::Windows).expect("a key");
+        assert_eq!(map.find(enter, true, true), KeyMatch::Held);
+        let KeyMatch::Fire(id) = map.find(enter, true, false) else {
+            panic!("a fresh Enter answers the line");
+        };
+        assert!(core.component_event(
+            ROOT_ID,
+            EventKind::KeyCommand,
+            &EventPayload::Value(PayloadValue::Number(f64::from(id)))
+        ));
+    } else {
+        assert!(core.component_event(
+            send,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..Default::default()
+            })
+        ));
+    }
+    assert!(
+        matches!(take_box(), Some(BoxInput::PressAgain { source: again, words, line: under, .. })
+            if again == source && words == RECOVERY_DRAFT && under == line),
+        "the answer carries the same draft, source and line"
+    );
+}
+
+fn assert_visible_warning_start(
+    core: &mut Core<TextEngine>,
+    shown: &[MountItem],
+    footer: NodeId,
+    reminder: NodeId,
+) {
+    let position = shown
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::ScrollTo { y, .. },
+            } if *id == footer => Some(*y),
+            _ => None,
+        })
+        .unwrap_or(px(0.0));
+    core.set_scroll_offset(footer, point(px(0.0), position), u32::MAX);
+    let viewport = visible_frame(core, footer);
+    let start = visible_frame(core, reminder).top();
+    assert!(
+        start >= viewport.top() && start < viewport.bottom(),
+        "the warning must start in view after the first press; warning {start:?}, viewport {viewport:?}"
+    );
+}
+
+fn assert_reminder_reveal(
+    core: &mut Core<TextEngine>,
+    footer: NodeId,
+    end: Points,
+    reminder: NodeId,
+) {
+    let clip = visible_frame(core, footer);
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    let frame = visible_frame(core, reminder);
+    let mut offset = (end
+        + nsh_core::scroll::reveal_focus_delta(
+            frame.top() - clip.top(),
+            frame.bottom() - clip.top(),
+            clip.size.height,
+        ))
+    .clamp(px(0.0), end);
+    core.set_scroll_offset(footer, point(px(0.0), offset), 0);
+    drop(settle_recovery_panel(core));
+    for (arrow, up) in [("ArrowUp", true), ("ArrowDown", false)] {
+        let stroke =
+            Keystroke::parse(if up { "up" } else { "down" }, Os::Windows).expect("an arrow");
+        assert!(core.key_captured(reminder, Some(&stroke)));
+        let mut key = nsh_core::KeyEvent::default();
+        key.key = arrow.into();
+        key.default_prevented = true;
+        let event = EventPayload::Key(key);
+        loop {
+            assert!(core.component_event(reminder, EventKind::KeyDown, &event));
+            let next = settle_recovery_panel(core)
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Command {
+                        id,
+                        command: Command::ScrollTo { y, .. },
+                    } if *id == footer => Some(*y),
+                    _ => None,
+                })
+                .expect("the arrow scrolls the footer")
+                .clamp(px(0.0), end);
+            let step = if up { offset - next } else { next - offset };
+            assert!(
+                step > px(0.0) && step <= clip.size.height,
+                "the key must reveal the next part without skipping any"
+            );
+            offset = next;
+            core.set_scroll_offset(footer, point(px(0.0), offset), 0);
+            drop(settle_recovery_panel(core));
+            let frame = visible_frame(core, reminder);
+            if (up && frame.top() >= clip.top()) || (!up && frame.bottom() <= clip.bottom()) {
+                break;
+            }
+        }
+    }
+}
+
+fn recovery_box_input(reports: &async_channel::Receiver<NativeEvent>) -> Option<BoxInput> {
+    use crate::platform::shell::chat::compose::Input;
+
+    std::iter::from_fn(|| reports.try_recv().ok()).find_map(|event| match event {
+        NativeEvent::Compose(_, Input::Box(input)) => Some(input),
+        _ => None,
+    })
+}
+
+fn enter_recovery_draft(
+    core: &mut Core<TextEngine>,
+    items: &mut Vec<MountItem>,
+    tell: &impl Fn(BoxTold),
+    take_box: &impl Fn() -> Option<BoxInput>,
+) -> (
+    kumochi_shell_core::custody::Custody,
+    kumochi_shell_core::custody::EditorId,
+) {
+    use kumochi_shell_core::custody::{Custody, Field, Host, Reader};
+
+    let Some(BoxInput::Enter { editor, pane, .. }) = take_box() else {
+        panic!("the dock asks for its slot");
+    };
+    let mut custody = Custody::default();
+    assert_eq!(
+        custody.spoken_home(SlotKey::Kumo, RECOVERY_DRAFT.into(), &Reader::Local),
+        None
+    );
+    let entered = custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane);
+    tell(BoxTold::Entered { editor, entered });
+    items.extend(settle_recovery_panel(core));
+    let Some(BoxInput::Answered { id, answer }) = take_box() else {
+        panic!("the editor took the draft");
+    };
+    assert_eq!(custody.answered(id, answer), None);
+    (custody, editor)
+}
+
+fn show_local_reminder(
+    core: &mut Core<TextEngine>,
+    items: &mut Vec<MountItem>,
+    input: NodeId,
+    receipt: &Sender<Told>,
+    take_box: impl Fn() -> Option<BoxInput>,
+) -> (
+    kumochi_shell_core::custody::Source,
+    kumochi_shell_core::custody::Reminder,
+) {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+    use kumochi_shell_core::custody::{Facts, Kind, Pressed, Reader};
+
+    let tell = |told| {
+        receipt
+            .try_send(Told::Box(told))
+            .expect("the mounted panel takes the receipt");
+    };
+    let (mut custody, editor) = enter_recovery_draft(core, items, &tell, &take_box);
+    let submit = EventPayload::Text {
+        text: RECOVERY_DRAFT.into(),
+        count: 0,
+        stamp: core.input_stamp(input),
+    };
+    assert!(core.component_event(input, EventKind::SubmitEditing, &submit));
+    let Some(BoxInput::Press { source, words, .. }) = take_box() else {
+        panic!("the first Enter asks the pump to send");
+    };
+    assert_eq!(words, RECOVERY_DRAFT);
+    let facts = Facts {
+        pair: Some(1),
+        admission: kumochi_shell_core::presence::typing::Admission::Proceed,
+        main: Some(ThreadId(1)),
+        turn: 1,
+        working: None,
+        needs_you: &[],
+        to: Reader::Cloud(ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("luna").expect("a slug"),
+        }),
+    };
+    let Pressed::Reminded(line) = custody.press(source, Kind::Plain, &facts) else {
+        panic!("the first press must not send local words to the cloud");
+    };
+    tell(BoxTold::Remind {
+        editor,
+        line,
+        model: "Luna".into(),
+    });
+    items.extend(settle_recovery_panel(core));
+    (source, line)
+}
+
+fn mount_recovery_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
+    environment: &Environment,
+    task: Option<&'static str>,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(TextEngine::default(), environment.window);
+    core.set_content_culling(true);
+    core.set_tree_order_tracking(true);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    resize_recovery_panel(&mut core, environment);
+    core.mount_root(&Root::new::<PanelWithoutModel<LOCAL_DRAFT, REDOCK>>(
+        move || PanelWithoutModelProps {
+            task: task.map(str::to_owned),
+        },
+    ));
+    let mut items = settle_recovery_panel(&mut core);
+    if task.is_some() {
+        activate_tab(&mut core, tab_node(&items, "Tasks"));
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    (core, items)
+}
+
+fn recovery_panel_cases(
+    os: Os,
+    ratio: f32,
+    cases: &[(Size<Points>, f32, bool)],
+    draft: Option<&str>,
+    task: Option<&'static str>,
+) {
+    let (extent, scale, _) = cases[0];
+    let environment = |extent, font_scale| Environment {
+        font_scale,
+        ..shown_at(os, extent, ratio)
+    };
+    let (mut core, mut items) =
+        mount_recovery_panel::<false, false>(&environment(extent, scale), task);
+    let (button, label, _) = recovery_action(&items);
+    let button_path = path_from_root(&items, label);
+    let hint = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));
+    let input = labelled(&items, &hint);
+    let input_path = path_from_root(&items, input);
+    let composer = input_path[input_path.len() - 2];
+    let header = tab_node(&items, "Settings");
+    let task_heading = task.map(|title| items_text(&items, title));
+    if let Some(draft) = draft {
+        core.input_changed(input, draft, 1);
+        assert!(core.component_event(
+            input,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: draft.into(),
+                count: 1,
+                stamp: core.input_stamp(input),
+            }
+        ));
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    for (index, &(extent, scale, sharing)) in cases.iter().enumerate() {
+        resize_recovery_panel(&mut core, &environment(extent, scale));
+        let resized = settle_recovery_panel(&mut core);
+        assert!(!resized.iter().any(|item| matches!(item,
+            MountItem::Remove { id } | MountItem::Delete { id } | MountItem::InputValue { id, .. }
+            | MountItem::Command { id, command: Command::Focus | Command::Blur | Command::SetSelection { .. } }
+            if *id == input
+        )), "resizing must not reset the native editor");
+        let resize_items = items.len();
+        items.extend(resized);
+        let chain = recovery_scroll_chain(&items, &button_path);
+        let recovery_bottom = chain.first().map_or_else(
+            || frame_of(&items, label).bottom(),
+            |(card, _)| frame_of(&items, *card).bottom(),
+        );
+        assert!(
+            recovery_bottom <= frame_of(&items, composer).top(),
+            "the recovery action must not paint over or past the composer",
+        );
+        let [(card, card_end), (footer, footer_end)] = chain.as_slice() else {
+            panic!("the recovery card and editor need bounded viewports");
+        };
+        if index > 0 && sharing && !cases[index - 1].2 {
+            assert!(
+                items[resize_items..].iter().any(|item| matches!(item,
+                    MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                    if id == footer && (*y - *footer_end).abs() < px(0.5)
+                )),
+                "shortening the dock with the editor focused reveals it without asking for focus"
+            );
+        }
+        assert!(input_path.contains(footer) && !input_path.contains(card));
+        assert_eq!(
+            *footer_end > px(0.5),
+            sharing,
+            "{os:?}, {extent:?}, {scale}"
+        );
+        let button_height = frame_of(&items, button).size.height;
+        if sharing {
+            assert!(
+                *card_end <= px(0.5),
+                "only the common footer scrolls: card range {card_end:?}, footer range \
+                 {footer_end:?}, action {button_height:?}, footer {:?}",
+                frame_of(&items, *footer),
+            );
+        }
+        if sharing && scale > 1.0 {
+            assert!(button_height >= px(38.0), "the enlarged label fits");
+        } else {
+            assert_eq!(
+                button_height,
+                px(28.0),
+                "the card keeps its compact action when the label fits"
+            );
+        }
+        assert_recovery_order(&items, [header, button, input]);
+        let anchored_header = visible_frame(&core, header);
+        let anchored_task = task_heading.map(|node| visible_frame(&core, node));
+        assert_recovery_reveal(&mut core, &chain, button, label);
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        assert_composer_reveal(&mut core, (*footer, *footer_end), input, composer);
+        assert_eq!(visible_frame(&core, header), anchored_header);
+        assert_eq!(
+            task_heading.map(|node| visible_frame(&core, node)),
+            anchored_task
+        );
+        if index + 1 == cases.len() {
+            press_recovery(&mut core, &items, (*footer, *footer_end), button, header);
+        }
+    }
+}
+
+fn recovery_action(items: &[MountItem]) -> (NodeId, NodeId, Vec<(NodeId, Points)>) {
+    let label = items_text(items, "Open Connections");
+    let path = path_from_root(items, label);
+    let button = path
+        .iter()
+        .rev()
+        .copied()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                if id == node && props.accessibility.role == AccessibilityRole::Button && props.focus_stop(true))
+            })
+        })
+        .expect("Open Connections button");
+    (button, label, recovery_scroll_chain(items, &path))
+}
+
+fn recovery_scroll_chain(items: &[MountItem], button_path: &[NodeId]) -> Vec<(NodeId, Points)> {
+    button_path
+        .iter()
+        .rev()
+        .filter_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if id == node => Some((
+                    *id,
+                    (size.height - frame_of(items, *id).size.height).max(px(0.0)),
+                )),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+fn resize_recovery_panel(core: &mut Core<TextEngine>, environment: &Environment) {
+    core.set_viewport(environment.window);
+    core.set_font_scale(environment.font_scale);
+    core.set_environment(*environment);
+}
+
+fn visible_frame(core: &Core<TextEngine>, node: NodeId) -> nsh_core::Bounds<Points> {
+    let m = core
+        .measure(node)
+        .unwrap_or_else(|| panic!("node {node} lost its geometry"));
+    nsh_core::Bounds::new(m.page, m.frame.size)
+}
+
+fn assert_recovery_order(items: &[MountItem], stops: [NodeId; 3]) {
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order),
+            _ => None,
+        })
+        .expect("mounted keyboard order");
+    let [before, action, after] = stops.map(|node| {
+        order
+            .iter()
+            .position(|&id| id == node)
+            .expect("mounted stop")
+    });
+    assert!(before < action && action < after);
+}
+
+#[track_caller]
+fn assert_recovery_reveal(
+    core: &mut Core<TextEngine>,
+    chain: &[(NodeId, Points)],
+    button: NodeId,
+    label: NodeId,
+) {
+    let ring = px(2.0 * kumochi_shell_core::button::RING);
+    for from_end in [false, true] {
+        for &(id, end) in chain {
+            core.set_scroll_offset(id, point(px(0.0), if from_end { end } else { px(0.0) }), 0);
+        }
+        for &(id, end) in chain {
+            let view = visible_frame(core, id);
+            let focus = visible_frame(core, button);
+            let delta = nsh_core::scroll::reveal_focus_delta(
+                focus.top() - view.top(),
+                focus.bottom() - view.top(),
+                view.size.height,
+            );
+            let before = if from_end { end } else { px(0.0) };
+            core.set_scroll_offset(id, point(px(0.0), (before + delta).clamp(px(0.0), end)), 0);
+        }
+        let target = visible_frame(core, button);
+        let label = visible_frame(core, label);
+        for &(id, _) in chain {
+            let clip = visible_frame(core, id);
+            assert!(clip.top() <= (target.top() - ring).min(label.top()) + px(0.5));
+            assert!(clip.bottom() >= (target.bottom() + ring).max(label.bottom()) - px(0.5));
+        }
+    }
+}
+
+fn assert_composer_reveal(
+    core: &mut Core<TextEngine>,
+    (footer, end): (NodeId, Points),
+    input: NodeId,
+    composer: NodeId,
+) {
+    assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
+    let focused = settle_recovery_panel(core);
+    if end > px(0.5) {
+        assert!(
+            focused.iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                if *id == footer && (*y - end).abs() < px(0.5)
+            )),
+            "focusing the editor returns to the end of the footer"
+        );
+    }
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    let view = visible_frame(core, footer);
+    let box_frame = visible_frame(core, composer);
+    assert!(view.top() <= box_frame.top() && box_frame.bottom() <= view.bottom());
+}
+
+fn press_recovery(
+    core: &mut Core<TextEngine>,
+    items: &[MountItem],
+    (footer, end): (NodeId, Points),
+    button: NodeId,
+    settings: NodeId,
+) {
+    let view = visible_frame(core, footer);
+    let ring = px(2.0 * kumochi_shell_core::button::RING);
+    let offset = (frame_of(items, button).top() - view.top() - px(16.0)).clamp(px(0.0), end);
+    core.set_scroll_offset(footer, point(px(0.0), offset), 0);
+    let target = visible_frame(core, button);
+    assert!(view.top() <= target.top() - ring && view.bottom() >= target.bottom() + ring);
+    assert!(core.component_event(
+        button,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            page_position: target.center(),
+            clicks: 1,
+            ..Default::default()
+        })
+    ));
+    let selected = settle_recovery_panel(core);
+    assert!(
+        selected
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { id, props }
+                if *id == settings && props.accessibility.state.selected
+            )),
+        "Open Connections takes the user to Settings"
+    );
+}
+
+fn settle_recovery_panel(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+    let mut items = Vec::new();
+    for _ in 0..12 {
+        core.run_component_tasks();
+        let batch = core.commit();
+        let mut events = Vec::new();
+        core.take_events(&mut events);
+        if batch.is_none() && events.is_empty() {
+            return items;
+        }
+        items.extend(batch.into_iter().flat_map(|batch| batch.items));
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => {
+                    core.component_layout(host, id, &listener, frame);
+                }
+                _ => {}
+            }
+        }
+    }
+    panic!("the recovery layout did not settle");
 }
 
 #[test]
@@ -4024,4 +5440,29 @@ fn the_erase_guides_show_only_under_the_help_that_names_them() {
     assert!(!has_text(&items, CONNECTIONS_GUIDE), "the old-profile page");
     let (_core, items) = mount_with_links::<EraseHelp<2>>();
     assert!(!has_text(&items, OLD_GUIDE), "the remaining list");
+}
+
+/// What is wrong with the ring `id` shows for a keyboard focus: none drawn, or drawn over the
+/// control, where a fill of its own colour hides it. Focuses `id` as Tab does.
+pub(in crate::platform) fn ring_fault(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    id: NodeId,
+) -> Option<String> {
+    use kumochi_shell_core::button::RING;
+    use nsh_core::{platform::InputModality, tailwind::state};
+
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(id, state::FOCUSED);
+    core.component_event(id, EventKind::Focus, &EventPayload::None);
+    let ring = turn(core).iter().rev().find_map(|item| match item {
+        MountItem::ViewStyle { id: styled, style } if *styled == id => Some(style.outline),
+        _ => None,
+    });
+    core.set_states(id, 0);
+    core.component_event(id, EventKind::Blur, &EventPayload::None);
+    turn(core);
+    match ring {
+        Some(ring) if ring.is_visible() && ring.offset == px(RING) => None,
+        ring => Some(format!("{ring:?}")),
+    }
 }

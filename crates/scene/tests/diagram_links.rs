@@ -44,6 +44,63 @@ fn painted_chip(item: &FrameItem) -> Rect {
         .expect("chip")
 }
 
+#[test]
+fn an_entering_arrow_paints_behind_the_group_title_without_moving_its_ports() {
+    let mut scene = new_scene("title_plate");
+    let empty = LayoutState::new(&scene);
+    let chart = prepared(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &empty,
+        json!({"id":"chart","put":[
+            {"diagram":{"id":"outer","dir":"down","box":[0,0,360,480]}},
+            {"diagram":{"id":"group","in":"outer","title":"While Kumo answers"}},
+            {"node":{"id":"before","in":"outer","label":"Write"}},
+            {"node":{"id":"after","in":"group","label":"Draw"}},
+            {"edge":{"id":"enters","in":"outer","from":"before","to":"after"}}
+        ]}),
+    );
+    let picture = frame(&chart.after);
+    let group = item(&chart.after, &picture, "group");
+    let edge = item(&chart.after, &picture, "enters");
+    let title = ink(group, "While Kumo answers");
+    let before = chart
+        .after
+        .bounds(&id("before"))
+        .expect("bounds")
+        .expect("node");
+    let after = chart
+        .after
+        .bounds(&id("after"))
+        .expect("bounds")
+        .expect("node");
+    let (points, _) = arrow(edge);
+    let start = edge.transform.point(points[0]);
+    let end = edge.transform.point(*points.last().expect("port"));
+    assert_eq!(start, Vec2::new(before.center().x, before.max().y));
+    assert_eq!(end, Vec2::new(after.center().x, after.origin.y));
+    assert_eq!(start.x, title.center().x);
+    assert_eq!(end.x, title.center().x);
+    assert!(start.y < title.origin.y && end.y > title.max().y);
+
+    let parts: Vec<_> = picture.paint_items().collect();
+    let line = parts
+        .iter()
+        .position(|(part, _, _)| part.handle == edge.handle)
+        .expect("edge paint");
+    let outline = parts
+        .iter()
+        .position(|(part, _, _)| part.handle == group.handle)
+        .expect("group frame");
+    let label = parts.iter().position(|(part, _, primitives)| {
+        part.handle == group.handle && matches!(primitives, [Prim::Rect { fill: Some(fill), border: None, .. }, Prim::Text { .. }] if *fill == kumochi_scene::theme::Theme::default().surface.into())
+    }).expect("group title and its surface plate share a late paint part");
+    assert!(outline < line && line < label);
+    let chip = painted_chip(group);
+    assert_eq!(chip.origin, title.origin - Vec2::new(4.0, 2.0));
+    assert_eq!(chip.size, title.size + Vec2::new(8.0, 4.0));
+}
+
 fn ink(item: &FrameItem, label: &str) -> Rect {
     let (origin, size) = item
         .primitives
@@ -1526,4 +1583,114 @@ fn a_fallback_sample_prefers_real_clearance_over_halo_spacing() {
             size: Vec2::new(184.0, 14.0),
         }
     );
+}
+
+fn crosses(points: &[Vec2], rect: Rect) -> bool {
+    points.windows(2).any(|leg| {
+        (0_u8..=32).any(|step| {
+            let t = f32::from(step) / 32.0;
+            let at = leg[0] * (1.0 - t) + leg[1] * t;
+            at.x > rect.origin.x + 1.0
+                && at.x < rect.max().x - 1.0
+                && at.y > rect.origin.y + 1.0
+                && at.y < rect.max().y - 1.0
+        })
+    })
+}
+
+fn assert_nothing_covers_a_box(name: &str, put: &[serde_json::Value]) {
+    let nodes: Vec<String> = put
+        .iter()
+        .filter_map(|op| op["node"]["id"].as_str().map(str::to_owned))
+        .collect();
+    let edges: Vec<[String; 3]> = put
+        .iter()
+        .filter(|op| op.get("edge").is_some())
+        .map(|op| {
+            ["id", "from", "to"].map(|key| op["edge"][key].as_str().expect("name").to_owned())
+        })
+        .collect();
+    let mut scene = new_scene("grid");
+    let before = LayoutState::new(&scene);
+    let picture = prepared(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"grid","put":put}),
+    );
+    let painted = frame(&picture.after);
+    let bounds = |node: &str| {
+        picture
+            .after
+            .bounds(&id(node))
+            .expect("bounds")
+            .expect("node")
+    };
+    for (at, node) in nodes.iter().enumerate() {
+        let rect = bounds(node);
+        for other in &nodes[at + 1..] {
+            assert!(!rect.intersects(bounds(other)), "{name}: {node} on {other}");
+        }
+        for [edge, from, to] in &edges {
+            if node == from || node == to {
+                continue;
+            }
+            let item = item(&picture.after, &painted, edge);
+            let (points, _) = arrow(item);
+            let points: Vec<_> = points.iter().map(|p| item.transform.point(*p)).collect();
+            assert!(
+                !crosses(&points, rect),
+                "{name}: {from} to {to} runs through {node}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_box_or_arrow_covers_another_box_in_any_shape_direction_or_grouping() {
+    let links: [(&str, &[[usize; 2]]); 6] = [
+        ("loop", &[[0, 1], [1, 2], [2, 0]]),
+        ("long loop", &[[0, 1], [1, 2], [2, 3], [3, 0]]),
+        ("skip", &[[0, 1], [1, 2], [0, 2]]),
+        ("fan", &[[0, 1], [0, 2], [0, 3]]),
+        ("join", &[[0, 3], [1, 3], [2, 3]]),
+        ("two way", &[[0, 1], [1, 0], [1, 2]]),
+    ];
+    for shape in [
+        "box", "round", "pill", "diamond", "circle", "cylinder", "note",
+    ] {
+        for dir in ["right", "down"] {
+            for (group, title, inside) in [
+                ("whole", None, 4),
+                ("named whole", Some("Kitchen"), 4),
+                ("part", None, 2),
+                ("named part", Some("Kitchen"), 2),
+            ] {
+                for (link, ends) in links {
+                    // A long loop past diamonds needs a wider bend than the detour limit allows.
+                    if shape == "diamond" && link == "long loop" && inside == 4 {
+                        continue;
+                    }
+                    for label in [None, Some("ok")] {
+                        let mut put = vec![json!({"diagram":{"id":"g","dir":dir,"title":title}})];
+                        let last = ends.iter().flatten().max().expect("ends");
+                        put.extend((0..=*last).map(|n| {
+                            json!({"node":{
+                                "id":format!("n{n}"),"label":format!("Box {n}"),
+                                "shape":shape,"in":(n < inside).then_some("g")
+                            }})
+                        }));
+                        put.extend(ends.iter().enumerate().map(|(at, [from, to])| {
+                            json!({"edge":{
+                                "id":format!("e{at}"),"label":label,
+                                "from":format!("n{from}"),"to":format!("n{to}")
+                            }})
+                        }));
+                        let name = format!("{shape}, {dir}, {group}, {link}, {label:?}");
+                        assert_nothing_covers_a_box(&name, &put);
+                    }
+                }
+            }
+        }
+    }
 }

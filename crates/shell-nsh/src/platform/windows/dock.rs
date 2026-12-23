@@ -713,6 +713,14 @@ impl crate::platform::Dock for super::Windows {
         }
     }
 
+    fn place_kumo(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_kumo(frame)
+    }
+
+    fn tell(event: NativeEvent) {
+        binding::tell(event);
+    }
+
     fn offer(id: Option<u64>) -> Option<bool> {
         offer(id)
     }

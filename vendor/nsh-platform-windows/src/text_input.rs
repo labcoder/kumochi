@@ -285,6 +285,7 @@ pub(crate) struct InputState {
     /// composed, applied when the composition ends: replacing the text under
     /// a composition would drop it without the IME knowing.
     pending: RefCell<Option<(String, u32, u64)>>,
+    rejected: Cell<Option<u64>>,
     /// Changes RichEdit reports are the field's own (a JS value).
     programmatic: Cell<bool>,
     /// The animated text color, if a native animation sets one.
@@ -435,6 +436,7 @@ impl InputState {
                 composing: Cell::new(None),
                 composed: RefCell::new(None),
                 pending: RefCell::new(None),
+                rejected: Cell::new(None),
                 programmatic: Cell::new(false),
                 anim_color: Cell::new(None),
                 focused: Cell::new(false),
@@ -1114,6 +1116,28 @@ impl InputState {
         } else {
             target_lcid
         };
+        let line = if config.multiline {
+            line_pitch(style)
+        } else {
+            self.line_height()
+        };
+        let key = FormatKey {
+            scale_bits: s.to_bits(),
+            height: (style.font_size.0 * s * twips).round() as i32,
+            spacing: (style.letter_spacing.0 * s * twips).round() as i16,
+            line_pitch: (line * s * twips).round() as i32,
+        };
+        let changed = self.applied_format.get().is_some_and(|old| old != key);
+        let viewport = (changed && !composing && config.multiline).then(|| {
+            let mut scroll = windows::Win32::Foundation::POINT::default();
+            e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            let (start, end) = e.selection();
+            let client = e.props().client;
+            let follow = self.focused.get()
+                && start == end
+                && (client.top..client.bottom).contains(&e.position(end).y);
+            (scroll, follow.then_some(end))
+        });
         e.update(
             |p| {
                 let cf = &mut p.char_format;
@@ -1135,7 +1159,7 @@ impl InputState {
                     | CFM_COLOR
                     | CFM_SPACING
                     | CFM_LCID;
-                cf.Base.yHeight = (style.font_size.0 * s * twips).round() as i32;
+                cf.Base.yHeight = key.height;
                 // The weight alone: with CFM_BOLD in the mask too, RichEdit
                 // takes the bold effect over wWeight, and no CFE_BOLD meant
                 // every weight drew at 400 (#4715).
@@ -1146,7 +1170,7 @@ impl InputState {
                     Default::default()
                 };
                 cf.Base.crTextColor = colorref(color);
-                cf.sSpacing = (style.letter_spacing.0 * s * twips).round() as i16;
+                cf.sSpacing = key.spacing;
                 copy_face_name(&mut cf.Base.szFaceName, &resolved.gdi_name);
                 cf.Base.bCharSet = ANSI_CHARSET;
                 cf.lcid = effective_lcid.unwrap_or(0);
@@ -1170,13 +1194,8 @@ impl InputState {
                 // own is taller for some fonts (Maple Mono NF CN), which put
                 // the text and the caret below the center, cut off at the
                 // bottom, while the placeholder drawn here stayed centered.
-                let line = if config.multiline {
-                    line_pitch(style)
-                } else {
-                    self.line_height()
-                };
                 pf.bLineSpacingRule = 4;
-                pf.dyLineSpacing = (line * s * twips).round() as i32;
+                pf.dyLineSpacing = key.line_pitch;
                 p.bits = bits;
                 p.max_length = limit;
                 p.scroll = scroll_flags(&config);
@@ -1189,29 +1208,13 @@ impl InputState {
                 | TXTBIT_MAXLENGTHCHANGE
                 | TXTBIT_SCROLLBARCHANGE,
         );
-        // Windows text size can change the run and paragraph metrics without changing DPI.
-        let key = {
-            let p = e.props();
-            FormatKey {
-                scale_bits: s.to_bits(),
-                height: p.char_format.Base.yHeight,
-                spacing: p.char_format.sSpacing,
-                line_pitch: p.para_format.dyLineSpacing,
+        if changed && composing {
+            self.format_push_pending.set(true);
+        } else {
+            if changed {
+                self.push_scale_to_text(e);
             }
-        };
-        match self.applied_format.get() {
-            // The first apply has no text made at another scale to fix.
-            None => self.applied_format.set(Some(key)),
-            Some(applied) if applied != key => {
-                if composing {
-                    // The composition owns the text: pushed when it ends.
-                    self.format_push_pending.set(true);
-                } else {
-                    self.push_scale_to_text(e);
-                    self.applied_format.set(Some(key));
-                }
-            }
-            Some(_) => {}
+            self.applied_format.set(Some(key));
         }
         if self.use_gdi.get() == resolved.gdi_custom {
             self.font_generation.set(generation);
@@ -1255,13 +1258,27 @@ impl InputState {
             e.send(EM_SETLANGOPTIONS, 0, want as isize);
         }
         self.update_client_on(e);
+        if let Some((mut scroll, caret)) = viewport {
+            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            if let Some(at) = caret {
+                let client = e.props().client;
+                let last = (client.bottom - (line * s).ceil() as i32).max(client.top);
+                let y = e.position(at).y;
+                let dy = y - y.clamp(client.top, last);
+                if dy != 0 {
+                    e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+                    scroll.y = (scroll.y + dy).max(0);
+                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+                }
+            }
+        }
     }
 
     /// Pushes the scale-dependent format (text size, spacing and line
     /// pitch) onto the text RichEdit already laid out: the host props are
     /// only the default format, and an existing run or paragraph keeps the
     /// one it was made with (#1760, #1764). Nothing enters the undo stack,
-    /// and the selection and the scroll go back as they were.
+    /// and the selection goes back as it was.
     fn push_scale_to_text(&self, e: &Editor) {
         let (cf, pf) = {
             let p = e.props();
@@ -1277,11 +1294,7 @@ impl InputState {
             pf.dyLineSpacing = p.para_format.dyLineSpacing;
             (cf, pf)
         };
-        // Read before the format changes: the position is a pixel offset
-        // that the new line height would move under.
         let (start, end) = e.selection();
-        let mut scroll = windows::Win32::Foundation::POINT::default();
-        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
         e.without_undo(|| {
             e.send(
                 EM_SETCHARFORMAT,
@@ -1294,7 +1307,6 @@ impl InputState {
                     e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
                     let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
                     debug_assert!(restored, "the selection could not be put back");
-                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
                 }
             } else {
                 e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
@@ -2463,7 +2475,9 @@ fn caret_bounds(view: &NshView, input: &InputState) -> Bounds<Points> {
 /// Reports the composition if it started, changed or ended since last
 /// reported (and JS listens).
 fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
-    let now = input.composed_text();
+    let now = input.composed_text().or_else(|| {
+        (input.rejected.get().is_some() && input.composing.get().is_some()).then(String::new)
+    });
     if *input.composed.borrow() != now {
         input.composed.replace(now.clone());
         send(surface, view, EventKind::CompositionChange, || {
@@ -2536,9 +2550,16 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         }
     }
     if !input.is_composing() {
+        if let Some(stamp) = input.rejected.take() {
+            let result = nsh_core::InputWrite {
+                stamp,
+                shown: false,
+            };
+            surface.event(view.id(), EventKind::InputWrite, result.payload());
+        }
         let pending = input.pending.borrow_mut().take();
         if let Some((text, count, stamp)) = pending {
-            set_value(view, input, &text, count, stamp);
+            set_value(view, input, &text, count, stamp, None);
         }
         let target_lcid = locale_to_lcid(input.config.borrow().locale);
         // A scale change the composition held back is pushed now.
@@ -2580,7 +2601,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
 /// Replaces the selection with `text`, cut to what `maxLength` leaves room
 /// for ([`InputState::fit`]); undo takes it back.
 fn replace_selection(input: &InputState, text: &str) {
-    let wide: Vec<u16> = input.fit(text).encode_utf16().chain(Some(0)).collect();
+    replace_uncut(input, input.fit(text));
+}
+
+fn replace_uncut(input: &InputState, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     uncut(input, || {
         input.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
     });
@@ -2797,13 +2822,59 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool 
         return false;
     }
     let stale = count < input.count.get();
-    set_value(view, &input, text, count, stamp);
+    set_value(view, &input, text, count, stamp, None);
     stale
+}
+
+pub(crate) fn staged(
+    surface: &Surface,
+    view: &NshView,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    stage: &nsh_core::InputStage,
+) {
+    let reject = || surface.event(view.id(), EventKind::InputWrite, stage.rejected(stamp));
+    let Some(input) = input_of(view).filter(|input| !input.is_sensitive()) else {
+        return reject();
+    };
+    if input.migration_blocked() {
+        process(surface, view, &input);
+    }
+    if input.is_composing() {
+        stage.cancel();
+        input.rejected.set(Some(stamp));
+        report_composition(surface, view, &input);
+        return;
+    }
+    if count != input.count.get()
+        || input.editor.borrow().is_none()
+        || text.contains('\0')
+        || !stage.claim()
+    {
+        return reject();
+    }
+    let previous = input.shown_stamp.get();
+    set_value(view, &input, text, count, stamp, stage.join);
+    if *input.reported_text.borrow() != text {
+        input.shown_stamp.set(previous);
+        stage.failed();
+        return reject();
+    }
+    let result = nsh_core::InputWrite { stamp, shown: true };
+    surface.event(view.id(), EventKind::InputWrite, result.payload());
 }
 
 /// Applies JS's `text` unless the user edited since JS saw `count`. The
 /// caret goes to the end of the new text.
-fn set_value(view: &NshView, input: &InputState, text: &str, count: u32, stamp: u64) {
+fn set_value(
+    view: &NshView,
+    input: &InputState,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    join: Option<nsh_core::InputSplice>,
+) {
     match ValueFate::of(count, input.count.get(), input.text() == text) {
         ValueFate::Shown => {
             input.reported_text.replace(text.to_owned());
@@ -2819,16 +2890,28 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32, stamp: 
     input.record_retries.set(0);
     input.programmatic.set(true);
     // The app's value is never cut to `maxLength`, as on every platform.
-    uncut(input, || {
-        input.with_editor(|e| e.set_text(text));
-    });
+    let selection = join.map(|edit| edit.selection(input.selection()));
+    if selection.is_some() {
+        input.send(EM_STOPGROUPTYPING, 0, 0);
+        input.send(EM_SETSEL, 0, -1);
+        replace_uncut(input, &text.replace('\n', "\r"));
+        input.send(EM_STOPGROUPTYPING, 0, 0);
+    } else {
+        uncut(input, || {
+            input.with_editor(|e| e.set_text(text));
+        });
+    }
     if !text.is_empty()
         && let Some(lcid) = input.applied_lcid.get()
     {
         let len = text.encode_utf16().count() as u32;
         input.with_editor(|e| e.set_range_lcid(0, len, lcid));
     }
-    input.send(EM_SETSEL, usize::MAX >> 1, -1);
+    if let Some((start, end)) = selection {
+        input.send(EM_SETSEL, start as usize, end as isize);
+    } else {
+        input.send(EM_SETSEL, usize::MAX >> 1, -1);
+    }
     input.programmatic.set(false);
     input.shown_stamp.set(stamp);
     input.reported_text.replace(input.text());
@@ -3925,6 +4008,142 @@ mod tests {
         destroyed(&surface);
     }
 
+    fn typed_draft(surface: &Rc<Surface>, words: &str) -> (NshView, Rc<InputState>) {
+        let (view, input) = multiline(surface, 20.0, (460.0, 120.0));
+        let mut cfg = input.config.borrow().clone();
+        cfg.locale = Some(nsh_core::platform::Locale::EN_US);
+        cfg.style.font_size = Points(14.0);
+        cfg.style.color = Color(0xf5f3_ffff);
+        cfg.selection_color = Some(Color(0x6659_e9ff));
+        config(surface, &view, &cfg);
+        focus(&view);
+        for c in words.chars() {
+            char_input(surface, &c.to_string());
+        }
+        assert_eq!(input.text(), words);
+        (view, input)
+    }
+
+    fn selected_format(input: &InputState) -> windows::Win32::UI::Controls::RichEdit::CHARFORMAT2W {
+        use windows::Win32::UI::Controls::RichEdit::{
+            CHARFORMAT2W, EM_GETCHARFORMAT, SCF_SELECTION,
+        };
+        let mut cf = CHARFORMAT2W::default();
+        cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+        input.send(
+            EM_GETCHARFORMAT,
+            SCF_SELECTION as usize,
+            &mut cf as *mut _ as isize,
+        );
+        cf
+    }
+
+    #[test]
+    fn a_draft_changes_ink_from_dusk_to_day() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "words");
+        let ink = |at| {
+            input.send(EM_SETSEL, at, at as isize + 1);
+            selected_format(&input).Base.crTextColor
+        };
+        assert_eq!(ink(0), colorref(Color(0xf5f3_ffff)));
+        input.send(EM_SETSEL, 5, 5);
+        let mut cfg = input.config.borrow().clone();
+        cfg.style.color = Color(0x1b1a_2bff);
+        cfg.selection_color = Some(Color(0x8174_edff));
+        config(&surface, &view, &cfg);
+        assert_eq!(input.text(), "words");
+        assert_eq!(ink(3), colorref(cfg.style.color));
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
+        check_growing_draft(false);
+        check_growing_draft(true);
+    }
+
+    fn check_growing_draft(inactive: bool) {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        let end = words.len() as u32;
+        let visible = || {
+            assert!(line_count(&input) > 6);
+            assert_eq!(input.selection(), (end, end));
+            let client = input.client();
+            let y = editor(&input).position(end).y;
+            let scroll = scrolled(&input);
+            assert!(scroll > 0);
+            assert!(
+                (client.top..client.bottom).contains(&y),
+                "caret at {y}, client {client:?}, scrolled {scroll}, active {}",
+                input.active.get()
+            );
+        };
+        visible();
+        if inactive {
+            window_focus(&surface, false);
+            assert!(!input.active.get());
+            visible();
+        }
+        let mut cfg = input.config.borrow().clone();
+        cfg.style.font_size = Points(21.0);
+        cfg.style.line_height = Points(30.0);
+        config(&surface, &view, &cfg);
+        resize(&view, (460.0, 120.0));
+        visible();
+        if inactive {
+            window_focus(&surface, true);
+            assert!(input.active.get());
+            visible();
+        }
+        assert_eq!(input.text(), words);
+        scroll_to(&view, Points(0.0));
+        assert_eq!(scrolled(&input), 0);
+        assert!(editor(&input).position(end).y >= input.client().bottom);
+        cfg.style.font_size = Points(14.0);
+        cfg.style.line_height = Points(20.0);
+        config(&surface, &view, &cfg);
+        assert_eq!(scrolled(&input), 0);
+        assert_eq!(input.selection(), (end, end));
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_applies_the_latest_text_size_after_composition() {
+        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "ab");
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "n");
+        process(&surface, &view, &input);
+        for scale in [1.25, 1.5] {
+            let mut cfg = input.config.borrow().clone();
+            cfg.style.font_size = Points(14.0 * scale);
+            cfg.style.line_height = Points(20.0 * scale);
+            config(&surface, &view, &cfg);
+            assert_eq!(input.composed_text().as_deref(), Some("n"));
+            assert_eq!(input.selection(), (3, 3));
+            assert_eq!(input.committed_text(), "ab");
+        }
+        input.send(EM_SETSEL, 2, 3);
+        replace_selection(&input, "ん");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(input.committed_text(), "abん");
+        assert_eq!(input.selection(), (3, 3));
+        input.send(EM_SETSEL, 0, 1);
+        let height = selected_format(&input).Base.yHeight;
+        let mut pf = PARAFORMAT2::default();
+        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        input.send(EM_GETPARAFORMAT, 0, &mut pf as *mut _ as isize);
+        let twips = 1440.0 / richedit::dpi(surface.hwnd());
+        assert_eq!(height, (21.0 * twips).round() as i32);
+        assert_eq!(pf.dyLineSpacing, (30.0 * twips).round() as i32);
+        destroyed(&surface);
+    }
+
     #[test]
     fn multiline_scrollbars_have_native_overflow_ranges() {
         for editable in [false, true] {
@@ -4502,6 +4721,120 @@ mod tests {
         replace_selection(&input, "!");
         process(&surface, &view, &input);
         assert_eq!(edits(&surface), [typed("xyz!", 4, 6)]);
+    }
+
+    #[test]
+    fn a_staged_write_during_an_empty_mark_reports_the_cancellation() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        view.state_mut()
+            .events
+            .set(EventKind::CompositionChange, true);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        input.with_editor(Editor::start_composition);
+        let stage = nsh_core::InputStage::new(None);
+        staged(&surface, &view, "fill", 0, 3, &stage);
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(
+            surface.take_events(),
+            [
+                (
+                    7,
+                    EventKind::CompositionChange,
+                    composition_payload(true, "")
+                ),
+                (
+                    7,
+                    EventKind::CompositionChange,
+                    composition_payload(false, "")
+                ),
+                (
+                    7,
+                    EventKind::InputWrite,
+                    nsh_core::InputWrite {
+                        stamp: 3,
+                        shown: false
+                    }
+                    .payload()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_staged_write_rejects_after_the_commit_on_the_old_stamp() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        value(&view, "ab", 0, 2);
+        input.send(EM_SETSEL, 1, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "に");
+        process(&surface, &view, &input);
+        surface.take_events();
+        let stage = nsh_core::InputStage::new(None);
+        staged(&surface, &view, "", 0, 3, &stage);
+        assert_eq!(input.text(), "aに");
+        assert!(
+            !surface
+                .take_events()
+                .iter()
+                .any(|(_, k, _)| *k == EventKind::InputWrite)
+        );
+        input.send(EM_SETSEL, 1, 2);
+        replace_selection(&input, "日本");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        process(&surface, &view, &input);
+        let events: Vec<_> = surface
+            .take_events()
+            .into_iter()
+            .filter(|(_, k, _)| matches!(k, EventKind::ChangeText | EventKind::InputWrite))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (7, EventKind::ChangeText, typed("a日本", 1, 2)),
+                (
+                    7,
+                    EventKind::InputWrite,
+                    nsh_core::InputWrite {
+                        stamp: 3,
+                        shown: false
+                    }
+                    .payload()
+                ),
+            ]
+        );
+        assert_eq!(input.text(), "a日本");
+    }
+
+    #[test]
+    fn a_staged_join_keeps_the_selection_and_is_undoable() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        value(&view, "a😀日本", 0, 2);
+        input.send(EM_SETSEL, 3, 5);
+        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 1,
+        }));
+        staged(&surface, &view, "!a😀日本", 0, 3, &stage);
+        assert_eq!(input.selection(), (4, 6));
+        assert_eq!(input.text(), "!a😀日本");
+        assert_eq!(input.shown_stamp.get(), 3);
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(input.text(), "a😀日本");
     }
 
     /// A value that arrives while an input method composes waits for the composition; a commit
@@ -5621,6 +5954,7 @@ mod tests {
                 text: "a".into(),
                 count: 0,
                 stamp: 0,
+                stage: None,
             },
         ]);
         let view = surface.mounter.borrow().views.get(30).unwrap();
@@ -5635,6 +5969,7 @@ mod tests {
                 text: "A".into(),
                 count: 0,
                 stamp: 0,
+                stage: None,
             },
             MountItem::Command {
                 id: 30,

@@ -20,6 +20,7 @@ use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::motion::{KumoTravel, between};
 use crate::ui::theme::{Backdrop, Look, Size};
 
+mod away;
 #[cfg(all(test, windows))]
 mod mounted_tests;
 #[cfg(test)]
@@ -194,6 +195,15 @@ impl Place {
             puffs: self
                 .puffs
                 .map(|[x, y, unit, alpha]| [x - across, y - down, unit, alpha * trail]),
+            ..self
+        }
+    }
+
+    /// The same picture with his body out of sight, for where he isn't drawn: the trail stays.
+    fn vacated(self) -> Self {
+        let [_, y, unit, perch] = self.k;
+        Self {
+            k: [-1e5, y, unit, perch],
             ..self
         }
     }

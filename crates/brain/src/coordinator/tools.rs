@@ -364,6 +364,10 @@ impl Coordinator {
             return self.fail(run, Failure::Engine, effects);
         };
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
+        let small_draw = current
+            .build
+            .as_ref()
+            .is_some_and(super::admission::Build::offers_small_draw);
         let calling = current.tools.calling();
         // A clean draw-only round ends the run: its says were the closing words.
         let closes = calling
@@ -430,7 +434,7 @@ impl Coordinator {
             items: items
                 .into_iter()
                 .map(|(_, item)| {
-                    if screen && connection.kind == ConnectionKind::LocalChat {
+                    if screen && small_draw {
                         crate::drawing::stored_small_item(item)
                     } else if screen {
                         crate::drawing::stored_item(item)

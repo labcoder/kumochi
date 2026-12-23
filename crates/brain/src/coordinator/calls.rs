@@ -405,6 +405,7 @@ impl Coordinator {
             return ended;
         }
         let input = if tool == ToolName::Draw
+            && build.offers_small_draw()
             && run
                 .route
                 .is_some_and(|route| route.kind == ConnectionKind::LocalChat)

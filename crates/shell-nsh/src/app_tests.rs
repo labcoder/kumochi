@@ -2843,6 +2843,10 @@ fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
                 });
                 let case = format!("{os:?} {step:?} {width}x{height} {font_scale}×");
                 assert_mounted_tabs(&core, &items, &expected, &case);
+                for (control, name) in mounted_tab_order(&core, &items) {
+                    let fault = crate::platform::panel::ring_fault(&mut core, control);
+                    assert_eq!(fault, None, "{case}: {name}'s focus ring");
+                }
             }
         }
     }
@@ -2936,6 +2940,7 @@ enum ScrollForm {
     Settings(kumochi_shell_core::presence::navigation::Section),
     EraseQuestion,
     Maintenance,
+    EraseRefused,
 }
 
 thread_local! {
@@ -2954,7 +2959,7 @@ impl Component for MountedScrollForm {
         use kumochi_protocol::message::{Category, Remaining};
         use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
         use kumochi_shell_core::link::LinkState;
-        use kumochi_shell_core::runs::{EraseStatus, Maintenance};
+        use kumochi_shell_core::runs::{EraseStatus, Maintenance, Refusal};
         use nsh_core::element::Styled;
 
         let form = SCROLL_FORM.get();
@@ -2968,6 +2973,7 @@ impl Component for MountedScrollForm {
                     retry: Some(2),
                 }),
             ),
+            ScrollForm::EraseRefused => (Page::Refused, EraseStatus::Refused(Refusal::TooOld)),
             _ => (Page::Hidden, EraseStatus::Available),
         };
         let grants = GrantsDisplay {
@@ -3022,7 +3028,7 @@ impl Component for MountedScrollForm {
                 open();
                 view().size_full().child(question).into_element()
             }
-            ScrollForm::Maintenance => {
+            ScrollForm::Maintenance | ScrollForm::EraseRefused => {
                 erase_view::content(1, settings, |_| {}, |_, _, _, _| {}, |_| {}).into_element()
             }
         }
@@ -3079,7 +3085,11 @@ fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
         (
             ScrollForm::EraseQuestion,
             320.0,
-            &["Also remove downloaded voice models", "Cancel"],
+            &[
+                &catalog().get(kumochi_shell_core::strings::Text::EraseConfirmTitle),
+                "Also remove downloaded voice models",
+                "Cancel",
+            ],
         ),
         (
             ScrollForm::Maintenance,
@@ -3088,6 +3098,11 @@ fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
                 "Try again",
                 "What to do about remaining sign-ins (opens in browser)",
             ],
+        ),
+        (
+            ScrollForm::EraseRefused,
+            96.0,
+            &["How to start a fresh profile (opens in browser)", "Close"],
         ),
     ] {
         let window = Size::new(Points(520.0), Points(height));

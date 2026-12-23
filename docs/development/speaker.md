@@ -146,11 +146,21 @@ physical route, its playback stopped, or the output bound it with talk-back off.
 move forward. `heard` says every sample the run admitted so far was presented on a physical route,
 at least one was, and no stop was asked; lost, discarded or stopped audio clears it for good. Once
 the brain says the run is done, every segment has retired, so `heard` then means the whole reply
-played: NativeShell ends a hold's peek turn `Spoken` on it. The worker packs them into
-one atomic beside the speech evidence after each step and wakes the output owner's changes
-channel only when the value changed; the audio callback is untouched and nothing allocates.
-`started` is an observation after the fact: a reveal follows the first sound by the worker's
-step, the shell's wake and a paint.
+played: NativeShell ends a hold's peek turn `Spoken` on it. `unspoken` is one bit per segment of
+the run, in four `u64` words: a bit says that segment completed with no presentation observation on
+any route, because it had no audio, was discarded, or its route went away. The timeline marks a
+segment presented before it consumes its first sample, so any observed part, however small,
+prevents the bit from being set. A later segment's speech never clears an earlier segment's bit.
+The worker packs the high-water marks and flags into one atomic, and the four `unspoken` words
+into atomics of their own, beside the speech
+evidence after each step. It wakes the output owner's changes channel when any of them changed, a
+bits-only change included. The audio callback is untouched and nothing allocates. `started` is an
+observation after the fact: a reveal follows the first sound by the worker's step, the shell's
+wake and a paint.
+
+A silent drawing line without a segment has no speaker bit. The shell can name its explicit
+reply-text range alongside the visible skipped segments without changing the worker's evidence
+or exposing text before playback reaches it.
 
 ## Segment gate
 

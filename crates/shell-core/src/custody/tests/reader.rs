@@ -80,6 +80,46 @@ fn the_line_answers_only_for_the_model_it_named() {
     let _ = permit(again(&mut c, home, other, cloud("b")));
 }
 
+/// A lost hold's words stop reading as given back once their press got the line, whatever becomes
+/// of them after: the press under it, a leave and a return. A press nobody was reminded about
+/// leaves them so. Mutation: keep them given back past the line.
+#[test]
+fn the_line_ends_what_is_said_of_given_back_words_for_good() {
+    let mut c = Custody::default();
+    let field = boxed(&mut c, 1, SlotKey::Kumo);
+    let fill = c.spoken_home(SlotKey::Kumo, "said".into(), &Reader::Local);
+    let home = apply(&mut c, &fill.expect("a fill"));
+    assert_ne!(home, field);
+    let unknown = press(&mut c, home, Reader::Unknown { local: true });
+    assert_eq!(unknown, Pressed::Kept(Keep::Changed));
+    assert_eq!(c.given_back(SlotKey::Kumo), Some(Back::Hold), "no line yet");
+    let line = reminded(press(&mut c, home, cloud("a")));
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "the line took its place");
+    let sending = permit(again(&mut c, home, line, cloud("a")));
+    assert_eq!(c.unsent(sending), None);
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "refused under it");
+    assert_eq!(c.leave(home, "said".into()), None);
+    let (_, words) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(words, "said");
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "back in the box");
+}
+
+#[test]
+fn restoring_a_late_local_version_still_requires_the_line_after_the_taker_erases() {
+    let mut c = Custody::default();
+    let first = came_home(&mut c, &Reader::Local);
+    assert_eq!(c.leave(first, "one".into()), None);
+    let window = boxed(&mut c, 2, SlotKey::Kumo);
+    c.emptied(typed(window, 1));
+    let edited = typed(window, 2);
+    let late = c.late(typed(first, 1), "One".into()).unwrap();
+    assert_eq!(c.answered(late.id, Answer::Conflict(edited)), None);
+    let restore = c.restore(edited, "new").unwrap();
+    assert_eq!(restore.words, "One\n\nnew");
+    let restored = apply(&mut c, &restore);
+    reminded(press(&mut c, restored, cloud("a")));
+}
+
 #[test]
 fn an_emptied_field_forgets_whose_its_words_were() {
     let mut c = Custody::default();
@@ -152,7 +192,9 @@ fn local_words_wait_while_their_reader_isnt_known() {
 }
 
 /// Every way home keeps whose the words were: the field, a draft with no field, the item Restore
-/// brings back, a lost pair, and the server's own failure whatever the shell took the model for.
+/// brings back, a lost pair, a lost hold's words by each of those, and the server's own failure
+/// whatever the shell took the model for. Mutation: bring a fill's words home as anyone's where
+/// it's declined, or where the field leaves before it answers.
 #[test]
 fn every_way_home_remembers() {
     type Way = fn(&mut Custody) -> Source;
@@ -191,6 +233,25 @@ fn every_way_home_remembers() {
         assert_eq!(fill.if_at, Some(field));
         apply(c, &fill)
     };
+    let spoken_waits: Way = |c| {
+        let typing = typed(boxed(c, 1, SlotKey::Kumo), 1);
+        let fill = c.spoken_home(SlotKey::Kumo, "said".into(), &Reader::Local);
+        let fill = fill.expect("a fill");
+        assert_eq!(c.answered(fill.id, Answer::Declined(typing)), None);
+        assert!(!c.was_local(SlotKey::Kumo), "the draft is the person's own");
+        let write = c.restore(typing, "mine").expect("restores");
+        assert_eq!(write.words, "said\n\nmine");
+        apply(c, &write)
+    };
+    let spoken_left: Way = |c| {
+        let field = boxed(c, 1, SlotKey::Kumo);
+        let fill = c.spoken_home(SlotKey::Kumo, "said".into(), &Reader::Local);
+        assert!(fill.is_some(), "a fill");
+        assert_eq!(c.leave(field, Content::default()), None);
+        let (source, words) = mount(c, 2, PANEL, Field::Box, SlotKey::Kumo);
+        assert_eq!(words, "said");
+        source
+    };
     let unmounted: Way = |c| {
         let write = |c: &mut Custody| {
             sent_to(c, &Reader::Local);
@@ -207,6 +268,8 @@ fn every_way_home_remembers() {
         ("lost", lost),
         ("unproven", unproven),
         ("spoken", spoken),
+        ("spoken, behind Restore", spoken_waits),
+        ("spoken, field left", spoken_left),
         ("unmounted", unmounted),
     ] {
         let mut c = Custody::default();

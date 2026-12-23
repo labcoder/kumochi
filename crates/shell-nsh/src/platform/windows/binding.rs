@@ -26,15 +26,16 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, RegisterClassExW, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA,
-    SW_RESTORE, SetParent, ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use super::backdrop;
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
-use crate::platform::{DOCK_MARKER, PANEL_MARKER, QUIT_MARKER, WINDOW_MARKER};
+use crate::platform::{DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, QUIT_MARKER, WINDOW_MARKER};
 
 /// The marker's window class, registered in this process only.
 const CLASS: PCWSTR = w!("ShellPresenceMarker");
@@ -63,6 +64,7 @@ pub(super) enum Kind {
     Panel,
     Window,
     Quit,
+    Kumo,
 }
 
 thread_local! {
@@ -71,6 +73,7 @@ thread_local! {
     static PANEL: Cell<Option<Life>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<Life>> = const { Cell::new(None) };
     static QUIT: Cell<Option<Life>> = const { Cell::new(None) };
+    static KUMO: Cell<Option<Life>> = const { Cell::new(None) };
     static QUIT_NATIVE: Cell<Option<(u64, Option<HWND>)>> = const { Cell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
@@ -79,6 +82,7 @@ thread_local! {
     static PANEL_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static WINDOW_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static QUIT_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
+    static KUMO_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
 }
 
 /// The destruction witness of the marker of `kind`. `NativeShell` can move a marker off its
@@ -91,6 +95,7 @@ fn witness(kind: Kind) -> &'static LocalKey<RefCell<Rc<Cell<bool>>>> {
         Kind::Panel => &PANEL_GONE,
         Kind::Window => &WINDOW_GONE,
         Kind::Quit => &QUIT_GONE,
+        Kind::Kumo => &KUMO_GONE,
     }
 }
 
@@ -103,6 +108,7 @@ pub(super) fn witnessed(kind: Kind) -> Option<(HWND, Rc<Cell<bool>>)> {
         Kind::Window => panel_like(Kind::Window).filter(|window| Some(*window) != panel()),
         Kind::Quit => panel_like(Kind::Quit)
             .filter(|&window| Some(window) != panel() && Some(window) != panel_like(Kind::Window)),
+        Kind::Kumo => panel_like(Kind::Kumo),
     }?;
     Some((window, witness(kind).with_borrow(Rc::clone)))
 }
@@ -114,6 +120,7 @@ fn life(kind: Kind) -> &'static LocalKey<Cell<Option<Life>>> {
         Kind::Panel => &PANEL,
         Kind::Window => &WINDOW,
         Kind::Quit => &QUIT,
+        Kind::Kumo => &KUMO,
     }
 }
 
@@ -124,6 +131,7 @@ pub(super) fn register(components: &Components) {
         (PANEL_MARKER, Kind::Panel),
         (WINDOW_MARKER, Kind::Window),
         (QUIT_MARKER, Kind::Quit),
+        (KUMO_MARKER, Kind::Kumo),
     ] {
         components.register(
             name,
@@ -227,6 +235,24 @@ pub(super) fn restore_popout(current: impl Fn() -> bool) -> bool {
     }
     // SAFETY: the witness is still live and names this thread's foreground window.
     !unsafe { IsIconic(window) }.as_bool()
+}
+
+/// Moves Kumo's own window to `frame`, and says whether it is there. Reaching a display of another
+/// scale resizes it inside the first move, so that one is made again.
+pub(super) fn place_kumo(frame: [i32; 4]) -> bool {
+    let Some(window) = panel_like(Kind::Kumo) else {
+        return false;
+    };
+    let [x, y, width, height] = frame;
+    for _ in 0..2 {
+        if bounds(window) == Some(frame) {
+            return true;
+        }
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: the marker names this thread's own live top-level window.
+        unsafe { SetWindowPos(window, None, x, y, width, height, flags) }.ok();
+    }
+    bounds(window) == Some(frame)
 }
 
 fn panel_like(kind: Kind) -> Option<HWND> {
@@ -653,7 +679,7 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         }));
     }
     if message == WM_NCDESTROY {
-        for kind in [Kind::Panel, Kind::Window, Kind::Quit] {
+        for kind in [Kind::Panel, Kind::Window, Kind::Quit, Kind::Kumo] {
             let current = life(kind);
             if let Some(life) = current.get().filter(|entry| entry.window == Some(hwnd)) {
                 witness(kind).with_borrow(|gone| gone.set(true));
@@ -781,6 +807,23 @@ pub(super) mod tests {
         move_under(marker.window().expect("the one marker"), parent);
         marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
         marker
+    }
+
+    /// Mutations: move the panel's window; move it only once; keep the first size.
+    #[test]
+    fn only_kumo_s_own_window_is_moved_and_only_while_its_marker_is_in_it() {
+        let (panel, window) = (Window::top_level(), Window::top_level());
+        let _panel = panel_under(panel.0);
+        let still = bounds(panel.0);
+        let marker = adopted_as(Kind::Kumo, window.0);
+        for frame in [[10, 20, 120, 90], [-40, 35, 120, 90], [300, 200, 150, 110]] {
+            assert!(place_kumo(frame));
+            assert_eq!(bounds(window.0), Some(frame));
+        }
+        drop(marker);
+        assert!(!place_kumo([0, 0, 50, 50]), "nothing to move");
+        assert_eq!(bounds(window.0), Some([300, 200, 150, 110]));
+        assert_eq!(bounds(panel.0), still);
     }
 
     #[test]

@@ -5,10 +5,10 @@
 use std::rc::Rc;
 
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
-use crate::platform::shell::chat::compose::{self, Composer, Trailing};
+use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
-    control::{Pressable, clear},
+    control::{Pressable, RING_REACH, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
@@ -18,9 +18,7 @@ use crate::ui::{
 };
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
-use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
-use kumochi_shell_core::presence::typing::{self, Notice};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
@@ -28,12 +26,16 @@ use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
-    computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
-    signal, stored, text, untracked, view, when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Stored, Styled, View, after_render,
+    cleanup, computed, dynamic, effect, element_ref, font_scale, px, reduce_motion,
+    request_animation_frame, scroll, signal, stored, text, untracked, view, watch_scroll, when,
 };
+use nsh_core::geometry::{Length, Points};
+use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
-use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
+use nsh_core::{
+    KeyCapture, KeyEvent, LiveRegion, PressEvent, RevealOptions, StampedEdit, SubmitBehavior,
+};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -566,29 +568,94 @@ const FIELD_PAD: f32 = 12.0;
 const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * FIELD_PAD;
 const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
-const RING_SPACE: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+struct FooterScroll {
+    element: ElementRef,
+    focused: Signal<bool>,
+    following: Memo<bool>,
+    reminder: Memo<Option<String>>,
+    reading: Memo<bool>,
+    position: Stored<(Points, Points)>,
+}
+
+impl FooterScroll {
+    fn new(field: ElementRef, state: &BoxState, shared: Memo<bool>) -> Self {
+        let BoxState {
+            editor, admitted, ..
+        } = *state;
+        let focused = signal(false);
+        field.on_focus_in(move || focused.set(true));
+        field.on_focus_out(move || focused.set(false));
+        let reminder = computed(move || editor.reminded());
+        let scroll = Self {
+            element: element_ref(),
+            focused,
+            following: computed(move || admitted.get() && focused.get()),
+            reminder,
+            reading: computed(move || shared.get() && reminder.with(Option::is_some)),
+            position: stored((px(0.0), px(0.0))),
+        };
+        watch_scroll(
+            move || {
+                (scroll.following.get() || scroll.reading.get())
+                    .then(|| scroll.element.node())
+                    .flatten()
+            },
+            move |sample| {
+                let end = (sample.content_size.height - sample.size.height).max(px(0.0));
+                let (_, previous_end) = scroll.position.replace((sample.offset.y, end));
+                if end != previous_end && scroll.reminder.with(Option::is_none) {
+                    scroll.reveal_if_away();
+                }
+            },
+        );
+        effect(move || {
+            if scroll.following.get()
+                && (shared.get() || scroll.position.get().1 > px(0.0))
+                && scroll.reminder.with_untracked(Option::is_none)
+            {
+                scroll.reveal();
+            }
+        });
+        scroll
+    }
+
+    fn reveal(self) {
+        self.element.scroll_to_end(false);
+    }
+
+    fn reveal_if_away(self) {
+        let (offset, end) = self.position.get();
+        if self.following.get() && offset < end {
+            self.reveal();
+        }
+    }
+}
 
 /// The box takes its own space below the conversation, including while the list scrolls. Enter
 /// asks the pump to send; during a composition the input method keeps Enter and Esc (the pin's
 /// editor reports neither), and Shift + Enter makes a new line.
 pub(crate) fn field(
     field: ElementRef,
-    state: BoxState,
+    state: &BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
     conversation: impl IntoElements,
+    (recovery, shares_footer): (impl IntoElements, impl Fn() -> bool + 'static),
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
         impl Fn() + 'static,
         impl Fn(compose::Input) + Clone + 'static,
     >,
-) -> impl IntoElement {
+) -> View {
     let BoxState {
         admitted,
         composer,
         editor,
+        seat: address,
         ..
-    } = state;
+    } = *state;
     let BoxEvents {
         changed,
         focused,
@@ -602,14 +669,23 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
-    let (offline, refusal) = notice_rows(state, inset);
+    let shares_footer = computed(shares_footer);
+    let footer = FooterScroll::new(field, state, shares_footer);
+    let (offline, refusal) = notice_rows(state, inset, footer);
+    let changed = closing_on_edit(composer, compose.clone(), changed);
     let events = BoxEvents {
-        changed: closing_on_edit(composer, compose.clone(), changed),
-        focused,
+        changed: move |words: &str| {
+            footer.reveal_if_away();
+            changed(words);
+        },
+        focused: move || {
+            footer.reveal();
+            focused();
+        },
         dismiss,
         compose: compose.clone(),
     };
-    editor.connect(compose.clone());
+    editor.connect(compose);
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
         if admitted.get() {
@@ -621,9 +697,9 @@ pub(crate) fn field(
     // the render that replaces it, so the box leaves first and the field is made again at the
     // next display frame: the keys queued until then are late words for the draft it left
     // (custody.md).
-    let keyed = nsh_core::element::signal(state.seat.get_untracked());
+    let keyed = nsh_core::element::signal(address.get_untracked());
     effect(move || {
-        let seat = state.seat.get();
+        let seat = address.get();
         untracked(|| {
             if seat == keyed.get() {
                 // Back before its field was made again, whose frame this run cancelled.
@@ -638,7 +714,7 @@ pub(crate) fn field(
             }
             editor.hold();
             drop(request_animation_frame(move |_| {
-                keyed.set(state.seat.get_untracked());
+                keyed.set(address.get_untracked());
                 editor.release();
                 if admitted.get_untracked() {
                     editor.follow(composer.with_untracked(|c| c.slot));
@@ -646,10 +722,6 @@ pub(crate) fn field(
             }));
         });
     });
-    let state = BoxState {
-        seat: computed(move || keyed.get()),
-        ..state
-    };
     cleanup(move || editor.unmount());
     view()
         .size_full()
@@ -658,38 +730,70 @@ pub(crate) fn field(
         .child(
             view()
                 .flex_1()
-                .min_h(px(RING_SPACE))
+                .min_h(px(0.0))
                 .children(conversation.into_elements()),
         )
-        .child(question(state, field, inset))
-        .child(held_row(state, inset))
-        .child(refusal)
         .child(
-            view()
-                .mx(inset)
-                .min_h(move || field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0))
+            scroll()
+                .element_ref(&footer.element)
+                .keep_content_mounted()
+                .min_h(px(0.0))
                 .flex_shrink(1.0)
-                .flex_col()
-                .rounded(px(16.0))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                // The ring is the box's, so it goes around Send and Stop and keeps the card's corners.
-                .focus_within(|s| {
-                    s.outline(px(2.0))
-                        .outline_offset(px(2.0))
-                        .outline_color(|| theme().primary)
-                })
-                .child(field_input(field, state, events))
-                .child(answers(state.editor, field, move || {
-                    if state.admitted.get_untracked() {
-                        (state.editor).press(state.composer.with_untracked(Composer::seen));
-                    }
-                }))
-                .child(send_row(state, field, compose))
-                .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
+                .children(recovery.into_elements())
+                .child(question(state, field, inset))
+                .child(held_row(state, inset))
+                .child(refusal)
+                .child(
+                    composer_plate(field, state, inset, keyed, footer.focused, events)
+                        .mt(px(RING_REACH)),
+                )
+                .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
         )
-        .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0))
+}
+
+fn composer_plate(
+    field: ElementRef,
+    state: &BoxState,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    seat: Signal<u64>,
+    had_focus: Signal<bool>,
+    events: BoxEvents<
+        impl Fn(&str) + 'static,
+        impl Fn() + 'static,
+        impl Fn() + 'static,
+        impl Fn(compose::Input) + Clone + 'static,
+    >,
+) -> View {
+    let compose = events.compose.clone();
+    let BoxState {
+        editor,
+        admitted,
+        composer,
+        ..
+    } = *state;
+    view()
+        .mx(inset)
+        .min_h(composer_min)
+        .flex_shrink(1.0)
+        .flex_col()
+        .rounded(px(16.0))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        // The ring is the box's, so it goes around Send and Stop and keeps the card's corners.
+        .focus_within(|s| {
+            s.outline(px(2.0))
+                .outline_offset(px(2.0))
+                .outline_color(|| theme().primary)
+        })
+        .child(field_input(field, state, seat, had_focus, events))
+        .child(answers(editor, field, move || {
+            if admitted.get_untracked() {
+                editor.press(composer.with_untracked(Composer::seen));
+            }
+        }))
+        .child(send_row(state, field, compose))
+        .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
 
 fn leading() -> nsh_core::Points {
@@ -700,11 +804,21 @@ fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
 }
 
+fn composer_min() -> nsh_core::Points {
+    field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+}
+
+pub(crate) fn minimum_room() -> nsh_core::Points {
+    composer_min() + px(2.0 * RING_REACH)
+}
+
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
 /// left the old one. The new field takes the focus the old one had.
 fn field_input(
     field: ElementRef,
-    state: BoxState,
+    state: &BoxState,
+    seat: Signal<u64>,
+    had_focus: Signal<bool>,
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -716,10 +830,9 @@ fn field_input(
         editor,
         admitted,
         composer,
-        seat,
         hint,
         ..
-    } = state;
+    } = *state;
     let BoxEvents {
         changed,
         focused,
@@ -727,37 +840,25 @@ fn field_input(
         ..
     } = events;
     let (changed, focused, dismiss) = (Rc::new(changed), Rc::new(focused), Rc::new(dismiss));
-    let had_focus = Rc::new(std::cell::Cell::new(false));
-    field.on_focus_in({
-        let had_focus = Rc::clone(&had_focus);
-        move || had_focus.set(true)
-    });
-    field.on_focus_out({
-        let had_focus = Rc::clone(&had_focus);
-        move || had_focus.set(false)
-    });
     dynamic(move || {
-        text_input()
+        let changed = Rc::clone(&changed);
+        editor
+            .bind(
+                text_input(),
+                move || changed(&editor.draft.get_untracked()),
+                || {},
+            )
             // Each address gets its own native field, so no undo or composition crosses them.
             .key(seat.get().to_string())
             .element_ref(&field)
-            .auto_focus(had_focus.get())
+            .auto_focus(had_focus.get_untracked())
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
-            .stamped_value(editor.value())
             // Read-only only while a key would reach no draft (`BoxEditor::hears`).
             .readonly(move || !editor.hears())
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
-            .on_stamped_change({
-                let changed = Rc::clone(&changed);
-                move |edit: &StampedEdit| {
-                    if editor.edited_at(&edit.text, edit.stamp) {
-                        changed(&editor.draft.get_untracked());
-                    }
-                }
-            })
             .on_focus({
                 let focused = Rc::clone(&focused);
                 move || focused()
@@ -792,17 +893,45 @@ fn field_input(
 }
 
 fn notice_rows(
-    state: BoxState,
+    state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    footer: FooterScroll,
 ) -> (impl IntoElement, impl IntoElement) {
     let BoxState {
         composer,
         refusal,
         editor,
         ..
-    } = state;
-    let shown = computed(move || composer.with(|c| notice(refusal.get(), c)));
-    let show_offline = move || shown.get() == Some(Text::MessageOffline);
+    } = *state;
+    let reminder = footer.reminder;
+    let reading = move || footer.reading.get();
+    let warning = element_ref();
+    effect(move || {
+        if reminder.with(Option::is_some) {
+            footer.reading.with(|_| ());
+            warning.reveal(RevealOptions::default().animated(false));
+        }
+    });
+    // "Press Send again" ends this line in custody, but comes a step before the projection that
+    // says so.
+    let given_back = computed(move || {
+        composer
+            .with(|c| c.given_back)
+            .filter(|_| !editor.edited.get() && reminder.with(Option::is_none))
+    });
+    let shown = computed(move || {
+        let said = refusal.get().map(Said::Text).or(given_back.get());
+        composer.with(|c| notice(said, c))
+    });
+    let live = said_once(composer, move || {
+        refusal.with(Option::is_none) && given_back.with(Option::is_some)
+    });
+    let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
+        key,
+        modifiers: Modifiers::default(),
+    }));
+    let not_connected = Said::Text(Text::MessageOffline);
+    let show_offline = move || shown.get() == Some(not_connected);
     let strings = catalog();
     let offline = strings.get(Text::MessageOffline);
     (
@@ -812,7 +941,7 @@ fn notice_rows(
             .overflow_hidden()
             .h(move || {
                 if show_offline() {
-                    nsh_core::geometry::Length::Auto
+                    Length::Auto
                 } else {
                     px(0.0).into()
                 }
@@ -828,15 +957,41 @@ fn notice_rows(
                 .accessibility_live_region(|| LiveRegion::Polite),
             ),
         text(move || {
-            editor.reminded().unwrap_or_else(|| {
+            reminder.get().unwrap_or_else(|| {
                 (shown.get())
-                    .filter(|&t| t != Text::MessageOffline)
-                    .map_or_default(|t| strings.get(t))
+                    .filter(|&said| said != not_connected)
+                    .map_or_default(|said| said.words(&strings))
             })
         })
-        .accessibility_live_region(|| LiveRegion::Polite)
+        .element_ref(&warning)
+        .accessibility_live_region(move || live.get())
+        .focusable(reading)
+        .focus_visible(focus_ring)
+        .capture_keys(move || {
+            if reading() {
+                arrows.clone()
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |key: &KeyEvent| {
+            if !key.default_prevented || !reading() {
+                return;
+            }
+            let direction = match key.key.as_ref() {
+                "ArrowUp" => -1.0,
+                "ArrowDown" => 1.0,
+                _ => return,
+            };
+            let step = leading() * font_scale() * direction;
+            let (offset, _) = footer.position.get();
+            footer
+                .element
+                .scroll_to_offset((offset + step).max(px(0.0)), false);
+        })
         .flex_shrink(move || {
-            f32::from(refusal.with(Option::is_none) && editor.reminded().is_none())
+            let quiet = shown.with(|s| s.is_none_or(|said| said == not_connected));
+            f32::from(quiet && reminder.with(Option::is_none))
         })
         .mx(inset)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
@@ -845,14 +1000,30 @@ fn notice_rows(
     )
 }
 
-/// The core's refusal, else why Send can't be pressed.
-fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
-    match typing::notice(refusal, None::<()>) {
-        Notice::Refusal(text) => Some(text),
-        Notice::Recovery(()) | Notice::Fallback => {
-            (!composer.online).then_some(Text::MessageOffline)
+/// How a line about the words of the conversation the box is on is announced: politely as it comes
+/// up, and silently when the box comes back to that conversation and it still stands. The texts
+/// it is for stay mounted, since a platform announces a text's change and never a new text.
+// shortcut: it remembers one conversation, so lines standing in two are announced at each switch
+// between them; keep a set if that bites.
+fn said_once(composer: Signal<Composer>, stands: impl Fn() -> bool + 'static) -> Memo<LiveRegion> {
+    let at = computed(move || (composer.with(|c| c.slot.map(|(slot, _)| slot)), stands()));
+    let said = stored(None);
+    computed(move || {
+        let (slot, stands) = at.get();
+        match (stands, said.get() == Some(slot)) {
+            (true, true) => return LiveRegion::None,
+            (true, false) => drop(said.replace(Some(slot))),
+            (false, true) => drop(said.replace(None)),
+            (false, false) => {}
         }
-    }
+        LiveRegion::Polite
+    })
+}
+
+/// What the box must say, a refusal or that its words came back unsent, else why Send can't be
+/// pressed.
+fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
+    said.or_else(|| (!composer.online).then_some(Text::MessageOffline.into()))
 }
 
 /// Row two: the model chip on the left; on the right the talk keys (while heard) when the box is
@@ -862,7 +1033,7 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
 /// the pressed button leaves as Kumo starts or stops. A faded-out end takes no press and stays out
 /// of a screen reader's way.
 fn send_row(
-    state: BoxState,
+    state: &BoxState,
     field: ElementRef,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
@@ -871,7 +1042,7 @@ fn send_row(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
@@ -913,19 +1084,19 @@ fn send_row(
         }
         field.focus();
     });
-    let (talk, caps) = (
-        strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
-        strings.keycaps(shortcut::HEARD),
-    );
-    let keys = when(crate::platform::shortcut::keys_heard, move || {
+    let chord = computed(crate::platform::shortcut::heard_chord);
+    let keys = dynamic(move || {
+        let Some(chord) = chord.get() else {
+            return view().into_element();
+        };
         let caps = view()
             .flex_row()
             .items_center()
             .gap(px(4.0))
             .accessible(true)
-            .label(talk.clone())
-            .children(caps.iter().cloned().map(keycap));
-        end(shows(Trailing::Keys), caps)
+            .label(strings.with_keys(Text::MessageTalkKeys, chord))
+            .children(strings.keycaps(chord).into_iter().map(keycap));
+        end(shows(Trailing::Keys), caps).into_element()
     });
     view()
         .relative()
@@ -943,6 +1114,7 @@ fn send_row(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),
                     Placement::Top,
+                    picker::ChipHeight::Row,
                     move |input| pick(compose::Input::Pick(input)),
                 )),
         )
@@ -996,7 +1168,7 @@ fn closing_on_edit(
 /// "Pricing notes is working. Sending this stops it." Not now takes the focus as the question
 /// opens, and the field takes it back as it closes; neither answer touches the words.
 fn question(
-    state: BoxState,
+    state: &BoxState,
     field: ElementRef,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> impl IntoElement {
@@ -1005,7 +1177,7 @@ fn question(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let asking = computed(move || composer.with(|c| c.asking.is_some()));
     let not_now = element_ref();
     let was = stored(false);
@@ -1050,7 +1222,7 @@ fn question(
 
 /// Why the box's slot holds an unsent item, and Restore, which puts it first in the field.
 fn held_row(
-    state: BoxState,
+    state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -1058,42 +1230,48 @@ fn held_row(
         admitted,
         composer,
         ..
-    } = state;
-    let held = computed(move || composer.with(|c| c.held));
-    when(
-        move || held.get().is_some(),
-        move || {
-            let strings = catalog();
-            let why = move || match held.get() {
-                Some(Why::DeliveryUnknown) => strings.get(Text::TurnDeliveryUnknown),
-                _ => strings.get(Text::TurnUnsentKept),
-            };
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .mx(inset)
-                .mb(px(8.0))
-                .child(
-                    text(why)
-                        .accessibility_live_region(|| LiveRegion::Polite)
-                        .flex_1()
-                        .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-                        .line_height(|| {
-                            px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0))
-                        })
-                        .text_color(|| theme().foreground),
-                )
-                .child(
-                    action_button(
-                        catalog().get(Text::TurnUnsentRestore),
-                        Kind::Secondary,
-                        move || !admitted.get() || editor.phase.get() != Phase::Writes,
-                    )
-                    .on_press(move || editor.restore()),
-                )
-        },
-    )
+    } = *state;
+    let held = computed(move || composer.with(|c| c.held.map(|why| (why, c.held_for))));
+    let holds = move || held.with(Option::is_some);
+    let live = said_once(composer, holds);
+    let strings = catalog();
+    let why = move || match held.get() {
+        Some((Why::DeliveryUnknown, reason)) => {
+            kept_line(&strings, Text::TurnDeliveryUnknown, reason)
+        }
+        Some((Why::NotSent, reason)) => kept_line(&strings, Text::TurnUnsentKept, reason),
+        None => String::new(),
+    };
+    view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mx(inset)
+        .mb(move || px(if holds() { 8.0 } else { 0.0 }))
+        .h(move || {
+            if holds() {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(
+            text(why)
+                .accessibility_live_region(move || live.get())
+                .flex_1()
+                .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+                .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+                .text_color(|| theme().foreground),
+        )
+        .child(when(holds, move || {
+            action_button(
+                catalog().get(Text::TurnUnsentRestore),
+                Kind::Secondary,
+                move || !admitted.get() || editor.phase.get() != Phase::Writes,
+            )
+            .on_press(move || editor.restore())
+        }))
 }
 
 /// The one-task question's row: what sending stops, Not now and Send and stop it. The message box
@@ -1143,6 +1321,7 @@ pub(crate) fn replace_question(
 #[cfg(test)]
 mod tests {
     use crate::platform::TextEngine;
+    use kumochi_protocol::message::ErrorKey;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::{Core, MountItem, Points, Size as Extent};
 
@@ -1380,9 +1559,10 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture("", signal(true)),
+                    &BoxState::fixture("", signal(true)),
                     || false,
                     (),
+                    ((), || false),
                     quiet(),
                 ),
             ))
@@ -1465,9 +1645,10 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture("Ag", signal(true)),
+                    &BoxState::fixture("Ag", signal(true)),
                     || false,
                     (),
+                    ((), || false),
                     quiet(),
                 ),
             )
@@ -1709,9 +1890,10 @@ mod tests {
             };
             field(
                 element_ref(),
-                state,
+                &state,
                 || false,
                 (),
+                ((), || false),
                 BoxEvents {
                     changed: |_: &str| {},
                     focused: || {},
@@ -1762,8 +1944,9 @@ mod tests {
         (core, input, said)
     }
 
-    /// The talk keys an empty box shows leave once the keys are lost. Mutation: read the build's
-    /// report instead of the keys' state.
+    /// The talk keys an empty box shows are a newly saved shortcut's at once, and leave once the
+    /// keys are lost. Mutations: read the build's report instead of the keys' state; name the
+    /// default whatever is saved.
     #[test]
     fn the_empty_composer_unmounts_its_keycaps_once_the_keys_are_lost() {
         ARMED.set(true);
@@ -1789,6 +1972,24 @@ mod tests {
             })
             .expect("the talk keys of a host with keys");
         assert!(core.measure(caps).is_some(), "shown at first");
+        let custom = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+        crate::platform::shortcut::save_chord_now(custom);
+        core.run_component_tasks();
+        let items = core.commit().expect("the keys changed").items;
+        let named = items.iter().find_map(|item| match item {
+            MountItem::AccessibilityLabel { id, label } if *id == caps => label.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            named.as_deref(),
+            Some(format!("Hold {CTRL} + F6 to speak").as_str())
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "F6"))
+        );
+        assert!(core.measure(caps).is_some());
         crate::platform::shortcut::lose_keys_now();
         core.run_component_tasks();
         core.commit().expect("the keys left");
@@ -1835,7 +2036,10 @@ mod tests {
         };
         let strings = catalog();
         [
-            strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
+            strings.with_keys(
+                Text::MessageTalkKeys,
+                kumochi_shell_core::input::shortcut::DEFAULT,
+            ),
             strings.get(Text::MessageSend),
             strings.get(Text::MessageStop),
         ]
@@ -2079,9 +2283,10 @@ mod tests {
                 .child(button().accessibility_label("Elsewhere"))
                 .child(field(
                     element_ref(),
-                    state,
+                    &state,
                     || false,
                     (),
+                    ((), || false),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2214,9 +2419,10 @@ mod tests {
                 }))
                 .child(field(
                     element_ref(),
-                    state,
+                    &state,
                     || false,
                     (),
+                    ((), || false),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2449,7 +2655,14 @@ mod tests {
                     state.refusal.set(refusal);
                 }
             });
-            field(element_ref(), state, || false, text(HISTORY), quiet())
+            field(
+                element_ref(),
+                &state,
+                || false,
+                text(HISTORY),
+                ((), || false),
+                quiet(),
+            )
         }
     }
 
@@ -2538,6 +2751,177 @@ mod tests {
                 .expect("the text leaf's own final accessibility props");
             assert_eq!(props.live_region, LiveRegion::Polite);
             assert!(!props.hidden);
+        }
+    }
+
+    thread_local! {
+        static PROJECTED: std::cell::Cell<Option<async_channel::Receiver<compose::Composer>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The box under a feed of the pump's projections.
+    struct Projected;
+
+    impl Component for Projected {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let editors = crate::platform::box_editor::Editors::new();
+            let state = BoxState {
+                editor: BoxEditor::new(editors),
+                ..BoxState::fixture("", signal(true))
+            };
+            let updates = PROJECTED.take().expect("one projection feed");
+            nsh_core::element::spawn(async move {
+                while let Ok(shown) = updates.recv().await {
+                    state.composer.set(shown);
+                    editors.took_for_tests("spoken");
+                }
+            });
+            field(
+                element_ref(),
+                &state,
+                || false,
+                text(HISTORY),
+                (view(), || false),
+                quiet(),
+            )
+        }
+    }
+
+    /// What the draft says, the unsent item with the brain's reason, and the line that shows.
+    type Unsent = (Option<Said>, Option<(Why, Option<ErrorKey>)>, &'static str);
+
+    const UNSENT: [Unsent; 4] = [
+        (
+            Some(Said::Text(Text::HoldLostRestored)),
+            None,
+            "Not sent. Your words are in the box.",
+        ),
+        (
+            Some(Said::Error(ErrorKey::LocalUnsent)),
+            None,
+            "The model changed, so this wasn't sent. You wrote it for the model on this computer.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, None)),
+            "Not sent. Your message is kept.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, Some(ErrorKey::LocalUnsent))),
+            "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
+             it for the model on this computer.",
+        ),
+    ];
+
+    /// What is said of words that came back, and of an unsent item, stands in full between the
+    /// conversation and the field, in a text mounted before it so its change is announced. Coming
+    /// back to its conversation it shows again and isn't announced again. The draft's line goes
+    /// with the first edit, and stands again for words that come back later. Mutations: mount the
+    /// item's text as it comes; announce on each return; keep the line past an edit; never forget
+    /// the edit.
+    #[test]
+    fn words_that_came_back_unsent_say_so_beside_the_field_and_are_announced_once() {
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::custody::{Custody, SlotKey};
+
+        let on = |slot, given_back, held: Option<(Why, Option<ErrorKey>)>| compose::Composer {
+            slot: Some((slot, Custody::default().pane())),
+            given_back,
+            held: held.map(|(why, _)| why),
+            held_for: held.and_then(|(_, reason)| reason),
+            ..compose::Composer::default()
+        };
+        for (given_back, held, copy) in UNSENT {
+            let (send, updates) = async_channel::unbounded();
+            PROJECTED.set(Some(updates));
+            let mut core = Core::new(
+                TextEngine::default(),
+                Extent::new(Points(360.0), Points(600.0)),
+            );
+            core.set_tokens(palette::tokens().expect("the product theme"));
+            core.mount_root(&Root::new::<Projected>(|| ()));
+            let mounted = core.commit().expect("the box mounted").items;
+            let project = |core: &mut Core<TextEngine>, shown| {
+                send.try_send(shown).unwrap();
+                core.run_component_tasks();
+                core.commit().expect("the changed projection").items
+            };
+            let text_of = |items: &[MountItem], node| {
+                items.iter().rposition(|item| {
+                    matches!(item, MountItem::Text { id, text, .. }
+                        if *id == node && text.text == copy)
+                })
+            };
+            let region_of = |items: &[MountItem], node| {
+                items
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(at, item)| match item {
+                        MountItem::ViewProps { id, props } if *id == node => {
+                            Some((at, props.accessibility.live_region))
+                        }
+                        _ => None,
+                    })
+            };
+
+            let shown = project(&mut core, on(SlotKey::Kumo, given_back, held));
+            let node = shown.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == copy => Some(*id),
+                _ => None,
+            });
+            let node = node.unwrap_or_else(|| panic!("no text says {copy:?}"));
+            let region = region_of(&mounted, node).map(|(_, region)| region);
+            assert_eq!(region, Some(LiveRegion::Polite), "{copy}: mounted before");
+            assert_eq!(region_of(&shown, node), None, "{copy}: and still polite");
+            let find = |copy: &str| {
+                mounted.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == copy => Some(*id),
+                    _ => None,
+                })
+            };
+            let input = mounted.iter().find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            });
+            let input = input.expect("the field");
+            let place = |id| core.measure(id).expect("laid out");
+            let history = place(find(HISTORY).expect("the history row"));
+            let notice = place(node);
+            assert!(notice.frame.size.height.0 >= 20.0, "{copy}: a whole line");
+            assert!(history.page.y + history.frame.size.height <= notice.page.y);
+            assert!(notice.page.y + notice.frame.size.height <= place(input).page.y);
+
+            let task = SlotKey::Task(ThreadId(9));
+            assert_eq!(
+                text_of(&project(&mut core, on(task, None, None)), node),
+                None
+            );
+            let back = project(&mut core, on(SlotKey::Kumo, given_back, held));
+            let said = text_of(&back, node).expect("it stands again");
+            let (at, region) = region_of(&back, node).expect("its region changed");
+            assert_eq!(region, LiveRegion::None, "{copy}: not announced again");
+            assert!(at < said, "{copy}: silent before its words come");
+
+            if given_back.is_some() {
+                first_edit(&mut core, input, "spoken on");
+                let edited = core.commit().expect("the line goes").items;
+                let gone = edited.iter().any(|item| {
+                    matches!(item, MountItem::Text { id, text, .. }
+                        if *id == node && text.text != copy)
+                });
+                assert!(gone, "an edit takes the line");
+                let region = region_of(&edited, node).map(|(_, region)| region);
+                assert_eq!(region, Some(LiveRegion::Polite), "the next one is news");
+
+                drop(project(&mut core, on(task, None, None)));
+                let next = project(&mut core, on(SlotKey::Kumo, given_back, held));
+                assert!(text_of(&next, node).is_some(), "untouched words again");
+            }
         }
     }
 
@@ -2642,7 +3026,7 @@ mod tests {
                         },
                     };
                     let state = BoxState::fixture("draft", signal(true));
-                    field(element_ref(), state, || false, (), events)
+                    field(element_ref(), &state, || false, (), ((), || false), events)
                 },
             ))
         }
@@ -2721,7 +3105,7 @@ mod tests {
                     ASKED.with_borrow_mut(|all| all.push(asked));
                 },
             };
-            field(element_ref(), state, || false, (), events)
+            field(element_ref(), &state, || false, (), ((), || false), events)
         }
     }
 
@@ -2768,9 +3152,9 @@ mod tests {
 
     /// A box on Kumo's slot whose field stays mounted while custody moves it between slots; the
     /// test runs each step inside the view.
-    struct Relinking;
+    struct Relinking<const SHORT: bool = false>;
 
-    impl Component for Relinking {
+    impl<const SHORT: bool> Component for Relinking<SHORT> {
         type Props = ();
         type Event = NoEvent;
 
@@ -2801,13 +3185,87 @@ mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), state, || false, (), quiet())
+            field(element_ref(), &state, || false, (), ((), || SHORT), quiet())
         }
+    }
+
+    #[test]
+    fn the_tight_footer_keeps_space_for_the_composers_top_ring() {
+        assert_footer_keeps_space_for_the_composers_ring::<true>();
+    }
+
+    #[test]
+    fn the_separate_footer_keeps_the_composers_ring_outside() {
+        assert_footer_keeps_space_for_the_composers_ring::<false>();
+    }
+
+    fn assert_footer_keeps_space_for_the_composers_ring<const SHARED: bool>() {
+        use nsh_core::{EventKind, EventPayload, MountItem};
+
+        let mut core = Core::new(TextEngine::default(), Extent::new(px(403.0), px(84.0)));
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Relinking<SHARED>>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let input = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the native editor");
+        let parent = |node| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+                    _ => None,
+                })
+                .expect("the mounted parent")
+        };
+        let composer = parent(input);
+        let footer = parent(composer);
+        let end = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == footer => Some(size.height),
+                _ => None,
+            })
+            .expect("footer contents");
+        assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
+        let clip = core.measure(footer).expect("the footer");
+        let end = (end - clip.frame.size.height).max(px(0.0));
+        core.set_scroll_offset(footer, nsh_core::element::point(px(0.0), end), 0);
+        let body = core.measure(composer).expect("the composer");
+        assert_eq!(body.page.y, px(4.0), "the box stays put at 100% text");
+        assert!(
+            body.page.y - clip.page.y >= px(4.0),
+            "the top ring fits inside the footer at its end: box {:?}, clip {:?}",
+            body.page,
+            clip.page,
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        let focused = core.commit().expect("the focused footer");
+        assert_eq!(
+            focused.items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == composer => {
+                    Some((style.outline.width, style.outline.offset))
+                }
+                _ => None,
+            }),
+            Some((px(2.0), px(2.0))),
+            "the focus outline stays outside the composer"
+        );
     }
 
     /// The mounted relinking box, its field, and a runner of steps that answers with the values
     /// the field was sent and whether the field was made again.
     fn relinking() -> (Core<TextEngine>, nsh_core::NodeId) {
+        let (core, input, _) = relinking_mounted();
+        (core, input)
+    }
+
+    /// [`relinking`], with what its mount sent.
+    fn relinking_mounted() -> (Core<TextEngine>, nsh_core::NodeId, Vec<MountItem>) {
         let mut core = Core::new(
             TextEngine::default(),
             Extent::new(Points(520.0), Points(600.0)),
@@ -2822,7 +3280,7 @@ mod tests {
                 _ => None,
             })
             .expect("one editor");
-        (core, input)
+        (core, input, items)
     }
 
     fn step(core: &mut Core<TextEngine>, step: Step) {
@@ -2948,6 +3406,101 @@ mod tests {
         );
     }
 
+    /// A lost hold's words that were for the model on this computer: a press gets "Press Send
+    /// again" in place of what became of them, announced even when the box came back to that line
+    /// silently and before the pump's next projection takes that line. A press that answers it
+    /// leaves nothing said, and an edit leaves whose the words were. Mutations: let the lost hold's
+    /// line stand over the press's, or keep it standing for the announcement.
+    #[test]
+    fn a_press_on_given_back_local_words_says_press_send_again_first() {
+        use crate::platform::shell::chat::boxed::BoxTold;
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::custody::{Custody, EditorId, SlotKey};
+
+        const LOST: &str = "Not sent. Your words are in the box.";
+        const AGAIN: &str =
+            "You wrote this for the model on this computer. Press Send again to send it to Luna.";
+
+        let (mut core, input, mounted) = relinking_mounted();
+        let mut texts = std::collections::BTreeMap::new();
+        let mut regions = std::collections::BTreeMap::new();
+        let mut fresh = Some(mounted);
+        let mut says = |core: &mut Core<TextEngine>| {
+            let changed = core.commit().map_or_default(|batch| batch.items);
+            for item in fresh.take().unwrap_or_default().into_iter().chain(changed) {
+                match item {
+                    MountItem::Text { id, text, .. } => {
+                        texts.insert(id, text.text.clone());
+                    }
+                    MountItem::ViewProps { id, props } => {
+                        regions.insert(id, props.accessibility.live_region);
+                    }
+                    _ => {}
+                }
+            }
+            (texts.iter())
+                .filter(|(_, text)| [LOST, AGAIN].contains(&text.as_str()))
+                .map(|(id, text)| (text.clone(), regions.get(id).copied()))
+                .collect::<Vec<_>>()
+        };
+        // The third editor: the mount's, the task's, then Kumo's again.
+        let remind = |core: &mut Core<TextEngine>| {
+            let line = a_line();
+            step(
+                core,
+                Box::new(move |editors, _, _| {
+                    let told = BoxTold::Remind {
+                        editor: EditorId(3),
+                        line,
+                        model: "Luna".to_owned(),
+                    };
+                    assert_eq!(editors.told(told), None);
+                }),
+            );
+        };
+        let lost = [(LOST.to_owned(), Some(LiveRegion::Polite))];
+        let again = [(AGAIN.to_owned(), Some(LiveRegion::Polite))];
+
+        let given_back = || -> Step {
+            Box::new(|_, composer, _| {
+                composer.update(|c| c.given_back = Some(Text::HoldLostRestored.into()));
+            })
+        };
+        take_over(&mut core, "mine");
+        step(&mut core, given_back());
+        assert_eq!(says(&mut core), lost);
+        for slot in [SlotKey::Task(ThreadId(9)), SlotKey::Kumo] {
+            let there = slot == SlotKey::Kumo;
+            step(
+                &mut core,
+                Box::new(move |_, composer, _| {
+                    composer.update(|c| {
+                        c.slot = Some((slot, Custody::default().pane()));
+                        c.given_back = there.then_some(Text::HoldLostRestored.into());
+                    });
+                }),
+            );
+            drop(says(&mut core));
+        }
+        take_over(&mut core, "mine");
+        let silent = [(LOST.to_owned(), Some(LiveRegion::None))];
+        assert_eq!(says(&mut core), silent, "back, and already said");
+        remind(&mut core);
+        assert_eq!(says(&mut core), again, "it answers the press");
+        step(
+            &mut core,
+            Box::new(|_, composer, editor| {
+                composer.update(|c| c.given_back = None);
+                editor.press(composer.with_untracked(compose::Composer::seen));
+            }),
+        );
+        assert_eq!(says(&mut core), [], "the words are on their way");
+
+        remind(&mut core);
+        first_edit(&mut core, input, "mine too");
+        assert_eq!(says(&mut core), again, "an edit leaves whose they were");
+    }
+
     /// The line custody shows for a local model's words about to go to a cloud one.
     fn a_line() -> kumochi_shell_core::custody::Reminder {
         use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
@@ -2989,6 +3542,19 @@ mod tests {
         }
     }
 
+    /// The person makes the field's first edit, on the words it shows.
+    fn first_edit(core: &mut Core<TextEngine>, input: nsh_core::NodeId, text: &str) {
+        use nsh_core::{EventKind, EventPayload};
+
+        let typed = EventPayload::Text {
+            text: text.into(),
+            count: 1,
+            stamp: core.input_stamp(input),
+        };
+        core.component_event(input, EventKind::ChangeText, &typed);
+        core.run_component_tasks();
+    }
+
     /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only
     /// field reports an edit that was already on its way, made on the words it showed before.
     fn relink_past(core: &mut Core<TextEngine>, input: nsh_core::NodeId, late: &str) {
@@ -3020,6 +3586,126 @@ mod tests {
             core,
             Box::new(move |editors, _, _| editors.took_for_tests(words)),
         );
+    }
+
+    fn late_append(core: &mut Core<TextEngine>) {
+        use kumochi_shell_core::custody::{Custody, Entered, Field, Host, SlotKey};
+        step(
+            core,
+            Box::new(|editors, _, _| {
+                let (at, _) = editors.writing_for_tests(Field::Box).unwrap();
+                let mut custody = Custody::default();
+                let Entered::Took { mut write, .. } = custody.enter(
+                    at.editor,
+                    Host(0),
+                    Field::Box,
+                    SlotKey::Kumo,
+                    custody.pane(),
+                ) else {
+                    panic!()
+                };
+                write.if_at = Some(at);
+                write.words = "😀!".into();
+                write.late = true;
+                editors.told(crate::platform::shell::chat::boxed::BoxTold::Write(write));
+            }),
+        );
+    }
+
+    #[test]
+    fn a_rejected_join_leaves_the_core_on_the_fields_text_and_stamp() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "😀");
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        let stamp = core.input_stamp(input);
+        late_append(&mut core);
+        let batch = core.commit().unwrap();
+        let rejection = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::InputValue {
+                    id,
+                    stamp,
+                    stage: Some(stage),
+                    ..
+                } if *id == input => Some(stage.rejected(*stamp)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(core.component_event(input, nsh_core::EventKind::InputWrite, &rejection));
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        assert_eq!(core.input_stamp(input), stamp);
+    }
+
+    #[test]
+    fn a_mounted_late_join_waits_for_conversion_and_native_delivery() {
+        use nsh_core::{EventKind, EventPayload, InputSplice, InputWrite, PayloadValue};
+        let (mut core, input) = relinking();
+        take_over(&mut core, "😀");
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        let stamp = core.input_stamp(input);
+        let mark =
+            |composing| EventPayload::Map(vec![("composing", PayloadValue::Bool(composing))]);
+        assert!(core.component_event(input, EventKind::CompositionChange, &mark(true)));
+        late_append(&mut core);
+        for (count, text) in [(1, "😀に"), (2, "😀日本")] {
+            core.input_changed(input, text, count);
+            core.component_event(
+                input,
+                EventKind::ChangeText,
+                &EventPayload::Text {
+                    text: text.into(),
+                    count,
+                    stamp,
+                },
+            );
+            assert_eq!(values(&mut core, input), []);
+        }
+        core.component_event(input, EventKind::CompositionChange, &mark(false));
+        let items = core.commit().unwrap().items;
+        let (next, stage) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::InputValue {
+                    id,
+                    text,
+                    count: 2,
+                    stamp,
+                    stage: Some(stage),
+                } if *id == input && text == "😀日本!" => Some((*stamp, stage)),
+                _ => None,
+            })
+            .expect("one staged join on the committed words");
+        assert_eq!(
+            stage.join,
+            Some(InputSplice {
+                start: 4,
+                end: 4,
+                inserted: 1
+            })
+        );
+        assert!(stage.claim());
+        assert!(
+            core.component_event(
+                input,
+                EventKind::InputWrite,
+                &InputWrite {
+                    stamp: next,
+                    shown: true
+                }
+                .payload()
+            )
+        );
+        let accepted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let result = std::rc::Rc::clone(&accepted);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                result.set(Some((editor.stamp(), editor.draft.get_untracked())));
+            }),
+        );
+        assert_eq!(accepted.take(), Some((next, "😀日本!".into())));
     }
 
     /// An empty draft taking over the same field is a write of its own: the field is sent the

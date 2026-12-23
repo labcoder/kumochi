@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId, WorkingTask};
+use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ThreadId, WorkingTask};
 
 use crate::presence::typing::Admission;
 
@@ -18,8 +18,8 @@ mod spoken;
 mod tests;
 
 pub use reader::{Audience, Reader, Reminder};
+pub use slot::{Back, End, Why};
 use slot::{Claim, Draft, Slot};
-pub use slot::{End, Why};
 use spoken::Hold;
 pub use spoken::{Enqueued, Follow, HoldRefused, Retirement};
 
@@ -241,6 +241,8 @@ pub struct Sent {
 pub enum Answer {
     Applied(Source),
     Declined(Source),
+    /// The editor still writes this draft, but cannot splice in the late words.
+    Conflict(Source),
 }
 
 #[must_use]
@@ -420,6 +422,25 @@ impl Custody {
         self.slot(slot)?.held()
     }
 
+    /// What brought `slot`'s draft back, while it is those words, unsent and untouched as far as
+    /// custody has heard: a field reports its edits only as it presses, answers or leaves.
+    pub fn given_back(&self, slot: SlotKey) -> Option<Back> {
+        self.slot(slot)?.given_back()
+    }
+
+    /// The brain's reason for turning down the unsent item `slot` holds, if it gave one.
+    pub fn held_for(&self, slot: SlotKey) -> Option<ErrorKey> {
+        self.slot(slot)?.held_for()
+    }
+
+    /// The brain turned down the words [`Self::heard`] just brought home to `slot`, for `reason`
+    /// if it gave one.
+    pub fn turned_down(&mut self, slot: SlotKey, reason: Option<ErrorKey>) {
+        if let Some(slot) = self.slot_mut(slot) {
+            slot.turned_down(reason);
+        }
+    }
+
     /// Whether `slot` holds nothing at all: no editor, draft, item, permit or sent turn.
     pub fn idle(&self, slot: SlotKey) -> bool {
         self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
@@ -577,7 +598,8 @@ impl Custody {
     /// a write that puts back what it replaced.
     #[must_use]
     pub fn answered(&mut self, id: WriteId, answer: Answer) -> Option<Write> {
-        let (Answer::Applied(source) | Answer::Declined(source)) = answer;
+        let (Answer::Applied(source) | Answer::Declined(source) | Answer::Conflict(source)) =
+            answer;
         let key = self
             .editors
             .iter()

@@ -294,6 +294,16 @@ impl ToolCallEvent {
     }
 }
 
+/// What a `fell_back` event's body holds: the line that says a model on this computer took a turn a
+/// cloud model couldn't.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FellBack {
+    pub(crate) why: kumochi_protocol::message::FallbackReason,
+    pub(crate) from: kumochi_protocol::message::ConnectionKind,
+    pub(crate) model: kumochi_protocol::message::ModelName,
+}
+
 /// An event to append. Its `Debug` shows only the kind, so a log line can't carry content.
 #[derive(Clone, Copy)]
 pub struct NewEvent<'a> {
@@ -329,6 +339,8 @@ pub enum RunEnd {
 pub enum Interruption {
     /// The user pressed Esc or Stop.
     Stop,
+    /// The user pressed Esc or Stop before any grant could carry the turn's words.
+    StoppedUnsent,
     /// A new turn began.
     Replaced,
     /// A new turn began before any grant could carry this one's words.
@@ -704,6 +716,7 @@ impl Store {
                 "interrupted",
                 Some(match why {
                     Interruption::Stop => "stop",
+                    Interruption::StoppedUnsent => history_failure::STOPPED_UNSENT,
                     Interruption::Replaced => "replaced",
                     Interruption::ReplacedUnsent => history_failure::REPLACED_UNSENT,
                     Interruption::ShellLost => "shell_lost",

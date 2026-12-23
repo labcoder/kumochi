@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; focus rings in scroll views (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -21571,6 +21571,7 @@ mod components {
             .child(input().stamped_value(move || crate::StampedValue {
                 text: String::new(),
                 stamp: stamp.get(),
+                stage: None,
             }))
             .child(view().on_press(move |_: &()| stamp.update(|s| *s += 1)))
     }
@@ -21627,6 +21628,7 @@ mod components {
                             text,
                             count,
                             stamp,
+                            ..
                         } if *id == input => Some((text.clone(), *count, *stamp)),
                         _ => None,
                     })
@@ -21659,6 +21661,7 @@ mod components {
                     .stamped_value(|| crate::StampedValue {
                         text: String::new(),
                         stamp: 7,
+                        stage: None,
                     })
                     .on_stamped_change(|edit: &crate::StampedEdit| {
                         RESTAMPED.with_borrow_mut(|all| all.push(edit.clone()));
@@ -21756,6 +21759,7 @@ mod components {
         let value = crate::StampedValue {
             text: "SENTINEL-7".into(),
             stamp: 3,
+            stage: None,
         };
         let shown = format!("{:?}", Prop::StampedValue(value.clone()));
         assert_eq!(shown, "StampedValue(StampedValue { len: 10, stamp: 3 })");
@@ -21789,6 +21793,130 @@ mod components {
                 .any(|i| matches!(i, MountItem::InputValue { .. })),
             "no value"
         );
+    }
+
+    #[test]
+    fn a_join_keeps_the_caret_before_an_append_and_moves_selected_letters() {
+        let append = crate::InputSplice {
+            start: 5,
+            end: 5,
+            inserted: 2,
+        };
+        assert_eq!(append.selection((5, 5)), (5, 5));
+        assert_eq!(append.selection((3, 5)), (3, 5));
+        assert_eq!(append.selection((5, 8)), (7, 10));
+        assert_eq!(append.selection((8, 5)), (10, 7));
+        let replace = crate::InputSplice {
+            start: 1,
+            end: 3,
+            inserted: 1,
+        };
+        assert_eq!(replace.selection((3, 6)), (2, 5));
+    }
+
+    #[test]
+    fn a_stage_waiting_offscreen_reaches_the_first_native_view() {
+        let mut c = core();
+        add(
+            &mut c,
+            2,
+            Tag::Scroll,
+            ROOT_ID,
+            &[("height", StyleValue::Number(100.0))],
+        );
+        apply(&mut c, child_view(4, 2, 3040.0, &[]));
+        apply(&mut c, child_view(6, 4, 3000.0, &[]));
+        add(
+            &mut c,
+            8,
+            Tag::Input,
+            4,
+            &[("height", StyleValue::Number(40.0))],
+        );
+        assert!(!created_in(&c.commit().unwrap()).contains(&8));
+        let stage = crate::InputStage::new(None);
+        c.apply(Op::SetProp {
+            id: 8,
+            prop: Prop::StampedValue(crate::StampedValue {
+                stamp: 5,
+                text: "new".into(),
+                stage: Some(stage.clone()),
+            }),
+        })
+        .unwrap();
+        c.commit();
+        c.set_scroll_offset(2, point(Points::ZERO, Points(2940.0)), 0);
+        let batch = c.commit().unwrap();
+        assert!(created_in(&batch).contains(&8));
+        let values: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::InputValue {
+                    id: 8,
+                    text,
+                    count,
+                    stamp,
+                    stage,
+                } => Some((text.as_str(), *count, *stamp, stage.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values, [("new", 0, 5, Some(&stage))]);
+        assert!(values[0].3.unwrap().claim());
+        assert!(stage.cancel());
+    }
+
+    #[test]
+    fn a_stage_compares_against_the_edits_seen_when_requested() {
+        let mut c = core();
+        add(&mut c, 2, Tag::Input, ROOT_ID, &[]);
+        c.commit().unwrap();
+        c.input_changed(2, "a", 1);
+        let stage = crate::InputStage::new(None);
+        c.apply(Op::SetProp {
+            id: 2,
+            prop: Prop::StampedValue(crate::StampedValue {
+                stamp: 5,
+                text: "new".into(),
+                stage: Some(stage.clone()),
+            }),
+        })
+        .unwrap();
+        c.input_changed(2, "ab", 2);
+        let batch = c.commit().unwrap();
+        let values: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::InputValue {
+                    id: 2,
+                    count,
+                    stamp,
+                    stage,
+                    ..
+                } => Some((*count, *stamp, stage.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values, [(1, 5, Some(&stage))]);
+    }
+
+    #[test]
+    fn a_stage_can_be_shown_or_cancelled_only_once() {
+        let stage = crate::InputStage::new(None);
+        let mount = stage.clone();
+        assert!(!stage.cancel());
+        assert!(!mount.claim());
+        let stage = crate::InputStage::new(None);
+        assert!(stage.claim());
+        assert!(stage.cancel());
+        assert!(!stage.claim());
+        let refused = crate::InputStage::new(None);
+        assert!(refused.claim());
+        refused.failed();
+        assert!(!refused.cancel());
+        assert!(!refused.claim());
     }
 
     /// Measures its box when pressed (and a ref no element carries).
@@ -49977,8 +50105,7 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
     assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
 }
 
-#[test]
-fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
+fn form_with_nested_scroll(inner_first: bool) -> Core<FakeEngine> {
     let mut c = core();
     for (scroll, parent, wrapper, start) in [(2, ROOT_ID, 4, 10), (3, 4, 5, 200)] {
         apply(
@@ -49992,7 +50119,7 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
                 Op::Insert {
                     parent,
                     child: scroll,
-                    before: None,
+                    before: (scroll == 3 && inner_first).then_some(10),
                 },
             ],
         );
@@ -50001,6 +50128,12 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
             apply(&mut c, child_view(start + 2 * index, wrapper, 50.0, &[]));
         }
     }
+    c
+}
+
+#[test]
+fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
+    let mut c = form_with_nested_scroll(false);
     let made = |c: &Core<FakeEngine>, id| c.nodes[c.key(id).unwrap() as usize].created;
     c.commit().unwrap();
     assert!(!made(&c, 168));
@@ -50022,6 +50155,78 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
     assert!(made(&c, 10));
     assert!(!made(&c, 200));
     assert!(made(&c, 358));
+}
+
+#[test]
+fn an_outer_scroll_keeps_the_rows_of_a_newly_revealed_retained_scroll() {
+    let mut c = core();
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 2,
+                tag: Tag::Scroll,
+            },
+            style_op(2, &[("height", StyleValue::Number(100.0))]),
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 2,
+                before: None,
+            },
+        ],
+    );
+    apply(&mut c, child_view(4, 2, 4000.0, &[]));
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 3,
+                tag: Tag::Scroll,
+            },
+            Op::SetProp {
+                id: 3,
+                prop: Prop::Scroll(ScrollProp::KeepContentMounted),
+            },
+            style_op(3, &[("height", StyleValue::Number(100.0))]),
+            Op::Insert {
+                parent: 2,
+                child: 3,
+                before: None,
+            },
+        ],
+    );
+    for row in 10..50 {
+        apply(&mut c, child_view(row, 3, 50.0, &[]));
+    }
+    let made = |c: &Core<FakeEngine>, id| c.nodes[c.key(id).unwrap() as usize].created;
+    c.commit().unwrap();
+    assert!(!made(&c, 3));
+    c.set_scroll_offset(2, point(Points::ZERO, Points(4000.0)), 0);
+    c.commit().unwrap();
+    assert!(made(&c, 3));
+    assert!(made(&c, 49), "the inner scroll keeps even its farthest row");
+}
+
+#[test]
+fn retaining_a_form_leaves_far_rows_culled_in_an_already_mounted_nested_scroll() {
+    let mut c = form_with_nested_scroll(true);
+    let made = |c: &Core<FakeEngine>, id| c.nodes[c.key(id).unwrap() as usize].created;
+    c.commit().unwrap();
+    assert!(made(&c, 3));
+    assert!(!made(&c, 168));
+    assert!(!made(&c, 358));
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Scroll(ScrollProp::KeepContentMounted),
+    })
+    .unwrap();
+    let batch = c.commit().unwrap();
+    assert!(made(&c, 168));
+    assert!(
+        !created_in(&batch).contains(&358),
+        "retaining the outer form must not mount the inner scroll's far rows, even transiently"
+    );
+    assert!(!made(&c, 358));
 }
 
 /// A scroll view of height 100 holding `rows` rows of `height` points in a
@@ -70620,6 +70825,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
     );
     let style = view_style_of(&c.commit().unwrap(), 4).unwrap();
     assert_eq!(style.outline.offset, px(-2.0));
+}
+
+/// The panel around the scroll view clips only what shows in it, however far down its content the
+/// focus is.
+#[test]
+fn a_focus_ring_below_the_fold_of_a_clipping_panel_stays_outside() {
+    use crate::tailwind::state::FOCUSED;
+    for (padding, offset) in [(4.0, 0.0), (0.0, -2.0)] {
+        let mut c = core();
+        let panel = [
+            ("width", StyleValue::Number(200.0)),
+            ("height", StyleValue::Number(100.0)),
+            ("overflow", StyleValue::Str("hidden")),
+        ];
+        add(&mut c, 2, Tag::View, ROOT_ID, &panel);
+        let scroll = [
+            ("width", StyleValue::Number(200.0)),
+            ("height", StyleValue::Number(100.0)),
+            ("padding", StyleValue::Number(padding)),
+        ];
+        add(&mut c, 3, Tag::Scroll, 2, &scroll);
+        for id in [4, 5] {
+            apply(
+                &mut c,
+                vec![
+                    Op::Create { id, tag: Tag::View },
+                    class_op(id, "w-full h-20 focus:outline-2"),
+                    Op::Insert {
+                        parent: 3,
+                        child: id,
+                        before: None,
+                    },
+                ],
+            );
+        }
+        c.commit().unwrap();
+        // The first is in view, the second below the fold.
+        for id in [4, 5] {
+            c.set_states(id, FOCUSED);
+            let style = view_style_of(&c.commit().unwrap(), id).unwrap();
+            assert_eq!(style.outline.offset, px(offset), "{id}, padding {padding}");
+        }
+    }
+}
+
+/// A panel that cuts the viewport itself cuts a ring scrolled to that edge, so the ring of a view
+/// past the panel goes inside.
+#[test]
+fn a_focus_ring_in_a_viewport_its_panel_cuts_goes_inside_past_the_panel() {
+    use crate::tailwind::state::FOCUSED;
+    let mut c = core();
+    let panel = [
+        ("width", StyleValue::Number(200.0)),
+        ("height", StyleValue::Number(100.0)),
+        ("overflow", StyleValue::Str("hidden")),
+    ];
+    add(&mut c, 2, Tag::View, ROOT_ID, &panel);
+    let scroll = [
+        ("width", StyleValue::Number(200.0)),
+        ("height", StyleValue::Number(100.0)),
+        ("marginTop", StyleValue::Number(-20.0)),
+    ];
+    add(&mut c, 3, Tag::Scroll, 2, &scroll);
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 4,
+                tag: Tag::View,
+            },
+            class_op(4, "h-60 w-full"),
+            Op::Insert {
+                parent: 3,
+                child: 4,
+                before: None,
+            },
+        ],
+    );
+    for (id, class) in [
+        (5, "absolute top-10 left-2 w-20 h-5 focus:outline-2"),
+        (6, "absolute top-35 left-2 w-20 h-5 focus:outline-2"),
+    ] {
+        apply(
+            &mut c,
+            vec![
+                Op::Create { id, tag: Tag::View },
+                class_op(id, class),
+                Op::Insert {
+                    parent: 4,
+                    child: id,
+                    before: None,
+                },
+            ],
+        );
+    }
+    c.commit().unwrap();
+    c.set_scroll_offset(3, point(px(0.0), px(120.0)), u32::MAX);
+    for (id, offset) in [(5, 0.0), (6, -2.0)] {
+        c.set_states(id, FOCUSED);
+        let style = view_style_of(&c.commit().unwrap(), id).unwrap();
+        assert_eq!(style.outline.offset, px(offset), "{id}");
+    }
 }
 
 /// A bubble sized by its content in a 200pt column, holding wrapping text

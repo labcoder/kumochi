@@ -126,24 +126,35 @@ impl Coordinator {
                 error,
             },
         };
-        self.pin_drawing_custody(key.run);
-        if self.drawing_input(input, effects).is_err() {
+        let policy = self.pin_drawing_custody(key);
+        if self.drawing_input_with(input, policy, effects).is_err() {
             self.drawn(key, ToolOutput::Error(ToolError::Ended), effects);
         }
         Dispatch::Committing
     }
 
-    fn pin_drawing_custody(&mut self, run: RunId) {
+    fn pin_drawing_custody(&mut self, key: &LedgerKey) -> crate::drawing::RedrawPolicy {
+        use crate::drawing::RedrawPolicy;
+
         let live = self.current.live();
         let recipient = live.and_then(|run| run.picture_recipient.clone());
-        if let Some(route) = live.and_then(|run| run.route)
-            && route.kind == ConnectionKind::LocalChat
-        {
-            self.drawing.local_author(run, route.tag);
+        let route = live.and_then(|run| run.route);
+        if let Some(route) = route.filter(|route| route.kind == ConnectionKind::LocalChat) {
+            self.drawing.local_author(key.run, route.tag);
         }
-        self.drawing.author(run, recipient.as_ref());
+        self.drawing.author(key.run, recipient.as_ref());
         if let Some(canvas) = self.canvas() {
-            self.drawing.canvas(run, canvas, recipient.as_ref());
+            self.drawing.canvas(key.run, canvas, recipient.as_ref());
+        }
+        if route.is_some_and(|route| route.kind != ConnectionKind::LocalChat)
+            && matches!(
+                key.route,
+                dispatch::Route::Model | dispatch::Route::ModelRound(_)
+            )
+        {
+            RedrawPolicy::Cloud
+        } else {
+            RedrawPolicy::Legacy
         }
     }
 
@@ -295,6 +306,15 @@ impl Coordinator {
         input: Input,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
+        self.drawing_input_with(input, crate::drawing::RedrawPolicy::Legacy, effects)
+    }
+
+    fn drawing_input_with(
+        &mut self,
+        input: Input,
+        policy: crate::drawing::RedrawPolicy,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
         match &input {
             Input::Call { thread, run, .. }
             | Input::CheckedCall { thread, run, .. }
@@ -320,7 +340,7 @@ impl Coordinator {
             Input::StepFailed { run, scene, .. } => Some((*run, *scene)),
             _ => None,
         };
-        let output = self.drawing.handle(input)?;
+        let output = self.drawing.handle_with(input, policy)?;
         self.drawing_output(output, effects);
         if let Some((run, scene)) = failed {
             self.step_failed(run, scene, effects);
@@ -540,7 +560,9 @@ impl Coordinator {
             if let Some(reply) = &mut run.reply {
                 reply.unspoken_text(line.len());
             }
+            let start = run.progress.delivered_bytes;
             Self::carry_reply_text(run, &line, effects);
+            speech::unsegmented_hint(run, start, effects);
         }
         self.drawing_output(output, effects);
         drop(self.drawing_reply.take_if(|held| held.serial == serial));

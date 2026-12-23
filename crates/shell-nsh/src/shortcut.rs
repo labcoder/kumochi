@@ -10,6 +10,7 @@ use kumochi_shell_core::input::shortcut::{
     capture::Outcome,
 };
 use kumochi_shell_core::link::Session;
+use kumochi_shell_core::platform::SYSTEM_ESCAPE;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -60,28 +61,28 @@ pub(crate) fn arm_keys() {
     report_keys(Report::wired(&[Role::Keys]));
 }
 
-/// Whether the dock's keys are heard now, as the pump last published them: a binding that reads
-/// it follows a later loss, so a hint names the chord only while holding it works.
-pub(crate) fn keys_heard() -> bool {
-    global::<Section>().get().can_listen()
+/// The live chord while the dock's keys are heard, as the pump last published them: a hint names
+/// it only while holding it works, and follows a later loss or a newly saved chord.
+pub(crate) fn heard_chord() -> Option<ShortcutChord> {
+    let section = global::<Section>().get();
+    section.named.filter(|_| section.can_listen())
 }
 
 #[cfg(test)]
 thread_local! {
-    static LOSING: std::cell::RefCell<Option<async_channel::Sender<()>>> =
+    static LOSING: std::cell::RefCell<Option<async_channel::Sender<Section>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Readies the entered runtime to lose its keys on [`lose_keys_now`], as a `KeysLost` after
-/// mounting does.
+/// mounting does, or to follow a chord on [`save_chord_now`].
 #[cfg(test)]
 pub(crate) fn lose_keys_later() {
     let (lose, losing) = async_channel::bounded(1);
     LOSING.set(Some(lose));
     drop(nsh_core::element::spawn(async move {
-        if losing.recv().await.is_ok() {
-            let gone = KeysState::Lost(KeysLoss::Failed);
-            global::<Section>().set(Section::project(&Binding::default(), gone));
+        while let Ok(section) = losing.recv().await {
+            global::<Section>().set(section);
         }
     }));
 }
@@ -89,11 +90,25 @@ pub(crate) fn lose_keys_later() {
 /// Loses the keys of the runtime readied last, once its tasks run.
 #[cfg(test)]
 pub(crate) fn lose_keys_now() {
-    LOSING
-        .take()
-        .expect("a readied runtime")
-        .try_send(())
-        .expect("its task waits");
+    let gone = KeysState::Lost(KeysLoss::Failed);
+    publish_now(Section::project(&Binding::default(), gone));
+}
+
+/// Publishes `chord` as the saved one in the runtime readied last, once its tasks run.
+#[cfg(test)]
+pub(crate) fn save_chord_now(chord: ShortcutChord) {
+    let mut binding = Binding::default();
+    binding.authoritative(1, ShortcutView::Custom(chord));
+    publish_now(Section::project(&binding, KeysState::Armed));
+}
+
+#[cfg(test)]
+fn publish_now(section: Section) {
+    LOSING.with_borrow(|losing| {
+        (losing.as_ref().expect("a readied runtime"))
+            .try_send(section)
+            .expect("its task waits");
+    });
 }
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
@@ -173,6 +188,8 @@ pub(crate) enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Section {
     pub(crate) route: Route,
+    /// The chord that talks and opens Chat, which the hints name; none while none can be heard.
+    named: Option<ShortcutChord>,
     saved: Option<ShortcutView>,
     candidate: Option<ShortcutChord>,
     saving: bool,
@@ -434,6 +451,7 @@ impl Section {
     pub(super) fn project(binding: &Binding, role: KeysState) -> Self {
         Self {
             route: binding.route(),
+            named: binding.named(),
             saved: binding.stored(),
             candidate: binding.candidate(),
             saving: binding.saving(),
@@ -509,7 +527,7 @@ impl Section {
             line.push_str(&strings.shortcut_name(candidate));
             if candidate != keys::DEFAULT {
                 line.push('\n');
-                line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
+                line.push_str(&strings.get(Text::ShortcutSaveReplaces));
             }
         }
         let detail = if self.role == KeysState::Unwired && chord.is_some() {
@@ -549,19 +567,18 @@ impl Section {
             line.push('\n');
             line.push_str(&lost_line(&strings, loss));
         }
-        if let Some(note) = match self.saved {
-            Some(ShortcutView::Custom(_)) if self.can_listen() => {
-                Some(Text::ShortcutGlobalUnavailable)
-            }
-            Some(ShortcutView::Invalid) => Some(Text::ShortcutOldValue),
-            _ => None,
-        } {
+        if self.saved == Some(ShortcutView::Invalid) {
             line.push('\n');
-            line.push_str(&strings.get(note));
+            line.push_str(&strings.get(Text::ShortcutOldValue));
         }
         if self.voice_over && chord.is_some_and(voice_over_modifier) {
             line.push('\n');
             line.push_str(&strings.with_keys(Text::ShortcutVoiceOver, keys::DEFAULT));
+        }
+        let shown = self.candidate.or(chord).filter(|_| self.can_listen());
+        if let Some(opens) = shown.and_then(system_escape) {
+            line.push('\n');
+            line.push_str(&strings.get(opens));
         }
         line
     }
@@ -573,6 +590,13 @@ fn voice_over_modifier(chord: ShortcutChord) -> bool {
     const CONTROL: u8 = 1 | 2;
     const OPTION: u8 = 4;
     chord.modifiers() & CONTROL != 0 && chord.modifiers() & OPTION != 0
+}
+
+/// What Esc also opens while `chord` is held, when the system keeps that combination for itself.
+fn system_escape(chord: ShortcutChord) -> Option<Text> {
+    let (modifiers, opens) = SYSTEM_ESCAPE;
+    let sided = chord.modifiers();
+    ((sided | sided >> 1) & 0b0101_0101 == modifiers).then_some(opens)
 }
 
 /// What a section says of lost keys: the permission to turn on, or that they can't be heard.
@@ -1158,7 +1182,7 @@ pub(super) mod tests {
             .iter()
             .find_map(|item| match item {
                 MountItem::Text { id, text, .. }
-                    if text.text.starts_with(&format!("{LEFT_CTRL} + F6\n")) =>
+                    if text.text.starts_with(&format!("{LEFT_CTRL} + F6")) =>
                 {
                     Some(*id)
                 }
@@ -1248,9 +1272,7 @@ pub(super) mod tests {
         let section = Section::project(&binding, KeysState::Armed);
         assert_eq!(
             section.description(),
-            format!(
-                "{LEFT_CTRL} + F6\nThe custom shortcut is saved, but isn’t active outside this control."
-            )
+            format!("{LEFT_CTRL} + F6{}", escape_line(1))
         );
         let (_core, items) = mount(Section::project(&binding, KeysState::Unwired));
         let labels: Vec<_> = items
@@ -1304,6 +1326,7 @@ pub(super) mod tests {
                 serial: 5,
                 target: Target::Off,
             },
+            named: Some(keys::DEFAULT),
             saved: Some(ShortcutView::Default),
             candidate: Some(keys::DEFAULT),
             saving: false,
@@ -1339,8 +1362,8 @@ pub(super) mod tests {
             candidate.description(),
             format!(
                 "{DEFAULT}\nNot saved: {LEFT_CTRL} + F6\n\
-                 Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
-                 Choose Restore default to use the default shortcut again."
+                 Once saved, this is your shortcut in every app. Choose Restore default to switch back.{}",
+                escape_line(1)
             )
         );
         assert_eq!(
@@ -1373,10 +1396,7 @@ pub(super) mod tests {
                 saved: Some(ShortcutView::Custom(chord)),
                 ..Section::project(&Binding::default(), KeysState::Armed)
             };
-            let saved = format!(
-                "{}\nThe custom shortcut is saved, but isn’t active outside this control.",
-                strings.shortcut_name(chord)
-            );
+            let saved = strings.shortcut_name(chord);
             (section.voicing(voice_over).description(), saved)
         };
         for modifiers in [1 | 4, 2 | 4, 1 | 4 | 64] {
@@ -1386,7 +1406,56 @@ pub(super) mod tests {
         }
         for modifiers in [1 | 64, 4 | 64, 2 | 128] {
             let (running, saved) = described(modifiers, true);
-            assert_eq!(running, saved);
+            assert_eq!(running, format!("{saved}{}", escape_line(modifiers)));
+        }
+    }
+
+    /// The line, on one of its own, a heard chord takes when this system keeps Esc with its
+    /// modifiers.
+    pub(crate) fn escape_line(modifiers: u8) -> &'static str {
+        match modifiers {
+            1..=3 if !cfg!(target_os = "macos") => {
+                "\nWith these keys, pressing Esc to cancel can also open Start."
+            }
+            68 | 132 | 196 if cfg!(target_os = "macos") => {
+                "\nWith these keys, pressing Esc to cancel can also open Force Quit."
+            }
+            _ => "",
+        }
+    }
+
+    /// Esc's other effect is named while its chord is recorded and once it is saved, on either
+    /// side, and for no other chord. Mutations: read left keys alone; match a chord that only
+    /// contains the combination; read the saved chord under a recorded one; say it of keys that
+    /// aren't heard.
+    #[test]
+    fn a_chord_whose_escape_the_system_keeps_says_what_it_opens() {
+        let strings = catalog();
+        for modifiers in 1..=u8::MAX {
+            let Ok(chord) = ShortcutChord::new(modifiers, Some(6)) else {
+                continue;
+            };
+            let saved = Section {
+                saved: Some(ShortcutView::Custom(chord)),
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            };
+            let (name, line) = (strings.shortcut_name(chord), escape_line(modifiers));
+            assert_eq!(saved.description(), format!("{name}{line}"));
+            let recorded = |candidate, saved| Section {
+                candidate: Some(candidate),
+                saved: Some(saved),
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            };
+            let recording = recorded(chord, ShortcutView::Default).description();
+            assert!(recording.ends_with(line), "{recording}");
+            assert_eq!(recording.contains("pressing Esc"), !line.is_empty());
+            let replacing = recorded(keys::DEFAULT, ShortcutView::Custom(chord)).description();
+            assert!(!replacing.contains("pressing Esc"), "{replacing}");
+            let lost = Section {
+                role: KeysState::Lost(KeysLoss::Failed),
+                ..saved
+            };
+            assert!(!lost.description().contains("pressing Esc"));
         }
     }
 

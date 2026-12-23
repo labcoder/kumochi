@@ -2371,7 +2371,8 @@ async fn run_brain<T>(brain: &mut Brain, mut done: impl FnMut(Input) -> Option<T
     .expect("in time")
 }
 
-/// Runs `brain`'s Claude Code core and grants every ask until `done` holds.
+/// Runs `brain`'s Claude Code core until `done` holds. The coordinator answers its current run's
+/// asks; any other ask is granted.
 async fn drive_until(brain: &mut Brain, done: impl Fn() -> bool) {
     timeout(Duration::from_secs(30), async {
         while !done() {
@@ -2382,6 +2383,11 @@ async fn drive_until(brain: &mut Brain, done: impl Fn() -> bool) {
             };
             match next {
                 Next::Wake(wake) => brain.claude_done(wake, None).expect("no link"),
+                Next::Input(ask @ Input::SendReady { key: SendKey::Build(build), .. })
+                    if brain.coordinator.current_run() == Some(build.run) =>
+                {
+                    brain.offline(ask);
+                }
                 Next::Input(Input::SendReady { key, .. }) => {
                     let lease = SendLease::new(LeaseId { key, send: 1 }, brain.inputs_tx.clone());
                     engines::answer(&brain.asks, key, Answer::Grant(lease));
@@ -2453,6 +2459,7 @@ fn admit_provider_build(brain: &mut Brain, run: RunId) -> Vec<crate::coordinator
             key,
             snapshot: Some(snapshot),
             result: Ok(Built {
+                left_out: false,
                 request,
                 sources: Vec::new(),
             }),
@@ -2732,6 +2739,7 @@ async fn an_admitted_foreground_offer_binds_before_seeding() {
             key,
             snapshot: Some(snapshot),
             result: Ok(Built {
+                left_out: false,
                 request,
                 sources: Vec::new(),
             }),

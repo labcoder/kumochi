@@ -11,6 +11,10 @@ It retains a UTF-8 prefix up to the history page's text budget, marks further te
 and discards the private preview on pair or profile retirement. The compact presence
 preview still shows its bounded tail. Neither mode holds a second copy of the run history.
 
+`Runs::output_fenced` is the same test for accepting more preview text, offering Stop and
+ending a writing row locally. Stopping a named run advances the fence before sending Stop.
+Its two late endings release bookkeeping; they cannot reopen that run's output.
+
 ## Clearing Kumo’s chat
 
 The confirmation belongs to Settings → Privacy. After confirmation,
@@ -58,7 +62,8 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalMoved, LocalUnfinished, LocalRefused or LocalUnreadable),
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalMoved, LocalUnfinished, LocalRefused or
+LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
@@ -67,8 +72,8 @@ refusal still gets the key, so New returns without the stopped text or a notice.
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering and
-LocalModelGone prove that server never had the turn; the other four answer both a turn refused
+the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering,
+LocalModelGone and LocalTooLong prove that server never had the turn; the other four answer both a turn refused
 before it was sent and one the server had read, so a claimed turn's words come back from them as
 delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
 ends LocalUnfinished. A Tasks card
@@ -560,8 +565,15 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **History keeps evidence about the original turn.** The run remembers its first user-turn
   grant, separate from inline compaction. A closed connection failure and accepted answer
   text prove a partial answer. Without text, a pre-seed sign-out or failed bearer admission
-  can prove the user-turn request never went out; a final HTTP rejection after its first upload proves it
-  wasn't accepted. An early response without a completed upload, a stream error without text,
+  can prove the user-turn request never went out, and so does a cloud host that couldn't be reached
+  before a write; a `Whole` HTTP refusal of its first upload
+  ([responses.md](responses.md), "What a refusal proves"), whatever its status, proves it
+  wasn't accepted. `history_failure::delivery` works this out apart from the cause, and a failure
+  with no cause to save, such as an unreachable host, is still saved as the generic one. History
+  asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
+  accepted even when its body was cut or unreadable, because its status says the message needs a
+  fix first. An early
+  response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
   attempt makes no delivery claim. A usage limit is the account's state whatever became of the
   request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
@@ -571,8 +583,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   before it may have sent the previous summary, and a bearer may have been fetched. A specific
   cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
   keeps the failure it was given. A run that a newer turn replaces before that grant ends
-  `ReplacedUnsent`, and one replaced after it ends `Replaced`; what a page makes of the first is in
-  [store.md](store.md). The
+  `ReplacedUnsent`, and one replaced after it ends `Replaced`; Esc and Stop end one `StoppedUnsent`
+  or `Stop` the same way. What a page makes of the unsent ones is in [store.md](store.md). The
   existing terminal outcome carries these facts to the store with the run's last events, without
   changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while
@@ -626,6 +638,65 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   which exists only in debug builds). Any other draw is an unknown call and draws nothing.
 - **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: it isn't
   stored, so a reloaded page shows the generic failure.
+
+### Falling back
+
+A message in Kumo's chat whose cloud model never got it, or turned it down before answering, goes on
+under the local server instead of failing (`coordinator/fallback.rs`). It keeps its run, so the
+person sees one message, one line saying why, and one answer. Two facts decide: the run's error and
+what is proven about delivery. `fallback::why` holds the whole table; a key it doesn't list never
+falls back.
+
+| The run's error | Falls back |
+|---|---|
+| Signed out, plan used up or not usable, key refused, out of credit, rate limited, unreachable, an outage, Claude Code not able to start | when the turn was `NotSent`, or `NotAccepted` by a `Whole` refusal ([responses.md](responses.md), "What a refusal proves") |
+| `ModelUnavailable` | only when the kind's models were never listed, for the reason they weren't (`set_unread`, which the runtime reports with each availability). A model that's gone is the person's to replace |
+| Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
+
+All of this must hold too: the run is in Kumo's chat and hasn't moved before; it has no answer
+text, tool call or drawing; it wasn't held and carries no screen or image; and the local server
+that was ready when the message arrived is the same one, and ready now. Otherwise the run ends as it
+does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
+
+```mermaid
+sequenceDiagram
+    participant E as cloud engine
+    participant C as coordinator
+    participant S as store
+    participant L as local server
+    E-->>C: failed, with its proof
+    C->>E: cancel
+    C->>S: FallBack
+    alt stored
+        S-->>C: FellBack { stored: true }
+        C->>S: build for the local server
+        C->>L: the message
+    else not stored
+        S-->>C: FellBack { stored: false }
+        C->>C: end with the cloud's error
+    end
+```
+
+- **The store goes first.** The run becomes the local server's in one transaction, and only then is
+  a request for it built. A move that can't be stored sends that server nothing.
+- **The cloud gets the message at most once.** The run never returns to its cloud model. If the
+  local model fails too, the run ends with that error, and a repeat to a cloud model needs the
+  person's own press for it by name.
+- **The line says only what's known.** `Unreachable` means no connection to the provider could be
+  opened. The errors that read as offline also cover replies nobody could use, so a failed model
+  list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
+  cause is certain. A saved key that can't be read or used is `SignedOut`. One that changed, or whose
+  check never ran, gives no reason, so its message doesn't move.
+- **The saved choice isn't touched.** The next message tries the chosen model first. The brain
+  keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
+  limit.
+- **Late events are stale.** The local build has a new attempt number and a fresh deadline. Stop, a
+  newer message and a lost shell end the run during the move as at any other time.
+- **Limits.** A gateway's error page or an empty 5xx isn't a `Whole` refusal, since a gateway can
+  fail after the model behind it began to answer, so that message doesn't move. Claude Code reports a
+  used-up plan and a lost connection alike, so nothing moves once its question went in. An Anthropic
+  401 retires its key without waiting for its body, so a message whose 401 came in pieces ends with
+  the key's notice, and the next one moves.
 
 ### Connection facts
 

@@ -87,17 +87,61 @@ Quartz is live while AppKit's screens change only when its run loop delivers the
 screen-parameters notification, so the reader refuses as `Lagging` a primary screen whose frame
 isn't Quartz's primary display at the origin, and the dock reads again on that notification
 (`DisplayWatch`). One read gives the work area, the scale and the primary display's height in
-points, which flips the dock's frame back to AppKit's bottom-left points. The mapping takes Quartz
-displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It is
-one function, `kumochi_protocol::geometry::quartz::displays`, which the screen worker's
-`capture/layout.rs` calls too, so a physical point names the same pixel to both. It refuses a
-mirrored display, a fractional
-or mixed scale, a fractional or overflowing rectangle, or overlapping displays. The shell also refuses an
-arrangement with no display at the Quartz origin, and the worker one with no display. So the shell never places onto a desktop whose
-picture the worker would refuse. A pointer is given to its display in points, before scaling. The same mapping gives the
-NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) and the primary
-display with the desktop's scale (`primary_display`), each read from Quartz on any thread with no
-permission, and none on an arrangement it refuses. `TransparencyWatch` follows Reduce
+points, which flips the dock's frame back to AppKit's bottom-left points.
+
+**The Mac's physical pixels.** macOS has no desktop-wide pixel space, so Kumochi builds the one
+Windows gives it. `kumochi_protocol::geometry::quartz::displays` takes Quartz's displays
+(top-left global points, each mode's pixel size) and maps each at its own whole scale. The
+screen worker's `capture/layout.rs` calls the same function, so a physical point names the same
+pixel to both.
+
+- A display's pixels are its own: its points times its scale. A MacBook at 2× beside an
+  ordinary monitor at 1× maps both.
+- Quartz arranges displays in points, so pixel rectangles don't tile once scales differ. Each
+  origin is the Quartz origin times the **largest scale on the desktop**. Every pixel rectangle
+  then lies inside its point rectangle at that scale, and those don't overlap. The primary is at
+  the Quartz origin, so it is `[0, 0, pixels]` whatever sits beside it, and a desktop with one
+  scale maps as points times that scale everywhere.
+- A display below the largest scale leaves a gap beside and below it. A pixel there is on no
+  display, like one past the desktop's edge. Nothing produces one: a point is given to its
+  display in points, before scaling, and then to that display's pixels: the product is rounded
+  on the display's own scale first and `Display::offset`, whole pixels, moves it to its place
+  after, so a point at a display's edge can't round across it. The offset also holds for a
+  window hanging off its display.
+- A display that doesn't map is left out alone: a fractional scale, a mode that can't be read,
+  a fractional or overflowing rectangle, or points another display already covers. The last is
+  a software mirror's copy; the display at the Quartz origin is decided first, so a copy never
+  displaces it. With hardware mirroring Quartz lists the set's one display, which maps like any
+  other.
+- One left out because its origin doesn't fit decides nothing for the others: it neither sets
+  the largest scale nor wins an overlap. A display that does map at a scale so large that
+  another's origin no longer fits beside it still leaves that other out. And a display taken
+  out at one largest scale stays out if deciding the rest again lowers that scale to one it
+  would fit. No real desktop is near those numbers.
+- Only a primary that doesn't map refuses the desktop (`UnsupportedLayout`). The primary is the
+  first display Quartz lists at its origin. The dock then has nowhere to go until the next
+  screen-parameters notification, as for `Lagging`; no other display is ever taken for the
+  primary, not even a mirror's copy over the same points while the primary's own mode can't be
+  read.
+
+```mermaid
+flowchart LR
+    Q[Quartz displays, in points] --> M[quartz::displays]
+    M --> D[shell-core Desktop: primary, work area, pointer]
+    M --> C[screen worker: display under a point, seal check]
+    D --> P[dock, peek, stage, marks: the primary only]
+    C --> X[capture at that display's own DPI]
+```
+
+The same mapping gives the
+NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) on its own display's
+pixels and the primary
+display with its scale (`primary_display`), each read from Quartz on any thread with no
+permission. The pointer has none on a display that doesn't map, and neither has one while the
+primary doesn't. Distances across two displays at different scales mean nothing. A hold's line
+never crosses: it keeps only the points on its own display. Only the dead zone of a hold that
+starts on another display is measured across two.
+`TransparencyWatch` follows Reduce
 Transparency on the main thread for the dock's backdrop.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
 and rounded inwards to whole pixels; a frame that is empty or leaves the primary display has no work area.
@@ -1272,8 +1316,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   and sends no message into that app's thread.
 - On Windows `read` checks that the handle is still that process's and thread's and that the
   window is shown, and never answers `Covered`: a hidden, minimized or cloaked host is gone.
-- On Windows `watch_host` installs five out-of-context `SetWinEventHook`s (location change,
-  minimize, hide, cloak and destroy), filtered to the host's process and thread. They call
+- On Windows `watch_host` installs six out-of-context `SetWinEventHook`s (location change,
+  coming to the foreground, minimize, hide, cloak and destroy), filtered to the host's process
+  and thread. They call
   `heard` on the UI thread's message loop, and a listener may drop its own watch there. The GPUI
   shell's listener queues `PresenceEvent::HostChanged { w, change }`. If any hook fails,
   the ones before it are removed in reverse order. Dropping the watch unhooks every hook before
@@ -1290,14 +1335,23 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   `host_at` takes the frontmost window on layer 0 that isn't Kumochi's; the menu bar, the Dock
   and overlays sit on higher layers and are passed over. The list says nothing of a window's
   own title bar, so the facts describe a standard one: a 28-point bar across the top with the
-  three buttons in its left 80 points, all on the display's physical pixels, with the work area
-  and scale of the display under the title bar. A window that fills its display is full screen
+  three buttons in its left 80 points, with the work area of the display under the title bar.
+  A window that fills its display is full screen
   and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
   so it has no facts and gets no drop; the bar and buttons told are always inside the frame.
   A watched host resized that small reads as gone, not `Covered`: it's the window's own size,
-  not something in its way. A desktop that doesn't map onto physical pixels with one scale
-  (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
-  read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
+  not something in its way. The Mac's facts are in the Mac dock's units, not display pixels:
+  desktop points times the primary's scale on every display, with both DPIs at 96 times that
+  scale. `host_at` takes its point in the same units, as the Mac dock gives its pointer, and
+  the Mac seat, their only user, ends in `AppKit` points, so one division by the primary's
+  scale places him and he is the same size in points on every display. On a display of
+  another scale these aren't its pixels: they are never compared with `Desktop::physical`,
+  the pointer read from it, or the screen worker's pixels. An edge between two units, as on a
+  2x display beside a 1x primary, goes inward for the window and the work area alike, so a
+  window zoomed to its work area is exactly that area. Only a desktop whose primary doesn't
+  map (`presence::desktop`) has no hosts at all. shortcut: an app that
+  draws its own title bar is read as a standard one, so on such an app Kumo may sit a little
+  high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
   banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
 - The Mac's list has no notices, so its `watch_host` looks at its one window on a run-loop
@@ -1310,7 +1364,18 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   that a button went down, never where, and never a key. shortcut: a window moved or raised by
   the keyboard or by another app is seen up to a quarter of a second late.
 - A closed Mac window leaves the list, and on macOS 26.5 so do a minimized one and the windows
-  of an app hidden with Command-H, within 20 ms (measured), so each is `Gone` at the next look.
+  of an app hidden with Command-H, so each is `Gone` at the first look that finds it unlisted,
+  with no second wait. A hidden app's windows leave within 20 ms (measured). A closing or
+  minimizing window stays listed for about 0.3 s while the system fades or shrinks it
+  (measured). So that he doesn't ride it into the Dock, a change of size with no mouse button
+  down is held: the watch tells nothing until the bounds have been the same for 100 ms, then
+  tells one `Moved`, and a window that leaves the list meanwhile is `Gone` at once. He stays
+  where he sat until then, and the same covers a window sliding into a tile or a zoom. The
+  system's steps are up to 33 ms apart (measured), so two equal looks aren't enough. A window
+  still changing after 1 second is an app resizing itself: it's told and followed again, and
+  nothing is held until it has been still for 100 ms, whatever the mouse does meanwhile. A
+  resize by hand has a button down and is followed step by step, and a press during a hold
+  ends it.
   While a Space slides away its windows are still on screen for a moment with their title
   bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
   gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
@@ -1325,6 +1390,46 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
   once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
   its process, with no thread.
+- `place_above(own, id)` puts a window of ours directly above the host in the stacking order,
+  so the system itself hides it when another window covers the host, and shows it over the
+  host otherwise. `own` is the window's handle on Windows and its number on the Mac. It never
+  activates or focuses a window, and does nothing when ours is already there. Neither system
+  keeps ours there when the host comes forward: the watch tells a `Moved`, and the owner of our
+  window calls `place_above` again after its `read`. Our window must be an ordinary one while
+  it's placed. On the Mac a floating window's level wins and it shows over every window
+  (measured), so that is refused.
+- On Windows `place_above` is one `SetWindowPos` behind the window just above the host
+  (`platform/windows/above.rs`). Our window ends in the host's band: when the window just
+  above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
+  ordinary windows rather than behind that one, where it would become always-on-top and show
+  over everything. Most often the window just above a host is a hidden input window its own
+  thread keeps over it, ordinary like the host, and ours goes right behind that (seen on
+  Windows 11 with a real app in front). For the same reason ours counts as placed only when
+  it's just above the host
+  and in its band: the last always-on-top window sits just above the first ordinary one.
+  Nothing is ordered unless the host is still that process's and thread's window and ours is
+  the calling thread's own, and the order is read again after the call: when it can't be
+  confirmed `place_above` fails, and ours may have moved. The watch's foreground hook tells the
+  host coming forward. shortcut: a host raised without becoming the foreground window isn't
+  heard. shortcut: for a host with nothing ordinary above it ours is sent to the top of the
+  ordinary windows, and Windows doesn't always put a window there for a thread that isn't in
+  front (seen with hidden test windows only); `place_above` then fails and ours isn't placed.
+- On the Mac `place_above` is `orderWindow(.above, relativeTo:)` with the host's window number
+  (`platform/macos/above.rs`), which works across apps with no permission and changes neither
+  the front app nor the key window (measured on macOS 26.5). The watch's look reads the
+  on-screen list once, about 0.3 ms, for both the host's entry and the nearest window of ours in
+  front of it, and tells `Moved` when either changes. So a host raised by a click is seen at the
+  screen's rate, since the press starts the fast looks, and our window can be under it for a
+  frame; a host raised by the keyboard or another app is seen within a quarter of a second.
+  The look asks for a window of ours in front, not for the window directly above: while a host
+  is recorded or shared, macOS keeps a small window of the host's app directly above it, which
+  comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
+  a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
+  in front of the host, whatever stands between the two, and never fights for the place
+  directly above. A host that isn't on screen is refused, so a caller that last read it on
+  screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
+  when all our windows are brought forward at once, covers the host and not ours until the
+  host is next raised.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
   buttons agree, the caption is the bar's widest run clear of every exclusion, so buttons can be on
   either side. Otherwise it's the

@@ -728,6 +728,13 @@ pub(crate) fn caret(p: &EventPayload) -> Option<Cow<'_, CaretEvent>> {
     }))
 }
 
+pub(crate) fn input_write(p: &EventPayload) -> Option<Cow<'_, crate::InputWrite>> {
+    Some(Cow::Owned(crate::InputWrite {
+        stamp: string(p, "stamp")?.parse().ok()?,
+        shown: flag(p, "shown"),
+    }))
+}
+
 pub(crate) fn composition(p: &EventPayload) -> Option<Cow<'_, Composition>> {
     Some(Cow::Owned(Composition {
         composing: flag(p, "composing"),

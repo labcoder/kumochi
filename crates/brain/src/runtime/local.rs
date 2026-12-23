@@ -19,9 +19,10 @@ use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{Failure, Named, named};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
-use crate::coordinator::{Availability, Input, LocalArrival, Ready};
+use crate::context::window::Window;
+use crate::coordinator::{Availability, BuildKey, Input, LocalArrival, Ready};
 use crate::engines::local::LocalEngine;
-use crate::engines::{self, Engine, RunRequest};
+use crate::engines::{self, Cancel, Engine, RunRequest};
 
 /// One configured local server. A new endpoint or model is a new server with another name.
 #[derive(Debug)]
@@ -30,6 +31,8 @@ pub(super) struct LocalServer {
     model: LocalModelId,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
+    /// Its model's context size, when its list gives one; a turn asks for it otherwise.
+    context: Option<u32>,
     pub(super) fence: Fence,
 }
 
@@ -38,11 +41,20 @@ impl LocalServer {
         self.endpoint == saved.endpoint && self.model == saved.model
     }
 
-    /// Whether this is the server `local` arrived under: its tag, endpoint and model all.
+    /// Whether this is the server `local` arrived under.
     fn matches(&self, local: &LocalArrival) -> bool {
-        self.name().tag.0 == local.tag
-            && self.endpoint == local.endpoint
-            && self.model == local.model
+        self.arrival().same_server(local)
+    }
+
+    /// What a turn that arrives now carries of it.
+    fn arrival(&self) -> LocalArrival {
+        LocalArrival {
+            tag: self.name().tag.0,
+            endpoint: self.endpoint,
+            model: self.model.clone(),
+            screen: false,
+            window: self.context.map(|size| Window::of(Some(size))),
+        }
     }
 
     fn name(&self) -> Named {
@@ -174,12 +186,14 @@ impl Brain {
             .local
             .server
             .as_ref()
-            .filter(|server| local.is_some_and(|local| server.matches(local)))
+            .zip(local)
+            .filter(|(server, local)| server.matches(local))
         {
-            Some(server) => Box::new(LocalEngine::new(
+            Some((server, local)) => Box::new(LocalEngine::new(
                 server.endpoint,
                 server.name().slug,
                 server.model.clone(),
+                local.window.unwrap_or(Window::of(None)).answer(),
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -281,7 +295,8 @@ impl Brain {
         let events = self.account.reads_tx.clone();
         let (endpoint, model) = (saved.endpoint, saved.model.clone());
         let task = tokio::spawn(async move {
-            let result = catalog::lists(endpoint, &probe, &Budget::default(), &model).await;
+            let budget = Budget::default();
+            let result = catalog::lists(endpoint, &probe, &budget, &model).await;
             events.send(Event::LocalChecked { generation, result }).ok();
         });
         self.local.check = Some(LocalCheck {
@@ -305,12 +320,13 @@ impl Brain {
     }
 
     /// A check's answer, taken once: an answer for a check that ended or was replaced changes
-    /// nothing. A listed model makes the server Ready, taking pictures only when its saver says
-    /// so and its list doesn't say it reads text alone; anything else retires it.
+    /// nothing. A listed model makes the server Ready with the context size its list gives, taking
+    /// pictures only when its saver says so and its list doesn't say it reads text alone; anything
+    /// else retires it.
     pub(super) fn local_checked(
         &mut self,
         generation: u64,
-        result: Result<Listed, Failure>,
+        result: Result<(Listed, Option<u32>), Failure>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let Some(check) = self
@@ -327,12 +343,12 @@ impl Brain {
     fn settle_check(
         &mut self,
         LocalCheck { saved, fence, .. }: LocalCheck,
-        result: Result<Listed, Failure>,
+        result: Result<(Listed, Option<u32>), Failure>,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let reason = match result {
-            Ok(Listed::No) => ErrorKey::LocalModelGone.into(),
-            Ok(listed) => {
+            Ok((Listed::No, _)) => ErrorKey::LocalModelGone.into(),
+            Ok((listed, context)) => {
                 let pictures = saved.pictures && listed == Listed::Yes;
                 let server = match self
                     .local
@@ -340,15 +356,21 @@ impl Brain {
                     .as_mut()
                     .filter(|server| server.is(&saved))
                 {
-                    Some(server) if server.pictures == pictures => return Ok(()),
+                    Some(server) if server.pictures == pictures => {
+                        server.context = context;
+                        let arrival = server.arrival();
+                        self.coordinator.set_local_arrival(Some(arrival));
+                        return Ok(());
+                    }
                     Some(server) => {
-                        server.pictures = pictures;
+                        (server.pictures, server.context) = (pictures, context);
                         server
                     }
                     None => self.local.server.insert(LocalServer {
                         endpoint: saved.endpoint,
                         model: saved.model,
                         pictures,
+                        context,
                         fence,
                     }),
                 };
@@ -361,6 +383,26 @@ impl Brain {
         self.report_local(Availability::Unavailable(reason), link)
     }
 
+    /// Asks the server `local` names for its model's context size, which its list doesn't give, for
+    /// the build `key`, and answers [`Input::LocalSized`]. Dropping the [`Cancel`] ends the question
+    /// and closes its connection.
+    pub(super) fn size_local(&self, key: BuildKey, local: &LocalArrival) -> Cancel {
+        let server = self.local.server.as_ref();
+        let server = server.filter(|server| server.matches(local));
+        let asked = server.map(|server| (server.endpoint, server.fence.clone()));
+        let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
+        Cancel::spawn(None, async move {
+            let size = match asked {
+                Some((endpoint, fence)) => {
+                    catalog::sized(endpoint, &fence, &Budget::default(), &model).await
+                }
+                None => Err(Failure::Retired),
+            };
+            let size = size.map_err(Failure::user_error);
+            inputs.send(Input::LocalSized { key, size }).ok();
+        })
+    }
+
     /// Tells the coordinator what the local route can do now, its hold fence applied first.
     fn report_local(
         &mut self,
@@ -368,12 +410,7 @@ impl Brain {
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let arrival = match (&now, self.local.server.as_ref()) {
-            (Availability::Ready(_), Some(server)) => Some(LocalArrival {
-                tag: server.name().tag.0,
-                endpoint: server.endpoint,
-                model: server.model.clone(),
-                screen: false,
-            }),
+            (Availability::Ready(_), Some(server)) => Some(server.arrival()),
             _ => None,
         };
         self.coordinator.set_local_arrival(arrival);
@@ -413,6 +450,7 @@ impl Brain {
                 endpoint,
                 model,
                 pictures: false,
+                context: Some(32_768),
                 fence: Fence::default(),
             })
             .ready();

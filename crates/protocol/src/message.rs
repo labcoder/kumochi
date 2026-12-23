@@ -59,10 +59,10 @@ pub use issues::{
 };
 pub use local::{LocalServer, LocalServerState, LocalServerView, LoopbackAddress, LoopbackError};
 pub use pages::{
-    DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
-    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
-    TaskRunOutcome, TaskSeek, TaskState, TaskTotals, TaskWorking, ThreadCursor, ThreadRow,
-    WorkingTask,
+    DeliveryProof, EventId, FallbackReason, HistoryFailure, HistoryFailureCause,
+    MAX_LAST_LINE_BYTES, PageEvent, PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge,
+    TaskFact, TaskResult, TaskRun, TaskRunOutcome, TaskSeek, TaskState, TaskTotals, TaskWorking,
+    ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -1652,6 +1652,15 @@ pub enum DataToShell {
         thread: ThreadId,
         /// The part, or why nothing can be shown.
         part: ScenePreviewPart,
+    },
+    /// A display hint for a silent drawing line already sent as reply text.
+    ReplyUnsegmented {
+        /// The run whose reply is being shown.
+        run: RunId,
+        /// Inclusive start in run-global delivered UTF-8 bytes.
+        text_start: u32,
+        /// Exclusive end in run-global delivered UTF-8 bytes.
+        text_end: u32,
     },
 }
 

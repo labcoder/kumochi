@@ -182,6 +182,8 @@ pub enum Notice {
     TaskStopped,
     /// The next turn leaves out the ones before it, which were for a model on this computer.
     TurnsLeftOut,
+    /// Older turns no longer fit the context of the model on this computer.
+    OlderLeftOut,
     Screen,
 }
 
@@ -794,10 +796,17 @@ fn project_event(
                 Row::Notice,
             ));
         }
+        PageEventKind::OlderLeftOut => {
+            return Some((
+                RowKey::Notice(Notice::OlderLeftOut, Some(event.id)),
+                Row::Notice,
+            ));
+        }
         PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::SceneStep
-        | PageEventKind::NoVisual { .. } => return None,
+        | PageEventKind::NoVisual { .. }
+        | PageEventKind::FellBack { .. } => return None,
     };
     let screen = match &event.kind {
         PageEventKind::HeldTurn { screen } | PageEventKind::FailedHeldTurn { screen } => {

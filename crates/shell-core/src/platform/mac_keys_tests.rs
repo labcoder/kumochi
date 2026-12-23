@@ -501,8 +501,8 @@ fn only_a_chord_key_s_press_is_queued_and_its_release_says_what_is_held() {
         None
     );
     let held = time(edge(Key::ChordSecond, Edge::Up), CTRL).held;
-    assert_eq!(held.0, [PhysicalKey::new(59), None]);
-    assert_eq!(time(edge(other(0), Edge::Up), CTRL).held.0, [None, None]);
+    assert_eq!(held.0, [PhysicalKey::new(59), None, None, None]);
+    assert_eq!(time(edge(other(0), Edge::Up), CTRL).held.0, [None; 4]);
     let read = time(Event::Deadline, 0).read_chord;
     assert_eq!(
         read.map(|read| read(at)),
@@ -585,6 +585,23 @@ fn a_chord_takes_its_two_keys_from_the_sided_table() {
     }
 }
 
+/// Every saved chord has its keys' Carbon modifiers, once each whichever side. Mutations: read left
+/// keys alone; stop at two keys.
+#[test]
+fn any_chord_has_its_carbon_modifiers_whichever_side() {
+    for (modifiers, function, expected) in [
+        (1, Some(6), 0x1000),
+        (2, Some(6), 0x1000),
+        (1 | 2, Some(6), 0x1000),
+        (4 | 128, None, 0x0900),
+        (32 | 64, Some(6), 0x0300),
+        (1 | 4 | 64, Some(6), 0x1900),
+    ] {
+        let chord = ShortcutChord::new(modifiers, function).expect("a valid chord");
+        assert_eq!(carbon(chord), expected, "{modifiers}");
+    }
+}
+
 /// Left Control and left Command are the gesture's chord as left Control and left Option are, and
 /// left Option is then another key. Mutations: keep left Option's bit in the chord; tick or
 /// re-arm on it.
@@ -622,5 +639,5 @@ fn control_and_command_are_a_chord_and_option_is_then_another_key() {
     assert_eq!(chord.next_fire(None, Flags(OPT), now), None);
     let up = edge(Key::ChordFirst, Edge::Up);
     let held = chord.event_time(up, now, Flags(CMD), None, None).held;
-    assert_eq!(held.0, [None, PhysicalKey::new(55)]);
+    assert_eq!(held.0, [None, PhysicalKey::new(55), None, None]);
 }

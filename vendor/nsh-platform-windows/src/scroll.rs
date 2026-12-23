@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
 //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
 //! their offsets, wheel / touchpad / touch / keyboard scrolling with
 //! momentum, snapping, the core's scroll requests and scroll events.
@@ -765,22 +765,31 @@ pub(crate) fn reveal_area(
 }
 
 /// Keyboard scrolling (arrows by a line, Page Up / Page Down and Space /
-/// Shift+Space by a page, Home / End to the edges) of the innermost
-/// scroll view under `(x, y)` (in the window the key came to, as the
-/// pointer's input; its middle when the pointer is outside it) that can
-/// move that way. Fields keep their keys, also those they do not use: Down
-/// in a one-line field is no scroll. True when handled.
+/// Shift+Space by a page, Home / End to the edges) of a focused scroll
+/// view on its axis, otherwise of the innermost scroll view under `(x, y)`
+/// that can move that way. Fields keep their keys, also those they do not
+/// use: Down in a one-line field is no scroll. True when handled.
 pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, x: f32, y: f32) -> bool {
     let Some((horizontal, m)) = key_move(event) else {
         return false;
     };
-    if crate::text_input::focused(surface).is_some() {
-        return false;
-    }
     // The root of the window the key came to, as for the pointer's input:
     // in a window of the app's own (`<Window>`, the main one included) a
     // pick from the surface's root stops at the window's node.
     let root = surface.input_root();
+    if let Some(view) = crate::keyboard::focused_in(surface, root.id())
+        && view
+            .state()
+            .scroll
+            .as_ref()
+            .is_some_and(|s| s.behavior.enabled && s.horizontal == horizontal)
+    {
+        shared::key_scroll(&Host::new(surface, &view), m, horizontal);
+        return true;
+    }
+    if crate::text_input::focused(surface).is_some() {
+        return false;
+    }
     let (w, h) = {
         let size = root.state().frame.size;
         (size.width.0, size.height.0)
@@ -1110,6 +1119,27 @@ mod tests {
             ..key(VK_DOWN.0, none)
         };
         assert_eq!(key_move(&up), None);
+    }
+
+    #[test]
+    fn a_focused_viewport_scrolls_without_the_pointer() {
+        let surface = Surface::new(Default::default());
+        let root = surface.input_root();
+        root.state_mut().frame.size = nsh_core::geometry::size(Points(400.0), Points(200.0));
+        let view = scroll_view(100.0, 100.0, (100.0, 1000.0), false);
+        {
+            let mut state = view.state_mut();
+            state.props.focusable = Some(true);
+            state.scroll.as_mut().unwrap().behavior.enabled = true;
+        }
+        view.insert_before(&root, None);
+        let next = key(VK_NEXT.0, Modifiers::default());
+        assert!(!super::key(&surface, &next, 250.0, 10.0));
+        assert!(super::key(&surface, &next, 10.0, 10.0));
+        assert!(crate::keyboard::focus_control(&surface, &view));
+        assert!(super::key(&surface, &next, 250.0, 10.0));
+        let left = key(VK_LEFT.0, Modifiers::default());
+        assert!(!super::key(&surface, &left, 250.0, 10.0));
     }
 
     #[test]

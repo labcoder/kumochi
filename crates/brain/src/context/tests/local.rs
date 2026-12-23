@@ -4,6 +4,7 @@ use kumochi_protocol::message::{ChoiceRead, ConnectionKind};
 
 use super::*;
 use crate::context::local::build_local;
+use crate::context::window::{Limits, Window};
 use crate::dispatch::ToolOutput;
 
 fn local() -> ModelChoice {
@@ -84,6 +85,20 @@ fn drawn(
     drawings: &crate::drawing::Digest,
     bound: usize,
 ) -> Result<Built, BuildError> {
+    let limits = Limits {
+        bound,
+        ..Window::of(Some(262_144)).limits(run.origin)
+    };
+    limited(world, run, turn, drawings, limits)
+}
+
+fn limited(
+    world: &World,
+    run: &RunSnapshot,
+    turn: (ThreadId, RunId),
+    drawings: &crate::drawing::Digest,
+    limits: Limits,
+) -> Result<Built, BuildError> {
     let reader = Connection::open(world.scratch.db()).expect("reader");
     build_local(
         Snapshot::begin(&reader).expect("snapshot"),
@@ -92,7 +107,7 @@ fn drawn(
         turn.1,
         None,
         drawings,
-        bound,
+        limits,
     )
 }
 
@@ -213,10 +228,10 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     assert_eq!(offered, ["draw"]);
     let properties = built.request.tools[0].parameters["properties"]
         .as_object()
-        .expect("closed tool properties");
+        .expect("the full draw tool fits");
     assert_eq!(
         properties.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["alt", "links", "shapes"]
+        ["records"]
     );
 }
 
@@ -509,13 +524,105 @@ fn older_runs_go_first_and_an_oversized_turn_has_no_room() {
             .request,
     );
     let current_only = vec![asked("current")];
+    let all = built(&world, &run, (task, current), whole).expect("built");
+    assert_eq!((all.request.input.len(), all.left_out), (3, false));
     let short = built(&world, &run, (task, current), whole - 1).expect("built");
-    assert_eq!(short.request.input, current_only);
+    assert_eq!(
+        (&short.request.input, short.left_out),
+        (&current_only, true)
+    );
     let alone = crate::context::bound::request_bytes(&short.request);
     assert!(matches!(
         built(&world, &run, (task, current), alone - 1),
         Err(BuildError::TooLarge { room: None })
     ));
+}
+
+/// A context too small for the drawing tool gets chat without it: no tool, nothing about drawings,
+/// and an instruction to say so when asked for one. One that holds it isn't told that.
+#[test]
+fn a_small_context_is_offered_no_drawing_and_told_to_say_so() {
+    const TOLD: &str = "You can't draw for the user in this conversation";
+    let mut world = world("ctx-local-small");
+    let (task, _) = world.run(None, "ask", None);
+    on_local(&mut world, task);
+    let (_, current) = local_run(&mut world, task, "draw a cat", None);
+    let run = local_snapshot(task);
+    let drawings = crate::drawing::Digest::of(r#"[{"begin":{"name":"box"},"objects":[]}]"#);
+    for (size, draws) in [(Some(1_024), false), (None, true), (Some(32_768), true)] {
+        let limits = Window::of(size).limits(run.origin);
+        let bound = limits.bound;
+        let built = limited(&world, &run, (task, current), &drawings, limits).expect("built");
+        let request = &built.request;
+        let last = request.input.last().map(said).expect("a turn");
+        assert_eq!(
+            (
+                request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.name)
+                    .collect::<Vec<_>>(),
+                request.instructions.contains(TOLD),
+                last.as_str(),
+            ),
+            if draws {
+                (
+                    vec!["draw"],
+                    false,
+                    r#"draw a cat
+Drawings on screen: [{"begin":{"name":"box"},"objects":[]}]"#,
+                )
+            } else {
+                (vec![], true, "draw a cat")
+            },
+            "{size:?}"
+        );
+        assert!(crate::context::bound::request_bytes(request) <= bound);
+    }
+}
+
+/// The store stops reading at a run boundary by what it holds, which counts what a narration's row
+/// keeps beside its text though no request carries that: older runs left unread are left out, even
+/// when all that was read fits.
+#[test]
+fn a_history_read_that_stopped_early_left_older_turns_out() {
+    let mut world = world("ctx-local-stopped");
+    let (task, _) = world.run(None, "older", None);
+    on_local(&mut world, task);
+    let (_, narrated) = world.run(Some(task), "a drawing", None);
+    let call = format!(r#"{{"draw_call":"{}"}}"#, "c".repeat(48));
+    for _ in 0..64 {
+        world
+            .store
+            .conn_for_tests()
+            .execute(
+                "INSERT INTO events (thread, run, kind, text, body, created_ms)
+                 VALUES (?1, ?2, 'assistant_text', 'ok', ?3, 1)",
+                rusqlite::params![
+                    i64::try_from(task.0).expect("small"),
+                    i64::try_from(narrated.0).expect("small"),
+                    call
+                ],
+            )
+            .expect("narrated");
+    }
+    let (_, current) = local_run(&mut world, task, "current", None);
+    let run = local_snapshot(task);
+    let all = built(&world, &run, (task, current), BOUND).expect("built");
+    assert!(!all.left_out);
+    let limits = Window::of(None).limits(run.origin);
+    let raw = 64 * (call.len() + "ok".len());
+    let limits = Limits {
+        bound: raw - 1,
+        ..limits
+    };
+    let none = crate::drawing::Digest::default();
+    let built = limited(&world, &run, (task, current), &none, limits).expect("built");
+    let oldest = built.request.input.first().map(said);
+    assert_eq!(
+        (oldest.as_deref(), built.left_out),
+        (Some("a drawing"), true)
+    );
 }
 
 /// A run too big for the room ends the history there: no older run fills in behind it.

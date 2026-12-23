@@ -30,6 +30,8 @@ mod draw_tool;
 mod drawing;
 #[path = "engine_tests.rs"]
 mod engines;
+#[path = "fallback_tests.rs"]
+mod fallback;
 #[path = "history_failure_tests.rs"]
 mod history_failure;
 #[path = "hold_tests.rs"]
@@ -213,6 +215,7 @@ fn built(run: RunId, attempt: u64, sources: &[ThreadId]) -> Input {
         },
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: request(),
             sources: sources.to_vec(),
         }),
@@ -625,7 +628,7 @@ fn a_stop_before_the_turn_is_stored_ends_it_after_the_turn_and_the_engine_never_
             text: None,
             revealed: Some(Vec::new()),
             clear: None,
-            end: RunEnd::Interrupted(Interruption::Stop),
+            end: RunEnd::Interrupted(Interruption::StoppedUnsent),
         })]
     );
 }
@@ -1379,7 +1382,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
                 text: None,
                 revealed: Some(Vec::new()),
                 clear: None,
-                end: RunEnd::Interrupted(Interruption::Stop),
+                end: RunEnd::Interrupted(Interruption::StoppedUnsent),
             }),
             turn(c, "c", None),
         ]

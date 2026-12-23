@@ -148,6 +148,8 @@ pub struct Item {
     /// Whether its layout's halo paints under its strokes: ink with no backing of its own, so
     /// it reads over any desktop. An item that paints its own backing has none.
     pub halo: bool,
+    /// Whether every label it paints lies whole on one of its own fills, of at least half opacity.
+    pub grounded: bool,
 }
 // Every prepared object holds one, so a field that grows it grows the scene's retained bytes.
 #[cfg(target_pointer_width = "64")]

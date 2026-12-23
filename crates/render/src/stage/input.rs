@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use super::{Color, Cursor, Failure, GeometryId, index, push};
+use super::{Color, Cursor, Failure, GeometryId, Layer, index, push};
 use crate::limits::{BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, PICTURES};
 
 /// A run of points or text bytes in the input.
@@ -37,15 +37,25 @@ pub enum Align {
     Right,
 }
 
-/// Which paint rings a label's glyphs.
+/// Which paint rings a label's glyphs, or what backs them instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelHalo {
     /// No halo.
     Off,
+    /// No halo: its item's own fill backs it, so an override that recolours the fill leaves the
+    /// label an ink that reads on it.
+    Filled,
     /// Use the supplied page paint unchanged.
     Page,
     /// Static overlay text may use the other built-in surface.
     Contrast,
+}
+
+impl LabelHalo {
+    /// Whether a halo rings the glyphs.
+    pub(crate) fn rings(self) -> bool {
+        matches!(self, Self::Page | Self::Contrast)
+    }
 }
 
 /// One primitive's header; points and text live beside it in the input.
@@ -59,8 +69,8 @@ pub enum Shape {
         radius: f32,
         /// Pieces per corner, counted at the scale the scene crate charged it at.
         segments: u32,
-        /// Fill colour.
-        fill: Option<Color>,
+        /// Fill colour and whether it is regular ink or the backing for a late label.
+        fill: Option<(Color, Layer)>,
         /// Border colour and width, and whether its part's halo bands it.
         border: Option<(Color, f32, bool)>,
     },

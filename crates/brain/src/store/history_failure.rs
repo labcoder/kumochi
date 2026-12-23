@@ -6,22 +6,31 @@ pub(super) const MAX_REASON_BYTES: u32 = 48;
 /// not `failed`, so its task still reads as stopped.
 pub(super) const REPLACED_UNSENT: &str = "connection/replaced/not_sent";
 
-/// SQL for the recorded failure a page may show for the user event `e` of run `r`: a failed run's
-/// reason, and [`REPLACED_UNSENT`] while no later turn of the thread may have sent the message as
-/// history. A later turn recorded as not sent carried nothing, and a repeated message is left out
-/// of the history, as is one sent on to a cloud model that never got it, but for a local model.
-macro_rules! shown_reason {
+/// The reason of a run the user stopped before any grant could carry its turn, `interrupted` too.
+pub(super) const STOPPED_UNSENT: &str = "connection/stopped/not_sent";
+
+/// SQL for whether a page marks the user event `e` of run `r` as failed: the run failed, or was
+/// stopped or replaced unsent. A message recorded as not sent or not accepted is marked only while
+/// no later turn of the thread may have delivered it as history. A turn recorded as not sent carried
+/// nothing, and one not accepted left the app but delivered no more than a message not accepted
+/// itself. A turn carries only what its model may read, as `Snapshot::conversation` picks it: a
+/// cloud one the cloud's messages, and a local server's also its own and ones sent on that never
+/// reached a cloud model. A repeated message is left out of the history.
+macro_rules! shown_failed {
     () => {
-        "CASE WHEN r.state = 'failed' THEN r.reason
-              WHEN r.state = 'interrupted' AND r.reason = 'connection/replaced/not_sent' AND (
-                  EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
-                  OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
-                                 AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'
-                                 AND (r.sent_on IS NULL OR l.local_tag IS NOT NULL)))
-              THEN r.reason END"
+        "(r.state = 'failed' OR coalesce(r.reason, '') GLOB 'connection/*/not_sent') AND (
+             (coalesce(r.reason, '') NOT GLOB 'connection/*/not_sent'
+              AND coalesce(r.reason, '') NOT GLOB 'connection/*/not_accepted')
+             OR EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
+             OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
+                            AND (r.cloud = 1 OR (l.local_tag IS NOT NULL
+                                 AND (r.sent_on IS NOT NULL OR r.local_tag IS l.local_tag)))
+                            AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'
+                            AND (r.reason GLOB 'connection/*/not_sent'
+                                 OR coalesce(l.reason, '') NOT GLOB 'connection/*/not_accepted')))"
     };
 }
-pub(super) use shown_reason;
+pub(super) use shown_failed;
 
 pub(super) fn encode(failure: HistoryFailure) -> String {
     let cause = match failure.cause {
@@ -34,6 +43,7 @@ pub(super) fn encode(failure: HistoryFailure) -> String {
         HistoryFailureCause::Refused => "refused",
         HistoryFailureCause::AnthropicRetention => "anthropic_retention",
         HistoryFailureCause::Replaced => "replaced",
+        HistoryFailureCause::Stopped => "stopped",
     };
     let delivery = match failure.delivery {
         DeliveryProof::NotSent => "not_sent",
@@ -60,6 +70,7 @@ pub(super) fn decode(reason: &[u8]) -> Option<HistoryFailure> {
             "refused" => HistoryFailureCause::Refused,
             "anthropic_retention" => HistoryFailureCause::AnthropicRetention,
             "replaced" => HistoryFailureCause::Replaced,
+            "stopped" => HistoryFailureCause::Stopped,
             _ => return None,
         },
         delivery: match delivery {
@@ -100,6 +111,7 @@ mod tests {
                 "anthropic_retention",
             ),
             (HistoryFailureCause::Replaced, "replaced"),
+            (HistoryFailureCause::Stopped, "stopped"),
         ];
         let mut largest = 0;
         for (cause, code) in causes {

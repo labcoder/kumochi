@@ -1696,35 +1696,107 @@ fn picker_confirm(
     );
 }
 
-#[test]
-fn the_panel_is_told_once_when_the_first_and_last_target_change_availability() {
-    use kumochi_protocol::geometry::PhysicalRect;
-    use kumochi_shell_core::presence::geometry::Position;
-
-    const AREA: PhysicalRect = PhysicalRect {
+const DISMISS_AREA: kumochi_protocol::geometry::PhysicalRect =
+    kumochi_protocol::geometry::PhysicalRect {
         origin: [0, 0],
         size: [2560, 1440],
     };
-    let jobs = Jobs::default();
-    let (mut shell, heard, stage) = escapable(&jobs);
+
+fn dismissal_panel(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let (mut shell, heard, stage) = escapable(jobs);
     let now = Instant::now();
     let dock =
         DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1440], 1.0, None).expect("dock");
-    shell.drive(|driver| driver.drawings.primary = || Some((AREA, 1.0)));
+    shell.drive(|driver| driver.drawings.primary = || Some((DISMISS_AREA, 1.0)));
     shell.native(NativeEvent::DockPlaced(Some(dock)), now);
     shell.native(NativeEvent::Display(Changed::default()), now);
     open(&mut shell);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
-    let changes = |shell: &mut Shell| {
-        let mut changed = Vec::new();
-        super::settle(shell, &mut |_| {}, &mut |event| {
-            if let Next::DismissAvailable(available) = event {
-                changed.push(available);
-            }
-        });
-        changed
+    (shell, heard, stage)
+}
+
+pub(super) fn dismissal_updates(shell: &mut Shell) -> Vec<bool> {
+    let mut changed = Vec::new();
+    super::settle(shell, &mut drop, &mut |event| {
+        if let Next::DismissAvailable(available) = event {
+            changed.push(available);
+        }
+    });
+    changed
+}
+
+#[test]
+fn a_failed_primary_read_is_retried_on_the_next_drawing_sample_not_an_idle_turn() {
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = dismissal_panel(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(FILLED)), 20));
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("the drawing opens one host");
     };
+    shell.stage(stage.opened_on(
+        host,
+        request,
+        kumochi_render::Opened {
+            origin: DISMISS_AREA.origin,
+            size: DISMISS_AREA.size,
+            scale: 1.0,
+            excluded: None,
+        },
+    ));
+    shell.drawn();
+    shell.drive(|driver| {
+        driver.drawings.primary = || {
+            READS.with(|reads| {
+                let first = reads.replace(reads.get() + 1) == 0;
+                (!first).then_some((DISMISS_AREA, 1.0))
+            })
+        };
+    });
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 1);
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 1, "the same sample costs no display read");
+
+    let receipt = stage
+        .answer(Outcome::Presented, None)
+        .expect("the first paint");
+    shell.stage(receipt);
+    shell.drawn();
+    assert_eq!(dismissal_updates(&mut shell), [true]);
+    assert_eq!(READS.get(), 2);
+
+    let mut next = rect("next");
+    next.start = kumochi_scene::record::Start::Now;
+    shell.apply(scene(1, commit_frame(A, 1, next), 20));
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the next paint on the same host"),
+    );
+    shell.drawn();
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 2, "the same display and host already matched");
+}
+
+#[test]
+fn the_panel_is_told_once_when_the_first_and_last_target_change_availability() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = dismissal_panel(&jobs);
+    let now = Instant::now();
+    let changes = dismissal_updates;
     assert_eq!(changes(&mut shell), [false; 0]);
     dismissible_drawing(&mut shell);
     assert_eq!(changes(&mut shell), [false; 0], "nothing is presented");
@@ -1733,8 +1805,8 @@ fn the_panel_is_told_once_when_the_first_and_last_target_change_availability() {
             host,
             request,
             kumochi_render::Opened {
-                origin: AREA.origin,
-                size: AREA.size,
+                origin: DISMISS_AREA.origin,
+                size: DISMISS_AREA.size,
                 scale: 1.0,
                 excluded: None,
             },

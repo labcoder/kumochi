@@ -1,8 +1,11 @@
-use kumochi_protocol::message::{DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause};
+use kumochi_protocol::message::{
+    DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause, SceneCuts,
+};
 
+use super::super::history_failure::delivery;
 use super::{
-    Coordinator, Effect, Failure, Input, Interruption, R, RunEnd, SendKey, T, TurnEvent, end_run,
-    engine_key, started,
+    BuildKey, Coordinator, Effect, Failure, Input, Interruption, R, RunEnd, SendKey, StoreOp, T,
+    TurnEvent, end_run, engine_key, fresh, started,
 };
 use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
 use crate::engines::{EngineFailure, Finish};
@@ -128,22 +131,171 @@ fn a_spent_live_budget_keeps_its_cause() {
 #[test]
 fn a_spent_budget_keeps_its_cause_on_every_route() {
     use crate::connections::{anthropic, local};
-    use crate::coordinator::history_failure;
 
     for failure in [
         EngineFailure::Stream(Responses::Spent),
         EngineFailure::Anthropic(anthropic::error::Failure::Spent),
         EngineFailure::Local(local::Failure::Spent),
     ] {
-        assert_eq!(
-            history_failure::cause(&failure),
-            Some((
-                HistoryFailureCause::LiveBudgetSpent,
-                Some(DeliveryProof::NotSent)
+        let effects = finish(&mut started(), failure.clone());
+        assert!(
+            effects.contains(&end_run(
+                None,
+                None,
+                saved(HistoryFailureCause::LiveBudgetSpent, DeliveryProof::NotSent)
             )),
             "{failure:?}"
         );
     }
+}
+
+fn anthropic(status: u16, origin: RejectionOrigin) -> EngineFailure {
+    use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
+    use kumochi_protocol::Secret;
+    use zeroize::Zeroizing;
+
+    let mut refusal =
+        ProviderFailure::answered(status, Secret::new(Zeroizing::new(Vec::new()))).unwrap();
+    refusal.origin = origin;
+    EngineFailure::Anthropic(Anthropic::Provider(refusal))
+}
+
+fn responses(status: u16, origin: RejectionOrigin) -> EngineFailure {
+    EngineFailure::Stream(Responses::Provider(ProviderError {
+        origin,
+        ..ProviderError::answered(status, b"")
+    }))
+}
+
+/// Mutations: take a refusal that isn't whole; take `Transport` as not sent.
+#[test]
+fn only_a_finished_refusal_or_an_unopened_connection_proves_a_granted_request_undelivered() {
+    use crate::connections::anthropic::error::Failure as Anthropic;
+    use DeliveryProof::{NotAccepted, NotSent};
+    use RejectionOrigin::{AfterUpload, Unproven, Whole};
+
+    let mut core = started();
+    grant(&mut core);
+    let key = engine_key(&core, R);
+    let mut cases = vec![
+        (EngineFailure::Stream(Responses::Unreachable), Some(NotSent)),
+        (
+            EngineFailure::Anthropic(Anthropic::Unreachable),
+            Some(NotSent),
+        ),
+        (EngineFailure::Stream(Responses::Transport), None),
+        (EngineFailure::Anthropic(Anthropic::Transport), None),
+        (EngineFailure::Stream(Responses::Truncated), None),
+        (EngineFailure::Anthropic(Anthropic::Truncated), None),
+        (EngineFailure::Stream(Responses::Spent), None),
+        (EngineFailure::Access(None), None),
+        (EngineFailure::Provider, None),
+        (
+            EngineFailure::ClaudeSignedOut {
+                notice: ErrorKey::ClaudeCodeSignedOut.into(),
+            },
+            None,
+        ),
+        (responses(200, Unproven), None),
+        (anthropic(200, Unproven), None),
+    ];
+    for status in [401, 402, 403, 429, 500, 502, 503, 504, 529] {
+        cases.push((responses(status, Whole), Some(NotAccepted)));
+        cases.push((anthropic(status, Whole), Some(NotAccepted)));
+        for origin in [AfterUpload, Unproven] {
+            cases.push((responses(status, origin), None));
+            cases.push((anthropic(status, origin), None));
+        }
+    }
+    for (failure, proof) in cases {
+        let run = core.current.live().unwrap();
+        assert_eq!(delivery(key, run, &failure), proof, "{failure:?}");
+        for other in [
+            BuildKey { round: 2, ..key },
+            BuildKey {
+                attempt: key.attempt + 1,
+                ..key
+            },
+        ] {
+            assert_eq!(
+                delivery(other, run, &failure),
+                None,
+                "{other:?} {failure:?}"
+            );
+        }
+    }
+}
+
+/// Before a grant only a failure that stopped the send itself says anything: a refusal then
+/// answered another request, such as a compaction's.
+#[test]
+fn before_any_grant_only_a_send_that_never_started_proves_not_sent() {
+    let core = started();
+    let (key, run) = (engine_key(&core, R), core.current.live().unwrap());
+    for (failure, proof) in [
+        (EngineFailure::Access(None), Some(DeliveryProof::NotSent)),
+        (
+            EngineFailure::Stream(Responses::Spent),
+            Some(DeliveryProof::NotSent),
+        ),
+        (responses(429, RejectionOrigin::Whole), None),
+        (EngineFailure::Stream(Responses::Transport), None),
+    ] {
+        assert_eq!(delivery(key, run, &failure), proof, "{failure:?}");
+        let later = BuildKey { round: 2, ..key };
+        assert_eq!(delivery(later, run, &failure), None, "{failure:?}");
+    }
+}
+
+/// History keeps a 4xx's cause as not accepted whatever its body was, as it always has, and a 5xx
+/// that names one only when the refusal is whole. Mutations: save only whole refusals; save every
+/// status.
+#[test]
+fn a_4xx_keeps_its_cause_without_a_whole_body_and_a_5xx_needs_one() {
+    use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
+    use RejectionOrigin::{AfterUpload, Unproven, Whole};
+    use kumochi_protocol::Secret;
+    use zeroize::Zeroizing;
+
+    const BILLING: &[u8] = include_bytes!("../../fixtures/anthropic/billing-error.json");
+    let kept = saved(
+        HistoryFailureCause::AnthropicCredit,
+        DeliveryProof::NotAccepted,
+    );
+    let generic = RunEnd::Failed(Failure::Engine);
+    for (status, origin, end) in [
+        (402, Whole, kept),
+        (402, AfterUpload, kept),
+        (402, Unproven, generic),
+        (503, Whole, kept),
+        (503, AfterUpload, generic),
+        (503, Unproven, generic),
+    ] {
+        let mut core = started();
+        grant(&mut core);
+        let body = Secret::new(Zeroizing::new(BILLING.to_vec()));
+        let mut refusal = ProviderFailure::answered(status, body).unwrap();
+        refusal.origin = origin;
+        let failure = EngineFailure::Anthropic(Anthropic::Provider(refusal));
+        let effects = finish(&mut core, failure);
+        assert!(
+            effects.contains(&end_run(None, None, end)),
+            "{status} {origin:?}: {effects:?}"
+        );
+    }
+}
+
+/// An unreachable host is still saved and shown as it was before it had a name of its own.
+#[test]
+fn an_unreachable_host_keeps_the_generic_history_and_notice() {
+    let mut core = started();
+    grant(&mut core);
+    let effects = finish(&mut core, EngineFailure::Stream(Responses::Unreachable));
+    assert!(effects.contains(&end_run(None, None, RunEnd::Failed(Failure::Engine))));
+    assert_eq!(
+        Responses::Unreachable.user_error(),
+        Responses::Transport.user_error()
+    );
 }
 
 #[test]
@@ -227,5 +379,62 @@ fn a_replaced_message_is_not_sent_only_before_any_grant() {
             effects.contains(&end_run(None, None, RunEnd::Interrupted(why))),
             "{granted}"
         );
+    }
+}
+
+/// Esc and Stop reach the brain as `Stop`, or as `StopScenes` while a drawing shows. Either saves
+/// the message as not sent only while no grant could have carried it, its turn stored or not.
+/// Mutation: save every stopped run as not sent, or none.
+#[test]
+fn a_stopped_message_is_not_sent_only_before_any_grant() {
+    let stops: [fn() -> Input; 2] = [
+        || Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        },
+        || Input::StopScenes {
+            run: R,
+            cuts: SceneCuts::new(Vec::new()).expect("no cuts"),
+        },
+    ];
+    let unstored = || {
+        let mut core = fresh();
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: Some(T),
+            text: "hi".into(),
+        })
+        .expect("turn");
+        core
+    };
+    let granted = || {
+        let mut core = started();
+        grant(&mut core);
+        core
+    };
+    for (state, why) in [
+        ("unstored", Interruption::StoppedUnsent),
+        ("ungranted", Interruption::StoppedUnsent),
+        ("granted", Interruption::Stop),
+    ] {
+        for stop in stops {
+            let mut core = match state {
+                "unstored" => unstored(),
+                "granted" => granted(),
+                _ => started(),
+            };
+            let mut effects = core.handle(stop()).expect("current");
+            if state == "unstored" {
+                effects.extend(core.handle(Input::TurnStored { run: R }).expect("ending"));
+            }
+            let ends: Vec<_> = effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::Store(StoreOp::EndRun { end, .. }) => Some(*end),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, [RunEnd::Interrupted(why)], "{state}: {:?}", stop());
+        }
     }
 }

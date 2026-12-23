@@ -114,7 +114,7 @@ struct PendingStop {
 /// Failures that may restore a submission before its run starts answering, whether or not the brain
 /// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
 /// image that could no longer go before any send.
-const RECONNECT: [ErrorKey; 10] = [
+const RECONNECT: [ErrorKey; 11] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -124,6 +124,7 @@ const RECONNECT: [ErrorKey; 10] = [
     ErrorKey::RenewalUnconfirmed,
     ErrorKey::LocalNotAnswering,
     ErrorKey::LocalModelGone,
+    ErrorKey::LocalTooLong,
     ErrorKey::ImageUnavailable,
 ];
 /// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
@@ -268,6 +269,27 @@ impl Shown {
         let text = self.text.get(range.start.min(end)..end).unwrap_or_default();
         let reached = self.pacing.revealed() >= self.text.len();
         (text, self.cut && reached && range.end > self.text.len())
+    }
+
+    /// The part-relative ranges of visible silent text while the run is paced. Empty once pacing
+    /// opens, when the whole part is named. Final edges stay inside the retained UTF-8 text.
+    pub fn unspoken(&self, part: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let range = self.turn.part(part);
+        let (text, _) = self.part(part);
+        self.pacing.unspoken().filter_map(move |silent| {
+            let start = silent.start.saturating_sub(range.start);
+            let end = silent
+                .end
+                .min(range.end)
+                .saturating_sub(range.start)
+                .min(text.len());
+            if start >= end {
+                return None;
+            }
+            let start = text.ceil_char_boundary(start);
+            let end = text.floor_char_boundary(end);
+            (start < end).then_some(start..end)
+        })
     }
 }
 
@@ -580,8 +602,16 @@ impl Runs {
         self.choice.asked(self.revision, self.thread())
     }
 
+    /// `EventsChanged`: a turn may have tied `thread` to its local model for good, so its choice is
+    /// read again while it's the target; the last answer shows until then.
+    pub fn events_changed(&mut self, thread: ThreadId) {
+        self.choice.sync(self.revision, self.thread());
+        self.choice.changed(thread);
+    }
+
     /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,
-    /// reconnect, or a write whose answer was lost. Send it on the control pipe.
+    /// reconnect, a change to the chat's stored events, or a write whose answer was lost. Send it on
+    /// the control pipe.
     pub fn model_read(&mut self, now: Instant) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
         // A read, and a read's retry, move no screen target: only an answer does. Counting
@@ -1075,7 +1105,11 @@ impl Runs {
     pub fn stoppable(&self) -> Option<RunId> {
         self.live
             .map(|live| live.run)
-            .filter(|run| *run > self.fence && self.owned_disposition(*run) == RunDisposition::Live)
+            .filter(|&run| !self.output_fenced(run))
+    }
+
+    pub fn output_fenced(&self, run: RunId) -> bool {
+        run <= self.fence || self.owned_disposition(run) == RunDisposition::Stopped
     }
 
     /// Whether `run` is the live run and its terminal `RunState` came before its `RunEnd`.
@@ -1919,13 +1953,7 @@ impl Runs {
                     self.answered_from(run);
                 }
             }
-            DataToShell::RunEnd { run } => {
-                self.end_expression_data(run);
-                self.end(run, |live| live.data_ended = true);
-                if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
-                    shown.pacing.ended();
-                }
-            }
+            DataToShell::RunEnd { run } => self.end_data(run),
             DataToShell::ReplySpeech { run, spoken } => {
                 if let Some(shown) = self.view(run) {
                     if spoken {
@@ -1945,6 +1973,11 @@ impl Runs {
                     shown.pacing.segment(segment, text_end, Instant::now());
                 }
             }
+            DataToShell::ReplyUnsegmented {
+                run,
+                text_start,
+                text_end,
+            } => self.reply_unsegmented(run, text_start..text_end),
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
             DataToShell::Work { run, work } => {
                 if let Some(shown) = self.view(run) {
@@ -1983,6 +2016,23 @@ impl Runs {
         }
     }
 
+    fn end_data(&mut self, run: RunId) {
+        self.end_expression_data(run);
+        self.end(run, |live| live.data_ended = true);
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+            shown.pacing.ended();
+        }
+    }
+
+    fn reply_unsegmented(&mut self, run: RunId, range: std::ops::Range<u32>) {
+        if matches!(self.answer_text, AnswerText::HistoryPrefix)
+            && self.shown.as_ref().is_some_and(|shown| shown.run == run)
+            && let Some(shown) = self.view(run)
+        {
+            shown.pacing.unsegmented(range, &shown.text);
+        }
+    }
+
     /// Output of the live run of the target thread proves the thread stored, since a run's
     /// engine starts only once its turn is; an older run's output proves nothing.
     fn answered_from(&mut self, run: RunId) {
@@ -2013,10 +2063,7 @@ impl Runs {
 
     /// The view `run`'s data goes to, if it isn't fenced or older than the view.
     fn view(&mut self, run: RunId) -> Option<&mut Shown> {
-        if run <= self.fence
-            || self.owned_disposition(run) == RunDisposition::Stopped
-            || self.shown.as_ref().is_some_and(|shown| run < shown.run)
-        {
+        if self.output_fenced(run) || self.shown.as_ref().is_some_and(|shown| run < shown.run) {
             return None;
         }
         if self.shown.as_ref().is_none_or(|shown| run > shown.run) {
@@ -2050,6 +2097,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::Work { run, .. }
         | DataToShell::ReplySpeech { run, .. }
         | DataToShell::ReplySegment { run, .. }
+        | DataToShell::ReplyUnsegmented { run, .. }
         | DataToShell::ReplyMood { run, .. }
         | DataToShell::StepCommit { run, .. }
         | DataToShell::RunEnd { run }

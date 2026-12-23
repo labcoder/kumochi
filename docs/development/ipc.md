@@ -191,10 +191,11 @@ The default 10-second startup and 2-second final-PCM drain bounds can be shorten
 connection's tuning. Expiry is terminal but never releases an unconfirmed device owner.
 
 `EventsChanged { thread }` (data tag 24) says a thread's stored events changed with no run frame,
-such as a held turn's picture marked sent. The brain sends it only on the hold's own connection,
-after queuing the write, so any page read that follows it waits for that write attempt to finish,
-which doesn't prove it succeeded. The shell gives it to
-both the panel and the chat; each rereads its newest page only if that thread is open, replacing
+such as a held turn's picture marked sent, or that a stored turn tied a task to its local model. The
+brain sends a picture's only on the hold's own connection, after queuing the write, so any page read
+that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
+tied task's once the turn is stored. The shell gives it to both the panel and the chat; each rereads
+its newest page only if that thread is open, replacing
 its cached rows so older ones reload through pagination, and the frame's credit comes back once.
 
 The appended data frames `HoldWords { gesture, words }` (tag 22) and
@@ -927,7 +928,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalUnsent`, tag 71 after `AnthropicRetention`'s 70; an
+  the end of `ErrorKey` (the newest is `LocalTooLong`, tag 72 after `LocalUnsent`'s 71; an
   older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
@@ -997,7 +998,14 @@ than that filter fails the page, as with `model_changed` above. NativeShell draw
 
 `TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
 which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
-The tag is appended like the two above, and NativeShell draws it as a centred caption.
+`OlderLeftOut` (tag 17) says that the chat's older turns no longer fit the context of the model on
+this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
+as a centred caption.
+
+`FellBack { why, from, model }` (tag 18) is the line between a turn its cloud model couldn't take and
+the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
+`FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
+A failed turn that fell back reads as `FailedLocal`. The shells read the line and don't draw it yet.
 
 ### Reply speech hints
 
@@ -1007,13 +1015,22 @@ on the same credited FIFO, after the text it covers. `text_end` is an exclusive 
 the delivered `AssistantText`, including paragraph breaks and text released after a drawing.
 Speech for a drawing that is not in the reply has no range hint.
 
+If a committed drawing line is added to the reply without a speech segment, the brain sends
+`ReplyUnsegmented { run, text_start, text_end }` immediately after the line's `AssistantText`,
+before releasing held output. The offsets enclose the delivered line, including its leading
+paragraph break. This is run-owned credited data, not a scene or audio frame. NativeShell accepts
+it only in order for the same paced run, after the last announced segment and silent line, with
+the end equal to the bytes received so far. The next segment end must be past it. The shell checks
+UTF-8 boundaries within the retained prefix and opens pacing on a malformed hint or more than
+64 lines. The appended variant carries no text; the tap stores no payload. Older data readers
+cannot decode the new variant, so the unchanged bootstrap still requires a matched pair.
+
 `ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
 speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
 run data, including the off hint; a pacing consumer must handle Stop or revoke without waiting
-for it. Audio ingress does not read these display hints. The current shell credits and ignores
-them. A pacing consumer must drop pacing for that run if the segment or byte offset does not
-advance or the end is past the text received. The two frames append tags 26 and 27; the audio and
-control bootstrap are unchanged.
+for it. Audio ingress does not read these display hints. The GPUI shell credits and ignores them.
+NativeShell drops pacing for that run if a segment is out of order or its end is past the text
+received. The original speech hints remain tags 26 and 27; audio tags are unchanged.
 
 ### Reply expression
 
@@ -1041,7 +1058,7 @@ with `LocalUnsent` if another would answer.
 
 `DataToBrain::RepeatSentOn { turn, thread, event, how, working, sent_on }` appends tag 18: a `Repeat` of
 such words, sent on to the model `sent_on` names. The page marks the message that needs it with the
-appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, with its
+appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, one that fell back included, with its
 recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
 another model would, is refused with `LocalUnsent` and changes nothing. Hello
 requires the same build on both sides, so no older peer meets either.
@@ -1151,8 +1168,11 @@ database row or a pending shell turn.
 
   The shell's `Runs` keys the answer on the connection, the selection and the thread, so focus, a
   New chat's promotion, Kumo's id arriving, a confirmed delete and a reconnect each forget the answer
-  and make a read due on the next `Runs::model_read` call, whether or not a panel is open. It keeps one read and one write outstanding, matches answers by request, kind and
-  thread, and takes a found choice only at a revision at least the newest it saw. It writes only over
+  and make a read due on the next `Runs::model_read` call, whether or not a panel is open.
+  `EventsChanged` for that chat makes one due too, after any read in flight; the last answer shows
+  until then. The brain sends one when a stored turn has just made a task's choice `Kept`. It keeps
+  one read and one write outstanding, matches answers by request, kind and thread, and takes a found
+  choice only at a revision at least the newest it saw. It writes only over
   a current found answer; a write that fails, isn't sent or goes unanswered for `MODEL_WRITE_TIME` leaves
   the choice unknown until a read sent after it answers. A failed read is asked again after
   `MODEL_READ_RETRY`, and a read unanswered for `MODEL_READ_TIME` is asked again, its late answer

@@ -1,7 +1,9 @@
 //! Edge outlines, sampled curves and the narrow visible-link bow pass.
 use super::{
     PrepareError,
-    primitives::{Build, arrow_head, point_bounds, reference, text_origin},
+    primitives::{
+        Build, arrow_head, label_plate, plate_bounds, point_bounds, reference, text_origin,
+    },
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -103,20 +105,12 @@ pub(super) fn build<'a>(
             bold: false,
         };
         let size = build.measure(label, style, Some(180.0))?;
-        let origin = label_middle - size * 0.5;
-        let chip = Rect {
-            origin: origin - Vec2::new(4.0, 2.0),
-            size: size + Vec2::new(8.0, 4.0),
-        };
+        let ink = Rect::centered(label_middle, size);
+        let chip = plate_bounds(ink);
         bounds = bounds.union(chip);
-        primitives.push(Prim::Rect {
-            rect: chip,
-            radius: 4.0,
-            fill: Some(build.theme.surface.into()),
-            border: None,
-        });
+        primitives.push(label_plate(chip, build.theme.surface.into()));
         primitives.push(Prim::Text {
-            origin: text_origin(Rect { origin, size }, Some(180.0), Align::Center),
+            origin: text_origin(ink, Some(180.0), Align::Center),
             text: label.clone(),
             style,
             color: build.theme.fg.into(),
@@ -133,6 +127,7 @@ pub(super) fn build<'a>(
             transform: Affine::default(),
             opacity: edge.opacity.map_or(1.0, crate::Finite::get),
             halo: crate::state::object::Kind::Edge.haloed(),
+            grounded: false,
         },
         Arc::clone(source),
         cached,

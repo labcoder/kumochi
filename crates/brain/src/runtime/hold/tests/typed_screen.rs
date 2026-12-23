@@ -483,6 +483,29 @@ async fn a_typed_screen_s_words_stay_only_for_the_model_they_were_sent_on_to() {
     desk.brain.close().await;
 }
 
+/// Words sent on to another model, or to this one on another connection, are refused before any
+/// capture, though their thread runs on the offered model. Mutation: skip the check of the model
+/// they were sent on to.
+#[tokio::test]
+async fn a_typed_screen_turn_sent_on_to_another_model_is_refused_before_its_capture() {
+    use kumochi_protocol::message::ScreenRecipient;
+
+    let scratch = Scratch::new("typed-screen-sent-on-other");
+    let mut desk = Desk::new(&scratch);
+    for (turn, connection, slug) in [
+        (1, sol().connection, other().model),
+        (2, ConnectionKind::AnthropicKey, sol().model),
+    ] {
+        let mut typed = desk.typed(turn, "words", turn, FRESH);
+        typed.sent_on = Some(ScreenRecipient { connection, slug });
+        assert_eq!(desk.turn(typed), None, "{turn}");
+        assert_eq!(desk.read(turn, Some(sol())), Some(refused(turn)), "{turn}");
+        assert_eq!(desk.last(), Some(Err(NoScreen::OtherModel)), "{turn}");
+        assert!(!desk.brain.holds.typed_waiting(), "{turn}");
+    }
+    desk.brain.close().await;
+}
+
 /// The offer moving between the read and the seal, by a new default model or a new sign-in,
 /// refuses the picture at hand-over; the held frame already answered the lease, so the turn's
 /// refusal owes no capture answer. Mutation: skip the hand-over's checks.
@@ -577,6 +600,77 @@ async fn each_closer_retires_a_typed_capture_and_refuses_it_once() {
         assert_eq!(desk.due(), Some(refused(1)), "{n}");
         assert_eq!(desk.last(), Some(Err(why)), "{n}");
         assert!(!desk.brain.holds.typed_waiting(), "{n}");
+        desk.brain.close().await;
+    }
+}
+
+/// Claude Code's sign-in moving during a capture for its model closes that capture at once, and
+/// leaves one for a `ChatGPT` model open. Its catalog still says the model takes pictures, so no
+/// other closer ends it. Mutation: leave typed captures out of the move.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_claude_code_sign_in_moving_closes_only_a_typed_capture_for_claude_code() {
+    use crate::context::ConnectionTag;
+    use crate::coordinator::{Availability, PictureRoutes, Ready};
+    use crate::engines::claude_code::lane::Lane;
+    use crate::engines::claude_code::lane::tests::{Base, host, soon};
+    use crate::runtime::claude::{Claude, SignInStore};
+    use kumochi_protocol::message::{
+        ClaudeCodeView, ConnectionOp, ModelInfo, ModelName, ScreenOff,
+    };
+
+    let claude = ModelChoice {
+        connection: ConnectionKind::ClaudeCode,
+        ..sol()
+    };
+    for (choice, closed) in [(claude, true), (sol(), false)] {
+        let kind = choice.connection;
+        let scratch = Scratch::new("typed-screen-claude-move");
+        let base = Base::new("typed-screen-claude-move");
+        let mut desk = Desk::new(&scratch);
+        let (host, _switches) = host(&base, "in");
+        desk.brain.attach_claude(Claude::new(
+            Some(Lane::start(host).expect("lane")),
+            SignInStore::FileWithDacl,
+            ClaudeCodeView::NotFound,
+        ));
+        desk.brain
+            .coordinator
+            .set_pictures(PictureRoutes::new(false, true));
+        let ready = Input::Engines(
+            ConnectionKind::ClaudeCode,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(5),
+                models: vec![ModelInfo {
+                    slug: sol().model,
+                    display_name: ModelName::new("Fixture model").unwrap(),
+                    supported_efforts: None,
+                }],
+                images: Some(vec![sol().model]),
+                trusted_draw: false,
+            }),
+        );
+        desk.brain.coordinator.handle(ready).unwrap();
+        set(&mut desk.brain, SettingsOp::SetDefaultModel(choice.clone()));
+        let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+        desk.brain.screen_holds_changed(&mut link).unwrap();
+        drop(link);
+        assert_eq!(desk.turn(desk.typed(1, "words", 1, FRESH)), None);
+        assert_eq!(desk.read(1, Some(choice)), None, "{kind:?}");
+
+        desk.brain.claude.op(ConnectionOp::FindClaudeCode);
+        desk.brain.claude_generation_moved();
+
+        assert_eq!(desk.brain.holds.typed.capturing(), !closed, "{kind:?}");
+        if closed {
+            desk.retired(1).await;
+            assert_eq!(desk.due(), Some(refused(1)));
+            assert_eq!(
+                desk.last(),
+                Some(Err(NoScreen::Gate(ScreenOff::ModelCantSee)))
+            );
+        }
+        assert!(desk.brain.claude.close(soon()).await);
         desk.brain.close().await;
     }
 }

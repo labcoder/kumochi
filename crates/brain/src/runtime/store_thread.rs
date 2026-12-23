@@ -915,9 +915,22 @@ fn serve_op(
                 .reconnect()
                 .and_then(|()| store.note_default_model(&choice))
             {
-                Ok(Some(thread)) => answer(acks, Input::DefaultModelNoted { thread }),
+                Ok(Some(thread)) => answer(acks, Input::LineNoted { thread }),
                 Ok(None) => {}
                 Err(_) => tracing::warn!("a default model's note wasn't stored"),
+            }
+            purger.op_arrived(store);
+            false
+        }
+        StoreOp::NoteOlderLeftOut { thread, run } => {
+            purger.op_arriving();
+            match store
+                .reconnect()
+                .and_then(|()| store.note_older_left_out(thread, run))
+            {
+                Ok(true) => answer(acks, Input::LineNoted { thread }),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("a left-out note wasn't stored"),
             }
             purger.op_arrived(store);
             false
@@ -1039,6 +1052,26 @@ fn serve_op(
             purger.op_arrived(store);
             false
         }
+        StoreOp::FallBack {
+            thread,
+            run,
+            local,
+            moved,
+        } => {
+            purger.op_arriving();
+            let endpoint = local.endpoint.to_string();
+            let server = (ConnectionTag(local.tag), endpoint.as_str(), &local.model);
+            let stored = store
+                .reconnect()
+                .and_then(|()| store.fall_back(thread, run, server, &moved))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "a move to the local model wasn't stored");
+                    false
+                });
+            answer(acks, Input::FellBack { run, stored });
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::BeginTurn {
             thread,
             title,
@@ -1064,6 +1097,7 @@ fn serve_op(
                     Ok(local) => {
                         let title = title.as_deref();
                         let claim = claim(local.as_ref(), &audience);
+                        let ties = local.is_some() && store.untied(thread)?;
                         match store.begin_routed_turn(
                             (thread, title),
                             run,
@@ -1072,7 +1106,12 @@ fn serve_op(
                             replaced,
                             claim,
                         )? {
-                            LocalBind::Bound => Input::TurnStored { run },
+                            LocalBind::Bound => {
+                                if ties {
+                                    answer(acks, Input::TaskTied { thread });
+                                }
+                                Input::TurnStored { run }
+                            }
                             LocalBind::Moved => Input::TurnRefused {
                                 run,
                                 reason: ErrorKey::LocalMoved.into(),
@@ -1103,8 +1142,14 @@ fn serve_op(
                 Err(reason) => reason,
                 Ok(local) => {
                     let claim = claim(local.as_ref(), &audience);
+                    let ties = local.is_some() && store.untied(thread)?;
                     match store.begin_repeat(thread, run, event, how, claim, replaced)? {
-                        Begun::Stored => return Ok(Input::TurnStored { run }),
+                        Begun::Stored => {
+                            if ties {
+                                answer(acks, Input::TaskTied { thread });
+                            }
+                            return Ok(Input::TurnStored { run });
+                        }
                         Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
                         Begun::Unasked => ErrorKey::LocalUnsent.into(),
                         Begun::LocalMoved => ErrorKey::LocalMoved.into(),

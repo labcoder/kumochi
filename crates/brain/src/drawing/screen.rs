@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::record::Surface;
-use kumochi_scene::screen::{ScreenSeen, admit, check_authored_style, stamp, without_boxes};
+use kumochi_scene::screen::{ScreenSeen, admit, drop_authored_style, stamp, without_boxes};
 use kumochi_scene::{Begin, DrawRecord, Record, Tokenizer, parse_draw_input};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
@@ -294,7 +294,7 @@ fn with_arguments(value: &mut serde_json::Value, arguments: &str, args: String) 
 /// `begin`, and none names the screen. Arguments that don't read or parse whole keep nothing, text
 /// after the records array included, and so does any other envelope that isn't a screen `begin`,
 /// steps the screen surface admits for new model output and an optional `end` last; those steps lose
-/// their boxes.
+/// their boxes and the style Kumochi chooses.
 fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     let mut tokenizer = Tokenizer::new();
     let mut input = args;
@@ -324,11 +324,11 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
         let value = match record {
             Record::Begin(_) if index == 0 && screen(input) => serde_json::to_value(record),
             Record::Step(step)
-                if index > 0
-                    && check_authored_style(step).is_ok()
-                    && admit(step, [f32::INFINITY; 2], ScreenSeen::default()).is_ok() =>
+                if index > 0 && admit(step, [f32::INFINITY; 2], ScreenSeen::default()).is_ok() =>
             {
-                serde_json::to_value(Record::Step(without_boxes(step)))
+                let mut step = without_boxes(step);
+                drop_authored_style(&mut step);
+                serde_json::to_value(Record::Step(step))
             }
             Record::End(_) if index > 0 && index == last => serde_json::to_value(record),
             _ => return Some(Vec::new()),
