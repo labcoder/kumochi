@@ -879,7 +879,7 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
 /// The English voice being ready doesn't promise speech for a reply in another language.
 #[tokio::test]
 async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
-    for (language, speaks) in [("en", true), ("es", false)] {
+    for (language, speaks) in [("en", true), ("es", false), ("fr", false), ("pt-BR", false)] {
         let scratch = Scratch::new("voice-language");
         let saved = format!(
             "installed = [\"spoken-replies\"]\ntalk_back = true\nspoken_language = \"{language}\""
