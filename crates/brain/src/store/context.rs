@@ -219,6 +219,21 @@ impl Snapshot<'_> {
         after: Option<EventId>,
         budget: usize,
     ) -> Result<Vec<Item>, StoreError> {
+        self.newest(thread, reader, after, budget)
+            .map(|(items, _)| items)
+    }
+
+    /// [`Snapshot::conversation`], and whether it stopped at `budget` with older runs unread.
+    ///
+    /// # Errors
+    /// As [`Snapshot::conversation`].
+    pub(crate) fn newest(
+        &self,
+        thread: ThreadId,
+        reader: Reader<'_>,
+        after: Option<EventId>,
+        budget: usize,
+    ) -> Result<(Vec<Item>, bool), StoreError> {
         let thread = sql_id(thread.0, StoreError::NoThread)?;
         let after = after.map_or(Ok(0), |id| sql_id(id.0, StoreError::Read))?;
         let mut statement = self.0.prepare(
@@ -237,10 +252,11 @@ impl Snapshot<'_> {
         let (run, sent_on) = reader.answering();
         let mut rows = statement.query(params![thread, after, reader.local_tag(), run, sent_on])?;
         let mut items: Vec<Item> = Vec::new();
-        let mut bytes = 0_usize;
+        let (mut bytes, mut stopped) = (0_usize, false);
         while let Some(row) = rows.next()? {
             let run = RunId(row_id(row.get(1)?));
             if bytes > budget && items.last().is_some_and(|last| last.run != run) {
+                stopped = true;
                 break;
             }
             let kind: String = row.get(2)?;
@@ -264,7 +280,7 @@ impl Snapshot<'_> {
             });
         }
         items.reverse();
-        Ok(items)
+        Ok((items, stopped))
     }
 
     /// The thread's newest `max` deletion notes after `after`, oldest first.

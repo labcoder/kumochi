@@ -5,7 +5,7 @@
 use std::fmt;
 use std::mem;
 
-use kumochi_protocol::message::{Content, RunId, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{Content, ErrorKey, RunId, ScreenRecipient, ThreadId};
 
 use super::reader::{Audience, Reader, Reminded};
 use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
@@ -17,6 +17,15 @@ pub enum Why {
     /// The pair closed before the brain answered, or the model server on this computer failed when
     /// it may have had the turn.
     DeliveryUnknown,
+}
+
+/// What brought back the words a slot's draft or item still is, for the line beside the box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Back {
+    /// The brain was lost with a hold's spoken words.
+    Hold,
+    /// The brain turned the turn down, for this reason if it gave one.
+    Turn(Option<ErrorKey>),
 }
 
 /// How a named run ended, as the pump classifies its terminal state.
@@ -80,6 +89,8 @@ pub(super) struct Unsent {
     pub(super) why: Why,
     /// Some of them were for the model on this computer.
     local: bool,
+    /// What brought them back, if the brain turned them down.
+    back: Option<Back>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,9 +185,9 @@ pub(super) struct Slot {
     /// The last writer's source, generation and local mark. An erase by the new writer
     /// does not change whose words the old field still holds.
     last_leave: Option<(Source, Gen, bool)>,
-    /// The generation a lost brain's spoken words became the draft at: an edited or replaced draft
-    /// stands at another one or counts edits.
-    given_back: Option<Gen>,
+    /// What brought the draft back, and the generation its words became the draft at: an edited or
+    /// replaced draft stands at another one or counts edits.
+    pub(super) given_back: Option<(Gen, Back)>,
     /// The draft, parked or in the field, holds words that were for the model on this computer.
     /// Edits keep it so; an emptied field ends it.
     pub(super) local: bool,
@@ -293,9 +304,28 @@ impl Slot {
             .map(|item| item.why)
     }
 
-    /// The draft is a lost brain's spoken words, unsent and untouched as far as custody has heard.
-    pub(super) fn given_back(&self) -> bool {
-        self.given_back == Some(self.generation) && self.seen == 0
+    /// What brought the draft back, while it is those words, untouched as far as custody has heard.
+    pub(super) fn given_back(&self) -> Option<Back> {
+        let (at, back) = self.given_back?;
+        (at == self.generation && self.seen == 0).then_some(back)
+    }
+
+    /// The brain's reason for turning down the unsent item.
+    pub(super) fn held_for(&self) -> Option<ErrorKey> {
+        match self.unsent.as_ref()?.back? {
+            Back::Turn(reason) => reason,
+            Back::Hold => None,
+        }
+    }
+
+    /// The brain turned down the words that just came home: they are the item, also while a write
+    /// carries it into the field, or else the draft.
+    pub(super) fn turned_down(&mut self, reason: Option<ErrorKey>) {
+        let back = Back::Turn(reason);
+        match &mut self.unsent {
+            Some(item) => item.back = Some(back),
+            None => self.given_back = Some((self.generation, back)),
+        }
     }
 
     /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
@@ -336,7 +366,7 @@ impl Slot {
                     self.mark_local();
                 }
                 match out.purpose {
-                    Purpose::Carry => self.spent_carry(&out.carried),
+                    Purpose::Carry => self.spent_carry(&out),
                     Purpose::Withdrawn => {
                         let (id, generation) = fresh();
                         return Some(self.offer(
@@ -361,7 +391,7 @@ impl Slot {
                             out.prior,
                         ));
                     }
-                    Purpose::Fill => self.given_back = Some(self.generation),
+                    Purpose::Fill => self.given_back = Some((self.generation, Back::Hold)),
                     // What was sent left the field, so whose it was went with it.
                     Purpose::Clear => self.unmark_local(),
                     Purpose::Resync if out.words.is_empty() => self.unmark_local(),
@@ -456,10 +486,10 @@ impl Slot {
                     };
                 }
                 if out.purpose == Purpose::Carry {
-                    self.spent_carry(&out.carried);
+                    self.spent_carry(&out);
                 }
                 if out.purpose == Purpose::Fill {
-                    self.given_back = Some(out.generation);
+                    self.given_back = Some((out.generation, Back::Hold));
                 }
                 if out.local {
                     self.mark_local();
@@ -762,15 +792,17 @@ impl Slot {
     }
 
     /// A carry landed, or its field left where it would have: the item loses the words it carried
-    /// and keeps any that joined it since.
-    fn spent_carry(&mut self, carried: &str) {
+    /// and keeps any that joined it since. What turned them down goes with them.
+    fn spent_carry(&mut self, out: &Out) {
         self.unsent = self.unsent.take().and_then(|item| {
-            let Some(rest) = item.words.as_str().strip_prefix(carried) else {
+            let Some(rest) = item.words.as_str().strip_prefix(out.carried.as_str()) else {
                 return Some(item);
             };
+            self.given_back = item.back.map(|back| (out.generation, back));
             let rest = rest.strip_prefix("\n\n").unwrap_or(rest);
             (!rest.is_empty()).then(|| Unsent {
                 words: rest.into(),
+                back: None,
                 ..item
             })
         });
@@ -813,6 +845,7 @@ impl Slot {
             words: words.clone(),
             why,
             local,
+            back: None,
         });
         Some(self.offer(
             id,
@@ -864,7 +897,7 @@ impl Slot {
                 }
                 self.parked = draft.words;
                 self.adopt(generation);
-                self.given_back = Some(generation);
+                self.given_back = Some((generation, Back::Hold));
                 None
             }
             None => {
@@ -882,8 +915,14 @@ impl Slot {
                 words: join(item.words, &words),
                 why: item.why,
                 local: item.local || local,
+                back: item.back,
             },
-            None => Unsent { words, why, local },
+            None => Unsent {
+                words,
+                why,
+                local,
+                back: None,
+            },
         });
     }
 
