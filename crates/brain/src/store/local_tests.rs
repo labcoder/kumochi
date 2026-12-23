@@ -910,7 +910,7 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
             .conn_for_tests()
             .execute(
                 "INSERT INTO events (thread, kind, body, created_ms) VALUES (?1, 'fell_back', ?2, 1)",
-                rusqlite::params![main.0.cast_signed(), body.clone() + &" ".repeat(bytes - body.len())],
+                rusqlite::params![main.0.cast_signed(), format!("{body}{}", " ".repeat(bytes - body.len()))],
             )
             .expect("written");
         let page = store.pages().events_page(main, None, 1);
