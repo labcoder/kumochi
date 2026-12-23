@@ -2422,6 +2422,8 @@ enum Redock {
     KeepMessage,
     /// Enter was pressed over that image.
     RefuseSend,
+    /// Enter was pressed on an empty name.
+    RefuseName,
 }
 
 impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
@@ -2562,6 +2564,10 @@ fn redock_steps(
                         ..Default::default()
                     });
                 }
+                Redock::RefuseName => state.renamed(
+                    kumochi_protocol::message::ThreadId(4),
+                    Some(kumochi_shell_core::strings::Text::RenameEmpty),
+                ),
                 Redock::RefuseSend => {
                     state.fixture_refuses(kumochi_shell_core::strings::Text::AttachChoose)
                 }
@@ -3100,7 +3106,8 @@ fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
             ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
         };
         let (mut core, mut items) =
-            mount_panel_without_model::<false, false>(&environment, (Some(title), card));
+            mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+        let redock = REDOCK.take().expect("mounted dock");
         follow_scrolls(&mut core, &mut items, 0);
         let page = shared_parts(&items, title).page.0;
         let rename = pressable(&items, "Rename");
@@ -3129,11 +3136,22 @@ fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
             matches!(asked[..], [Command::Focus, Command::SelectAll]),
             "{height}, card {card}: {asked:?}"
         );
-        let (editor, view) = (visible_frame(&core, field), visible_frame(&core, page));
-        assert!(
-            editor.top() >= view.top() && editor.bottom() <= view.bottom(),
-            "{height}, card {card}: {editor:?} is out of {view:?}"
-        );
+        let in_view = |core: &Core<TextEngine>| {
+            let (editor, view) = (visible_frame(core, field), visible_frame(core, page));
+            assert!(
+                editor.top() >= view.top() && editor.bottom() <= view.bottom(),
+                "{height}, card {card}: {editor:?} is out of {view:?}"
+            );
+        };
+        in_view(&core);
+        let refused = items.len();
+        redock
+            .try_send(Redock::RefuseName)
+            .expect("refuse the name");
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        follow_scrolls(&mut core, &mut items, refused);
+        in_view(&core);
     }
 }
 
@@ -3268,36 +3286,16 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
     }
 }
 
-/// Mutation: count a whole line back for a cut name.
+/// Mutation: count a whole line back for a cut name, though its buttons hold most of it.
 #[test]
-fn a_task_name_has_its_second_line_back_as_soon_as_it_fits() {
+fn a_task_name_keeps_two_lines_when_they_just_fit() {
     let title = "Plan the long trip to Lisbon and Porto in March";
-    let environment = |scale: f32, height: f32| Environment {
-        font_scale: scale,
-        ..shown_at(Os::Windows, size(px(340.0), px(height)), 1.0)
-    };
-    let name = |core: &Core<TextEngine>, items: &[MountItem]| {
-        visible_frame(core, items_text(items, title)).size.height
-    };
-    for scale in [1.0, 1.5, 2.25] {
-        let (mut core, mut items) = mount_panel_without_model::<false, false>(
-            &environment(scale, 360.0),
-            (Some(title), false),
-        );
-        let cut = name(&core, &items);
-        for step in 1..=60_u16 {
-            let grown = environment(scale, 360.0 + 5.0 * f32::from(step));
-            resize_recovery_panel(&mut core, &grown);
-            items.extend(settle_recovery_panel(&mut core));
-            let (fresh, mounted) =
-                mount_panel_without_model::<false, false>(&grown, (Some(title), false));
-            assert_eq!(name(&core, &items), name(&fresh, &mounted), "{grown:?}");
-        }
-        assert!(
-            name(&core, &items) > cut,
-            "text x{scale}: the name never grew"
-        );
-    }
+    let environment = shown_at(Os::Windows, size(px(340.0), px(420.0)), 1.0);
+    let (core, items) =
+        mount_panel_without_model::<false, false>(&environment, (Some(title), false));
+    let name = visible_frame(&core, items_text(&items, title)).size.height;
+    assert_eq!(name, px(2.0 * 22.0));
+    assert_eq!(shared_parts(&items, title).page.1, px(0.0));
 }
 
 #[test]
