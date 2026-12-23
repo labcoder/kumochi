@@ -419,11 +419,12 @@ pub enum PageEventKind {
 /// these names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FallbackReason {
-    /// The connection is signed out, or its saved sign-in can't be used.
+    /// The connection is signed out, or its sign-in or saved key can't be used, though the account may
+    /// still show as signed in.
     SignedOut,
     /// The plan's usage limit was reached.
     PlanUsedUp,
-    /// The account can't use its plan in this app.
+    /// The account's plan can't be used here, or wasn't turned on.
     PlanUnavailable,
     /// The provider refused the key.
     KeyRefused,
@@ -431,7 +432,7 @@ pub enum FallbackReason {
     OutOfCredit,
     /// No connection to the provider could be opened.
     Unreachable,
-    /// The provider answered that it isn't taking requests now.
+    /// The provider turned this message away for an outage or a rate limit.
     Outage,
     /// Claude Code can't be started.
     NotWorking,

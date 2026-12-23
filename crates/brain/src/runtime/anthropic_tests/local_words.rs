@@ -1425,6 +1425,7 @@ async fn sent_again(how: RepeatHow, thread: ThreadId) {
 pub(in crate::runtime) async fn serving_here(
     brain: &mut Brain,
     count: usize,
+    context: u32,
 ) -> tokio::task::JoinHandle<Vec<String>> {
     use crate::connections::local::endpoint::LoopbackEndpoint;
     use tokio::io::AsyncWriteExt as _;
@@ -1436,7 +1437,7 @@ pub(in crate::runtime) async fn serving_here(
     let port = listener.local_addr().expect("address").port();
     let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
     brain
-        .set_local_server(Some((server, LocalModelId::new("m").expect("id"))))
+        .set_sized_local_server(Some((server, LocalModelId::new("m").expect("id"))), context)
         .expect("serving");
     tokio::spawn(async move {
         let mut requests = Vec::new();
@@ -1487,11 +1488,13 @@ enum Out {
 #[expect(clippy::too_many_lines, reason = "one session per way out")]
 async fn a_message_the_cloud_never_took_is_answered_here() {
     const HERE: &str = "from loopback.";
-    for (out, posts, here, chat) in [
+    for (out, posts, here, context, fields, chat) in [
         (
             Out::Refused(529),
             2,
             1,
+            4_096,
+            &["alt", "links", "shapes"][..],
             &[
                 "user",
                 "fell_back Outage",
@@ -1505,6 +1508,8 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             Out::Unreachable,
             1,
             1,
+            32_768,
+            &["records"],
             &[
                 "user",
                 "fell_back Unreachable",
@@ -1518,6 +1523,8 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             Out::Refused(401),
             1,
             2,
+            4_096,
+            &["alt", "links", "shapes"],
             &[
                 "user",
                 "fell_back KeyRefused",
@@ -1537,7 +1544,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             ..Script::default()
         })));
         let mut brain = replay_brain(&scratch, store, peer.clone(), 3);
-        let serving = serving_here(&mut brain, here).await;
+        let serving = serving_here(&mut brain, here, context).await;
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
@@ -1606,6 +1613,20 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
         assert_eq!(read.len(), here, "{out:?}");
         assert_eq!(read[0].matches(KEPT).count(), 1, "{out:?}: {}", read[0]);
         assert!(read[0].contains("cloudbefore answer"), "{out:?}");
+        let (_, body) = read[0].split_once("\r\n\r\n").expect("HTTP body");
+        let request: serde_json::Value = serde_json::from_str(body).expect("local request");
+        let [tool] = request["tools"].as_array().expect("local tools").as_slice() else {
+            panic!("only the draw tool is offered on fallback");
+        };
+        assert_eq!(tool["function"]["name"], "draw");
+        let properties = tool["function"]["parameters"]["properties"]
+            .as_object()
+            .expect("draw properties");
+        assert_eq!(
+            properties.keys().map(String::as_str).collect::<Vec<_>>(),
+            fields,
+            "{out:?} with {context} tokens"
+        );
         assert_eq!(
             stored_for(&scratch, RunId(3)),
             (false, None, KEPT.to_owned())
@@ -1616,7 +1637,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
 
 /// A key whose models were never listed when Kumochi started posts nothing, and the message is
 /// answered here. The line names a reason only when it's known: a reply nobody could use isn't
-/// Anthropic being unreachable, and a key this computer can't read or use wasn't turned down.
+/// Anthropic being unreachable, a list held back for a rate limit isn't a message refused, and a key this computer can't read or use wasn't turned down.
 /// Mutations: never say why a list wasn't read; call an unusable reply unreachable; call every
 /// rejected key refused; say nothing of an unreadable one.
 #[tokio::test]
@@ -1633,6 +1654,11 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
             "refused",
             Some(reply("401 Refused", "{}")),
             "fell_back KeyRefused",
+        ),
+        (
+            "limited",
+            Some(reply("429 Too Many Requests", "{}")),
+            "fell_back Unavailable",
         ),
         (
             "cut-list",
@@ -1660,7 +1686,7 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
             ..Script::default()
         })));
         let mut brain = replay_brain(&scratch, store, peer.clone(), 3);
-        let serving = serving_here(&mut brain, 1).await;
+        let serving = serving_here(&mut brain, 1, 32_768).await;
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {

@@ -22,8 +22,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_brain::platform::{Container, Job};
 use kumochi_brain::voice_gpu::{
-    DEADLINES, End, GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Spoken,
+    DEADLINES, End, GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Spoken,
 };
+use kumochi_protocol::message::SpokenLanguage;
 use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
@@ -141,7 +142,7 @@ fn now_ms() -> u128 {
 async fn speak(voice: &GpuVoiceHandle, seq: u64, rate: u32) -> (End, Duration, Duration, Duration) {
     let started = Instant::now();
     let mut speech = voice
-        .speak(seq, Lang::English, SENTENCE.to_owned())
+        .speak(seq, SpokenLanguage::English, SENTENCE.to_owned())
         .expect("the speak starts");
     let (mut samples, mut first) = (0, None);
     let end = loop {

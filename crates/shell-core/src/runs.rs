@@ -114,7 +114,7 @@ struct PendingStop {
 /// Failures that may restore a submission before its run starts answering, whether or not the brain
 /// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
 /// image that could no longer go before any send.
-const RECONNECT: [ErrorKey; 11] = [
+const RECONNECT: [ErrorKey; 12] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -125,6 +125,7 @@ const RECONNECT: [ErrorKey; 11] = [
     ErrorKey::LocalNotAnswering,
     ErrorKey::LocalModelGone,
     ErrorKey::LocalTooLong,
+    ErrorKey::LocalRemote,
     ErrorKey::ImageUnavailable,
 ];
 /// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but

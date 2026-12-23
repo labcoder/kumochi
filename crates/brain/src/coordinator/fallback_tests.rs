@@ -26,7 +26,8 @@ const LOCAL: ConnectionKind = ConnectionKind::LocalChat;
 const SERVER: &str = "127.0.0.1:1";
 
 /// Every reason that falls back, as sent nothing, as never connected and as refused; every other key
-/// never does. Only a connection that couldn't be opened reads as unreachable. Mutations: let
+/// never does. Only a connection that couldn't be opened reads as unreachable, and only a message turned
+/// away as an outage. Mutations: let
 /// `ModelUnavailable` or `RequestRefused` through; take `Unproven` as refused; call every unsent turn
 /// unreachable.
 #[test]
@@ -50,7 +51,6 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (ErrorKey::AccountMisconfigured, PlanUnavailable),
         (ErrorKey::AnthropicKeyRejected, KeyRefused),
         (ErrorKey::AnthropicCredit, OutOfCredit),
-        (ErrorKey::AnthropicRateLimited, Outage),
         (ErrorKey::TrustStoreUnavailable, Unreachable),
         (ErrorKey::ClaudeCodeCleanupPending, NotWorking),
         (ErrorKey::ClaudeCodeNotFound, NotWorking),
@@ -63,12 +63,18 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (Proof::Unreachable, Unreachable),
         (Proof::Refused, Outage),
     ];
+    let by_the_proof = [
+        ErrorKey::AccountOffline,
+        ErrorKey::AnthropicUnreachable,
+        ErrorKey::AnthropicRateLimited,
+    ];
     for key in ErrorKey::ALL {
         let row = falls_back.iter().find(|(listed, _)| *listed == key);
         for (proof, offline) in by_proof {
-            let expected = match key {
-                ErrorKey::AccountOffline | ErrorKey::AnthropicUnreachable => Some(offline),
-                _ => row.map(|(_, why)| *why),
+            let expected = if by_the_proof.contains(&key) {
+                Some(offline)
+            } else {
+                row.map(|(_, why)| *why)
             };
             assert_eq!(why(key, proof), expected, "{key:?} {proof:?}");
         }
@@ -128,9 +134,9 @@ fn arrival(model: &str) -> LocalArrival {
     LocalArrival {
         tag: named(endpoint, &model).tag.0,
         endpoint,
+        served: Some(crate::coordinator::Served::plain(model.as_str())),
         model,
         screen: false,
-        window: Some(Window::of(Some(32_768))),
     }
 }
 
@@ -479,20 +485,24 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
 /// is built, and a message too long for it ends there. Mutation: compare the size too.
 #[test]
 fn a_message_moves_to_the_same_server_whatever_its_context_and_must_fit_it() {
-    for window in [None, Some(Window::of(Some(8_192)))] {
+    let sized = |size| crate::coordinator::Served {
+        window: Window::of(Some(size)),
+        ..crate::coordinator::Served::plain("m")
+    };
+    for served in [None, Some(sized(8_192))] {
         let mut core = core();
         sending(&mut core, Some(MAIN));
         core.set_local_arrival(Some(LocalArrival {
-            window,
+            served: served.clone(),
             ..arrival("m")
         }));
         let effects = finish(&mut core, unreachable());
-        assert_eq!(effects, moves(FallbackReason::Unreachable), "{window:?}");
+        assert_eq!(effects, moves(FallbackReason::Unreachable), "{served:?}");
     }
 
     let mut core = core();
     let unsized_yet = LocalArrival {
-        window: None,
+        served: None,
         ..arrival("m")
     };
     core.set_local_arrival(Some(unsized_yet.clone()));
@@ -508,7 +518,7 @@ fn a_message_moves_to_the_same_server_whatever_its_context_and_must_fit_it() {
     }));
     core.handle(Input::LocalSized {
         key,
-        size: Ok(Some(4_096)),
+        served: Ok(sized(4_096)),
     })
     .expect("current");
     let built = build(&core, Err(Unbuilt::TooLarge { room: None }));
@@ -562,9 +572,9 @@ fn a_move_that_isnt_stored_ends_the_run_with_the_first_error() {
 }
 
 /// Stop, a newer message or the run's deadline ends a run that is moving, and the store's late answer
-/// builds nothing. Before and after that answer, only a message no cloud model was sent ends as
-/// unsent. Mutations: let the deadline wait for the store; keep the cloud's grant, or its failure as
-/// an answer; forget them only once the store answers.
+/// builds nothing but still tells the open chat its lines changed. Before and after that answer, only
+/// a message no cloud model was sent ends as unsent. Mutations: let the deadline wait for the store; keep the cloud's grant, or its failure as
+/// an answer; forget them only once the store answers; say nothing of a move whose run has ended.
 #[test]
 fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
     let stop = || Input::Stop {
@@ -607,7 +617,8 @@ fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
                 run: R,
                 stored: true,
             });
-            assert!(late.is_err());
+            let changed = DataToShell::EventsChanged { thread: MAIN };
+            assert_eq!(late, Ok(vec![Effect::Data(changed)]), "{answered}");
         }
     }
 }

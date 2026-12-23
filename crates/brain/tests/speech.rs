@@ -30,6 +30,7 @@ const FIXTURE: Deadlines = Deadlines {
     load: Duration::from_secs(20),
     decode: Duration::from_secs(3),
     decode_per_mille: 0,
+    speak: Duration::from_secs(3),
     unload: Duration::from_secs(10),
 };
 

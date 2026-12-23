@@ -1,9 +1,12 @@
 use std::borrow::Cow;
 
+use kumochi_protocol::message::SpokenLanguage;
+
 use crate::platform::voice_wire::{MAX_TEXT_BYTES, text_bytes};
 
-pub(crate) fn english(text: &str) -> Cow<'_, str> {
-    super::numbers::spell(text, "en")
+/// `text` with its numbers spelled out in `language`.
+pub(crate) fn spelled(language: SpokenLanguage, text: &str) -> Cow<'_, str> {
+    super::numbers::spell(text, language.tag())
 }
 
 pub(crate) fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
@@ -32,7 +35,9 @@ pub(crate) fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{chunks, english};
+    use kumochi_protocol::message::SpokenLanguage::English;
+
+    use super::{chunks, spelled};
     use crate::platform::voice_wire::{MAX_TEXT_BYTES, check_text};
 
     #[test]
@@ -41,11 +46,11 @@ mod tests {
         let raw = format!("{head} 42");
         let at_limit = format!("{head} forty-two");
         assert_eq!(at_limit.len() + 1, MAX_TEXT_BYTES);
-        let spoken = english(&raw);
+        let spoken = spelled(English, &raw);
         assert_eq!(chunks(&spoken).collect::<Vec<_>>(), [at_limit.as_str()]);
 
         let over = format!("{raw}!");
-        let spoken = english(&over);
+        let spoken = spelled(English, &over);
         let got = chunks(&spoken).collect::<Vec<_>>();
         assert_eq!(got, [head.as_str(), "forty-two!"]);
         assert_eq!(

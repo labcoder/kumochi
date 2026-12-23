@@ -209,13 +209,15 @@ impl Arrived {
     /// The context size of the local server it arrived under; none while that isn't known yet.
     pub(crate) fn window(&self) -> Option<Window> {
         let local = self.2.as_ref();
-        local.map_or(Some(Window::of(None)), |local| local.window)
+        local.map_or(Some(Window::of(None)), |local| {
+            Some(local.served.as_ref()?.window)
+        })
     }
 
-    /// Takes what the server it arrived under said its context size is, if it said.
-    pub(super) fn sized(&mut self, size: Option<u32>) {
+    /// Takes what the server it arrived under said of its model.
+    pub(super) fn serve(&mut self, served: super::Served) {
         if let Some(local) = &mut self.2 {
-            local.window = Some(Window::of(size));
+            local.served = Some(served);
         }
     }
 

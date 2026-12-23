@@ -1,18 +1,23 @@
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use kumochi_protocol::message::SpokenLanguage;
 use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
 use crate::supervise::Generation;
-use crate::voice_gpu::{
-    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Speech,
-};
+use crate::voice_gpu::{GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech};
 
 #[cfg(test)]
 mod tests;
+
+/// How long the voice stays loaded after a Speak that ended short of GPU memory, so the rest of its
+/// answer can still be spoken [guess].
+// shortcut: a longer pause inside an answer ends its speech; have the coordinator report a reply's
+// end if that happens in practice.
+const GIVE_WAY_AFTER: Duration = Duration::from_secs(10);
 
 pub(crate) struct Gpu {
     commands: mpsc::UnboundedSender<Command>,
@@ -30,27 +35,78 @@ pub(crate) struct Resident {
     voice: GpuVoiceHandle,
     loaded: Generation,
     ended: watch::Receiver<Option<Generation>>,
-    retired: AtomicBool,
-    seq: AtomicU64,
+    admission: Mutex<Admission>,
     commands: mpsc::WeakUnboundedSender<Command>,
+}
+
+/// Whether the voice still takes a Speak, and which number the next one gets. One lock holds both,
+/// so a voice is retired either before a Speak is sent or after it, never while it's being sent.
+#[derive(Default)]
+struct Admission {
+    next: u64,
+    retired: bool,
 }
 
 impl Resident {
     pub(crate) fn usable(&self) -> bool {
-        !self.retired.load(Ordering::Acquire)
-            && self.ended.borrow().is_none_or(|end| end < self.loaded)
+        self.takes_speaks(&self.admission())
     }
 
-    pub(crate) fn speak(&self, text: String) -> Result<Speech, GpuVoiceError> {
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        self.voice.speak_prepared(seq, Lang::English, text)
+    fn takes_speaks(&self, admission: &Admission) -> bool {
+        !admission.retired && self.ended.borrow().is_none_or(|end| end < self.loaded)
+    }
+
+    fn admission(&self) -> MutexGuard<'_, Admission> {
+        self.admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn speak(
+        &self,
+        language: SpokenLanguage,
+        text: String,
+    ) -> Result<Speech, GpuVoiceError> {
+        let mut admission = self.admission();
+        if !self.takes_speaks(&admission) {
+            return Err(GpuVoiceError::WorkerLost);
+        }
+        let seq = admission.next;
+        admission.next += 1;
+        self.voice.speak_prepared(seq, language, text)
     }
 
     pub(crate) fn lost(&self) {
-        if !self.retired.swap(true, Ordering::AcqRel)
+        self.end(self.admission(), LoadEvent::Lost);
+    }
+
+    /// Unloads the voice, with no automatic reload, unless another Speak starts first. That
+    /// Speak's own end decides again.
+    pub(crate) fn give_way_when_idle(self: &Arc<Self>) {
+        let next = self.admission().next;
+        let resident = Arc::downgrade(self);
+        drop(tokio::spawn(async move {
+            tokio::time::sleep(GIVE_WAY_AFTER).await;
+            if let Some(resident) = resident.upgrade() {
+                resident.give_way(next);
+            }
+        }));
+    }
+
+    /// Unloads the voice if the Speak numbered `next` hasn't started.
+    fn give_way(&self, next: u64) {
+        let admission = self.admission();
+        if admission.next == next {
+            self.end(admission, LoadEvent::Failed);
+        }
+    }
+
+    fn end(&self, mut admission: MutexGuard<'_, Admission>, event: LoadEvent) {
+        if !std::mem::replace(&mut admission.retired, true)
             && let Some(commands) = self.commands.upgrade()
         {
-            commands.send(Command::Stop(self.ask, LoadEvent::Lost)).ok();
+            tracing::info!(?event, "the GPU voice is retired");
+            commands.send(Command::Stop(self.ask, event)).ok();
         }
     }
 }
@@ -109,7 +165,7 @@ impl Gpu {
 fn retire(ready: &watch::Sender<Option<Arc<Resident>>>, ask: u64) {
     ready.send_if_modified(|current| {
         if let Some(voice) = current.as_ref().filter(|voice| voice.ask == ask) {
-            voice.retired.store(true, Ordering::Release);
+            voice.admission().retired = true;
             *current = None;
             true
         } else {
@@ -182,8 +238,7 @@ async fn run(
                             ended: voice.ended(),
                             voice,
                             loaded,
-                            retired: AtomicBool::new(false),
-                            seq: AtomicU64::new(0),
+                            admission: Mutex::default(),
                             commands: commands.clone(),
                         });
                         track_loss(&resident);

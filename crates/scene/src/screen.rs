@@ -189,13 +189,16 @@ pub fn admit(step: &Step, size: [f32; 2], mut seen: ScreenSeen) -> Result<(), St
     Ok(())
 }
 
-/// Drops the style a new Screen step leaves to Kumochi: a highlight's `pad` and `opacity`, and a
-/// callout's `opacity`. Use on a model's step before admission, not in shared admission or replay.
+/// Drops what a new Screen step leaves to Kumochi: a highlight's `pad` and `opacity`, and a
+/// callout's `opacity`, `at` and `in`, since its label goes beside its target.
+/// Use on a model's step before admission, not in shared admission or replay.
 pub fn drop_authored_style(step: &mut Step) {
     for index in 0..step.put.len() {
         match step.put.get_mut(index) {
             Some(Op::Highlight(mark)) => (mark.pad, mark.opacity) = (None, None),
-            Some(Op::Callout(label)) => label.opacity = None,
+            Some(Op::Callout(label)) => {
+                (label.opacity, label.at, label.parent) = (None, None, None);
+            }
             _ => {}
         }
     }

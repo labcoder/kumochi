@@ -4,9 +4,10 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use kumochi_protocol::frame::FrameError;
+use kumochi_protocol::message::SpokenLanguage;
 
 use crate::platform::voice_wire::{
-    End, Lang, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, Ready, SpeakFailure, VoiceReply,
+    End, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, Ready, SpeakFailure, VoiceReply,
     VoiceRequest, check_text,
 };
 use crate::supervise::{Kind as _, read_request, write_message};
@@ -23,6 +24,25 @@ pub(crate) trait Speaker {
     fn start(&mut self, prompt: &str) -> Result<(), SpeakFailure>;
     /// The next window of F32 samples, which may be empty, or `None` once the speech has ended.
     fn window(&mut self) -> Result<Option<&[f32]>, SpeakFailure>;
+    /// Whether the GPU is at this process's memory budget now.
+    fn low_memory(&self) -> bool;
+}
+
+/// The most windows a warm-up decodes, 10 s of audio, well inside the voice's context.
+#[cfg(any(test, target_arch = "x86_64"))]
+const WARM_UP_WINDOWS: usize = 125;
+
+/// Speaks a word nobody hears, so the driver builds its shaders during the load, not during the
+/// first answer.
+#[cfg(any(test, target_arch = "x86_64"))]
+fn warm_up(voice: &mut impl Speaker) -> Result<(), SpeakFailure> {
+    voice.start(&prompt(SpokenLanguage::English, "Hello."))?;
+    for _ in 0..WARM_UP_WINDOWS {
+        if voice.window()?.is_none() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// A refused load: its reply, and whether a native call failed, which uses the worker up.
@@ -181,6 +201,7 @@ fn speak(
                         &VoiceReply::Done {
                             seq,
                             end: End::Cancelled,
+                            low_memory: false,
                         },
                     )?;
                 }
@@ -224,26 +245,46 @@ fn speak(
             break (End::Capped, None);
         }
     };
-    reply_to(output, id, &VoiceReply::Done { seq, end })?;
+    let low_memory = voice.low_memory();
+    reply_to(
+        output,
+        id,
+        &VoiceReply::Done {
+            seq,
+            end,
+            low_memory,
+        },
+    )?;
     Ok((false, next))
 }
 
 /// The pinned backbone's "tts" chat template, its `tokenizer.chat_template.tts`, rendered as
-/// llama.cpp renders it (b12774 `common/chat.cpp` lines 945-955) in American English with the
-/// female voice, before and after the text.
-const BEFORE: &str = "<|startoftext|><|im_start|>system\nPerform TTS in American English using a \
-                      female voice.<|im_end|>\n<|im_start|>user\n";
+/// llama.cpp renders it (b12774 `common/chat.cpp` lines 945-955) with the female voice: before the
+/// language's name, between it and the text, and after the text.
+const BEFORE: &str = "<|startoftext|><|im_start|>system\nPerform TTS in ";
+const VOICE: &str = " using a female voice.<|im_end|>\n<|im_start|>user\n";
 const AFTER: &str = "<|im_end|>\n<|im_start|>assistant\n<|audio_start|>";
-/// The template's bytes, which bound its tokens.
+/// The template's bytes with English's name, the longest, which bound its tokens.
 #[cfg(any(test, target_arch = "x86_64"))]
-pub(crate) const TEMPLATE_BYTES: usize = BEFORE.len() + AFTER.len();
+pub(crate) const TEMPLATE_BYTES: usize =
+    BEFORE.len() + template_name(SpokenLanguage::English).len() + VOICE.len() + AFTER.len();
+
+/// The template's name for `language`, from the table llama.cpp's converter writes into it (b12774
+/// `conversion/lfm3.py`). It has one Portuguese.
+const fn template_name(language: SpokenLanguage) -> &'static str {
+    match language {
+        SpokenLanguage::English => "American English",
+        SpokenLanguage::Spanish => "Spanish",
+        SpokenLanguage::French => "French",
+        SpokenLanguage::BrazilianPortuguese => "Portuguese",
+    }
+}
 
 /// The prompt for `text`. Every `<` in the text gets a space after it: each of the backbone's 140
 /// special tokens starts with `<`, so the text can't name one.
-fn prompt(lang: Lang, text: &str) -> String {
-    match lang {
-        Lang::English => format!("{BEFORE}{}{AFTER}", text.replace('<', "< ")),
-    }
+fn prompt(language: SpokenLanguage, text: &str) -> String {
+    let text = text.replace('<', "< ");
+    format!("{BEFORE}{}{VOICE}{text}{AFTER}", template_name(language))
 }
 
 /// F32 samples as 16-bit little-endian PCM, clamped to full scale and rounded; NaN is silence.
@@ -267,8 +308,8 @@ fn reply_to(output: &mut impl io::Write, id: u64, reply: &VoiceReply) -> Result<
 }
 
 /// In order, stopping at the first failure: the worker's own one-process job and the natives
-/// (both once, then kept for the process), the weights held and hashed, admission, the model, and
-/// the two placement checks.
+/// (both once, then kept for the process), the weights held and hashed, admission, the model, the
+/// check that it landed on the GPU, a silent first Speak, and the budget check.
 #[cfg(target_arch = "x86_64")]
 fn load(
     natives: &mut Option<&'static crate::platform::llama::Natives>,
@@ -308,13 +349,17 @@ fn load(
             spent: false,
         });
     }
-    let voice = natives.open_voice(weights).map_err(Refusal::spent)?;
-    let after = natives
-        .gpu_memory()
-        .ok_or(Refusal::spent(LoadFailure::NoGpu))?;
-    if memory::spilled(before.free, after.free) {
+    let mut voice = natives.open_voice(weights).map_err(Refusal::spent)?;
+    let measure = || {
+        natives
+            .gpu_memory()
+            .ok_or(Refusal::spent(LoadFailure::NoGpu))
+    };
+    if memory::spilled(before.free, measure()?.free) {
         return Err(Refusal::kept(LoadFailure::Spilled));
     }
+    warm_up(&mut voice).map_err(|_| Refusal::spent(LoadFailure::WarmUp))?;
+    let after = measure()?;
     if memory::over_budget(after.free) {
         return Err(Refusal::kept(LoadFailure::OverBudget));
     }
@@ -347,6 +392,10 @@ impl Speaker for NoVoice {
     }
 
     fn window(&mut self) -> Result<Option<&[f32]>, SpeakFailure> {
+        match *self {}
+    }
+
+    fn low_memory(&self) -> bool {
         match *self {}
     }
 }

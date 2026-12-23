@@ -123,14 +123,14 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
         },
         Pipe::Control,
     )
-    .expect("the unkept turn written");
+    .expect("the kept turn written");
     let LinkEvent::TurnKept {
         generation,
         run,
-        kept,
+        kept: true,
     } = next(&events)
     else {
-        panic!("the unkept turn's run");
+        panic!("the kept turn's run");
     };
     assert_eq!((generation, run), (session.generation(), RunId(11)));
     let (applied, _) = runs.apply_run_state(

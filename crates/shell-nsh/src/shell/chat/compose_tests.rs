@@ -345,6 +345,22 @@ impl Opened {
 
     /// Kumo's history reads `kind` as its one message, event 1.
     fn stored(&mut self, kind: PageEventKind) {
+        self.stored_words(kind, "my words".into());
+    }
+
+    fn stored_words(&mut self, kind: PageEventKind, text: String) {
+        self.paged(vec![PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind,
+            text,
+            cut: false,
+        }]);
+    }
+
+    /// Kumo's history reads `events`, newest first.
+    fn paged(&mut self, events: Vec<PageEvent>) {
         let _ = self.shell.apply(LinkEvent::Data {
             generation: 1,
             bytes: 40,
@@ -352,14 +368,7 @@ impl Opened {
                 request: self.read.take().expect("Kumo's history was read"),
                 thread: ThreadId(1),
                 next: None,
-                events: vec![PageEvent {
-                    id: EventId(1),
-                    created_ms: 0,
-                    run: None,
-                    kind,
-                    text: "my words".into(),
-                    cut: false,
-                }],
+                events,
             },
         });
     }
@@ -370,7 +379,11 @@ impl Opened {
 
     /// Presses event 1's repeat under the line naming `under`.
     fn repeat_under(&mut self, under: Option<ScreenRecipient>) {
-        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain, under);
+        self.repeat_as(RepeatHow::AskAgain, under);
+    }
+
+    fn repeat_as(&mut self, how: RepeatHow, under: Option<ScreenRecipient>) {
+        let input = chat::Input::Repeat(EventId(1), how, under);
         let _ = self
             .shell
             .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
@@ -564,6 +577,26 @@ fn a_box_entered_before_the_pair_opens_goes_online_as_it_connects_with_no_input(
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     shell.chat_settle(Instant::now());
     assert_eq!(composers(&mut shell), [true], "the offline line clears");
+}
+
+#[cfg(windows)]
+#[test]
+fn sending_by_box_repeat_or_voice_returns_to_the_latest_message() {
+    for send in [
+        |chat: &mut Opened| assert_eq!(cleared(&chat.send("new")), ["new"]),
+        |chat: &mut Opened| {
+            chat.repeat();
+            assert_eq!(chat.repeats().len(), 1);
+        },
+        |chat: &mut Opened| hold_tests::thinking_in_chat(&mut chat.shell),
+    ] {
+        let mut chat = chat_open();
+        let _ = chat.field();
+        chat.stored_words(PageEventKind::FailedUser, "An earlier message. ".repeat(90));
+        crate::platform::chat_view::tests::assert_send_follows(chat.shell.chat.clone(), || {
+            send(&mut chat);
+        });
+    }
 }
 
 #[test]
@@ -3533,6 +3566,67 @@ next"
                 }]
             );
             assert_eq!(line(&opened), None);
+        }
+    }
+
+    /// A turn that fell back to the model on this computer was written for a cloud one, so the line
+    /// its repeat waits under says it moved, not who it was written for. Mutation: say one line
+    /// for both.
+    #[test]
+    fn a_turn_that_fell_back_says_it_moved_before_it_goes_to_a_cloud_model() {
+        use kumochi_protocol::message::{
+            DeliveryProof, FallbackReason, HistoryFailure, HistoryFailureCause,
+        };
+
+        let failure = |delivery| {
+            Some(HistoryFailure {
+                cause: HistoryFailureCause::Replaced,
+                delivery,
+            })
+        };
+        for (failure, how, press) in [
+            (
+                failure(DeliveryProof::NotSent),
+                RepeatHow::TryAgain,
+                "Try again",
+            ),
+            (
+                failure(DeliveryProof::PartialAnswer),
+                RepeatHow::AskAgain,
+                "Ask again",
+            ),
+        ] {
+            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            drop(opened.step());
+            let event = |id, kind| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: Some(RunId(1)),
+                kind,
+                text: String::new(),
+                cut: false,
+            };
+            let line = PageEventKind::FellBack {
+                why: FallbackReason::Outage,
+                from: ChatGpt,
+                model: ModelName::new("Qwen").expect("name"),
+            };
+            opened.paged(vec![
+                event(2, line),
+                event(1, PageEventKind::FailedLocal { failure }),
+            ]);
+            opened.repeat_as(how, None);
+            assert_eq!(opened.repeats(), []);
+            let asked = opened
+                .shell
+                .chat
+                .repeat_line(EventId(1), &crate::words::catalog());
+            assert_eq!(
+                asked.map(|(line, _)| line),
+                Some(format!(
+                    "I moved this one to the model on this computer. Press {press} to send it to Luna."
+                ))
+            );
         }
     }
 
