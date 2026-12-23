@@ -210,6 +210,7 @@ impl Tapped for ControlToShell {
             Self::ScreenOfferAnswered(_) => "ScreenOfferAnswered",
             Self::LocalServer(_) => "LocalServer",
             Self::LocalModels { .. } => "LocalModels",
+            Self::MovedToLocal { .. } => "MovedToLocal",
             Self::HoldScreen { .. } => "HoldScreen",
             Self::FixtureEngineActive => "FixtureEngineActive",
             Self::ShellTuning { .. } => "ShellTuning",
