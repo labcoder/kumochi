@@ -1,13 +1,13 @@
 //! Settings › Models, "On this computer": the user's own model server, found by its address and saved
 //! by picking one of its models.
 
-use kumochi_protocol::message::{ErrorKey, LocalModelId, LocalServer, UserError};
-use kumochi_shell_core::settings::{LocalPress, LocalRow, LocalSection, LocalStatus};
+use kumochi_protocol::message::{ErrorKey, LocalServer, UserError};
+use kumochi_shell_core::settings::{LocalPress, LocalSection, LocalStatus};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{radio_group, theme};
 use nsh_core::element::{
     Accessible, ElementTarget, Interactive, IntoElement, ParentElement, Signal, Styled, computed,
-    dynamic, effect, font_scale, px, view, when,
+    dynamic, each, effect, font_scale, px, view, when,
 };
 use nsh_core::geometry::relative;
 
@@ -64,6 +64,14 @@ pub(super) fn section(
         local.saved.as_ref().map(|saved| saved.address)
     });
     let saved = move || saved.get().flatten();
+    // The switch asks of one server and model, so another gets a switch of its own.
+    let asked = shown(screen, |local| {
+        let saved = local.saved.clone();
+        saved.map(|saved| LocalServer {
+            pictures: false,
+            ..saved
+        })
+    });
     let show = press.clone();
     effect(move || {
         if visible() && saved().is_some() {
@@ -89,15 +97,14 @@ pub(super) fn section(
         .child(line(move || {
             (more.get() == Some(true)).then(|| catalog().get(Text::LocalMore))
         }))
-        .child(when(
-            move || saved().is_some(),
-            move || {
+        .child(dynamic(move || {
+            asked.get().flatten().map(|server| {
                 view()
                     .gap(px(4.0))
                     .child(caption(catalog().get(Text::LocalUse)))
-                    .child(pictures(screen, screenshots.clone()))
-            },
-        ))
+                    .child(pictures(screen, server, screenshots.clone()))
+            })
+        }))
         .child(caption(strings.with_app(Text::LocalTrust)))
 }
 
@@ -189,61 +196,54 @@ fn in_use(
     })
 }
 
-/// The server's models. Only another list draws them again, so a pick keeps its focus.
+/// The server's models. A row stays while its model is listed the same way, so a pick or another list
+/// keeps the focus on it.
 fn models(
     screen: Signal<Screen>,
     press: impl Fn(LocalPress) + Clone + 'static,
 ) -> impl IntoElement {
-    let rows = shown(screen, |local| {
-        let rows = local.rows.iter().cloned();
-        rows.map(|row| LocalRow {
-            chosen: false,
-            ..row
-        })
-        .collect::<Vec<_>>()
-    });
-    let chosen = shown(screen, |local| -> Option<LocalModelId> {
-        let chosen = local.rows.iter().find(|row| row.chosen);
-        chosen.map(|row| row.model.clone())
-    });
+    let rows = shown(screen, |local| local.rows.clone());
+    let any = shown(screen, |local| !local.rows.is_empty());
     let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
-    dynamic(move || {
-        let rows = rows.get().unwrap_or_default();
-        if rows.is_empty() {
-            return view().into_element();
-        }
-        let strings = catalog();
-        radio_group()
-            .accessibility_label(strings.get(Text::LocalTitle))
-            .children(rows.into_iter().map(|row| {
-                let notes = [
-                    row.remote.then_some(Text::LocalRemote),
-                    row.text_only.then_some(Text::LocalTextOnly),
-                ];
-                let picked = row.model.clone();
-                let press = press.clone();
-                radio::row(
-                    row.name.as_str().to_owned(),
-                    notes.into_iter().flatten().map(|text| strings.get(text)),
-                    move || {
-                        chosen.with(|chosen| {
-                            chosen.as_ref().and_then(Option::as_ref) == Some(&picked)
-                        })
+    when(
+        move || any.get() == Some(true),
+        move || {
+            let press = press.clone();
+            radio_group()
+                .accessibility_label(catalog().get(Text::LocalTitle))
+                .child(each(
+                    move || rows.get().unwrap_or_default(),
+                    |row| {
+                        let id = row.model.as_str().to_owned();
+                        (row.address.to_string(), id, row.remote, row.text_only)
                     },
-                    move || row.remote || offline(),
-                    move || press(LocalPress::Pick(row.address, row.model.clone())),
-                )
-            }))
-            .into_element()
-    })
+                    move |shown, _| {
+                        let row = shown.get_untracked();
+                        let notes = [
+                            row.remote.then_some(Text::LocalRemote),
+                            row.text_only.then_some(Text::LocalTextOnly),
+                        ];
+                        let press = press.clone();
+                        radio::row(
+                            row.name.as_str().to_owned(),
+                            notes.into_iter().flatten().map(|text| catalog().get(text)),
+                            move || shown.with(|row| row.chosen),
+                            move || row.remote || offline(),
+                            move || press(LocalPress::Pick(row.address, row.model.clone())),
+                        )
+                    },
+                ))
+        },
+    )
 }
 
+/// The switch for `server`'s screenshots.
 fn pictures(
     screen: Signal<Screen>,
+    server: LocalServer,
     press: impl Fn(LocalPress) + Clone + 'static,
 ) -> impl IntoElement {
     let label = catalog().get(Text::LocalPictures);
-    let saved = shown(screen, |local| local.saved.clone());
     let allowed = shown(screen, |local| local.pictures);
     let allowed = move || allowed.get().flatten();
     let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
@@ -260,9 +260,10 @@ fn pictures(
             move || allowed() == Some(true),
             move || allowed().is_none() || offline(),
             move |pictures| {
-                if let Some(saved) = saved.get_untracked().flatten() {
-                    press(LocalPress::Pictures(LocalServer { pictures, ..saved }));
-                }
+                press(LocalPress::Pictures(LocalServer {
+                    pictures,
+                    ..server.clone()
+                }));
             },
         )
         .accessibility_described_by(move || Option::<ElementTarget>::from(notes))

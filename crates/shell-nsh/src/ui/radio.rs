@@ -81,7 +81,8 @@ pub(crate) fn card(
         )
 }
 
-/// A choice on a line of its own in a list: its ring, `label`, and what it says under it.
+/// A choice on a line of its own in a list: its ring, `label`, and `notes` under it, which are its
+/// description for screen readers.
 pub(crate) fn row(
     label: String,
     notes: impl IntoIterator<Item = String>,
@@ -90,10 +91,17 @@ pub(crate) fn row(
     pick: impl Fn() + 'static,
 ) -> RadioElement {
     let ink = ink(disabled.clone());
+    let notes: Vec<_> = notes.into_iter().collect();
+    let said = notes.join(" ");
     // Level with the label's first line, however tall larger text makes it.
     let level = || px((length(Size::LeadingBody, 20.0) * font_scale().max(1.0) - 18.0) / 2.0);
-    chosen(checked.clone(), disabled, pick)
-        .accessibility_label(Some(label.clone().into()))
+    let row = chosen(checked.clone(), disabled, pick);
+    let row = if said.is_empty() {
+        row
+    } else {
+        row.accessibility_description(said)
+    };
+    row.accessibility_label(Some(label.clone().into()))
         .flex_row()
         .gap(px(10.0))
         .py(px(8.0))

@@ -33,8 +33,8 @@ use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOpti
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, EventPayload, MountItem,
-    NodeId, Points, Size, ViewKind,
+    Accessibility, AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, EventPayload,
+    MountItem, NodeId, Points, Size, ViewKind,
 };
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
@@ -1524,6 +1524,16 @@ impl Saving {
         texts.map(|(.., text)| text).collect()
     }
 
+    /// The newest control of this role and name, and what screen readers hear of it.
+    fn named(&self, role: AccessibilityRole, name: &str) -> (NodeId, &Accessibility) {
+        let mut props = self.page.items.iter().rev().filter_map(|item| match item {
+            MountItem::ViewProps { id, props } => Some((*id, &props.accessibility)),
+            _ => None,
+        });
+        let found = props.find(|(_, a)| a.role == role && a.label.as_deref() == Some(name));
+        found.unwrap_or_else(|| panic!("no {name:?}"))
+    }
+
     /// What screen readers hear of the control named `label` after its name.
     fn description(&self, label: &str) -> Option<String> {
         let mut props = self.page.items.iter().rev().filter_map(|item| match item {
@@ -1939,6 +1949,62 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         found.len(),
         found.join("\n")
     );
+}
+
+/// Each model says what is written under it, which for one that can't be picked is why.
+#[test]
+fn a_screen_reader_hears_the_notes_under_a_local_model() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    page.show(|s| s.local = Some(Arc::new(local_server(None))));
+    for (row, notes) in
+        local_rows(None)
+            .iter()
+            .zip([None, Some(Text::LocalTextOnly), Some(Text::LocalRemote)])
+    {
+        let (_, radio) = page.named(AccessibilityRole::Radio, row.name.as_str());
+        assert_eq!(
+            radio.description.as_deref().map(str::to_owned),
+            notes.map(|text| catalog().get(text))
+        );
+        assert_eq!(radio.state.disabled, row.remote);
+    }
+}
+
+/// A model keeps its radio, and so the focus, when it's picked, when the list changes order and when
+/// a saved model that was no longer listed goes. The screenshots switch stays for its own answer, and
+/// another model gets another.
+#[test]
+fn a_local_model_keeps_its_radio_and_never_another_s_switch() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    let switch = catalog().get(Text::LocalPictures);
+    let gone = LocalModelId::new("gone:1b").expect("an id");
+    let mut before = local_server(None);
+    let mut missing = before.rows[0].clone();
+    (missing.model, missing.name) = (gone.clone(), gone.shown());
+    before.rows[0].chosen = false;
+    before.rows.insert(0, missing);
+    before.saved.as_mut().expect("saved").model = gone;
+    page.show(move |s| s.local = Some(Arc::new(before)));
+    let ids = |page: &Saving| {
+        (
+            page.named(AccessibilityRole::Radio, "gemma4:12b").0,
+            page.named(AccessibilityRole::Switch, &switch).0,
+        )
+    };
+    let (radio, asked) = ids(&page);
+    let mut after = local_server(None);
+    after.rows.reverse();
+    page.show(move |s| s.local = Some(Arc::new(after)));
+    let (same, other) = ids(&page);
+    assert_eq!(same, radio);
+    assert_ne!(other, asked, "it would answer for the model before");
+    page.show(|s| {
+        let mut yes = local_server(None);
+        yes.saved.as_mut().expect("saved").pictures = true;
+        yes.pictures = Some(true);
+        s.local = Some(Arc::new(yes));
+    });
+    assert_eq!(ids(&page), (radio, other));
 }
 
 /// Whatever the server on this computer answers, its address and buttons stay where they were, and
