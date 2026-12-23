@@ -394,8 +394,8 @@ impl Boxes {
         self.links.retain(|link| link.slot != slot);
     }
 
-    /// Custody rekeyed a draft, and its image goes with it. A New draft that holds only one
-    /// of those isn't empty, which custody can't know.
+    /// Custody rekeyed a draft, and its image goes with it. A New draft that holds only an image or a
+    /// link isn't empty, which custody can't know.
     fn moved(&mut self, from: SlotKey, to: SlotKey, attached: &mut Attachments) {
         self.queued.retain(|key| *key != from);
         match (from, to) {

@@ -353,10 +353,7 @@ fn a_refused_linked_turn_names_no_app_for_the_next_of_its_number() {
     assert_eq!(denied, SendDenied::Busy);
     assert!(matches!(queued.try_recv(), Ok(DataOut::Linked(_))));
     assert_eq!(link.send_data(&session, plain(2)), Ok(()));
-    let Ok(DataOut::Submit(sent)) = queued.try_recv() else {
-        panic!("the plain turn alone");
-    };
-    assert_eq!(sent, plain(2));
+    assert!(matches!(queued.try_recv(), Ok(DataOut::Submit(ref sent)) if *sent == plain(2)));
     assert!(queued.is_empty());
 }
 
