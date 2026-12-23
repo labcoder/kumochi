@@ -23,7 +23,7 @@ pub(crate) mod switch;
 pub(crate) mod tab;
 pub(crate) mod text;
 pub(crate) mod theme;
+pub(crate) mod written;
 
 #[cfg(test)]
 mod sensitive_tests;
-pub(crate) mod written;
