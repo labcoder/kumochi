@@ -387,14 +387,15 @@ impl Coordinator {
             return self.fail(run, Failure::Engine, effects);
         };
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
-        let small_draw = current
+        let compact_build = current
             .build
             .as_ref()
-            .is_some_and(super::admission::Build::offers_small_draw);
+            .filter(|build| build.offers_small_draw())
+            .map(super::admission::Build::key);
         let calling = current.tools.calling();
         // A clean draw-only round ends the run: its says were the closing words.
         let closes = calling
-            && !small_draw
+            && compact_build.is_none()
             && current
                 .tools
                 .open
@@ -425,12 +426,7 @@ impl Coordinator {
                             .ledger
                             .stopped(&current.model_caller(open.call.clone()).key()))
             });
-        let compact_build = current
-            .build
-            .as_ref()
-            .filter(|_| small_draw && !refused)
-            .map(super::admission::Build::key);
-        let mut calls = current.take_round_calls(compact_build);
+        let mut calls = current.take_round_calls(compact_build.filter(|_| !refused));
         let recipient = current.picture_recipient.as_ref();
         let picture_model = recipient.map(|to| to.model.clone());
         if connection.kind == ConnectionKind::AnthropicKey && picture_model.is_some() {
@@ -458,7 +454,7 @@ impl Coordinator {
             text,
             items: items
                 .into_iter()
-                .map(|(_, item)| match (screen, small_draw) {
+                .map(|(_, item)| match (screen, compact_build.is_some()) {
                     (true, true) => crate::drawing::stored_small_item(item),
                     (true, false) => crate::drawing::stored_item(item),
                     (false, _) => item,

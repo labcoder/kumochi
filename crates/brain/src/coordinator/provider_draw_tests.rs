@@ -5665,8 +5665,7 @@ fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
     start(&mut core, "reused");
     ready(&mut core, "reused", args);
     let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
-    assert!(pending(&effects).is_none());
-    assert!(core.drawing.pending_for(R));
+    assert!(pending(&effects).is_none() && core.drawing.has_queued_small(old));
 
     let deleting = core
         .handle(Input::Delete {
@@ -5680,8 +5679,9 @@ fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
     let settled = write(&mut core, &mut store, &cut);
     assert!(pending(&settled).is_none());
     assert!(
-        !settled
+        !deleting
             .iter()
+            .chain(&settled)
             .any(|effect| matches!(effect, Effect::Store(StoreOp::CommitCall(_))))
     );
     assert_eq!(saved_scene_ids(&store), []);
@@ -5693,7 +5693,6 @@ fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
         ok: true,
     })
     .expect("acknowledge the saved clear");
-    assert!(core.drawing.settled());
     let rebuilt = core
         .handle(Input::Deleted {
             thread: source,

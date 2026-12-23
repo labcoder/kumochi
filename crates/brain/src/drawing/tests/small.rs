@@ -310,7 +310,7 @@ fn a_waiting_compact_call_does_not_retarget_after_a_drawing_leaves() {
         settled.calls[0].error,
         Some(super::super::small::SmallError::StaleTarget.call_error())
     );
-    assert!(store.visible().is_empty());
+    assert_eq!(store.visible(), []);
 }
 
 #[test]
