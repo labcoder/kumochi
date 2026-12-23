@@ -1,6 +1,6 @@
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
+    AppName, DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
     MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId,
     SceneId, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun, TaskRunOutcome, TaskSeek,
     TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow, WorkingTask,
@@ -407,7 +407,11 @@ impl Pages<'_> {
     fn attach_task_facts(&self, threads: &mut [ThreadRow], now: i64) -> Result<(), StoreError> {
         let mut query = self
             .0
-            .prepare("SELECT run, outcome, activity_ms, priority FROM task_facts WHERE thread = ?1")
+            .prepare(
+                "SELECT run, outcome, activity_ms, priority,
+                        (SELECT app FROM threads WHERE id = ?1)
+                 FROM task_facts WHERE thread = ?1",
+            )
             .map_err(|_| StoreError::Read)?;
         let mut said = self
             .0
@@ -421,10 +425,13 @@ impl Pages<'_> {
             .iter_mut()
             .filter(|row| row.kind == ThreadKind::Thread)
         {
-            let fact = query
-                .query_row([bounded_id(thread.id.0)], |row| task_fact(row, 0, now))
+            let (fact, app) = query
+                .query_row([bounded_id(thread.id.0)], |row| {
+                    Ok((task_fact(row, 0, now)?, row.get::<_, Option<String>>(4)?))
+                })
                 .map_err(|_| StoreError::Read)?;
             thread.task = Some(fact);
+            thread.app = app.and_then(|app| AppName::new(&app).ok());
             thread.last_line = said
                 .query_row(
                     params![
@@ -1000,6 +1007,7 @@ fn thread_row(row: &Row<'_>) -> rusqlite::Result<ThreadRow> {
         )?,
         task: None,
         last_line: String::new(),
+        app: None,
     })
 }
 

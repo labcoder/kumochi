@@ -72,6 +72,7 @@ fn task_open() -> Cards {
             title: "Clouds deck".into(),
             group: Some(Group::Done),
             stopped: None,
+            app: None,
         },
         assistant: "Kumo".into(),
         ..shown()

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::PointerPath;
-use kumochi_protocol::message::{ControlToShell, LeaseGeneration, ScreenHolds};
+use kumochi_protocol::message::{ControlToShell, LeaseGeneration};
 
 use super::NoScreen;
 use super::screen::{Aim, Outcome, ScreenEvent, capturing, retire, work};
@@ -112,12 +112,12 @@ impl Typed {
 
     #[cfg(not(test))]
     #[expect(clippy::unused_self, reason = "tests switch it on")]
-    fn on(&self) -> bool {
+    pub(super) fn on(&self) -> bool {
         TYPED_SCREEN
     }
 
     #[cfg(test)]
-    fn on(&self) -> bool {
+    pub(super) fn on(&self) -> bool {
         TYPED_SCREEN || self.on
     }
 
@@ -436,12 +436,14 @@ impl Brain {
         choice: Option<&kumochi_protocol::message::ModelChoice>,
     ) -> Result<(), NoScreen> {
         let named = self
-            .offer_named(Some(typed.release.notice))
+            .offer_standing(Some(typed.release.notice))
+            .and_then(|sent| sent.for_typed().ok())
             .ok_or(NoScreen::Unoffered)?;
         let read = choice.map(|choice| (choice.connection, &choice.model));
-        match self.display_gate(read.or(Some(named))) {
-            ScreenHolds::On { .. } => Ok(()),
-            ScreenHolds::Off(off) => Err(NoScreen::Gate(off)),
+        let gate = self.display_gate(read.or(Some((named.connection, named.slug))));
+        match gate.for_typed() {
+            Ok(_) => Ok(()),
+            Err(off) => Err(NoScreen::Gate(off)),
         }
     }
 
@@ -456,16 +458,13 @@ impl Brain {
         self.holds.typed.live_lease(typed.release.lease)?;
         let choice = snapshot.defaults.choice.as_ref();
         self.typed_offered(typed, choice)?;
-        let offered = match &self.holds.screen_sent {
-            Some((
-                ScreenHolds::On {
-                    connection, slug, ..
-                },
-                _,
-            )) => choice
-                .is_some_and(|choice| choice.connection == *connection && choice.model == *slug),
-            _ => false,
-        };
+        let offered = self.holds.screen_sent.as_ref().is_some_and(|(sent, _)| {
+            sent.for_typed().is_ok_and(|offer| {
+                choice.is_some_and(|choice| {
+                    choice.connection == offer.connection && choice.model == *offer.slug
+                })
+            })
+        });
         let sent_on = typed.sent_on.as_ref().is_none_or(|to| {
             choice
                 .is_some_and(|choice| choice.connection == to.connection && choice.model == to.slug)

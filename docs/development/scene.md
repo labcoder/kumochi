@@ -2922,8 +2922,6 @@ Limits that remain:
 - A spare-slot disconnect before first paint keeps both drawings but loses the association.
   They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
   evict another task's oldest drawing.
-- A local model's full-tool redraw uses the same-write path even with a spare slot. A Stop or
-  refusal before first paint can remove the successor too, leaving neither drawing.
 
 A full-tool redraw with another step already queued (including a multi-step Claude Code call) or one
 replacing a local drawing also uses the same-write path. These paths preserve the visual handoff

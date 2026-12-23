@@ -769,6 +769,7 @@ mod tests {
                         choice: None,
                         task: None,
                         last_line: String::new(),
+                        app: None,
                     })
                     .to_vec();
                 state.show_for(Some(first));
@@ -854,6 +855,7 @@ mod tests {
             choice: None,
             task: None,
             last_line: String::new(),
+            app: None,
         };
         let task = ThreadRow {
             id: ThreadId(5),
@@ -863,6 +865,7 @@ mod tests {
             choice: None,
             task: None,
             last_line: String::new(),
+            app: None,
         };
         assert!(row_is_target(&main, Target::Kumo));
         assert!(!row_is_target(&main, Target::Task(ThreadId(5))));
