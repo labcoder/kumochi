@@ -435,6 +435,7 @@ pub(super) fn place(
                     transform: Affine::default(),
                     opacity: node.opacity.map_or(1.0, crate::Finite::get),
                     halo: false,
+                    grounded: true,
                 },
                 Arc::clone(source),
                 previous.as_ref(),

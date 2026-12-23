@@ -362,6 +362,7 @@ fn install(
                 .and_then(|visual| visual.opacity)
                 .map_or(1.0, crate::Finite::get),
             halo: false,
+            grounded: matches!(&*source, Op::Table(_)),
         },
         source,
         previous,
