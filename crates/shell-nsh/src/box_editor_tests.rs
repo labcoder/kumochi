@@ -712,7 +712,6 @@ fn a_range_that_is_not_the_edit_says_nothing() {
 #[test]
 fn a_clear_declines_for_a_press_the_box_no_longer_follows() {
     for (later, kept) in [(15, ""), (16, "a")] {
-        let left = format!("{kept}{}", "b".repeat(later as usize));
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let mut desk = Desk::new();
@@ -742,6 +741,8 @@ fn a_clear_declines_for_a_press_the_box_no_longer_follows() {
             sent: "a".into(),
         };
         assert_eq!(desk.editors.told(told), None);
+        // The letters typed since stay; the sent one goes only while its press is followed.
+        let left = format!("{kept}{}", &words[1..]);
         assert_eq!(field.draft.get_untracked(), left, "{later} later presses");
     }
 }
