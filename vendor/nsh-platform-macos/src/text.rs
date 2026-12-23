@@ -621,8 +621,16 @@ impl CoreTextEngine {
         // CFString's UTF-8 decoder consumes a leading BOM, even when the
         // input is not an external representation. Keep it as a character:
         // the spans and attachments count it in their UTF-16 offsets.
-        let content = if text.text.starts_with('\u{feff}') {
-            let utf16: Vec<u16> = text.text.encode_utf16().collect();
+        let content = if text.text.starts_with('\u{feff}') || !alignments.span_padding().is_empty()
+        {
+            let mut utf16: Vec<u16> = text.text.encode_utf16().collect();
+            for &index in alignments.span_padding() {
+                utf16[index as usize] = match alignments.padding_breaks(index) {
+                    (true, _) => 0x00b4,
+                    (_, true) => b'!' as u16,
+                    _ => 0x2011,
+                };
+            }
             // SAFETY: a live buffer of exactly `utf16.len()` UTF-16 units;
             // CFStringCreateWithCharacters copies it.
             unsafe { CFString::with_characters(None, utf16.as_ptr(), utf16.len() as CFIndex) }
@@ -5277,6 +5285,46 @@ mod hit_regressions {
             let zero = engine.layout(&prepared, Size::new(Points(100.0), Points(0.0)));
             assert!(engine.lines(&zero).is_empty());
         }
+    }
+
+    #[test]
+    fn inline_padding_does_not_pair_with_a_real_parenthesis() {
+        use nsh_core::{Core, MountItem, element::Root, prelude::*};
+
+        #[component]
+        fn Sentence() -> impl IntoElement {
+            text("(ראה API ")
+                .child(text("foo").px(px(4.0)))
+                .child(text(")"))
+        }
+
+        let mut core = Core::new(
+            CoreTextEngine::default(),
+            Size::new(Points(400.), Points(80.)),
+        );
+        core.mount_root(&Root::of::<Sentence>());
+        let batch = core.commit().unwrap();
+        let (sentence, layout) = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { text, layout, .. } => Some((text, layout)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(sentence.attachments.len(), 2);
+        assert_eq!(
+            sentence.text_without_attachments(0..sentence.len_utf16()),
+            "(ראה API foo)"
+        );
+        let engine = CoreTextEngine::default();
+        let x = |at| {
+            let mut rects = Vec::new();
+            engine.range_rects(layout, at..at + 1, &mut rects);
+            assert_eq!(rects.len(), 1);
+            rects[0].origin.x
+        };
+        assert!(x(sentence.len_utf16() - 1) < x(5));
     }
 
     #[test]
