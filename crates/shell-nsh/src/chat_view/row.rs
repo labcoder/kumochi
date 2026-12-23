@@ -245,12 +245,10 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
         content = content.child(actions(&strings, body, assistant, current, row));
     }
-    view()
-        .group_named(MESSAGE)
-        .child(content)
-        .when(speech.is_some(), |message| {
-            message.element_ref(&live_focus(list, key, row))
-        })
+    let group = view().group_named(MESSAGE).child(content);
+    group.when(speech.is_some(), |message| {
+        message.element_ref(&live_focus(list, key, row))
+    })
 }
 
 fn live_focus(list: List, key: RowKey, row: Row) -> ElementRef {
