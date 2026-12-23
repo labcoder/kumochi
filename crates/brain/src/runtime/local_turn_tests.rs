@@ -418,10 +418,11 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
     }
 }
 
-/// Stop while the server is still loading the model closes the load's connection, and the message
-/// is never sent, then or with the next turn.
+/// Stop while the server is still loading the model closes the load's connection, and the stopped
+/// turn asks for no answer. Its message stays in the chat, so the next turn there carries it as
+/// history, before its own.
 #[tokio::test]
-async fn a_stop_during_the_load_closes_it_and_never_sends_the_message() {
+async fn a_stop_during_the_load_closes_it_and_asks_for_no_answer() {
     let scratch = Scratch::new("local-turn-stop-load");
     let (mut brain, server) = on_ollama(&scratch, 32_768).await;
     let (hold, loading) = oneshot::channel();
@@ -462,12 +463,20 @@ async fn a_stop_during_the_load_closes_it_and_never_sends_the_message() {
     })
     .await
     .expect("the turn ends as stopped");
-    assert!(turns(&server).is_empty(), "nothing of it was sent");
+    assert!(turns(&server).is_empty(), "it asked for no answer");
     answered(&mut brain, &scratch, 2, "again").await;
     let [sent] = &turns(&server)[..] else {
-        panic!("only the next turn is sent");
+        panic!("only the next turn asks");
     };
-    assert!(sent.contains("again"));
+    let (_, body) = sent.split_once("\r\n\r\n").expect("a body");
+    let body: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    let messages = body["messages"].as_array().expect("messages");
+    let user = messages.iter().filter(|message| message["role"] == "user");
+    let user: Vec<_> = user.map(|message| message["content"].to_string()).collect();
+    let [stopped, again] = &user[..] else {
+        panic!("the stopped message, then the new one: {user:?}");
+    };
+    assert!(stopped.contains("stopped words") && again.contains("again"));
     brain.close().await;
 }
 

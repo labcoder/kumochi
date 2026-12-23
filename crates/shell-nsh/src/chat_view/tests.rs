@@ -4606,14 +4606,27 @@ fn a_turn_that_fell_back_shows_why_and_who_answered() {
     ));
 }
 
+const SLOW_LINE: &str = "The model on this computer hasn't started answering yet. This can take \
+                         several minutes.";
+
+/// Publishes, and adds each text the slow turn's line was given to `said`.
+fn publish_hearing(m: &mut Mounted, said: &mut Vec<NodeId>) {
+    m.changes.try_send(Change::Publish).expect("mounted");
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::Text { id, text, .. } = item
+            && text.text == SLOW_LINE
+        {
+            said.push(*id);
+        }
+    });
+}
+
 /// The line for a slow turn on the model on this computer changes a text that was mounted before
 /// it, once, so a screen reader hears it once. A reader at the end stays there as it comes and
 /// goes, and one above it isn't moved. Mutations: mount the line as it comes; follow a reader who
 /// scrolled up.
 #[test]
 fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
-    const LINE: &str = "The model on this computer hasn't started answering yet. This can take \
-                        several minutes.";
     for above in [false, true] {
         let mut m = Mounted::new(1);
         let at = above.then(|| {
@@ -4625,14 +4638,7 @@ fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
         let mut said = Vec::new();
         for _ in 0..2 {
             m.chat.fixture_slow(MAIN, RunId(7));
-            m.changes.try_send(Change::Publish).expect("mounted");
-            m.flush_with_mounts(Frames::Advance, |item| {
-                if let MountItem::Text { id, text, .. } = item
-                    && text.text == LINE
-                {
-                    said.push(*id);
-                }
-            });
+            publish_hearing(&mut m, &mut said);
         }
         let [line] = said[..] else {
             panic!("said once: {said:?}");
@@ -4651,10 +4657,68 @@ fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
         check(&m);
         m.chat.fixture_ended(Answer::Stopped);
         m.change(Change::Publish);
-        assert!(!m.words().contains(&LINE));
-        assert_eq!(m.end(), end);
+        assert!(!m.words().contains(&SLOW_LINE));
         check(&m);
+        if above {
+            m.key("End");
+            apply_reader_inputs(&mut m);
+            m.settle();
+        }
+        assert_eq!(m.end(), end, "its room goes with a reader at the end");
+        assert_eq!(m.physical_sample().offset.y.0, end);
     }
+}
+
+/// A reader who stops just above the end while the line shows isn't moved when it goes, though its
+/// room was what they stood on. Mutation: fold the room away under them.
+#[test]
+fn a_reader_paused_inside_a_slow_turns_line_stays_as_it_goes() {
+    let mut m = Mounted::new(1);
+    m.chat.fixture_slow(MAIN, RunId(7));
+    m.change(Change::Publish);
+    let near = m.end() - 2.0;
+    m.scroll(near);
+    let at = m.reading(HistoryEdge::Newer);
+    m.chat.fixture_ended(Answer::Stopped);
+    m.change(Change::Publish);
+    assert!(!m.words().contains(&SLOW_LINE));
+    m.assert_at(at);
+    assert!((m.physical_sample().offset.y.0 - near).abs() <= 0.5);
+    assert!(near <= m.end(), "nothing pulls them back");
+}
+
+/// Older pages that push the slow turn out and the way back to it say nothing again, and the line
+/// takes no room under another page's end. Mutation: empty the text while the turn is out.
+#[test]
+fn a_slow_turns_line_is_not_heard_again_after_older_pages() {
+    let mut m = Mounted::new(4);
+    let mut said = Vec::new();
+    m.chat.fixture_slow(MAIN, RunId(7));
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(said.len(), 1);
+    m.key("PageUp");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, None);
+    });
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(m.window(), (50, 249));
+    for _ in 0..4 {
+        m.key("PageDown");
+        apply_reader_inputs(&mut m);
+    }
+    m.chat.fixture_update(|threads, _| {
+        let after = PageOf::EventsAfter {
+            thread: MAIN,
+            after: EventId(249),
+        };
+        reply(threads, &after, 250..=250, None);
+    });
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(m.window(), (51, 250));
+    assert_eq!(said.len(), 1, "heard once: {said:?}");
+    assert!(m.words().contains(&SLOW_LINE));
 }
 
 /// A held-back repeat's row shows its line and stays pressable, and the press says which model that

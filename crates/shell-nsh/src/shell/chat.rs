@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
-    PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
-    TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelChoice,
+    ModelInfo, PageEventKind, Phase, RepeatHow, RunId, SavedChoice, SceneId, ScreenRecipient,
+    SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
-use kumochi_shell_core::custody::{Heard, Reader, Veto};
+use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
-use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
+use kumochi_shell_core::runs::{Applied, Choice, Runs, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::speaker::SEGMENT_WORDS;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -226,8 +226,11 @@ const SLOW: Duration = Duration::from_secs(10);
 /// Where a Thinking turn is, and when Chat says the model on this computer is slow to start it.
 #[derive(Clone, Copy, PartialEq)]
 enum Wait {
-    /// The choice it was sent under isn't read yet.
-    Unread,
+    /// Its chat's own choice isn't read yet. The default it was sent under was, or wasn't, the
+    /// model on this computer.
+    Unread {
+        local_default: bool,
+    },
     /// It may still move to this computer.
     Cloud,
     Until(Instant),
@@ -300,7 +303,27 @@ pub(crate) struct StoppedRow {
     pub(crate) refused: Option<String>,
 }
 
+fn on_this_computer(choice: &ModelChoice) -> bool {
+    choice.connection == ConnectionKind::LocalChat
+}
+
 impl Model {
+    /// Whether a turn of `thread` went to the model on this computer; `None` until its choice is
+    /// read. A pick still out may have changed that choice since, so it proves nothing.
+    fn sent_here(&self, thread: ThreadId, local_default: bool) -> Option<bool> {
+        if self.runs.thread() != Some(thread) {
+            return None;
+        }
+        match self.runs.model_choice() {
+            _ if self.runs.model_asked().is_some() => Some(false),
+            Choice::Found { choice, .. } => Some(match choice {
+                SavedChoice::Inherit => local_default,
+                own => own.own().is_some_and(on_this_computer),
+            }),
+            Choice::NoThread | Choice::Unknown | Choice::Missing => None,
+        }
+    }
+
     /// The rows that name `thread`: Kumo's own list, then Browse's.
     fn task_rows(&self, thread: ThreadId) -> impl Iterator<Item = &ThreadRow> {
         [self.threads.row(thread), self.browse.row(thread)]
@@ -1129,17 +1152,17 @@ impl Shell {
             Wait::Until(_) | Wait::Slow => return,
             _ if m.threads.moved(run) => Wait::Until(due),
             Wait::Cloud => return,
-            Wait::Unread => match self.reader(&m, boxed::Route::Card(live.thread)) {
-                Reader::Local => Wait::Until(due),
-                Reader::Cloud(_) => Wait::Cloud,
-                Reader::Unknown { .. } => return,
+            Wait::Unread { local_default } => match m.sent_here(live.thread, local_default) {
+                Some(true) => Wait::Until(due),
+                Some(false) => Wait::Cloud,
+                None => return,
             },
         };
         m.wait = Some((run, next));
         match next {
             Wait::Until(at) => self.owed.push(Owed::Next(Next::Wake(at))),
             Wait::Slow => m.refresh(),
-            Wait::Unread | Wait::Cloud => {}
+            Wait::Unread { .. } | Wait::Cloud => {}
         }
     }
 
@@ -1465,7 +1488,12 @@ impl Shell {
                     m.browse.settled(thread, run);
                 }
                 if applied.visible && m.phase.is_none_or(|a| a.run <= run) {
-                    m.wait = (phase == Phase::Thinking).then_some((run, Wait::Unread));
+                    // The brain names a run before any later change of the default, so the saved one
+                    // here is the one it was sent under. A pick not saved yet isn't.
+                    let default = (self.prefs.view()).and_then(|view| view.default_model.as_ref());
+                    let local_default = default.is_some_and(on_this_computer);
+                    m.wait =
+                        (phase == Phase::Thinking).then_some((run, Wait::Unread { local_default }));
                     let answer = match phase {
                         Phase::Done => Answer::Done,
                         Phase::Interrupted => Answer::Stopped,

@@ -122,7 +122,7 @@ impl List {
                 return None;
             }
             self.sizes.with(|sizes| {
-                let mut left = from_end.0 - LIST_BOTTOM;
+                let mut left = from_end.0 - LIST_BOTTOM - self.line.get_untracked().0;
                 for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
                     let size = *sizes.get(&key).filter(|s| s.width == width)?;
                     left -= size.height.0;

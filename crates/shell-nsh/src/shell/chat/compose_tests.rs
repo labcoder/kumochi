@@ -3760,6 +3760,58 @@ next"
         assert!(wakes_at(&mut opened, now + TEN).contains(&(now + TEN * 2)));
     }
 
+    /// A pick of the model on this computer made after a cloud turn was sent isn't the turn's: not one
+    /// still being saved as the turn is named, nor one saved while its chat's choice is unread, nor
+    /// the chat's own return to a default that is local. Mutations: count a pick not saved yet; read
+    /// the default again with the choice; take a choice whose write is still out.
+    #[test]
+    fn a_pick_made_after_a_cloud_turn_was_sent_is_not_the_turns() {
+        let here = || choice("here", Low, ConnectionKind::LocalChat);
+        let cloud = || choice("gpt-a", High, ChatGpt);
+        let named = || stop::typed_state(5, 1, Phase::Thinking);
+        let never = |mut opened: Opened, case| {
+            let t0 = Instant::now();
+            assert!(
+                !wakes_at(&mut opened, t0).contains(&(t0 + TEN)),
+                "{case}: no wake"
+            );
+            opened.shell.chat_settle(t0 + TEN * 2);
+            opened.shell.chat_settle(t0 + TEN * 4);
+            assert!(!opened.shell.chat.slow(), "{case}");
+        };
+
+        let mut opened = offered(cloud());
+        let _ = opened.send("my words");
+        let picked = here();
+        let sent = (opened.shell.prefs).send_default_model(
+            picked.connection,
+            picked.model.clone(),
+            |_| true,
+        );
+        assert!(sent);
+        let _ = opened.shell.apply(named());
+        never(opened, "a default still being saved");
+
+        let mut opened = chat_open();
+        let _ = opened.shell.apply(defaulting(cloud()));
+        let _ = opened.shell.apply(named());
+        opened.shell.chat_settle(Instant::now());
+        let _ = opened.shell.apply(defaulting(here()));
+        (opened.shell).read_answered(1, found(SavedChoice::Inherit, 0));
+        never(opened, "a default saved during the read");
+
+        let mut opened = offered_to(here(), SavedChoice::Chosen(cloud()));
+        let _ = opened.send("my words");
+        let set = (opened.shell.chat.runs_mut()).set_model(None, Instant::now());
+        assert!(set.is_some());
+        let _ = opened.shell.apply(named());
+        opened.shell.chat_settle(Instant::now());
+        opened
+            .shell
+            .read_answered(1, found(SavedChoice::Inherit, 1));
+        never(opened, "the chat's own pick");
+    }
+
     /// A cloud turn asks for no wake and never says so, even when the pick moves to the model on
     /// this computer under it, until its history says the turn itself moved there. Mutations: read
     /// the choice again after it named a cloud model; pass over the move.

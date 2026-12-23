@@ -259,7 +259,7 @@ impl Conversation {
             alias,
             list_keys,
             writing: chat.writing(),
-            slow: tail == Tail::Newest && chat.slow(),
+            slow: chat.slow(),
             card: chat.card(),
         }
     }
@@ -536,6 +536,8 @@ struct List {
     bottom: ElementRef,
     width: Signal<Points>,
     height: Signal<Points>,
+    /// How tall the slow turn's line, or the room it left, stands in the footer.
+    line: Signal<Points>,
     active: Memo<bool>,
     visit: Memo<Option<u64>>,
     viewport: Stored<Option<(u64, Viewport)>>,
@@ -887,6 +889,7 @@ pub(crate) fn content(
         bottom: element_ref(),
         width: signal(px(0.0)),
         height: signal(px(0.0)),
+        line: signal(px(0.0)),
         active,
         visit,
         viewport: stored(None),
