@@ -3959,6 +3959,7 @@ fn a_reopened_tasks_finished_answer_gives_way_to_the_saved_one() {
         kind,
         text: text.into(),
         cut: false,
+        written: false,
     };
     let data = |message| LinkEvent::Data {
         generation: 1,
