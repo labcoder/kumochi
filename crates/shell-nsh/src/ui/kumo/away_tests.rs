@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use kumochi_shell_core::platform::host::WatchGen;
 use kumochi_shell_core::platform::host::fixture::sentinel;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -23,8 +24,8 @@ use crate::platform::shell::seat::Perched;
 thread_local! {
     /// Every frame the window was sent to.
     pub(super) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
-    /// The pulls whose label was told as shown.
-    pub(super) static LABELLED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The watches whose label was told as shown.
+    pub(super) static LABELLED: RefCell<Vec<WatchGen>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Where `place` draws his floor's centre on the desktop, in a window at `frame`.
@@ -324,7 +325,7 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
     desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
     desktop.draws = true;
     desktop.run(10);
-    assert_eq!(LABELLED.take(), [7], "once it could be read");
+    assert_eq!(LABELLED.take(), [offer().watch], "once it could be read");
 
     tell.try_send(|pulls, at| {
         let body = Body {
@@ -351,7 +352,7 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
         him[0] > 0.0 && (him[1] * BODY - 32.0).abs() < 0.3,
         "{him:?}"
     );
-    assert_eq!(LABELLED.take(), [0_u64; 0]);
+    assert_eq!(LABELLED.take(), [], "no label to show");
 
     tell.try_send(|pulls, at| pulls.perched(None, at))
         .expect("pumped");

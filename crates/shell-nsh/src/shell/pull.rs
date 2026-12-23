@@ -43,8 +43,8 @@ pub(crate) struct Off {
     pub(crate) body: Body,
     /// The seat he is on, or settling onto.
     pub(crate) seat: Option<Perched>,
-    /// The window he would be dropped on, and the pull that offers it.
-    pub(crate) offer: Option<(u64, Offer)>,
+    /// The window he would be dropped on.
+    pub(crate) offer: Option<Offer>,
 }
 
 #[derive(Clone, Copy)]
@@ -60,7 +60,7 @@ struct State {
     dock: Cell<Option<DockGeometry>>,
     live: Cell<Option<Live>>,
     seat: Cell<Option<Perched>>,
-    offer: Cell<Option<(u64, Offer)>>,
+    offer: Cell<Option<Offer>>,
     /// The pointer moved him since the last sample.
     moved: Cell<bool>,
     /// The last sample asked for another frame, which will read what changed since.
@@ -179,7 +179,7 @@ impl KumoPull {
     /// The pull `stamp` is over the window it would drop him on, or over none.
     pub(crate) fn offered(&self, stamp: u64, offer: Option<Offer>) {
         if self.held() == Some(stamp) {
-            self.0.offer.set(offer.map(|offer| (stamp, offer)));
+            self.0.offer.set(offer);
             self.show(self.0.live.get());
         }
     }
@@ -565,7 +565,7 @@ mod tests {
         pulls.offered(6, Some(offer));
         assert_eq!(shown(&pulls), None);
         pulls.offered(7, Some(offer));
-        assert_eq!(shown(&pulls), Some((7, offer)));
+        assert_eq!(shown(&pulls), Some(offer));
         assert_no_sentinel(&format!("{:?}", pulls.sample(now, FULL)));
         pulls.step(PullInput::Up([900, 400]), now);
         assert_eq!(shown(&pulls), None);

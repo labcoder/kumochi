@@ -40,8 +40,8 @@ enum Ask {
     Step(u64, PullInput),
     /// The held button's own check, with the pointer still.
     Still,
-    /// The label for a watch is on screen in a pull.
-    Shown(u64, WatchGen),
+    /// The label for a watch is on screen.
+    Shown(WatchGen),
     Pose(Pose),
     /// Whether the dock shows its peek and its panel.
     Dock([bool; 2]),
@@ -74,7 +74,7 @@ impl<H: Hosts> Desk<H> {
         match ask {
             Ask::Step(stamp, input) => return self.step(stamp, input, now),
             Ask::Still => return [self.sample(now), None],
-            Ask::Shown(stamp, watch) => self.perch.shown(stamp, watch),
+            Ask::Shown(watch) => self.perch.shown(watch),
             Ask::Pose(pose) => self.pose(pose),
             Ask::Dock(open) => {
                 let was = std::mem::replace(&mut self.dock, open);
@@ -245,8 +245,8 @@ pub(crate) fn still() {
     ask(Ask::Still);
 }
 
-pub(crate) fn shown(stamp: u64, watch: WatchGen) {
-    ask(Ask::Shown(stamp, watch));
+pub(crate) fn shown(watch: WatchGen) {
+    ask(Ask::Shown(watch));
 }
 
 pub(crate) fn pose(pose: Pose) {

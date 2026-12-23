@@ -316,7 +316,7 @@ fn label(
 ) -> impl IntoElement {
     let offer = computed(move || off.with(|off| off.offer).filter(|_| live.get()));
     effect(move || {
-        let Some((stamp, offer)) = offer.get() else {
+        let Some(offer) = offer.get() else {
             return;
         };
         // Another offer before then runs this again, which drops the task.
@@ -324,8 +324,8 @@ fn label(
             next_frame().await;
             next_frame().await;
             #[cfg(test)]
-            tests::LABELLED.with_borrow_mut(|shown| shown.push(stamp));
-            drop(run_on_main_thread(move || seat::shown(stamp, offer.watch)));
+            tests::LABELLED.with_borrow_mut(|shown| shown.push(offer.watch));
+            drop(run_on_main_thread(move || seat::shown(offer.watch)));
         });
     });
     #[expect(
@@ -339,7 +339,7 @@ fn label(
         move || {
             let name = text(move || {
                 offer.with(|offer| {
-                    offer.map_or_else(String::new, |(_, offer)| {
+                    offer.map_or_else(String::new, |offer| {
                         with_catalog(|words| drop_on(words, &offer.label))
                     })
                 })

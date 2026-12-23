@@ -196,10 +196,9 @@ impl<H: Hosts> Perch<H> {
         carry.offer != before
     }
 
-    /// The label for `watch` is on screen in the pull `stamp`.
-    pub(crate) fn shown(&mut self, stamp: u64, watch: WatchGen) {
+    /// The label for `watch`, which one pull ever has, is on screen.
+    pub(crate) fn shown(&mut self, watch: WatchGen) {
         if let Some(carry) = &mut self.carry
-            && carry.stamp == stamp
             && carry.offer.is_some_and(|offer| offer.watch == watch)
         {
             carry.shown = Some(watch);

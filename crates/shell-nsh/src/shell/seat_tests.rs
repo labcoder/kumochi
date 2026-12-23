@@ -69,7 +69,7 @@ impl Rig {
         let [Told::Pull(PullInput::Move(BAR)), Told::Offer(Some(watch))] = told[..] else {
             panic!("the move, then its offer: {told:?}");
         };
-        self.ask(Ask::Shown(7, watch));
+        self.ask(Ask::Shown(watch));
         (watch, self.ask(Ask::Step(7, PullInput::Up(BAR))))
     }
 

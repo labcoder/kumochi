@@ -121,7 +121,7 @@ impl Desk {
     fn named(&mut self, stamp: u64) -> WatchGen {
         assert!(self.moved(stamp, BAR), "new");
         let watch = self.perch.offer().expect("offered").watch;
-        self.perch.shown(stamp, watch);
+        self.perch.shown(watch);
         watch
     }
 
@@ -139,7 +139,7 @@ fn only_the_window_whose_label_is_on_screen_takes_him() {
     assert_eq!(desk.perch.released(1, BAR), None, "not on screen yet");
     assert_eq!(desk.system.watches.get(), 0);
     assert_eq!(desk.perch.candidates.watching(), None, "and it's over");
-    desk.perch.shown(1, offer.watch);
+    desk.perch.shown(offer.watch);
 
     desk.named(2);
     let body = desk.perch.released(2, BAR).expect("seated");
@@ -185,7 +185,7 @@ fn the_offer_follows_what_is_under_him_even_at_rest() {
     let old = desk.named(3);
     desk.moved(3, AWAY);
     desk.named(3);
-    desk.perch.shown(3, old);
+    desk.perch.shown(old);
     assert!(
         desk.perch.released(3, BAR).is_some(),
         "a late label is no news"
@@ -210,7 +210,7 @@ fn a_late_step_of_an_ended_pull_leaves_the_next_one_alone() {
     desk.perch.cancelled(1);
     desk.named(2);
     desk.perch.cancelled(1);
-    desk.perch.shown(1, old);
+    desk.perch.shown(old);
     assert_eq!(desk.perch.released(1, BAR), None);
     assert_eq!(desk.system.watches.get(), 1);
     assert!(desk.perch.released(2, BAR).is_some());
@@ -289,9 +289,13 @@ fn a_pull_off_his_seat_can_give_it_back_until_he_is_let_go() {
         desk.perch.released(1, BAR).expect("seated");
         desk.perch.lift(2);
         desk.moved(2, AWAY);
-        desk.system.reading.set(reading);
+        desk.system
+            .reading
+            .set(Some(Reading::Seen(facts(HOST, 25))));
         desk.told(watch, HostChange::Moved);
         assert_eq!(desk.perch.look(), Look::Stay(false), "he is in the hand");
+        desk.system.reading.set(reading);
+        desk.told(watch, HostChange::Moved);
         assert_eq!(desk.perch.cancelled(2), back);
         let kept = usize::from(back != Look::Home);
         assert_eq!(desk.system.watches.get(), kept);
