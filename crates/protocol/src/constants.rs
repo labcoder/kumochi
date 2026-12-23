@@ -680,9 +680,9 @@ pub const TYPED_SCREEN: bool = false;
 pub const ATTACH_IMAGES: bool = false;
 
 /// Whether a finished SVG or Mermaid flowchart in an answer shows as a picture. Off: every diagram
-/// stays its code block and no drawing worker starts (OSC-959).
-// shortcut: dormant until erase sees the last worker gone and the Windows 11 check passes (OSC-959).
-pub const DIAGRAM_PICTURES: bool = false;
+/// stays its code block and no drawing worker starts. macOS has no contained worker yet, so
+/// diagrams stay code there either way.
+pub const DIAGRAM_PICTURES: bool = true;
 
 /// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
 /// drawn and no file is opened (OSC-961).

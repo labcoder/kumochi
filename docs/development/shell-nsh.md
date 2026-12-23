@@ -2367,8 +2367,9 @@ anything reads the focus.
 
 #### Diagram pictures
 
-Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
-Mermaid alike, show as pictures; everything else stays code. They count as written, across all the
+While `DIAGRAM_PICTURES` is on, a settled answer's first two finished diagrams, SVG and Mermaid
+alike, show as pictures on Windows; everything else stays code. macOS has no contained worker yet,
+so every diagram stays code there. They count as written, across all the
 rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
 nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
@@ -2443,7 +2444,12 @@ flowchart LR
 
 #### Issue cards
 
-A saved issue's event is a `Row::Issue(draft)`. Each history member's `pump_requests` reads the
+A saved issue's event is a `Row::Issue(draft)`. While its run goes on, a card or note stored after
+some of the live answer waits for the saved one, since the live answer can't be split to place it.
+An answer that was stopped or broke off is never handed over, so what waited follows it instead. A
+finished one whose conversation is opened again is: the model tells the reopened history that the
+answer ended before it asks for its page (`Model::refresh`), so that page proves the saved one.
+Each history member's `pump_requests` reads the
 cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
 `IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
 too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
@@ -5298,6 +5304,12 @@ The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the view
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
+
+Tab can reach a mounted cell beyond the virtual list's render window. When an earlier
+row grows or shrinks (for example, when Copy code shows or clears its confirmation),
+`nsh-core` updates the offscreen cell's position if it still shows the same item.
+Both desktop backends reveal the button from that frame. A stale frame would aim the
+scroll at its old position and could hide the focused cell as the window passes it.
 
 Finishing a reply replaces its own live controls. If one held focus, Chat asks
 `nsh-core` to return focus to the list with the cursor on the replacement message,

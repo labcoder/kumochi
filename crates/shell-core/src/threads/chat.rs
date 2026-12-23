@@ -532,16 +532,18 @@ fn project(
         })
         .flatten();
     let mut days = HashSet::new();
+    let (mut in_preview, mut later) = (false, Vec::new());
     for group in threads.history_groups() {
         let event = &group[0];
         if preview.is_some_and(|answer| previewed(event, answer.run)) {
             // The live preview stands for it until it hands over.
+            in_preview = true;
+        } else if in_preview && !is_mine(&event.kind) {
+            // Its place is inside or after the live preview: it waits for the same handover, or
+            // follows a preview that none is coming for.
+            later.push(event);
         } else if is_work(&event.kind) {
             if !fold_work(&mut rows, group, threads) {
-                let day = day_at(event.created_ms);
-                if days.insert(day) {
-                    rows.push((RowKey::Day(day), Row::Day));
-                }
                 let work = WorkRow {
                     run: event.run.unwrap_or_default(),
                     tally: Tally::default(),
@@ -550,15 +552,12 @@ fn project(
                     events: Some((event.id, event.id)),
                     drawings: [None; MAX_VISIBLE_SCENES],
                 };
-                rows.push((RowKey::Event(event.id), Row::Work(work)));
+                let row = (RowKey::Event(event.id), Row::Work(work));
+                push_dated(&mut rows, &mut days, day_at(event.created_ms), row);
                 fold_work(&mut rows, group, threads);
             }
         } else if let Some(row) = project_event(event, newest, &facts) {
-            let day = day_at(event.created_ms);
-            if days.insert(day) {
-                rows.push((RowKey::Day(day), Row::Day));
-            }
-            rows.push(row);
+            push_dated(&mut rows, &mut days, day_at(event.created_ms), row);
         }
         if note.is_some_and(|note| note.after == Some(event.id)) {
             rows.push((RowKey::Notice(Notice::Screen, Some(event.id)), Row::Notice));
@@ -574,23 +573,58 @@ fn project(
             answer,
             run.shown.filter(|shown| shown.run == answer.run),
         );
+        if hands_over(threads, answer) {
+            later.clear();
+        }
+        for event in later {
+            if let Some(row) = project_event(event, newest, &facts) {
+                push_dated(&mut rows, &mut days, day_at(event.created_ms), row);
+            }
+        }
     }
     rows.extend(newer);
     if rows.is_empty() && threads.before.is_none() && !threads.has_newer_events() {
-        rows.push(if !threads.known_chat_thread() {
-            (RowKey::Notice(Notice::Unavailable, None), Row::Notice)
-        } else if run.clearing == threads.open
-            || matches!(
-                (current_read(threads), threads.event_needed),
-                (Some(Read::Repair | Read::Refresh), _) | (_, Some(Read::Repair | Read::Refresh))
-            )
-        {
-            (RowKey::Loading(HistoryEdge::Inside), Row::Loading)
-        } else {
-            (RowKey::Greeting, Row::Greeting)
-        });
+        rows.push(empty_row(threads, run.clearing));
     }
     rows
+}
+
+/// The one row of a conversation with nothing in it.
+fn empty_row(threads: &Threads, clearing: Option<ThreadId>) -> (RowKey, Row) {
+    if !threads.known_chat_thread() {
+        (RowKey::Notice(Notice::Unavailable, None), Row::Notice)
+    } else if clearing == threads.open
+        || matches!(
+            (current_read(threads), threads.event_needed),
+            (Some(Read::Repair | Read::Refresh), _) | (_, Some(Read::Repair | Read::Refresh))
+        )
+    {
+        (RowKey::Loading(HistoryEdge::Inside), Row::Loading)
+    } else {
+        (RowKey::Greeting, Row::Greeting)
+    }
+}
+
+/// Whether the live preview gives way to the saved answer, now or later.
+fn hands_over(threads: &Threads, live: LiveAnswer) -> bool {
+    match live.answer {
+        Answer::Writing => true,
+        Answer::Done => threads.hands_over(live.run),
+        Answer::Stopped | Answer::BrokeOff | Answer::Stored => false,
+    }
+}
+
+/// Adds `row`, under a heading for its `day` when that's the first of it.
+fn push_dated(
+    rows: &mut Vec<(RowKey, Row)>,
+    days: &mut HashSet<Day>,
+    day: Day,
+    row: (RowKey, Row),
+) {
+    if days.insert(day) {
+        rows.push((RowKey::Day(day), Row::Day));
+    }
+    rows.push(row);
 }
 
 /// Counts a stored work group into the last row, when that is its run's stored work row. The

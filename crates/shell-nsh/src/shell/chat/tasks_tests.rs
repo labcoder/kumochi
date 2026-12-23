@@ -3944,6 +3944,97 @@ fn leaving_the_tasks_panel_schedules_the_chat_request_in_the_same_settle() {
     assert!(read, "the returned chat is read in this settle");
 }
 
+/// A finished answer whose task is left and opened again gives way to the saved one, which puts a
+/// card drafted during it in its place, whether or not the saved page had landed before. Mutation:
+/// don't tell the reopened conversation its answer ended.
+#[test]
+fn a_reopened_tasks_finished_answer_gives_way_to_the_saved_one() {
+    use kumochi_protocol::message::{DraftId, EventId, PageEvent, PageEventKind};
+    use kumochi_shell_core::threads::chat::{Notice, RowKey};
+
+    let event = |id, run, kind, text: &str| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run,
+        kind,
+        text: text.into(),
+        cut: false,
+        written: false,
+    };
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 10,
+    };
+    let run = RunId(7);
+    let said = Some(run);
+    let asked = vec![event(1, None, PageEventKind::User, "Make the deck")];
+    let saved = vec![
+        event(4, said, PageEventKind::AssistantText, "Second."),
+        event(
+            3,
+            said,
+            PageEventKind::Issue { draft: DraftId(7) },
+            "A title",
+        ),
+        event(2, said, PageEventKind::AssistantText, "First."),
+        asked[0].clone(),
+    ];
+    for landed in [false, true] {
+        let (mut shell, visit, sent, _) = openable();
+        let answer = |shell: &mut Shell, events: &[PageEvent]| {
+            shell.chat_settle(Instant::now());
+            for frame in reads(&sent) {
+                if let DataToBrain::PageRequest {
+                    request,
+                    page: PageOf::Events { thread, .. },
+                } = frame
+                    && thread == ThreadId(4)
+                {
+                    let _ = shell.apply(data(DataToShell::Page {
+                        request,
+                        thread,
+                        events: events.to_vec(),
+                        next: None,
+                    }));
+                }
+            }
+        };
+        let open = |shell: &mut Shell, open| {
+            let _ = intend(shell, &visit, TasksInput::Open(open));
+        };
+        open(&mut shell, Open::Task(ThreadId(4)));
+        answer(&mut shell, &asked);
+        let _ = shell.apply(first_turn_on(4, Phase::Answering));
+        let _ = shell.apply(data(DataToShell::AssistantText {
+            run,
+            delta: "First.Second.".into(),
+        }));
+        let _ = shell.apply(data(DataToShell::RunEnd { run }));
+        let _ = shell.apply(first_turn_on(4, Phase::Done));
+        if landed {
+            answer(&mut shell, &saved);
+        }
+        open(&mut shell, Open::Overview);
+        open(&mut shell, Open::Task(ThreadId(4)));
+        answer(&mut shell, &saved);
+        answer(&mut shell, &saved);
+        let keys: Vec<RowKey> = shell
+            .chat
+            .read(|_, rows, _| rows.rows().iter().map(|(key, _)| *key).collect());
+        assert_eq!(
+            keys[1..],
+            [
+                RowKey::Event(EventId(1)),
+                RowKey::Event(EventId(2)),
+                RowKey::Notice(Notice::Issue, Some(EventId(3))),
+                RowKey::Event(EventId(4)),
+            ],
+            "{landed}"
+        );
+    }
+}
+
 /// Drops Kumo on an app as the seat `revision`, off any other, and finds its name to be `app`.
 fn drop_kumo(shell: &mut Shell, revision: u64, app: Option<&str>) {
     use crate::platform::shell::pointer::PullInput;

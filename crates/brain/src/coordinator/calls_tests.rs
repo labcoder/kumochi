@@ -283,7 +283,8 @@ fn a_call_from_a_build_that_rendered_a_task_being_deleted_runs_nothing() {
                 thread: B,
                 outcome: Deleted::Hidden,
                 last_run: None,
-            })
+            }),
+            Effect::Data(DataToShell::EventsChanged { thread: KUMO })
         ])
     );
     assert_eq!(call_from_b(&mut core), (ended(), Vec::new()));
