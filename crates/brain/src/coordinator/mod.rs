@@ -18,6 +18,7 @@ mod calls;
 mod cards;
 mod delete;
 mod drawing;
+mod fallback;
 mod gate;
 mod history_failure;
 mod hold;
@@ -474,6 +475,13 @@ pub enum Input {
         run: RunId,
         /// What the shell says about it.
         reason: UserError,
+    },
+    /// The store answered [`StoreOp::FallBack`].
+    FellBack {
+        /// The run.
+        run: RunId,
+        /// Whether it's the local server's now; nothing changed otherwise.
+        stored: bool,
     },
     /// The shell went away.
     ShellLost,
@@ -1004,6 +1012,8 @@ struct Run {
     /// Whether the local server may still be loading its model: until the run's first output, its
     /// deadline holds [`FIRST_OUTPUT`](crate::connections::local::FIRST_OUTPUT) more.
     loading: bool,
+    /// Its one move from a cloud model to the model on this computer, once it starts.
+    fallback: Option<fallback::Move>,
     /// The round that compacted inline since the run's last admitted build.
     compacted: Option<u32>,
     /// The draw call the engine's steps stream in, once it starts.
@@ -1235,6 +1245,9 @@ pub struct Coordinator {
     /// The local server ready now: its tag and the identity it has. Kept here because a
     /// `Ready` speaks only for a sign-in's tag, and an arriving turn records the full identity.
     local_arrival: Option<LocalArrival>,
+    /// Why each kind's models were never listed, when that's known: a turn refused for a model that
+    /// isn't listed may then fall back, as one for a model that's gone never does.
+    unread: crate::connections::facts::PerKind<Option<kumochi_protocol::message::FallbackReason>>,
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn, as it last said.
     chatgpt_fenced: bool,
     /// Which routes may carry a picture.
@@ -1339,6 +1352,7 @@ impl Coordinator {
             }),
             chatgpt_fenced: false,
             local_arrival: None,
+            unread: crate::connections::facts::PerKind::default(),
             pictures: availability::PictureRoutes::SHIPPED,
             images_owed: crate::connections::facts::PerKind::default(),
             job: None,
@@ -1665,6 +1679,8 @@ impl Coordinator {
                 }
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
+            Input::FellBack { run, stored: true } => self.fell_back(run, &mut effects)?,
+            Input::FellBack { run, stored: false } => self.not_moved(run, &mut effects)?,
             Input::ShellLost => {
                 self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
@@ -2289,6 +2305,7 @@ impl Coordinator {
             key_digest: None,
             finding,
             loading: false,
+            fallback: None,
             compacted: None,
             draw: None,
             draw_calls: Vec::new(),

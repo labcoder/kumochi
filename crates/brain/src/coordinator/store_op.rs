@@ -337,6 +337,23 @@ impl Served {
     }
 }
 
+impl LocalArrival {
+    /// Whether `other` is the same server: its tag, endpoint and model all. What a later check read
+    /// of its context or pictures doesn't make it another one.
+    pub(crate) fn same_server(&self, other: &Self) -> bool {
+        self.tag == other.tag && self.endpoint == other.endpoint && self.model == other.model
+    }
+
+    /// The choice that names it, as a default that stands in for none saved does.
+    pub(super) fn choice(&self) -> kumochi_protocol::message::ModelChoice {
+        kumochi_protocol::message::ModelChoice {
+            model: crate::connections::local::named(self.endpoint, &self.model).slug,
+            effort: kumochi_protocol::message::Effort::Low,
+            connection: kumochi_protocol::message::ConnectionKind::LocalChat,
+        }
+    }
+}
+
 /// A store operation: a bounded side read, or a write in one transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StoreOp {
@@ -627,6 +644,18 @@ pub enum StoreOp {
         /// That model.
         to: ScreenRecipient,
     },
+    /// A run whose cloud model has nothing of an answer to give moves to a local server: from here
+    /// it's that server's alone. Answered by `FellBack`, and nothing is sent before.
+    FallBack {
+        /// Kumo's chat.
+        thread: ThreadId,
+        /// The run.
+        run: RunId,
+        /// The server.
+        local: LocalArrival,
+        /// What the chat says of it.
+        moved: crate::store::FellBack,
+    },
 }
 
 /// A summary's text. Its `Debug` shows only the length, so formatting a write never prints it.
@@ -697,7 +726,8 @@ impl StoreOp {
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
             | Self::SentScreen { .. }
-            | Self::ReachedCloud { .. } => None,
+            | Self::ReachedCloud { .. }
+            | Self::FallBack { .. } => None,
         }
     }
 
@@ -770,6 +800,10 @@ impl StoreOp {
             | Self::CommitStep { run, .. }
             | Self::EndRun { run, .. } => Input::StoreFailed { run: *run },
             Self::RoundItems(round) => Input::StoreFailed { run: round.run },
+            Self::FallBack { run, .. } => Input::FellBack {
+                run: *run,
+                stored: false,
+            },
             Self::ClearScenes { scenes } => Input::ScenesCleared {
                 scenes: scenes.clone(),
                 ok: false,

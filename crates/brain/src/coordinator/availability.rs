@@ -12,9 +12,10 @@ use kumochi_protocol::message::{
     ModelInfo, ModelSlug, RunId, ScreenOff, UserError, effective_effort,
 };
 
+use super::fallback::Proof;
 use super::{Coordinator, Effect, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
-use crate::connections::model::error::Failure as Stream;
+use crate::connections::model::error::{Failure as Stream, RejectionOrigin};
 use crate::context::window::Window;
 use crate::context::{ConnectionTag, Route};
 use crate::engines::{EngineFailure, Finish};
@@ -166,9 +167,13 @@ impl PictureRoutes {
     }
 }
 
-/// The Anthropic key a Messages post or a Check found refused, with the post's own attempt.
+/// The Anthropic key a Messages post or a Check found refused, with the post's own attempt and what
+/// its refusal proves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RefusedKey(pub(crate) ConnectionTag, pub(crate) Option<SendKey>);
+pub struct RefusedKey(
+    pub(crate) ConnectionTag,
+    pub(crate) Option<(SendKey, RejectionOrigin)>,
+);
 
 /// The sign-in each connection kind had ready when a turn arrived, whether the account fenced
 /// `ChatGPT`'s history, and the local server's identity then. A run is bound to one of them at
@@ -555,8 +560,8 @@ impl Coordinator {
             return;
         };
         let run = current.id;
-        let failure = match attempt {
-            Some(SendKey::Build(key))
+        let (failure, proof) = match attempt {
+            Some((SendKey::Build(key), origin))
                 if current.started()
                     && !current.finishing
                     && current.build.as_ref().is_some_and(|build| {
@@ -564,17 +569,24 @@ impl Coordinator {
                     }) =>
             {
                 current.retain_failed_reply(effects);
-                super::history_failure::from_evidence(
+                let refused = (key.round == 1 && current.progress.first_grant == Some(key))
+                    .then_some(DeliveryProof::NotAccepted);
+                let failure = super::history_failure::from_evidence(
                     current,
                     HistoryFailureCause::AnthropicKeyRejected,
-                    (key.round == 1 && current.progress.first_grant == Some(key))
-                        .then_some(DeliveryProof::NotAccepted),
-                )
+                    refused,
+                );
+                let whole = refused.filter(|_| origin == RejectionOrigin::Whole);
+                (failure, whole.map(|_| Proof::Refused))
             }
-            _ => Failure::Engine,
+            _ => (Failure::Engine, None),
         };
-        self.close_grants(run);
         let rejected = crate::connections::anthropic::error::Failure::Credential.user_error();
+        current.error = Some(rejected.clone());
+        self.close_grants(run);
+        if proof.is_some() && self.fall_back(failure, proof, effects) {
+            return;
+        }
         self.fail_with(run, failure, rejected, effects)
             .expect("the run is current");
     }
@@ -889,6 +901,15 @@ impl Coordinator {
             }
             failure => failure,
         };
+        // What history saves proves only that a turn was never sent: a refusal it keeps as not
+        // accepted may have been cut.
+        let unsent = matches!(
+            failure,
+            Failure::Connection(failure) if failure.delivery == DeliveryProof::NotSent
+        );
+        if self.fall_back(failure, unsent.then_some(Proof::Unsent), effects) {
+            return Ok(());
+        }
         self.fail(run, failure, effects)
     }
 }

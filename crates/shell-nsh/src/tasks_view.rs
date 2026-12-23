@@ -3,7 +3,8 @@
 
 use std::rc::Rc;
 
-use kumochi_protocol::message::{Phase, ThreadId};
+use kumochi_protocol::message::{ErrorKey, Phase, ThreadId};
+use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
@@ -20,10 +21,10 @@ use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers}
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
-use crate::platform::shell::chat::compose;
+use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
-use crate::ui::button::{Kind, action, action_button, compact};
+use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
 use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
@@ -46,7 +47,7 @@ pub(crate) struct TasksState {
     /// The boxes and reply fields mounted now, by editor.
     pub(crate) editors: Editors,
     /// Why a card's last reply wasn't sent, under that card whether or not its field is open.
-    pub(crate) notice: Signal<Option<(ThreadId, Text)>>,
+    pub(crate) notice: Signal<Option<(ThreadId, Text, Option<ErrorKey>)>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
     /// The open task whose name is being edited, with why the last words weren't sent.
@@ -93,7 +94,7 @@ impl TasksState {
             (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
         };
         if matches!(cards.list, List::Ready | List::Narrow) {
-            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread))) {
+            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, ..)| !listed(thread))) {
                 self.notice.set(None);
             }
             let asks = |thread| {
@@ -122,9 +123,9 @@ impl TasksState {
     /// shows under its card, so one whose sent field closed still says so; a sent reply that
     /// leaves its field empty closes it.
     pub(crate) fn told(self, told: BoxTold) {
-        let to = match &told {
-            BoxTold::Unsent { thread, .. } => Some(*thread),
-            _ => self.answering.get_untracked(),
+        let (to, reason) = match &told {
+            BoxTold::Unsent { thread, reason, .. } => (Some(*thread), *reason),
+            _ => (self.answering.get_untracked(), None),
         };
         let cleared = match &told {
             BoxTold::Clear { write, .. } => Some(write.editor),
@@ -132,7 +133,7 @@ impl TasksState {
         };
         let reminds = matches!(told, BoxTold::Remind { .. });
         if let Some((text, thread)) = self.editors.told(told).zip(to) {
-            self.notice.set(Some((thread, text)));
+            self.notice.set(Some((thread, text, reason)));
         } else if (cleared.is_some() || reminds)
             && let Some(thread) = to
         {
@@ -145,7 +146,7 @@ impl TasksState {
 
     /// Takes `thread`'s notice away, leaving another card's.
     fn unsay(self, thread: ThreadId) {
-        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, _)| on == thread)) {
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, ..)| on == thread)) {
             self.notice.set(None);
         }
     }
@@ -400,19 +401,27 @@ pub(crate) fn task_header(
                         move || {
                             let (named, send) = (Rc::clone(&named), send.clone());
                             view()
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(mark(Group::NeedsYou))
                                 .child(
-                                    action_button(
-                                        move || {
-                                            next().map_or_default(|(_, title)| {
-                                                named.with_task(Text::TasksNext, &title)
-                                            })
-                                        },
-                                        Kind::Link,
-                                        || false,
+                                    growing(
+                                        cut_to_fit(
+                                            move || {
+                                                next()
+                                                    .map_or_default(|(_, title)| {
+                                                        named.with_task(Text::TasksNext, &title)
+                                                    })
+                                                    .into()
+                                            },
+                                            Kind::Link,
+                                            ButtonSize::Default,
+                                            || false,
+                                        ),
+                                        ButtonSize::Default,
                                     )
                                     .on_press(move || {
                                         if let Some((id, _)) = next() {
@@ -773,22 +782,26 @@ fn notice_line(
 ) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     let said = move || {
-        (state.notice).with(|notice| notice.filter(|(on, _)| *on == thread).map(|(_, text)| text))
+        (state.notice).with(|notice| {
+            (notice.filter(|(on, ..)| *on == thread)).map(|(_, text, reason)| (text, reason))
+        })
     };
     when(
         move || said().is_some(),
         move || {
             let strings = Rc::clone(&strings);
-            caption(move || said().map_or_default(|text| strings.get(text)))
-                .pl(px(24.0))
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_color(move || {
-                    let t = theme();
-                    match face {
-                        Face::List => inked(t.destructive, t.foreground, 0.3),
-                        Face::Column => t.destructive,
-                    }
-                })
+            caption(move || {
+                said().map_or_default(|(text, reason)| kept_line(&strings, text, reason))
+            })
+            .pl(px(24.0))
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .text_color(move || {
+                let t = theme();
+                match face {
+                    Face::List => inked(t.destructive, t.foreground, 0.3),
+                    Face::Column => t.destructive,
+                }
+            })
         },
     )
 }
