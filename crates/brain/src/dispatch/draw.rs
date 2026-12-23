@@ -452,6 +452,21 @@ mod tests {
     }
 
     #[test]
+    fn the_smaller_draws_whole_examples_are_calls_the_parser_takes() {
+        let calls = SHORT
+            .lines()
+            .filter(|line| line.starts_with(r#"{"records":"#));
+        let records: Vec<_> = calls
+            .map(|call| {
+                let args = validate(call.as_bytes()).expect("a whole call");
+                args.records.into_parts().0.len()
+            })
+            .collect();
+        // The diagram in two steps, the mark in one and the evidence in two, each after a begin.
+        assert_eq!(records, [3, 2, 3]);
+    }
+
+    #[test]
     fn offered_draw_schema_and_record_gate_admit_screen_but_not_inline() {
         let generic = kumochi_scene::draw_schema();
         let generic_surface = serde_json::to_string(&generic["$defs"]["Surface"]).expect("JSON");
