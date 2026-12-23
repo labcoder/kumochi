@@ -107,7 +107,7 @@ pub(crate) fn read(id: HostId) -> Option<Reading> {
     }))
 }
 
-fn handle(window: usize) -> HWND {
+pub(super) fn handle(window: usize) -> HWND {
     HWND(std::ptr::with_exposed_provenance_mut(window))
 }
 

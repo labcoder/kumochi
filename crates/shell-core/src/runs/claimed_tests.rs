@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     ThreadId, UserError, WorkingTask,
 };
 
-use super::{Claimed, Refused, Runs};
+use super::{Claimed, Refused, Runs, Target};
 use crate::custody::{Audience, End, Heard};
 
 const MAIN: ThreadId = ThreadId(1);
@@ -331,4 +331,40 @@ fn a_turn_the_brain_never_kept_comes_home_whatever_the_error() {
     }
     runs.disconnected();
     assert_eq!(end(&runs, 5, None), End::Other, "the next pair's run 5");
+}
+
+/// A task the brain said it kept a turn of stays the target, whatever error its run then fails with and
+/// for the next brain; one it said nothing of goes back to New, or to Kumo with a new brain. Mutations:
+/// go by the error alone; take the word for another run.
+#[test]
+fn a_new_target_stays_the_task_whose_turn_the_brain_kept() {
+    let task = ThreadId(9);
+    for kept in [Some(RunId(1)), Some(RunId(2)), None] {
+        let own = kept == Some(RunId(1));
+        let sent = || {
+            let mut runs = connected();
+            assert!(runs.select_thread(None));
+            let turn = claimed(&mut runs, "words");
+            let typed = Some(RunOrigin::Typed { turn });
+            runs.apply_state(RunId(1), task, Phase::Thinking, typed);
+            if let Some(run) = kept {
+                runs.turn_kept(run);
+            }
+            runs
+        };
+        let mut runs = sent();
+        let off = Some(ErrorKey::LocalOff.into());
+        runs.apply_run_state(RunId(1), task, Phase::Failed, off, None);
+        let failed = if own { Target::Task(task) } else { Target::New };
+        assert_eq!(runs.target(), failed, "{kept:?}");
+        let mut runs = sent();
+        runs.disconnected();
+        runs.met(Incarnation(2));
+        let lost = if own {
+            Target::Task(task)
+        } else {
+            Target::Kumo
+        };
+        assert_eq!(runs.target(), lost, "{kept:?}");
+    }
 }

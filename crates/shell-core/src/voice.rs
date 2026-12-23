@@ -17,7 +17,7 @@ use kumochi_protocol::message::{
 use crate::link::output::Denied;
 use crate::link::{InputCancel, Session};
 use crate::platform::microphone::{Finalization, Generation, MicError, Mode};
-use crate::runs::{Applied, HoldState, Refused as RunRefused, RunTail, Unkept};
+use crate::runs::{Applied, HoldState, Refused as RunRefused, RunTail};
 use crate::strings::Text;
 
 pub mod barge;
@@ -189,8 +189,8 @@ impl Hold {
     }
 }
 
-/// An accepted hold's words, kept until the brain says its turn is stored, so a lost brain, or
-/// one that never kept the turn, can give them back as a draft.
+/// An accepted hold's words, kept until the brain says its turn is stored, so a lost brain
+/// can give them back as a draft.
 pub struct Recovery {
     pub session: u64,
     pub gesture: GestureId,
@@ -199,9 +199,6 @@ pub struct Recovery {
     pub target: (Option<ThreadId>, u64),
     pub picture: bool,
     pub words: Option<Content>,
-    /// The brain refused the hold or never kept its turn: the words go home as soon as they are here
-    /// too.
-    pub unkept: Option<Unkept>,
 }
 
 impl std::fmt::Debug for Recovery {
@@ -490,7 +487,6 @@ impl State {
             target: stamp.target,
             picture: screen,
             words: None,
-            unkept: None,
         });
         self.pending = Some(Hold {
             token,
@@ -574,15 +570,14 @@ impl State {
                 tail.data_ended |= applied.input_ended;
             }
         }
-        // A held run that failed or stopped mustn't give its words back at a later loss, unless
-        // the brain never kept them.
+        // A held run that failed or stopped mustn't give its words back at a later loss.
         if let Some(slot) = self.recovery.as_mut()
             && (adopted == Some(slot.gesture) || slot.run == Some(run))
         {
-            slot.run = Some(run);
-            slot.unkept = applied.unkept;
-            if matches!(phase, Phase::Failed | Phase::Interrupted) && slot.unkept.is_none() {
+            if matches!(phase, Phase::Failed | Phase::Interrupted) {
                 self.recovery = None;
+            } else {
+                slot.run = Some(run);
             }
         }
         if let Some(HoldState::Refused(gesture)) = applied.hold
@@ -694,15 +689,14 @@ impl State {
 
     /// The brain was lost with a hold's turn unstored. Words its Esc didn't revoke go to
     /// `restore` only on the hold's own target, and the notice says what happened. False when
-    /// nothing was kept, or only a hold already told to have failed, whose words never came.
+    /// nothing was kept.
     pub fn lose(
         &mut self,
         revoked: impl FnOnce(GestureId) -> bool,
         target: (Option<ThreadId>, u64),
         restore: impl FnOnce(Content) -> bool,
     ) -> bool {
-        let slot = self.recovery.take().filter(|slot| slot.unkept.is_none());
-        let Some(slot) = slot.filter(|slot| !revoked(slot.gesture)) else {
+        let Some(slot) = self.recovery.take().filter(|slot| !revoked(slot.gesture)) else {
             return false;
         };
         let restored =

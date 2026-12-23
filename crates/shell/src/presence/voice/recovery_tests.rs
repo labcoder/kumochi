@@ -329,7 +329,6 @@ fn a_failed_or_stopped_held_run_drops_its_words(cx: &mut TestAppContext) {
             target: owner.voice.target.get(),
             picture: false,
             words: Some(SENTINEL.into()),
-            unkept: None,
         });
     });
     deliver(&owner, run_state(Phase::Failed), cx);

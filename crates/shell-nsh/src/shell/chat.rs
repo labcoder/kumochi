@@ -1432,6 +1432,7 @@ impl Shell {
                     .as_ref()
                     .filter(|s| s.generation() == generation)?;
                 if kept {
+                    m.runs.turn_kept(run);
                     let pair = generation;
                     m.box_heard(Some(Heard::Kept { pair, run }), None);
                 } else {

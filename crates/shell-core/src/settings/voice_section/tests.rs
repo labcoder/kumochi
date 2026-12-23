@@ -1,5 +1,7 @@
 use kumochi_protocol::message::{ErrorKey, PartState, SettingsOp, SttUnload, UserError, VoiceView};
-use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
+use kumochi_protocol::voice::VoicePart::{
+    self, SpeechInput, SpokenReplies, SpokenRepliesGpu, SpokenRepliesMultilingual,
+};
 
 use super::super::voice::tests::{connected, saved};
 use super::super::{Update, VoiceIntent};
@@ -27,7 +29,7 @@ fn receive(state: &mut Settings, part: VoicePart, observed: PartState) {
             speech_input: PartState::NotInstalled,
             spoken_replies: observed,
         },
-        SpokenRepliesGpu => panic!("not part of the section"),
+        SpokenRepliesGpu | SpokenRepliesMultilingual => panic!("not part of the section"),
     };
     assert!(state.receive_voice(Some(7), 7, view));
 }
@@ -37,7 +39,7 @@ fn model<'a>(state: &'a Settings, part: VoicePart, host: VoiceHost<'a>) -> Voice
     match part {
         SpeechInput => section.hearing_you,
         SpokenReplies => section.talking_back,
-        SpokenRepliesGpu => panic!("not part of the section"),
+        SpokenRepliesGpu | SpokenRepliesMultilingual => panic!("not part of the section"),
     }
 }
 

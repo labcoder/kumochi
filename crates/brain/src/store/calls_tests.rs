@@ -424,7 +424,7 @@ fn drafting(thread: ThreadId, run: RunId, call: &str) -> CommitCall {
         }),
     };
     draft.output = ToolOutput::Text("Local draft saved for user review.".to_owned());
-    draft.then = Some(Then::IssueDrafted);
+    draft.then = Some(Then::IssueDrafted(thread));
     draft
 }
 
