@@ -1064,7 +1064,7 @@ fn notice_content(
 /// it is for stay mounted, since a platform announces a text's change and never a new text.
 // shortcut: it remembers one conversation, so lines standing in two are announced at each switch
 // between them; keep a set if that bites.
-fn said_once(
+pub(crate) fn said_once(
     composer: Signal<Composer>,
     stands: impl Fn() -> bool + 'static,
     visible: impl Fn() -> bool + 'static,
