@@ -1739,6 +1739,24 @@ fn a_press_on_a_canvas_s_empty_part_dismisses_nothing() {
     assert_eq!(pick(390.0), None, "at the foot of the canvas");
 }
 
+/// Mutation: give a frozen picture the whole fit's card.
+#[test]
+fn a_replaced_drawing_keeps_its_fitted_card_until_its_successor_draws() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw_diagram(&mut presenter, LIVE, Others::Clear, now);
+    let shown = shown_cards(&mut presenter);
+    let replaced = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: SceneId(LIVE.0 + 1),
+    };
+    data(&mut presenter, replaced, now).expect("replaced");
+    let mut frozen = [None; MAX_VISIBLE_SCENES];
+    presenter.cards(&mut frozen);
+    assert_eq!(frozen, shown);
+    assert_eq!(presenter.frames.borrow().card(LIVE), shown[0]);
+}
+
 /// Mutations: give the plate the whole fit's card; look for room with the plate.
 #[test]
 fn two_kept_diagrams_each_get_a_plate_round_their_own_boxes_and_title() {

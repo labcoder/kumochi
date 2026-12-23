@@ -63,8 +63,8 @@ pub(super) struct Slot {
     pub(super) failed: Cell<bool>,
     /// The backing of the view this frame sampled, if it shows a standalone diagram.
     backing: Option<Backing>,
-    /// The card the view placed at its last sample or reposition, backed or not: what an older
-    /// picture's card is compared with.
+    /// The view's card at its last sample or reposition, backed or not: what an older picture's
+    /// card is compared with.
     card: Option<CardRect>,
     /// The activation this epoch installed hasn't begun: its first sample with something to
     /// paint is kept until a shown overlay paints it.
@@ -635,7 +635,7 @@ impl Frames {
         slot.backing
     }
 
-    /// The card the picture `scene` was placed in, backed or not: the bounds a later plate may
+    /// The card round what the picture `scene` shows, backed or not: the bounds a later plate may
     /// not draw over. A frozen picture's is its kept frame's.
     #[must_use]
     pub fn card(&self, scene: SceneId) -> Option<CardRect> {

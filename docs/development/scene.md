@@ -169,8 +169,16 @@ the presence adapter. Per-display overlays are not implemented.
 at most 2× and with no lower fit floor. It returns the transform and the drawing's card
 (`CardRect`): the placed extent plus `CARD_PAD` (20 logical pixels) on each side, in stage
 logical pixels. The pad comes out of the fit. A stage too small for both pads and a pixel of
-ink gives up padding first, keeping the card inside the stage. `SceneView::card` gives a
-staged, nonempty 2D view's card; screen scenes, inline views and 3D views have none.
+ink gives up padding first, keeping the card inside the stage.
+
+A declared canvas sizes the fit, so a drawing keeps its scale and place while its steps
+arrive, but its empty edges get no card. `SceneView::card` gives a staged, nonempty 2D
+view's card, which ends the same pad past what is drawn; it grows as steps add to the
+drawing and, like the extent, doesn't shrink when one removes something. The backing,
+dismissal and the panel's overlap check all use it. `SceneView::card_geometry` gives the
+reserved card, that of the whole fit extent, which only the search for room below uses.
+Without a declared canvas the two are the same. Screen scenes, inline views and 3D views
+have neither.
 `Presenter::cards` fills a fixed array without allocating, slot for slot with `on_screen`.
 A frozen picture hands its card over on the successor's first nonempty sample, not its
 paint receipt.
@@ -194,17 +202,17 @@ A placement change re-samples the kept pose but preserves its frame epoch, paint
 and pending-start timestamp. A drawing waiting for its first paint is already placed, and
 moving it does not advance or restart that entrance.
 
-A newer `others:"keep"` 2D drawing keeps its current box if its card clears all older
-cards at the full-stage scale. Otherwise the presenter tries the whole stage, then
-searches the bands around each older card, oldest first, in the same order as for the
+A newer `others:"keep"` 2D drawing keeps its current box if its reserved card clears all
+older reserved cards at the full-stage scale. Otherwise the presenter tries the whole stage, then
+searches the bands around each of those cards, oldest first, in the same order as for the
 dock and panels (below, above, left, right). The first region that fits the full-stage
 card wins. The search carries double-precision stage and card endpoints through every
 split, even when a drawn card's origin and width can't encode the exact edge. Layout
 compares edges in drawing coordinates and rounds the installed card inward where needed.
-The view keeps the unrounded edges, drawn card and transform together.
+The view keeps the unrounded edges, reserved card and transform together.
 If none fits, the drawing is centered on the whole stage and can
-overlap older cards; its backing is then left out when it would draw over an older
-picture's card, so a forced overlap never hides the older drawing. The presenter never
+overlap older ones; its backing is then left out when it would draw over an older
+picture's own card, so a forced overlap never hides the older drawing. The presenter never
 shrinks the new drawing or moves an older one to make room. Recovery and stage changes place up to four drawings in scene order.
 An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
 if the set of cards selected to draw changes. A drawing with no ink yet, or a successor hidden
