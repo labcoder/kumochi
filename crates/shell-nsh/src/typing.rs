@@ -4,11 +4,11 @@
 
 use std::rc::Rc;
 
-use crate::platform::box_editor::{BoxEditor, Phase};
+use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::shell::chat::compose::{self, Composer, Trailing};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
-    control::{Pressable, clear},
+    control::{Pressable, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
@@ -30,10 +30,11 @@ use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
     computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
-    scroll, signal, stored, text, untracked, view, when,
+    scroll, signal, stored, text, untracked, view, watch_scroll, when,
 };
+use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
-use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
+use nsh_core::{KeyCapture, KeyEvent, LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -232,6 +233,7 @@ pub(crate) enum EndShows {
     /// Icons in a short panel: Dismiss one…, then the host's button.
     BothIcons,
     DismissIcon,
+    WindowIcon,
     Nothing,
 }
 
@@ -269,6 +271,16 @@ impl HeaderEnd {
             }
         });
         Self { lead, tall, shows }
+    }
+
+    pub(crate) fn with_dismissal(self, available: impl Fn() -> bool + 'static) -> Self {
+        Self {
+            shows: computed(move || match self.shows.get() {
+                EndShows::BothIcons | EndShows::DismissIcon if !available() => EndShows::WindowIcon,
+                shows => shows,
+            }),
+            ..self
+        }
     }
 
     /// For a host whose button keeps its words at any height.
@@ -587,8 +599,9 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
-    let (offline, refusal) = notice_rows(state, inset);
+    let shares_footer = computed(shares_footer);
     let footer = element_ref();
+    let (offline, refusal) = notice_rows(state, inset, footer, shares_footer);
     let had_focus = stored(false);
     field.on_focus_in(move || {
         had_focus.replace(true);
@@ -597,7 +610,7 @@ pub(crate) fn field(
         had_focus.replace(false);
     });
     effect(move || {
-        if shares_footer() && had_focus.get() {
+        if shares_footer.get() && had_focus.get() {
             footer.scroll_to_end(false);
         }
     });
@@ -659,7 +672,7 @@ pub(crate) fn field(
         .child(
             view()
                 .flex_1()
-                .min_h(px(RING_SPACE))
+                .min_h(move || px(f32::from(!shares_footer.get()) * RING_SPACE))
                 .children(conversation.into_elements()),
         )
         .child(
@@ -672,7 +685,10 @@ pub(crate) fn field(
                 .child(question(state, field, inset))
                 .child(held_row(state, inset))
                 .child(refusal)
-                .child(composer_plate(field, state, inset, had_focus, events))
+                .child(
+                    composer_plate(field, state, inset, had_focus, events)
+                        .mt(move || px(f32::from(shares_footer.get()) * RING_SPACE)),
+                )
                 .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0)),
         )
 }
@@ -688,7 +704,7 @@ fn composer_plate(
         impl Fn() + 'static,
         impl Fn(compose::Input) + Clone + 'static,
     >,
-) -> impl IntoElement {
+) -> View {
     let compose = events.compose.clone();
     view()
         .mx(inset)
@@ -706,6 +722,13 @@ fn composer_plate(
                 .outline_color(|| theme().primary)
         })
         .child(field_input(field, state, had_focus, events))
+        .child(answers(state.editor, field, move || {
+            if state.admitted.get_untracked() {
+                state
+                    .editor
+                    .press(state.composer.with_untracked(Composer::seen));
+            }
+        }))
         .child(send_row(state, field, compose))
         .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
@@ -812,11 +835,29 @@ fn field_input(
 fn notice_rows(
     state: BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    footer: ElementRef,
+    shares_footer: Memo<bool>,
 ) -> (impl IntoElement, impl IntoElement) {
     let BoxState {
-        composer, refusal, ..
+        composer,
+        refusal,
+        editor,
+        ..
     } = state;
     let shown = computed(move || composer.with(|c| notice(refusal.get(), c)));
+    let reminder = computed(move || editor.reminded());
+    let reading = move || shares_footer.get() && reminder.with(Option::is_some);
+    let offset = stored(px(0.0));
+    watch_scroll(
+        move || reading().then(|| footer.node()).flatten(),
+        move |scroll| {
+            offset.replace(scroll.offset.y);
+        },
+    );
+    let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
+        key,
+        modifiers: Modifiers::default(),
+    }));
     let show_offline = move || shown.get() == Some(Text::MessageOffline);
     let strings = catalog();
     let offline = strings.get(Text::MessageOffline);
@@ -843,13 +884,37 @@ fn notice_rows(
                 .accessibility_live_region(|| LiveRegion::Polite),
             ),
         text(move || {
-            shown
-                .get()
-                .filter(|&t| t != Text::MessageOffline)
-                .map_or_default(|t| strings.get(t))
+            reminder.get().unwrap_or_else(|| {
+                (shown.get())
+                    .filter(|&t| t != Text::MessageOffline)
+                    .map_or_default(|t| strings.get(t))
+            })
         })
         .accessibility_live_region(|| LiveRegion::Polite)
-        .flex_shrink(move || f32::from(refusal.with(Option::is_none)))
+        .focusable(reading)
+        .focus_visible(focus_ring)
+        .capture_keys(move || {
+            if reading() {
+                arrows.clone()
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |key: &KeyEvent| {
+            if !key.default_prevented || !reading() {
+                return;
+            }
+            let direction = match key.key.as_ref() {
+                "ArrowUp" => -1.0,
+                "ArrowDown" => 1.0,
+                _ => return,
+            };
+            let step = leading() * font_scale() * direction;
+            footer.scroll_to_offset((offset.get() + step).max(px(0.0)), false);
+        })
+        .flex_shrink(move || {
+            f32::from(refusal.with(Option::is_none) && reminder.with(Option::is_none))
+        })
         .mx(inset)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
         .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
@@ -2254,7 +2319,7 @@ mod tests {
     #[test]
     fn a_press_that_started_on_a_replaced_question_answers_nothing() {
         use kumochi_protocol::message::{RunId, ThreadId, WorkingTask};
-        use kumochi_shell_core::custody::{Custody, Facts, Pressed, SlotKey};
+        use kumochi_shell_core::custody::{Custody, Facts, Pressed, Reader, SlotKey};
         use kumochi_shell_core::presence::typing::Admission;
         use nsh_core::{EventKind, EventPayload};
 
@@ -2266,6 +2331,7 @@ mod tests {
                 turn: 1,
                 working: Some(working),
                 needs_you: &[],
+                to: Reader::Unknown { local: false },
             };
             match custody.press_canned(SlotKey::Kumo, &facts) {
                 Pressed::Asked(offer) => offer,
@@ -2791,9 +2857,9 @@ mod tests {
 
     /// A box on Kumo's slot whose field stays mounted while custody moves it between slots; the
     /// test runs each step inside the view.
-    struct Relinking;
+    struct Relinking<const SHORT: bool = false>;
 
-    impl Component for Relinking {
+    impl<const SHORT: bool> Component for Relinking<SHORT> {
         type Props = ();
         type Event = NoEvent;
 
@@ -2824,8 +2890,52 @@ mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), state, || false, (), ((), || false), quiet())
+            field(element_ref(), state, || false, (), ((), || SHORT), quiet())
         }
+    }
+
+    #[test]
+    fn the_tight_footer_keeps_space_for_the_composers_top_ring() {
+        use nsh_core::{EventKind, EventPayload, MountItem};
+
+        let mut core = Core::new(TextEngine::default(), Extent::new(px(403.0), px(84.0)));
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Relinking<true>>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let input = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the native editor");
+        let parent = |node| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+                    _ => None,
+                })
+                .expect("the mounted parent")
+        };
+        let composer = parent(input);
+        let footer = parent(composer);
+        let end = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == footer => Some(size.height),
+                _ => None,
+            })
+            .expect("footer contents");
+        assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
+        let clip = core.measure(footer).expect("the footer");
+        let end = (end - clip.frame.size.height).max(px(0.0));
+        core.set_scroll_offset(footer, nsh_core::element::point(px(0.0), end), 0);
+        let body = core.measure(composer).expect("the composer");
+        assert!(
+            body.page.y - clip.page.y >= px(4.0),
+            "the top ring fits inside the footer at its end"
+        );
     }
 
     /// The mounted relinking box, its field, and a runner of steps that answers with the values
@@ -2873,6 +2983,143 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// An Enter going down, or a repeat of one held down.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Down {
+        Anew,
+        Held,
+    }
+
+    /// What the platform makes of an Enter in the field.
+    fn enter(
+        core: &mut Core<TextEngine>,
+        input: nsh_core::NodeId,
+        keymap: &mut std::sync::Arc<nsh_core::keymap::Keymap>,
+        down: Down,
+    ) {
+        use nsh_core::keymap::{KeyMatch, Keystroke};
+        use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
+
+        if let Some(batch) = core.commit() {
+            for item in batch.items {
+                if let MountItem::Keymap(next) = item {
+                    *keymap = next;
+                }
+            }
+        }
+        let stroke = Keystroke::parse("enter", nsh_core::platform::Os::Windows).expect("a key");
+        match keymap.find(stroke, true, down == Down::Held) {
+            KeyMatch::Fire(id) => {
+                let id = EventPayload::Value(PayloadValue::Number(f64::from(id)));
+                core.component_event(ROOT_ID, EventKind::KeyCommand, &id);
+            }
+            KeyMatch::Held => {}
+            _ => {
+                let text = EventPayload::Text {
+                    text: "mine".into(),
+                    count: 0,
+                    stamp: core.input_stamp(input),
+                };
+                core.component_event(input, EventKind::SubmitEditing, &text);
+            }
+        }
+        core.run_component_tasks();
+    }
+
+    /// Enter sends once and brings the line up; held down, its repeats never answer the line; let
+    /// go and pressed again, it does. Mutation: bind no key under the line, bind one that repeats,
+    /// or let the field's Enter answer.
+    #[test]
+    fn only_an_enter_pressed_anew_answers_the_line() {
+        use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
+
+        let (mut core, input) = relinking();
+        take_over(&mut core, "mine");
+        let posted: Rc<std::cell::RefCell<Vec<BoxInput>>> = Rc::default();
+        let post = Rc::clone(&posted);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                editor.connect(move |input| {
+                    if let compose::Input::Box(input) = input {
+                        post.borrow_mut().push(input);
+                    }
+                });
+            }),
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        core.run_component_tasks();
+        let mut keymap = std::sync::Arc::default();
+        enter(&mut core, input, &mut keymap, Down::Anew);
+        let editor = match &posted.take()[..] {
+            [BoxInput::Press { source, .. }] => source.editor,
+            other => panic!("one press: {other:?}"),
+        };
+        let line = a_line();
+        step(
+            &mut core,
+            Box::new(move |editors, _, _| {
+                let model = "Luna".to_owned();
+                let told = BoxTold::Remind {
+                    editor,
+                    line,
+                    model,
+                };
+                assert_eq!(editors.told(told), None);
+            }),
+        );
+        for _ in 0..3 {
+            enter(&mut core, input, &mut keymap, Down::Held);
+        }
+        assert!(posted.borrow().is_empty(), "held: {posted:?}");
+        enter(&mut core, input, &mut keymap, Down::Anew);
+        assert!(
+            matches!(&posted.take()[..], [BoxInput::PressAgain { line: under, .. }] if *under == line),
+            "let go and pressed again"
+        );
+    }
+
+    /// The line custody shows for a local model's words about to go to a cloud one.
+    fn a_line() -> kumochi_shell_core::custody::Reminder {
+        use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+        use kumochi_shell_core::custody::{
+            Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, SlotKey,
+            Source,
+        };
+
+        let mut custody = Custody::default();
+        let _ = custody.spoken_home(SlotKey::Kumo, "mine".into(), &Reader::Local);
+        let pane = custody.pane();
+        let editor = EditorId(1);
+        let Entered::Took { write, .. } =
+            custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane)
+        else {
+            panic!("a free slot takes its box");
+        };
+        let at = Source {
+            editor,
+            basis: write.generation,
+            edits: 0,
+        };
+        let _ = custody.answered(write.id, Answer::Applied(at));
+        let facts = Facts {
+            pair: Some(1),
+            admission: kumochi_shell_core::presence::typing::Admission::Proceed,
+            main: Some(ThreadId(1)),
+            turn: 1,
+            working: None,
+            needs_you: &[],
+            to: Reader::Cloud(ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: ModelSlug::new("luna").expect("a slug"),
+            }),
+        };
+        match custody.press(at, Kind::Plain, &facts) {
+            Pressed::Reminded(line) => line,
+            other => panic!("the line: {other:?}"),
+        }
     }
 
     /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only

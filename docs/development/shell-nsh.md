@@ -2009,7 +2009,11 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
 delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
-move mends it. The button's name is its label and the message's words. A press goes to the pump as
+move mends it. A message written for the model on this computer that a cloud model would now get
+(`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
+this computer. Press Try again to send it to …", read out politely, and a press under that line sends
+it to that model only. If the model has changed since, the line changes and nothing goes.
+The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
 one that would stop another task's run asks the box's question first,
@@ -2057,8 +2061,10 @@ It scrolls above the pinned message box when there's room for its action and the
 height. Below that, the card and the same mounted editor scroll in one viewport. The space below
 the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
 returns the viewport to the box; crossing the size boundary does not replace the editor. The
-header and virtual history stay outside that viewport. The Latest slot still keeps its height
-while its control comes and goes.
+header and virtual history stay outside that viewport. In the shared layout, the editor's top
+focus-ring clearance is inside the scroll clip. The local-draft reminder is a reading stop in
+that footer; Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -2115,14 +2121,20 @@ At a boundary, only the newly completed byte range goes to a new `TextView`. The
 keeps earlier ranges mounted by their starts: appending to a single Markdown view would
 read its last paragraph again and could change earlier links when a definition arrived.
 The views share the settled styles, safe link and image handlers, Copy code and one status
-note. There is no marker repair. Cross-range references, previews and the finished-diagram
-pass wait for settle.
+note. Copy has its own row above the horizontally scrolling code, including when a picture
+falls back to code. There is no marker repair. Cross-range references, previews and the
+finished-diagram pass wait for settle.
 
 The open block is one `append_text` with the caret. A heading takes the pin's type and
 top margin, including across ranges. Code uses the mono face. A bullet replaces its typed
-marker once the space arrives. A blank line in a list waits for the next line: another item
-or indented content stays with its parent, including paragraphs and fences with blank lines.
-Inline marks and table rows stay literal until the block ends. Selecting across the two
+marker once the space arrives. A sibling starts when its marker has the same delimiter
+and starts before the previous item's content column. The previous step formats, including
+its nested items, paragraphs and fences. The gap goes between steps, not wrapped lines.
+Across a split, retain the list's loose spacing and the displayed number, not necessarily
+the number typed in the Markdown. Apply that number after parsing so a wider number never
+changes the indentation needed by a child.
+If a list turns loose later, earlier steps keep their original spacing until the answer finishes.
+Inline marks and table rows stay literal until the block or step ends. Selecting across the two
 parts holds the split, not arriving text, so a block isn't reformatted beneath a selection.
 The row exposes one answer name on the 500 ms clock, not another name per appended word.
 Retirement still clears it immediately.
@@ -2133,13 +2145,27 @@ can span a split at a blank line, so marks inside it may format while writing. R
 links and footnotes defined in another range may stay literal. Stop and completion hand the
 original source to the usual reader with the same row key for the final interpretation.
 
-For a headless comparison on each desktop, run `cargo test -p kumochi-shell-nsh --locked
---release writing_frame_cost -- --ignored --nocapture --test-threads=1`. This times the
+For a headless comparison, run `cargo test -p kumochi-shell-nsh --locked --profile bundle
+writing_frame_cost -- --ignored --nocapture --test-threads=1` on Windows. The optimized
+Dev profile keeps the assertions required by the Windows test hooks. For a closer release
+comparison replace `--profile bundle` with `--release` and these three Cargo arguments:
+
+```text
+--config profile.release.package.nsh-engine.debug-assertions=true
+--config profile.release.package.nsh-platform-windows.debug-assertions=true
+--config profile.release.package.kumochi-protocol.debug-assertions=true
+```
+
+Use `--release` alone in place of `--profile bundle` on macOS. This times the
 answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
 GPU or screen reader. Compare the retained plain and split paths at the same scale, including
 the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
-Ordinary changed frames have a 256-allocation budget. A frame mounting completed blocks
-may exceed 256 requests only if block completion stays within 0.37 ms on both desktops.
+For list comparisons use the same test file on both revisions. Compare `loose steps live`
+(12 items with four fences) and `tight steps live` (40 short items) between builds, not
+against the raw append control. Ordinary changed frames have a 256-allocation budget.
+Report mounting completed blocks
+separately: the dense case finishes one or two rich paragraphs on every measured frame.
+It exceeded both targets on Windows; that tradeoff was accepted, not a pass.
 It reports peak allocation requests on the test thread, marker-removal height changes and
 first display separately. The whole-paragraph comparison uses the finished reader as a
 cost estimate, not a shipped threshold or a measurement of styled append.
@@ -2564,9 +2590,10 @@ sequenceDiagram
     `MODEL_WRITE_TIME`, rereads, and the chip and an open picker go back to the saved choice
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
-    default, and while the default is local, or none because the brain couldn't read its settings,
-    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed;
-    so does a chat whose own choice is a local model. A chat's picker never lists local models.
+    default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
+    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
+    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
   the chip edits something else, such as another chat, a New chat promoted to a task or a chat
@@ -2587,6 +2614,8 @@ sequenceDiagram
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
+- **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
+  centred caption before the turn it's about: `chat-turns-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3442,28 +3471,33 @@ when the brain's `ScreenHolds` says the setting is off.
 
 ### Dismiss one drawing or mark
 
-The docked typing panel's **Dismiss one…** opens a focused picker. The button has a row of its own
-between the header and the conversation, in line with the header's button. The header stays at the
-top of the panel, where the overlay draws Kumo, and Settings and the task list keep their whole
-height. A panel under 240 points tall, by its own window's height, has no room for the row. Its
-header shows icons instead (`HeaderEnd`): **Dismiss one…**, then **Open as window**. Each keeps its
-whole name for a screen reader and in its tooltip. Where only one fits it is **Dismiss one…**, as
-the tray menu has the other. Under about 335 points wide, or 410 at 150% text, neither fits, so
-nothing there dismisses one drawing alone. Point at the drawing or mark without clicking, then
-activate **Dismiss at pointer** with Enter, Space or an assistive action.
+The docked typing panel's **Dismiss one…** opens a focused picker. The shell publishes availability
+only when it changes, from the drawing owner's repaint sample and receipt and the same eligible
+targets the picker lists. With no target or no working connection, drawing host or stage, the button is not
+mounted. In a tall panel its place between the header and the conversation keeps the same height
+without it, so the conversation and composer do not move. The header stays where the overlay
+draws Kumo; Settings and the task list keep their whole height.
+
+A panel under 240 points tall, by its own window's height, uses header icons instead (`HeaderEnd`):
+**Dismiss one…**, then **Open as window**. Each keeps its whole name for a screen reader and in its
+tooltip. Where only one fits it is **Dismiss one…** if available, otherwise **Open as window**.
+Under about 335 points wide, or 410 at 150% text, neither fits. Point at the drawing or mark without
+clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
 The picker also lists the choices with their approximate location. A drawing is named by its own
 title (`Presenter::dismiss_title`, the model's words, so never logged), or by its number when no
 readable title is left without control and direction characters. Titled drawings in the same place
 also say their side of each other (left, middle or right; upper or lower when they are further
 apart that way), and so do untitled ones. A titled one that still shares its place and side
 with any other row, a mark's included, adds its number: two long titles can be cut to the same
-words, and a title can read like a numbered name. A title is cut to its row,
-never what follows it, and the button's accessible name has all of both. A failed cursor read
+words, and a title can read like a numbered name. Names start at the same edge of their rows.
+A titled row keeps its location and number at the far end. Only the title is cut to fit, and the
+button's accessible name has all of both. A failed cursor read
 closes the picker without a selection. The instructions stand beside Kumo, in a row as tall as the
 header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
 the text size. Esc cancels and returns focus to the opener, or to the
-selected tab if the opener went while the picker was open; leaving or reopening the panel
-cancels without pulling focus back.
+selected tab if the opener went while the picker was open. An availability change does not close
+an open picker. If the opener itself had focus when it went, focus moves to the selected tab;
+otherwise focus stays where it is. Leaving or reopening the panel cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
 the picker can list drawings again as soon as the trail starts fading.

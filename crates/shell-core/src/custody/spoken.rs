@@ -4,7 +4,7 @@
 
 use kumochi_protocol::message::{Content, GestureId, HoldStatus, RunId};
 
-use super::{Custody, Provisional, SlotKey, Told, Write};
+use super::{Custody, Draft, Provisional, Reader, SlotKey, Told, Write};
 use crate::runs::RunTail;
 
 #[derive(Clone, Copy, Debug)]
@@ -222,12 +222,14 @@ impl Custody {
     }
 
     /// A lost brain gave back a hold's words for `key`: they come home by `Slot::spoken`. The
-    /// write is a fill, which its editor applies only to an empty field.
+    /// write is a fill, which its editor applies only to an empty field. `to` is who the hold was
+    /// for.
     #[must_use]
-    pub fn spoken_home(&mut self, key: SlotKey, words: Content) -> Option<Write> {
+    pub fn spoken_home(&mut self, key: SlotKey, words: Content, to: &Reader) -> Option<Write> {
         self.make(key);
         let (slot, mint) = self.minting(key)?;
-        slot.spoken(words, || mint.write())
+        let local = to.may_be_local();
+        slot.spoken(Draft { words, local }, || mint.write())
     }
 
     /// An adopted hold's run answered or ended: the run owns it now.

@@ -2,6 +2,7 @@ use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
 use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate, Permille};
+use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Row, Section, SettingsTarget};
@@ -23,6 +24,8 @@ use crate::platform::settings_view::{
     self, Document, GeneralDisplay, GeneralPress, LoginDisplay, NameDisplay, NameInput, Preference,
     PreferencePress, PrivacyDisplay, PrivacyPress, TaskbarDisplay,
 };
+use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
+use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::tray::QuitAction;
 use crate::words::catalog;
 
@@ -2013,13 +2016,21 @@ struct PanelWithoutModel;
 #[derive(Clone, PartialEq, nsh_core::element::Props)]
 struct PanelWithoutModelProps {
     task: Option<String>,
+    local_draft: bool,
+}
+
+thread_local! {
+    static RECOVERY_BOX: std::cell::Cell<Option<(Sender<Told>, async_channel::Receiver<NativeEvent>)>> = const { std::cell::Cell::new(None) };
 }
 
 impl Component for PanelWithoutModel {
     type Props = PanelWithoutModelProps;
     type Event = NoEvent;
 
-    fn view(PanelWithoutModelProps { task }: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
+    fn view(
+        PanelWithoutModelProps { task, local_draft }: Self::Props,
+        _: Scope<NoEvent>,
+    ) -> impl IntoElement {
         use crate::platform::shell::chat::tasks::{Cards, Opened};
         use crate::platform::shell::chat::{Chat, Input};
         use kumochi_protocol::message::ThreadId;
@@ -2041,6 +2052,12 @@ impl Component for PanelWithoutModel {
         let state = ViewState::with_chat(crate::platform::chat_view::Conversation::new(chat), None);
         state.composer(crate::platform::shell::chat::compose::Composer {
             online: true,
+            slot: local_draft.then(|| {
+                (
+                    SlotKey::Kumo,
+                    kumochi_shell_core::custody::Custody::default().pane(),
+                )
+            }),
             ..Default::default()
         });
         if let Some(title) = task {
@@ -2054,8 +2071,9 @@ impl Component for PanelWithoutModel {
                 ..Cards::default()
             });
         }
+        let (natives, reports) = async_channel::unbounded();
         let panel = Panel::make(
-            async_channel::unbounded().0,
+            natives,
             Owner::current(),
             None,
             None,
@@ -2069,6 +2087,15 @@ impl Component for PanelWithoutModel {
         let (_arrival, _stopped) = panel.begin(1, now);
         let bodies = panel.bodies(1, field);
         panel.finish(1, TypingEvent::Activated(1), now);
+        if local_draft {
+            let (tell, receipts) = async_channel::unbounded();
+            drop(spawn(async move {
+                while let Ok(receipt) = receipts.recv().await {
+                    state.told(receipt);
+                }
+            }));
+            RECOVERY_BOX.set(Some((tell, reports)));
+        }
         bodies
     }
 }
@@ -2125,9 +2152,237 @@ fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
     );
 }
 
+#[test]
+fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
+    for by_enter in [true, false] {
+        answer_local_draft_in_the_short_dock(by_enter);
+    }
+}
+
+const RECOVERY_DRAFT: &str = "a draft for the local model";
+
+fn answer_local_draft_in_the_short_dock(by_enter: bool) {
+    use crate::platform::shell::chat::compose::Input;
+
+    let environment = Environment {
+        font_scale: 2.25,
+        ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.0)
+    };
+    let (mut core, mut items) = mount_recovery_panel(&environment, None, true);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    let take_box = || {
+        std::iter::from_fn(|| reports.try_recv().ok()).find_map(|event| match event {
+            NativeEvent::Compose(_, Input::Box(input)) => Some(input),
+            _ => None,
+        })
+    };
+    let input = labelled(&items, "Message Kumo");
+    let (source, line) = show_local_reminder(&mut core, &mut items, input, &receipt, take_box);
+    let stamp = core.input_stamp(input);
+    let submit = EventPayload::Text {
+        text: RECOVERY_DRAFT.into(),
+        count: 0,
+        stamp,
+    };
+    let reminder = items_text(
+        &items,
+        "You wrote this for the model on this computer. Press Send again to send it to Luna.",
+    );
+    let send = labelled(&items, "Send");
+    let (action, label, chain) = recovery_action(&items);
+    let &[_, (footer, end)] = chain.as_slice() else {
+        panic!("recovery and composer keep their viewports");
+    };
+    let path = path_from_root(&items, input);
+    let composer = path[path.len() - 2];
+    assert!(path.contains(&footer) && path_from_root(&items, reminder).contains(&footer));
+    assert!(path_from_root(&items, send).contains(&composer));
+    let reading_stop = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == reminder => Some(props.focus_stop(false)),
+        _ => None,
+    });
+    assert_eq!(
+        reading_stop,
+        Some(true),
+        "the short footer has a reminder reading stop"
+    );
+    assert_recovery_order(&items, [action, reminder, input]);
+    assert_recovery_order(&items, [reminder, input, send]);
+    assert_recovery_reveal(&mut core, &chain, action, label);
+    assert_reminder_reveal(&mut core, footer, end, reminder);
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
+    items.extend(settle_recovery_panel(&mut core));
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    assert_eq!(
+        core.input_stamp(input),
+        stamp,
+        "the same native draft is still mounted"
+    );
+    assert!(core.component_event(input, EventKind::SubmitEditing, &submit));
+    assert!(take_box().is_none(), "held Enter cannot answer the line");
+    if by_enter {
+        let map = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Keymap(map) => Some(map),
+                _ => None,
+            })
+            .expect("the dock keymap");
+        let enter = Keystroke::parse("enter", Os::Windows).expect("a key");
+        assert_eq!(map.find(enter, true, true), KeyMatch::Held);
+        let KeyMatch::Fire(id) = map.find(enter, true, false) else {
+            panic!("a fresh Enter answers the line");
+        };
+        assert!(core.component_event(
+            ROOT_ID,
+            EventKind::KeyCommand,
+            &EventPayload::Value(PayloadValue::Number(f64::from(id)))
+        ));
+    } else {
+        assert!(core.component_event(
+            send,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..Default::default()
+            })
+        ));
+    }
+    assert!(
+        matches!(take_box(), Some(BoxInput::PressAgain { source: again, words, line: under, .. })
+            if again == source && words == RECOVERY_DRAFT && under == line),
+        "the answer carries the same draft, source and line"
+    );
+}
+
+fn assert_reminder_reveal(
+    core: &mut Core<TextEngine>,
+    footer: NodeId,
+    end: Points,
+    reminder: NodeId,
+) {
+    let clip = visible_frame(core, footer);
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    let frame = visible_frame(core, reminder);
+    let mut offset = (end
+        + nsh_core::scroll::reveal_focus_delta(
+            frame.top() - clip.top(),
+            frame.bottom() - clip.top(),
+            clip.size.height,
+        ))
+    .clamp(px(0.0), end);
+    core.set_scroll_offset(footer, point(px(0.0), offset), 0);
+    drop(settle_recovery_panel(core));
+    for (arrow, up) in [("ArrowUp", true), ("ArrowDown", false)] {
+        let stroke =
+            Keystroke::parse(if up { "up" } else { "down" }, Os::Windows).expect("an arrow");
+        assert!(core.key_captured(reminder, Some(&stroke)));
+        let mut key = nsh_core::KeyEvent::default();
+        key.key = arrow.into();
+        key.default_prevented = true;
+        let event = EventPayload::Key(key);
+        loop {
+            assert!(core.component_event(reminder, EventKind::KeyDown, &event));
+            let next = settle_recovery_panel(core)
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Command {
+                        id,
+                        command: Command::ScrollTo { y, .. },
+                    } if *id == footer => Some(*y),
+                    _ => None,
+                })
+                .expect("the arrow scrolls the footer")
+                .clamp(px(0.0), end);
+            let step = if up { offset - next } else { next - offset };
+            assert!(
+                step > px(0.0) && step <= clip.size.height,
+                "the key must reveal the next part without skipping any"
+            );
+            offset = next;
+            core.set_scroll_offset(footer, point(px(0.0), offset), 0);
+            drop(settle_recovery_panel(core));
+            let frame = visible_frame(core, reminder);
+            if (up && frame.top() >= clip.top()) || (!up && frame.bottom() <= clip.bottom()) {
+                break;
+            }
+        }
+    }
+}
+
+fn show_local_reminder(
+    core: &mut Core<TextEngine>,
+    items: &mut Vec<MountItem>,
+    input: NodeId,
+    receipt: &Sender<Told>,
+    take_box: impl Fn() -> Option<BoxInput>,
+) -> (
+    kumochi_shell_core::custody::Source,
+    kumochi_shell_core::custody::Reminder,
+) {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+    use kumochi_shell_core::custody::{Custody, Facts, Field, Host, Kind, Pressed, Reader};
+
+    let Some(BoxInput::Enter { editor, pane, .. }) = take_box() else {
+        panic!("the dock asks for its slot");
+    };
+    let mut custody = Custody::default();
+    assert_eq!(
+        custody.spoken_home(SlotKey::Kumo, RECOVERY_DRAFT.into(), &Reader::Local),
+        None
+    );
+    let entered = custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane);
+    let tell = |told| {
+        receipt
+            .try_send(Told::Box(told))
+            .expect("the mounted panel takes the receipt")
+    };
+    tell(BoxTold::Entered { editor, entered });
+    items.extend(settle_recovery_panel(core));
+    let Some(BoxInput::Answered { id, answer }) = take_box() else {
+        panic!("the editor took the draft");
+    };
+    assert_eq!(custody.answered(id, answer), None);
+    let submit = EventPayload::Text {
+        text: RECOVERY_DRAFT.into(),
+        count: 0,
+        stamp: core.input_stamp(input),
+    };
+    assert!(core.component_event(input, EventKind::SubmitEditing, &submit));
+    let Some(BoxInput::Press { source, words, .. }) = take_box() else {
+        panic!("the first Enter asks the pump to send");
+    };
+    assert_eq!(words, RECOVERY_DRAFT);
+    let facts = Facts {
+        pair: Some(1),
+        admission: kumochi_shell_core::presence::typing::Admission::Proceed,
+        main: Some(ThreadId(1)),
+        turn: 1,
+        working: None,
+        needs_you: &[],
+        to: Reader::Cloud(ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("luna").expect("a slug"),
+        }),
+    };
+    let Pressed::Reminded(line) = custody.press(source, Kind::Plain, &facts) else {
+        panic!("the first press must not send local words to the cloud");
+    };
+    tell(BoxTold::Remind {
+        editor,
+        line,
+        model: "Luna".into(),
+    });
+    items.extend(settle_recovery_panel(core));
+    (source, line)
+}
+
 fn mount_recovery_panel(
     environment: &Environment,
     task: Option<&'static str>,
+    local_draft: bool,
 ) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), environment.window);
     core.set_content_culling(true);
@@ -2137,6 +2392,7 @@ fn mount_recovery_panel(
     core.mount_root(&Root::new::<PanelWithoutModel>(move || {
         PanelWithoutModelProps {
             task: task.map(str::to_owned),
+            local_draft,
         }
     }));
     let mut items = settle_recovery_panel(&mut core);
@@ -2161,20 +2417,9 @@ fn recovery_panel_cases(
         font_scale,
         ..shown_at(os, extent, ratio)
     };
-    let (mut core, mut items) = mount_recovery_panel(&environment(extent, scale), task);
-    let label = items_text(&items, "Open Connections");
+    let (mut core, mut items) = mount_recovery_panel(&environment(extent, scale), task, false);
+    let (button, label, _) = recovery_action(&items);
     let button_path = path_from_root(&items, label);
-    let button = button_path
-        .iter()
-        .rev()
-        .copied()
-        .find(|node| {
-            items.iter().any(|item| {
-                matches!(item, MountItem::ViewProps { id, props }
-                if id == node && props.accessibility.role == AccessibilityRole::Button && props.focus_stop(true))
-            })
-        })
-        .expect("Open Connections button");
     let hint = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));
     let input = labelled(&items, &hint);
     let input_path = path_from_root(&items, input);
@@ -2255,6 +2500,23 @@ fn recovery_panel_cases(
     }
 }
 
+fn recovery_action(items: &[MountItem]) -> (NodeId, NodeId, Vec<(NodeId, Points)>) {
+    let label = items_text(items, "Open Connections");
+    let path = path_from_root(items, label);
+    let button = path
+        .iter()
+        .rev()
+        .copied()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                if id == node && props.accessibility.role == AccessibilityRole::Button && props.focus_stop(true))
+            })
+        })
+        .expect("Open Connections button");
+    (button, label, recovery_scroll_chain(items, &path))
+}
+
 fn recovery_scroll_chain(items: &[MountItem], button_path: &[NodeId]) -> Vec<(NodeId, Points)> {
     button_path
         .iter()
@@ -2302,6 +2564,7 @@ fn assert_recovery_order(items: &[MountItem], stops: [NodeId; 3]) {
     assert!(before < action && action < after);
 }
 
+#[track_caller]
 fn assert_recovery_reveal(
     core: &mut Core<TextEngine>,
     chain: &[(NodeId, Points)],
