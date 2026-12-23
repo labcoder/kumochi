@@ -26,7 +26,7 @@ fn sheet() -> Sheet {
         floor: [720.0, 70.0],
         width: 64.0,
     };
-    Sheet::new(home, 1.0)
+    Sheet::new(home, 1.0, 1.0)
 }
 
 fn body(x: f64) -> Body {

@@ -25,6 +25,9 @@ pub(crate) use away::Sheet;
 #[cfg(all(test, windows))]
 mod mounted_tests;
 mod puffs;
+pub(crate) use puffs::display_at;
+#[cfg(test)]
+pub(crate) use puffs::tests::DISPLAYS;
 #[cfg(test)]
 mod tests;
 pub(crate) mod view;

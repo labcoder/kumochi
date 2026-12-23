@@ -166,6 +166,14 @@ impl KumoPull {
         true
     }
 
+    /// The pointer that holds him is on a display where `scale` pixels make a point.
+    pub(crate) fn over(&self, scale: f32, now: Instant) {
+        if let Some(mut live) = self.0.live.get().filter(|live| live.held.is_some()) {
+            live.lift.carry(HELD_WIDTH * f64::from(scale), now);
+            self.0.live.set(Some(live));
+        }
+    }
+
     /// Applies the held press's `input`. Anything but a move ends it, and he settles on the window
     /// he landed on, goes back to his perch, or is just there again when the press never took the
     /// pointer.
@@ -402,6 +410,7 @@ pub(crate) fn offer() -> Offer {
         watch,
         label: sentinel(),
         area: host.work_area,
+        dpi: host.monitor_dpi,
     }
 }
 

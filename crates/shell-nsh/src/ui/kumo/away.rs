@@ -11,13 +11,15 @@ use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::JsonValue;
+use nsh_core::Points;
 use nsh_core::desktop::{WindowKind, WindowPosition};
-use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
+use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
-    Accessible, FontWeight, IntoElement, Memo, ParentElement, Signal, Styled, View, cleanup,
-    computed, effect, native, next_frame, point, px, relative, run_on_main_thread, signal, size,
-    spawn, text, untracked, view, when,
+    Accessible, FontWeight, Interactive, IntoElement, Memo, ParentElement, Signal, Styled, View,
+    cleanup, computed, effect, native, next_frame, point, px, relative, run_on_main_thread, signal,
+    size, spawn, text, untracked, view, when,
 };
+use nsh_core::geometry::Bounds;
 use nsh_core::shader::Shader;
 
 use super::view::{LateFrame, cloud};
@@ -31,7 +33,7 @@ use crate::ui::theme::{Size, length};
 use crate::words::with_catalog;
 
 /// The widest the label gets, its height and how far its top hangs under his floor, in points of the
-/// dock's display; a longer name is cut short.
+/// display the window it names is on; a longer name is cut short.
 const LABEL: [f64; 3] = [320.0, 32.0, 10.0];
 
 /// How far his head is above his floor, in widths.
@@ -50,20 +52,22 @@ pub(crate) struct Sheet {
 }
 
 impl Sheet {
-    /// Room for him as he rests at `home` and in the hand, and for his label. Its corner there is on
-    /// a whole point, the only place the Mac puts a window, so he lands on the pixels his perch
-    /// draws him at.
+    /// Room for him as he rests at `home` on the dock's display, `scale` of whose pixels make a
+    /// point, and for him in the hand and his label on any display up to `largest` pixels a point.
+    /// Its corner at `home` is on a whole point, the only place the Mac puts a window, so he lands
+    /// on the pixels his perch draws him at.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "a few hundred pixels"
     )]
-    pub(crate) fn new(home: Body, scale: f32) -> Self {
+    pub(crate) fn new(home: Body, scale: f32, largest: f32) -> Self {
+        let largest = f64::from(largest.max(scale));
         let [across, rise, drop] = BOX.map(f64::from);
-        let unit = home.width.max(HELD_WIDTH * f64::from(scale)) / f64::from(BODY);
+        let unit = home.width.max(HELD_WIDTH * largest) / f64::from(BODY);
         let step = f64::from(scale).ceil();
         let whole = |part: f64| ((part / step).ceil() * step + step) as i32;
-        let [label, high, gap] = LABEL.map(|part| part * f64::from(scale));
+        let [label, high, gap] = LABEL.map(|part| part * largest);
         let half = (across * unit).max(label / 2.0);
         let reach = [half, rise * unit];
         let left = ((half - across * unit) / step).floor() * step;
@@ -175,7 +179,11 @@ pub(super) fn off_the_peek(
         };
         live.set(false);
         tried.set(true);
-        let sheet = Sheet::new(home, g.scale);
+        // shortcut: a display of a larger scale plugged in while he is away can cut him off there until
+        // he has been home; size it again as the displays change if anybody meets that.
+        let scales = untracked(displays);
+        let largest = scales.iter().map(|display| display.scale_factor);
+        let sheet = Sheet::new(home, g.scale, largest.fold(g.scale, f32::max));
         let opened = untracked(|| open_at(sheet, g.scale, shown, (live, away), picture.clone()));
         if opened.is_some() {
             pulls.window_opened();
@@ -226,28 +234,26 @@ fn content(
         computed(move || own.state().is_some())
     };
     // The system reports the window before it shows it.
-    let on_screen = {
-        let own = own.clone();
-        computed(move || {
-            own.state()
-                .is_some_and(|state| state.visible && !state.minimized)
-        })
-    };
+    let on_screen = computed(move || {
+        own.state()
+            .is_some_and(|state| state.visible && !state.minimized)
+    });
     let ready = signal(false);
     let placed = follow(sheet, scale, off, adopted);
     // Seated, he hides with the window he sits on, and the peek doesn't take him for that.
     let seated = computed(move || off.with(|off| off.seat.is_some()));
     effect(move || live.set((on_screen.get() || seated.get()) && ready.get() && placed.get()));
     let (perch, drawn) = (picture.perch, picture.drawn);
+    // How many pixels make a point in this window, from its own width: its state says so only once a
+    // move settles, and he may be carried across displays without a pause.
+    let points = signal(0.0);
     let here = computed(move || {
-        // shortcut: a window on a display of another scale reports it once the move settles, so
-        // Kumo is the wrong size until then; read the scale as he crosses if a desk shows it.
-        let points = own
-            .state()
-            .map(|state| f64::from(state.content_bounds.size.width.0));
-        points
-            .filter(|points| *points > 0.0)
-            .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points)
+        let points = points.get();
+        if points > 0.0 {
+            f64::from(sheet.size[0]) / points
+        } else {
+            f64::from(scale)
+        }
     });
     let place = computed(move || {
         let Off { body, seat, .. } = off.get();
@@ -279,15 +285,20 @@ fn content(
         let [left, top, width, height] = place.with(|place| place.unwrap_or_default().frame);
         style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
     });
-    // The window keeps its size in pixels on every display, and so does all that is in it.
+    // The label is as big as on the display of the window it names, whichever one this window counts
+    // as being on.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "a ratio of display scales"
     )]
-    let zoom = computed(move || (f64::from(scale) / here.get()) as f32);
+    let zoom = computed(move || {
+        let offer = off.with(|off| off.offer);
+        offer.map_or(1.0, |offer| (offer.scale() / here.get()) as f32)
+    });
     view()
         .size_full()
+        .on_layout(move |bounds: &Bounds<Points>| points.set(f64::from(bounds.size.width.0)))
         .pointer_events(nsh_core::PointerEvents::None)
         .accessibility_elements_hidden(true)
         .child(
@@ -301,7 +312,7 @@ fn content(
         .child(label(off, (away, zoom), move || {
             let Off { body, offer, .. } = off.get();
             offer.map_or([0.0; 4], |offer| {
-                hung(sheet, body, offer.area, [scale.into(), here.get()])
+                hung(sheet, body, offer.area, [offer.scale(), here.get()])
             })
         }))
 }
@@ -357,9 +368,8 @@ fn fall(body: Body, seat: Body) -> f32 {
     (across.hypot(down) / body.width) as f32 * BODY
 }
 
-/// Where the label is in his window around `body`: its left, top and size in points of the display
-/// he is over. `scale` pixels make a point of the dock's display and `here` one of that. It hangs
-/// under him, or over his head where `area` ends too soon below, and is cut to `area` at the
+/// Where the label is in his window around `body`: its left, top and size in points of that window,
+/// `here` pixels each. `scale` pixels make a point where the window it names is. It hangs under him, or over his head where `area` ends too soon below, and is cut to `area` at the
 /// sides, so it can always be read there.
 #[expect(
     clippy::cast_possible_truncation,

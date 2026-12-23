@@ -77,6 +77,22 @@ impl Lift {
         lift
     }
 
+    /// Eases to `width` around the grabbed point, as on a display of another scale; nothing once let go
+    /// or when no change would show.
+    pub fn carry(&mut self, width: f64, now: Instant) {
+        if let Aim::Hand {
+            at,
+            grip,
+            width: was,
+        } = self.aim
+            && (was - width).abs() >= REST
+        {
+            let motion = self.motion;
+            *self = Self::toward(Aim::Hand { at, grip, width }, self.body(now), now);
+            self.set_motion(motion);
+        }
+    }
+
     /// Moves the grabbed point to `to`; nothing once let go.
     pub fn follow(&mut self, to: [i32; 2]) {
         if let Aim::Hand { at, .. } = &mut self.aim {
@@ -231,6 +247,39 @@ mod tests {
         assert!(lift.settled(rest));
         let body = lift.body(rest);
         assert!((body.floor[0] - 720.0).abs() < 0.25 && (body.floor[1] - 70.0).abs() < 0.25);
+    }
+
+    /// Mutations: jump to the new width; let the grabbed point slip as he grows; spring him where
+    /// motion is reduced; start over for a width he has; grow him on the way home.
+    #[test]
+    fn a_new_carried_width_eases_in_around_the_grabbed_point() {
+        let start = Instant::now();
+        let mut lift = Lift::grab(HOME, [736, 54], 48.0, start);
+        lift.follow([900, 300]);
+        let crossed = after(start, 60);
+        let shown = lift.body(crossed);
+        lift.carry(96.0, crossed);
+        assert!(near(lift.body(crossed), shown), "no jump");
+        let once = lift;
+        for ms in [100, 200, 1060] {
+            lift.carry(96.0, after(start, ms));
+            let body = lift.body(after(start, ms));
+            assert!(near(body, once.body(after(start, ms))), "{ms} ms");
+            let held = [
+                body.floor[0] + body.width / 4.0,
+                body.floor[1] - body.width / 4.0,
+            ];
+            assert!((held[0] - 900.0).abs() < 1e-9 && (held[1] - 300.0).abs() < 1e-9);
+        }
+        assert!((lift.body(after(start, 1060)).width - 96.0).abs() < 0.25);
+
+        lift.set_motion(Motion::Reduced);
+        lift.carry(48.0, crossed);
+        assert!((lift.body(crossed).width - 48.0).abs() < 1e-9 && lift.settled(crossed));
+
+        lift.return_to(HOME, crossed);
+        lift.carry(96.0, crossed);
+        assert_eq!(lift.home(), Some(HOME));
     }
 
     /// Mutation: hold him by where the point is on his perch.
