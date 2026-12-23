@@ -54,14 +54,22 @@ impl Rig {
     }
 
     fn pose(&mut self, body: Body, seat: Option<u64>) -> Vec<Own> {
+        let (told, there) = async_channel::unbounded();
         self.ask(Ask::Pose(Pose {
             sheet: sheet(),
             scale: 1.0,
             body,
             seat,
-            told: async_channel::unbounded().0,
+            told,
         }));
-        self.windows.own.take()
+        let own = self.windows.own.take();
+        let moved = own.iter().any(|own| matches!(own, Own::Place(_)));
+        assert_eq!(
+            there.try_recv().ok(),
+            moved.then_some(true),
+            "the view hears of a move that was made, and of no other"
+        );
+        own
     }
 
     /// Carries him over `HOST` in the pull 7, with its label on screen, and lets go.
