@@ -111,11 +111,20 @@ fn publish_now(section: Section) {
     });
 }
 
-pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
-pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);
-pub(crate) static ACTIVE: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-pub(crate) static TEST_BINDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Declares the lease ratchet's numbers: one of each in the process, or in a test build one for each
+/// thread, since tests run side by side and any shell in one can retire a route.
+macro_rules! ratchet {
+    ($($name:ident)*) => {$(
+        #[cfg(not(test))]
+        pub(crate) static $name: AtomicU64 = AtomicU64::new(0);
+        #[cfg(test)]
+        pub(crate) static $name: tests::PerThread = {
+            thread_local! { static OWN: AtomicU64 = const { AtomicU64::new(0) } }
+            tests::PerThread(&OWN)
+        };
+    )*};
+}
+ratchet!(REQUESTED CLOSED_THROUGH ACTIVE);
 
 /// One fresh neutral on a particular installed binding, not just the Settings serial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -645,24 +654,41 @@ pub(super) mod tests {
         static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// The ratchet held at a test's values, given back however the test ends.
+    /// An [`AtomicU64`] of the calling thread's own.
+    pub(crate) struct PerThread(pub(super) &'static std::thread::LocalKey<AtomicU64>);
+
+    impl PerThread {
+        pub(crate) fn load(&self, order: Ordering) -> u64 {
+            self.0.with(|own| own.load(order))
+        }
+
+        pub(crate) fn store(&self, value: u64, order: Ordering) {
+            self.0.with(|own| own.store(value, order));
+        }
+
+        pub(crate) fn swap(&self, value: u64, order: Ordering) -> u64 {
+            self.0.with(|own| own.swap(value, order))
+        }
+
+        pub(crate) fn fetch_max(&self, value: u64, order: Ordering) -> u64 {
+            self.0.with(|own| own.fetch_max(value, order))
+        }
+    }
+
+    /// The ratchet held at a test's values, given back however the test ends, for the next test on
+    /// its thread.
     pub(crate) struct Ratchet {
         before: (u64, u64, u64),
-        _binding: std::sync::MutexGuard<'static, ()>,
     }
 
     impl Ratchet {
         pub(crate) fn at(requested: u64, active: u64) -> Self {
-            let binding = TEST_BINDING
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self {
                 before: (
                     REQUESTED.swap(requested, Ordering::SeqCst),
                     ACTIVE.swap(active, Ordering::SeqCst),
                     CLOSED_THROUGH.load(Ordering::SeqCst),
                 ),
-                _binding: binding,
             }
         }
     }
@@ -709,6 +735,26 @@ pub(super) mod tests {
         );
         assert!(advance(6));
         assert_eq!(ratchet(), (6, 0));
+    }
+
+    /// Tests run side by side and their routes all count up from 1, so one that retires its own must
+    /// not end another's lease. Mutation: share the ratchet's numbers.
+    #[test]
+    fn a_route_retired_in_another_test_leaves_this_ones_lease() {
+        let _ratchet = Ratchet::at(1, 9);
+        CLOSED_THROUGH.store(0, Ordering::SeqCst);
+        let lease = Lease {
+            serial: 1,
+            epoch: 9,
+        };
+        let other = std::thread::spawn(|| {
+            advance(1);
+            Lease::retire(1);
+        });
+        other.join().expect("the other test");
+        assert!(lease.current());
+        Lease::retire(1);
+        assert!(!lease.current(), "its own does");
     }
 
     #[test]
