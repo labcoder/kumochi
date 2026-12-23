@@ -150,9 +150,11 @@ never carry it.
 **Kumo can see what you see** in **Settings → Privacy** is for holding to talk. With it off, you can
 still include your screen in a message you type; holds still send none, and the setting stays off.
 
-If the model or account changes, or you clear Kumo's chat, before you send, your screen comes off the
-message and a line says so. Send then sends the words alone. If the screenshot can't be taken, a line
-says so, nothing is sent and your words stay. If another task is working, stop it first.
+If the model or account changes before you send, your screen comes off the message and a line says so.
+Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
+It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If the
+screenshot can't be taken, a line says so, nothing is sent and your words stay. If another task is
+working, stop it first.
 
 The button is off, and hovering over it says why, while the model can't take screenshots, Chat is
 open as a window, or your screen setting is still being saved.

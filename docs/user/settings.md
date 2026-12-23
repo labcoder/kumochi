@@ -67,8 +67,8 @@ Try again once that work is done.
 ([Accounts](accounts.md#delete-everything)). While
 it's on, a hold to talk also sends the model you're using one screenshot of the screen your
 pointer is on, taken when you let go. It's only for holds: a message you type sends your screen only
-when you [include it](chat.md#include-your-screen). The screenshot goes to the model service you connected and
-nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through
+when you [include it](chat.md#include-your-screen). A hold's screenshot goes to the model service you
+connected and nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through
 Claude Code's own process, which may keep a copy for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). The setting starts on, unless
 you had turned off the earlier setting that shared one window.
