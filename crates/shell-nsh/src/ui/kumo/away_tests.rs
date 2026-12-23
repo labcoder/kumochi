@@ -45,7 +45,8 @@ fn floor(place: Place, frame: [i32; 4], scale: f64) -> [f64; 2] {
     [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.frame[i] + place.k[i]) * scale)
 }
 
-/// Mutations: round the window at home; size it for the hand alone; keep his width in pixels.
+/// Mutations: round the window at home; size it for the hand alone, or without his label; keep his
+/// width in pixels.
 #[test]
 fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() {
     for scale in [1.0_f32, 1.25, 1.5, 2.0] {
@@ -53,6 +54,12 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
         let home = pull_body(g).expect("open");
         let sheet = Sheet::new(home, scale);
         let wide = f64::from(scale);
+        let [label, high, gap] = LABEL.map(|part| part * wide);
+        let ([x, y], [width, height]) = (sheet.foot, sheet.size.map(f64::from));
+        assert!(
+            x >= label / 2.0 && x + label / 2.0 <= width && y + gap + high <= height,
+            "room for the label"
+        );
         let frame = sheet.frame(home);
         assert!(
             frame
