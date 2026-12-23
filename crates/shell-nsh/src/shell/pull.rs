@@ -55,6 +55,8 @@ struct State {
     moved: Cell<bool>,
     /// The last sample asked for another frame, which will read what changed since.
     framing: Cell<bool>,
+    /// The view has a window of his own open for him.
+    window: Cell<bool>,
     view: RefCell<Weak<dyn Fn()>>,
 }
 
@@ -83,6 +85,7 @@ impl KumoPull {
             live: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
+            window: Cell::new(false),
             view: RefCell::new(Weak::<fn()>::new()),
         }))
     }
@@ -163,6 +166,20 @@ impl KumoPull {
                 live
             }));
         }
+    }
+
+    /// Whether he is off his perch or still has a window of his own, which no capture leaves out.
+    pub(crate) fn away(&self) -> bool {
+        self.0.live.get().is_some() || self.0.window.get()
+    }
+
+    /// The view opened a window of his own.
+    pub(crate) fn window_opened(&self) {
+        self.0.window.set(true);
+    }
+
+    pub(crate) fn window_closed(&self) {
+        self.0.window.set(false);
     }
 
     /// Drops the pull and its picture, held or returning.

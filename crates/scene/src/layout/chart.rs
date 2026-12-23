@@ -360,6 +360,7 @@ fn install(
             transform: Affine::default(),
             opacity,
             halo: false,
+            grounded: false,
         },
         source,
         old,

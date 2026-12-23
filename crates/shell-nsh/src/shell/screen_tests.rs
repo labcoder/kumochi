@@ -2993,6 +2993,8 @@ fn the_esc_that_ends_a_pull_takes_the_marks_and_a_stale_one_does_not() {
 
     let now = Instant::now();
     let (mut shell, _heard, _) = marks_shown(now);
+    // The answer's capture is over, and its windows are back.
+    shell.capture = Capture::default();
     shell.pulls = pull::KumoPull::enabled();
     let g = DockGeometry::new(
         Position::TopCenter,
