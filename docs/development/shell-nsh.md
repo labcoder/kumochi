@@ -2060,9 +2060,11 @@ Each move is admitted on the list's visit and spends nothing. The card is a poli
 It scrolls above the pinned message box when there's room for its action and the box's minimum
 height. Below that, the card and the same mounted editor scroll in one viewport. The space below
 the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
-returns the viewport to the box; crossing the size boundary does not replace the editor. The
-header and virtual history stay outside that viewport. In the shared layout, the editor's top
-focus-ring clearance is inside the scroll clip. The local-draft reminder is a reading stop in
+returns the viewport to the box. The footer also reveals an already focused editor when the dock
+admits it or the shared scroll range changes, including when the recovery card returns after the
+editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
+the same box. The header and virtual history stay outside that viewport, and the editor's top
+focus-ring clearance is inside the shared scroll clip. The local-draft reminder is a reading stop in
 that footer, with arrow keys to scroll through wrapped copy. Send and a fresh Enter on the same
 editor still answer it, but held Enter does not. The Latest slot still keeps its height while
 its control comes and goes.

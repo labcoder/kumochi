@@ -2011,7 +2011,7 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
     }
 }
 
-struct PanelWithoutModel<const LOCAL_DRAFT: bool>;
+struct PanelWithoutModel<const LOCAL_DRAFT: bool, const REDOCK: bool>;
 
 #[derive(Clone, PartialEq, nsh_core::element::Props)]
 struct PanelWithoutModelProps {
@@ -2020,9 +2020,17 @@ struct PanelWithoutModelProps {
 
 thread_local! {
     static RECOVERY_BOX: std::cell::Cell<Option<(Sender<Told>, async_channel::Receiver<NativeEvent>)>> = const { std::cell::Cell::new(None) };
+    static REDOCK: std::cell::Cell<Option<Sender<Redock>>> = const { std::cell::Cell::new(None) };
 }
 
-impl<const LOCAL_DRAFT: bool> Component for PanelWithoutModel<LOCAL_DRAFT> {
+enum Redock {
+    Arrive(Option<Tab>),
+    Admit,
+}
+
+impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
+    for PanelWithoutModel<LOCAL_DRAFT, REDOCK>
+{
     type Props = PanelWithoutModelProps;
     type Event = NoEvent;
 
@@ -2056,7 +2064,7 @@ impl<const LOCAL_DRAFT: bool> Component for PanelWithoutModel<LOCAL_DRAFT> {
             }),
             ..Default::default()
         });
-        if let Some(title) = task {
+        if let Some(title) = task.clone() {
             state.show_tasks(Cards {
                 open: Opened::Task {
                     id: thread,
@@ -2080,9 +2088,11 @@ impl<const LOCAL_DRAFT: bool> Component for PanelWithoutModel<LOCAL_DRAFT> {
         let field = element_ref();
         panel.field.set(Some(field));
         let now = Instant::now();
-        let (_arrival, _stopped) = panel.begin(1, now);
+        let (_, stopped) = panel.begin(1, now);
         let bodies = panel.bodies(1, field);
-        panel.finish(1, TypingEvent::Activated(1), now);
+        if !REDOCK || task.is_some() {
+            panel.finish(1, TypingEvent::Activated(1), now);
+        }
         if LOCAL_DRAFT {
             let (tell, receipts) = async_channel::unbounded();
             drop(spawn(async move {
@@ -2091,6 +2101,34 @@ impl<const LOCAL_DRAFT: bool> Component for PanelWithoutModel<LOCAL_DRAFT> {
                 }
             }));
             RECOVERY_BOX.set(Some((tell, reports)));
+        }
+        if REDOCK {
+            let (tell, steps) = async_channel::unbounded();
+            drop(spawn(async move {
+                let mut opening = 1;
+                let mut _stopped = stopped;
+                while let Ok(step) = steps.recv().await {
+                    let now = Instant::now();
+                    match step {
+                        Redock::Arrive(tab) => {
+                            assert!(
+                                panel
+                                    .end_opening(&TypingAsk::Hide {
+                                        opening,
+                                        restore: false,
+                                    })
+                                    .is_some()
+                            );
+                            opening += 1;
+                            (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
+                        }
+                        Redock::Admit => {
+                            panel.finish(opening, TypingEvent::Activated(opening), now);
+                        }
+                    }
+                }
+            }));
+            self::REDOCK.set(Some(tell));
         }
         bodies
     }
@@ -2149,6 +2187,158 @@ fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
 }
 
 #[test]
+fn back_to_short_chat_reveals_its_focused_composer() {
+    assert_focused_redock(None, OpeningPath::Back(Tab::Chat), 184.0, 1.0);
+}
+
+#[test]
+fn back_to_short_task_detail_reveals_its_focused_composer() {
+    assert_focused_redock(
+        Some("Focus check task"),
+        OpeningPath::Back(Tab::Tasks),
+        490.0,
+        2.25,
+    );
+}
+
+#[test]
+fn reopening_short_chat_reveals_its_focused_composer() {
+    assert_focused_redock(None, OpeningPath::Reopen, 184.0, 2.25);
+}
+
+#[test]
+fn first_open_of_short_chat_reveals_its_focused_composer() {
+    assert_focused_redock(None, OpeningPath::First, 184.0, 1.0);
+}
+
+#[test]
+fn typing_in_the_short_dock_returns_to_the_scrolled_away_composer() {
+    let environment = shown_at(Os::MacOs, size(px(403.0), px(184.0)), 2.0);
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    enter_recovery_draft(
+        &mut core,
+        &mut items,
+        &|told| receipt.try_send(Told::Box(told)).expect("draft receipt"),
+        &|| recovery_box_input(&reports),
+    );
+    let input = labelled(&items, "Message Kumo");
+    let (_, _, chain) = recovery_action(&items);
+    let &[_, (footer, end)] = chain.as_slice() else {
+        panic!("the card shares the short footer");
+    };
+    let path = path_from_root(&items, input);
+    let composer = path[path.len() - 2];
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    assert_composer_reveal(&mut core, (footer, end), input, composer);
+    core.set_scroll_offset(footer, point(px(0.0), px(0.0)), 0);
+    let reading = settle_recovery_panel(&mut core);
+    assert!(!reading.iter().any(
+        |item| matches!(item, MountItem::Command { id, command: Command::ScrollTo { .. } } if *id == footer)
+    ), "manual scrolling does not take the reader back to the focused box");
+    assert!(visible_frame(&core, composer).bottom() > visible_frame(&core, footer).bottom());
+
+    let text = format!("{RECOVERY_DRAFT}!");
+    core.input_changed(input, &text, 1);
+    assert!(core.component_event(
+        input,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text,
+            count: 1,
+            stamp: core.input_stamp(input),
+        }
+    ));
+    let edited = settle_recovery_panel(&mut core);
+    assert!(
+        edited.iter().any(|item| matches!(item,
+            MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                if *id == footer && (*y - end).abs() < px(0.5)
+        )),
+        "a real edit returns to the same native composer"
+    );
+}
+
+enum OpeningPath {
+    First,
+    Reopen,
+    Back(Tab),
+}
+
+fn assert_focused_redock(
+    task: Option<&'static str>,
+    opening: OpeningPath,
+    height: f32,
+    scale: f32,
+) {
+    let extent = size(px(403.0), px(height));
+    let environment = Environment {
+        font_scale: scale,
+        ..shown_at(Os::MacOs, extent, 2.0)
+    };
+    let (mut core, mut items) = mount_recovery_panel::<false, true>(&environment, task);
+    let redock = REDOCK.take().expect("mounted dock");
+    let label = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));
+    let input = labelled(&items, &label);
+    let path = path_from_root(&items, input);
+    let composer = path[path.len() - 2];
+    if !matches!(opening, OpeningPath::First) {
+        if task.is_none() {
+            redock.try_send(Redock::Admit).expect("open Chat");
+            items.extend(settle_recovery_panel(&mut core));
+        }
+        let back = match opening {
+            OpeningPath::Back(tab) => Some(tab),
+            _ => None,
+        };
+        redock
+            .try_send(Redock::Arrive(back))
+            .expect("start the arrival");
+        items.extend(settle_recovery_panel(&mut core));
+    }
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    items.extend(settle_recovery_panel(&mut core));
+    redock.try_send(Redock::Admit).expect("admit the dock");
+    let first_admitted = items.len();
+    items.extend(settle_recovery_panel(&mut core));
+    items.extend(next_frame(&mut core));
+    items.extend(settle_recovery_panel(&mut core));
+    let admitted = &items[first_admitted..];
+    let [(footer, end)] = recovery_scroll_chain(&items, &path)[..] else {
+        panic!("the input is in the shared footer");
+    };
+    assert!(
+        !admitted.iter().any(|item| matches!(item,
+            MountItem::Remove { id } | MountItem::Delete { id } if *id == input
+        )),
+        "the native composer stays mounted"
+    );
+    let commands: Vec<_> = admitted
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command { id, command } if *id == footer || *id == input => {
+                Some((*id, command))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        end > px(0.0),
+        "footer {footer}, input {input}, end {end:?}, commands {commands:?}"
+    );
+    assert!(
+        admitted.iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                if *id == footer && (*y - end).abs() < px(0.5))),
+        "admitting the dock must reveal the same focused editor when the card appears: {end:?}, {commands:?}"
+    );
+    core.set_scroll_offset(footer, point(px(0.0), end), 0);
+    let clip = visible_frame(&core, footer);
+    let box_frame = visible_frame(&core, composer);
+    assert!(box_frame.top() >= clip.top() && box_frame.bottom() <= clip.bottom());
+}
+
+#[test]
 fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
     for answer in [LocalAnswer::Enter, LocalAnswer::Send] {
         answer_local_draft_in_the_short_dock(answer);
@@ -2164,20 +2354,13 @@ enum LocalAnswer {
 const RECOVERY_DRAFT: &str = "a draft for the local model";
 
 fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
-    use crate::platform::shell::chat::compose::Input;
-
     let environment = Environment {
         font_scale: 2.25,
         ..shown_at(Os::Windows, size(px(403.0), px(184.0)), 2.0)
     };
-    let (mut core, mut items) = mount_recovery_panel::<true>(&environment, None);
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
-    let take_box = || {
-        std::iter::from_fn(|| reports.try_recv().ok()).find_map(|event| match event {
-            NativeEvent::Compose(_, Input::Box(input)) => Some(input),
-            _ => None,
-        })
-    };
+    let take_box = || recovery_box_input(&reports);
     let input = labelled(&items, "Message Kumo");
     let (source, line) = show_local_reminder(&mut core, &mut items, input, &receipt, take_box);
     let stamp = core.input_stamp(input);
@@ -2315,6 +2498,44 @@ fn assert_reminder_reveal(
     }
 }
 
+fn recovery_box_input(reports: &async_channel::Receiver<NativeEvent>) -> Option<BoxInput> {
+    use crate::platform::shell::chat::compose::Input;
+
+    std::iter::from_fn(|| reports.try_recv().ok()).find_map(|event| match event {
+        NativeEvent::Compose(_, Input::Box(input)) => Some(input),
+        _ => None,
+    })
+}
+
+fn enter_recovery_draft(
+    core: &mut Core<TextEngine>,
+    items: &mut Vec<MountItem>,
+    tell: &impl Fn(BoxTold),
+    take_box: &impl Fn() -> Option<BoxInput>,
+) -> (
+    kumochi_shell_core::custody::Custody,
+    kumochi_shell_core::custody::EditorId,
+) {
+    use kumochi_shell_core::custody::{Custody, Field, Host, Reader};
+
+    let Some(BoxInput::Enter { editor, pane, .. }) = take_box() else {
+        panic!("the dock asks for its slot");
+    };
+    let mut custody = Custody::default();
+    assert_eq!(
+        custody.spoken_home(SlotKey::Kumo, RECOVERY_DRAFT.into(), &Reader::Local),
+        None
+    );
+    let entered = custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane);
+    tell(BoxTold::Entered { editor, entered });
+    items.extend(settle_recovery_panel(core));
+    let Some(BoxInput::Answered { id, answer }) = take_box() else {
+        panic!("the editor took the draft");
+    };
+    assert_eq!(custody.answered(id, answer), None);
+    (custody, editor)
+}
+
 fn show_local_reminder(
     core: &mut Core<TextEngine>,
     items: &mut Vec<MountItem>,
@@ -2326,28 +2547,14 @@ fn show_local_reminder(
     kumochi_shell_core::custody::Reminder,
 ) {
     use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
-    use kumochi_shell_core::custody::{Custody, Facts, Field, Host, Kind, Pressed, Reader};
+    use kumochi_shell_core::custody::{Facts, Kind, Pressed, Reader};
 
-    let Some(BoxInput::Enter { editor, pane, .. }) = take_box() else {
-        panic!("the dock asks for its slot");
-    };
-    let mut custody = Custody::default();
-    assert_eq!(
-        custody.spoken_home(SlotKey::Kumo, RECOVERY_DRAFT.into(), &Reader::Local),
-        None
-    );
-    let entered = custody.enter(editor, Host(0), Field::Box, SlotKey::Kumo, pane);
     let tell = |told| {
         receipt
             .try_send(Told::Box(told))
             .expect("the mounted panel takes the receipt");
     };
-    tell(BoxTold::Entered { editor, entered });
-    items.extend(settle_recovery_panel(core));
-    let Some(BoxInput::Answered { id, answer }) = take_box() else {
-        panic!("the editor took the draft");
-    };
-    assert_eq!(custody.answered(id, answer), None);
+    let (mut custody, editor) = enter_recovery_draft(core, items, &tell, &take_box);
     let submit = EventPayload::Text {
         text: RECOVERY_DRAFT.into(),
         count: 0,
@@ -2382,7 +2589,7 @@ fn show_local_reminder(
     (source, line)
 }
 
-fn mount_recovery_panel<const LOCAL_DRAFT: bool>(
+fn mount_recovery_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
     environment: &Environment,
     task: Option<&'static str>,
 ) -> (Core<TextEngine>, Vec<MountItem>) {
@@ -2391,11 +2598,11 @@ fn mount_recovery_panel<const LOCAL_DRAFT: bool>(
     core.set_tree_order_tracking(true);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     resize_recovery_panel(&mut core, environment);
-    core.mount_root(&Root::new::<PanelWithoutModel<LOCAL_DRAFT>>(move || {
-        PanelWithoutModelProps {
+    core.mount_root(&Root::new::<PanelWithoutModel<LOCAL_DRAFT, REDOCK>>(
+        move || PanelWithoutModelProps {
             task: task.map(str::to_owned),
-        }
-    }));
+        },
+    ));
     let mut items = settle_recovery_panel(&mut core);
     if task.is_some() {
         activate_tab(&mut core, tab_node(&items, "Tasks"));
@@ -2418,7 +2625,8 @@ fn recovery_panel_cases(
         font_scale,
         ..shown_at(os, extent, ratio)
     };
-    let (mut core, mut items) = mount_recovery_panel::<false>(&environment(extent, scale), task);
+    let (mut core, mut items) =
+        mount_recovery_panel::<false, false>(&environment(extent, scale), task);
     let (button, label, _) = recovery_action(&items);
     let button_path = path_from_root(&items, label);
     let hint = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));

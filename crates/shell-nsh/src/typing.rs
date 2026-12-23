@@ -601,23 +601,54 @@ pub(crate) fn field(
     };
     let shares_footer = computed(shares_footer);
     let footer = element_ref();
-    let (offline, refusal) = notice_rows(state, inset, footer, shares_footer);
     let had_focus = stored(false);
+    let follows_focus = move || admitted.get() && shares_footer.get() && had_focus.get();
+    let reveal = move || footer.scroll_to_end(false);
+    let reminder = computed(move || editor.reminded());
+    let reading = move || shares_footer.get() && reminder.with(Option::is_some);
+    let scroll_position = stored((px(0.0), px(0.0)));
+    watch_scroll(
+        move || {
+            (follows_focus() || reading())
+                .then(|| footer.node())
+                .flatten()
+        },
+        move |scroll| {
+            let end = (scroll.content_size.height - scroll.size.height).max(px(0.0));
+            let (_, previous_end) = scroll_position.replace((scroll.offset.y, end));
+            if end != previous_end && end > scroll.offset.y && follows_focus() && !reading() {
+                reveal();
+            }
+        },
+    );
+    let (offline, refusal) = notice_rows(state, inset, footer, reminder, reading, move || {
+        scroll_position.get().0
+    });
     field.on_focus_in(move || {
         had_focus.replace(true);
+        if follows_focus() {
+            reveal();
+        }
     });
     field.on_focus_out(move || {
         had_focus.replace(false);
     });
     effect(move || {
-        if shares_footer.get() && had_focus.get() {
-            footer.scroll_to_end(false);
+        if follows_focus() {
+            reveal();
         }
     });
+    let changed = closing_on_edit(composer, compose.clone(), changed);
     let events = BoxEvents {
-        changed: closing_on_edit(composer, compose.clone(), changed),
+        changed: move |words: &str| {
+            let (offset, end) = scroll_position.get();
+            if follows_focus() && offset < end {
+                reveal();
+            }
+            changed(words);
+        },
         focused: move || {
-            footer.scroll_to_end(false);
+            reveal();
             focused();
         },
         dismiss,
@@ -836,24 +867,14 @@ fn notice_rows(
     state: BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
     footer: ElementRef,
-    shares_footer: Memo<bool>,
+    reminder: Memo<Option<String>>,
+    reading: impl Fn() -> bool + Copy + 'static,
+    offset: impl Fn() -> nsh_core::Points + 'static,
 ) -> (impl IntoElement, impl IntoElement) {
     let BoxState {
-        composer,
-        refusal,
-        editor,
-        ..
+        composer, refusal, ..
     } = state;
     let shown = computed(move || composer.with(|c| notice(refusal.get(), c)));
-    let reminder = computed(move || editor.reminded());
-    let reading = move || shares_footer.get() && reminder.with(Option::is_some);
-    let offset = stored(px(0.0));
-    watch_scroll(
-        move || reading().then(|| footer.node()).flatten(),
-        move |scroll| {
-            offset.replace(scroll.offset.y);
-        },
-    );
     let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
         key,
         modifiers: Modifiers::default(),
@@ -910,7 +931,7 @@ fn notice_rows(
                 _ => return,
             };
             let step = leading() * font_scale() * direction;
-            footer.scroll_to_offset((offset.get() + step).max(px(0.0)), false);
+            footer.scroll_to_offset((offset() + step).max(px(0.0)), false);
         })
         .flex_shrink(move || {
             f32::from(refusal.with(Option::is_none) && reminder.with(Option::is_none))
