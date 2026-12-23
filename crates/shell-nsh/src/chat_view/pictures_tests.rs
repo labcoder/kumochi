@@ -1407,6 +1407,52 @@ fn the_code_shows_its_button_while_a_larger_picture_is_still_to_come() {
     assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
 }
 
+/// The code of a diagram far down its answer and lists taller than its picture, with its button
+/// near the lower edge.
+fn tall_code() -> Mounted {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(60));
+    let answer = [lines(0, 60), fenced(&long)].join("\n\n");
+    let mut m = Mounted::new(&[&answer, &lines(60, 60)]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 59 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+    m
+}
+
+/// The list takes a card this far above it off screen, before the card has its new height.
+#[test]
+fn a_picture_shorter_than_its_code_by_lists_is_still_shown_with_its_button() {
+    let mut m = tall_code();
+    m.press("Show picture");
+    let shows = |m: &Mounted| {
+        let list = m.core.measure(m.list()).expect("it is laid out").page.y.0;
+        let button = m.button("Show code").expect("the button shows");
+        let top = m.core.measure(button).expect("it is laid out").page.y.0;
+        top >= list + LIST_TOP && below(m, "Show code") <= -RING_REACH
+    };
+    assert!(shows(&m));
+    m.core.set_viewport(Size::new(Points(480.0), Points(320.0)));
+    m.settle();
+    assert!(shows(&m), "the reader's place is there too");
+}
+
+#[test]
+fn a_picture_taken_off_screen_stays_there_once_the_reader_or_the_rows_move() {
+    let moves: [fn(&mut Mounted); 2] = [|m| m.notch(1.0), a_row_comes];
+    for moves in moves {
+        let mut m = tall_code();
+        let before = m.offsets.clone();
+        m.tap("Show picture");
+        m.turn();
+        moves(&mut m);
+        m.settle();
+        assert_eq!(m.offsets, before);
+    }
+}
+
 /// A full window of history with more on both sides, and a diagram alone in event `at`.
 fn between_pages(at: u64) -> Mounted {
     let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
@@ -1535,18 +1581,23 @@ fn page_of(from: u64, at: u64, diagram: &str) -> Vec<PageEvent> {
     (from..from + 50).rev().map(event).collect()
 }
 
-/// The model's rows change before the list has them, so what was measured is no longer the place.
-#[test]
-fn rows_that_changed_since_the_press_drop_its_scroll() {
-    let (mut m, before) = drawn_low("Show code");
-    m.tap("Show code");
-    m.turn();
+/// An answer starts in the model, and the list isn't told yet.
+fn a_row_comes(m: &mut Mounted) {
     m.shell.chat.fixture_update(|_, runs| {
         let run = RunId(7);
         runs.apply_state(run, MAIN, Phase::Answering, None);
         let delta = "Later".into();
         runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
     });
+}
+
+/// The model's rows change before the list has them, so what was measured is no longer the place.
+#[test]
+fn rows_that_changed_since_the_press_drop_its_scroll() {
+    let (mut m, before) = drawn_low("Show code");
+    m.tap("Show code");
+    m.turn();
+    a_row_comes(&mut m);
     m.settle();
     assert_eq!(m.offsets, before);
 }
