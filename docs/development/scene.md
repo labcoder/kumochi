@@ -96,6 +96,11 @@ so for two distinct points it is read as signed canvas pixels of bow instead.
 Intake then caps the fraction at ±1 (a quarter-span bow), also for references
 or coincident points where no length is available. Waypoints still take precedence.
 The stored record reader never reinterprets a bend.
+Draw-tool intake also reads an opacity above 1 but below 2 as 1, and leaves out a connector's or
+path's `width` of 0 and a highlight's `pad` of 0. From 2 up an opacity could be a percentage, so it
+stays refused. On an overlay, an `anim` whose target was never drawn is left out when the rest of
+its step is valid and still changes the drawing (`SceneState::without_lone_anims`). An `anim` on an
+object since removed, and any other reference to a missing object, is refused.
 When a `line` or `arrow` references a shape, it starts or stops at the shape's
 outline, not its label or bounding box. Preparation trims the ends of the authored
 waypoint or bend path and aims arrowheads along the remaining stroke, just as
@@ -108,7 +113,7 @@ moving a shape later doesn't move its connector.
 Screen/capture anchors are absent, not ignored; a `highlight` or `callout` may also target a
 `{"box":[x,y,w,h]}`, as used by the screen surface below.
 
-Line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
+In a stored record, line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
 2 by default; 0 draws the shape without an outline, and negative widths are refused. A
 rect's `radius` of 0 gives square corners, as when it is left out. The offered schema
 states these minimums and the positive bounds of circle `r`, path `scale`, text `size`,
@@ -2294,7 +2299,9 @@ Series draw in by default, without an explicit `enter`.
 Log ticks use whole decades. Automatic log domains round out to decades; an explicit
 window containing no whole decade has no tick labels.
 Stacks accumulate positive and negative bar values separately. Pie normalization
-includes every attached series, not only the first. Empty/zero-range/zero-total
+includes every attached series, not only the first. A slice's arc takes its share of a full
+circle's 120 pieces, at least one, so a pie with 40 slices stays within the paint limit; admission
+still reserves 120 for each slice. Empty/zero-range/zero-total
 data is valid; admission rejects nonpositive log values and negative pie values.
 Series and pie slices take theme colors in order and repeat after eight; an explicit
 pie series color affects its first slice. Grouped bars with numeric x coordinates
@@ -2858,9 +2865,6 @@ the successor clears only originals that still match those pins; a changed or di
 original does not cancel the successor. `StepReady` does not authorize deletion. Before the
 clear is submitted, a shell refusal or Stop clears only the successor. Disconnect forgets
 the hold and deletes neither drawing, including when the first write is still in flight.
-Both drawings can overlap after reconnecting. The extra saved drawing occupies a stage slot,
-so adding a kept drawing can evict another task's drawing. PR 2 (OSC-1906) must prevent that
-extra eviction without deleting either saved drawing.
 Provider failure alone does not clear a saved drawing. A hidden host may not paint until it
 is visible again, so elapsed time alone leaves both drawings saved.
 
@@ -2872,19 +2876,27 @@ the stage. After the old clear is submitted, the redraw no longer rolls back the
 A refusal before paint then reports the loss through the existing replacement notice.
 If the process stops before the old clear commits, recovery may show both.
 
-Four occupied slots, a redraw that fits only when its prior drawings leave, a redraw with another
-step already queued (including from a companion call), and a replacement that must retire an
-unpainted speech-start step still use the same-write replacement below. A Stop cut can drop that
-step's objects while its promised speech frames still need the retirement marker, so that redraw
-also uses the same-write path.
-So do local draws, redraws replacing a local drawing, and Claude Code's MCP draws. That preserves
-the visual handoff, speech promise's ordering and full-stage redraws. On those paths, or after
-another write ends the hold, failure before paint can still lose the old drawing. The visual
-hold is not a durable backup.
+Limits that remain:
+
+- With four occupied slots, or whenever the replacement can't coexist with the old drawing, the
+  same-write path can durably clear the old drawing before first paint. If the replacement is
+  refused before that paint, the old drawing is lost. The visual hold is not a durable backup.
+- After Stop cuts an unpainted narrated step, its promised speech still needs the retirement
+  marker. That redraw also uses the same-write path and can lose the old drawing before first
+  paint.
+- A spare-slot disconnect before first paint keeps both drawings but loses the association.
+  They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
+  evict another task's oldest drawing.
+- For Claude Code and local-model redraws, even a free slot doesn't protect the old drawing.
+  They use the existing same-write path. After that write, Stop or a refusal before the first
+  paint can remove the replacement too, leaving neither drawing.
+
+A redraw with another step already queued (including from a companion call) and a cloud redraw
+replacing a local drawing also use the same-write path. These paths preserve the visual handoff
+and speech ordering, not the old drawing on refusal.
 
 On the spare-slot path both drawings can overlap at the swap for as long as the successor's
 paint report and the old drawing's removal take. That interval has not been measured.
-The follow-up for full-stage redraws (OSC-1906) also removes this overlap.
 
 ### Bounded visual replacement
 
