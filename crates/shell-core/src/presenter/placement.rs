@@ -97,8 +97,8 @@ fn occupies_band(id: SceneId, slot: &Slot, previously_selected: &[Option<SceneId
 /// misses what the older ones show, or while no other place is better. Any other goes where its
 /// whole canvas misses their reserved cards at its normal scale, or else what they show, or else
 /// at the bottom of the stage if only its empty canvas covers what they show there: a drawing
-/// mostly fills its canvas from the top, so it grows away from them. One not
-/// `placed` can be made smaller instead. A placed one keeps its size.
+/// mostly fills its canvas from the top, so it grows away from them. One not `placed` can be made
+/// smaller instead. A placed one keeps its size.
 fn kept_stage(
     stage: Rect,
     older: impl Iterator<Item = Occupied> + Clone,
@@ -121,8 +121,7 @@ fn kept_stage(
     }
     clear_stage(stage, whole, older.map(|[reserved, _]| reserved), view)
         .or_else(|| {
-            let canvas = view.layout().place_in_band(stage, whole);
-            let (_, canvas) = canvas.filter(|_| placed != Some(whole))?;
+            let (_, canvas) = view.card_geometry().filter(|_| placed != Some(whole))?;
             clear_stage(stage, whole, shown.clone(), view)
                 .or_else(|| Some(whole.bottom(canvas)).filter(misses))
         })
@@ -173,7 +172,7 @@ fn clear_stage(
     let fits = |region| {
         view.layout()
             .place_in_band(stage, region)
-            .is_some_and(|(placed, _)| clear(placed.card))
+            .is_some_and(|placed| clear(placed.card))
     };
     if let Some(mut current_stage) = view.band() {
         current_stage.most = whole.most;

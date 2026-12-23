@@ -2374,7 +2374,7 @@ fn a_second_drawing_too_small_to_read_is_centred_at_its_usual_size() {
     );
 }
 
-/// Mutations: try its last place at its last size; measure its canvas at that size.
+/// Mutation: try its last place at its last size.
 #[test]
 fn a_second_drawing_not_yet_shown_takes_its_usual_size_when_room_opens() {
     let (mut presenter, now) = live();

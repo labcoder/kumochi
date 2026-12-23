@@ -213,11 +213,10 @@ fn project_card(
 }
 
 impl LayoutState {
-    /// Centers the full-stage fit in a band if both padded axes fit at that scale, with the
-    /// card's unrounded bounds.
-    pub fn place_in_band(&self, stage: Rect, band: CardBand) -> Option<(Placed, CardBand)> {
-        let (placed, edges, fits) = self.project_in_band(stage.into(), band);
-        fits.then_some((placed, edges))
+    /// Centers the full-stage fit in a band if both padded axes fit at that scale.
+    pub fn place_in_band(&self, stage: Rect, band: CardBand) -> Option<Placed> {
+        let (placed, _, fits) = self.project_in_band(stage.into(), band);
+        fits.then_some(placed)
     }
 
     /// The scale that fits the whole drawing with its pad into `band`, never rounded up.
@@ -243,7 +242,7 @@ impl LayoutState {
 
     /// The card round what is drawn once [`Self::place_in_band`] puts it in a band.
     pub fn card_in_band(&self, stage: Rect, band: CardBand) -> Option<CardRect> {
-        let (placed, _) = self.place_in_band(stage, band)?;
+        let placed = self.place_in_band(stage, band)?;
         Some(self.drawn_card(placed.card, placed.transform.0[0]))
     }
 
