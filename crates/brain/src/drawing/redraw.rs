@@ -1,9 +1,9 @@
 //! A cloud overlay with spare room keeps its originals until its first actual paint.
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, RunId, SceneId};
-use kumochi_scene::record::Surface;
+use kumochi_scene::{Record, record::Surface};
 
-use super::{Author, CallError, Drawing, Output, Pend, StepWait, Target, Wait, Write};
+use super::{Author, CallError, Drawing, Job, Output, Pend, StepWait, Target, Wait, Write};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RedrawPolicy {
@@ -45,7 +45,11 @@ impl Drawing {
             || !layout.has_primitives()
             || !self
                 .open_call(step.run, &step.call)
-                .is_some_and(|at| self.calls[at].redraw == RedrawPolicy::Cloud)
+                .is_some_and(|at| self.calls[at].redraw == Some(RedrawPolicy::Cloud))
+            || self.queue.iter().any(|job| {
+                matches!(job, Job::Record { run, call, record, .. }
+                    if *run == step.run && call == &step.call && matches!(**record, Record::Step(_)))
+            })
         {
             return;
         }
@@ -103,44 +107,67 @@ impl Drawing {
         }
     }
 
-    pub(super) fn redraw_shown(&mut self, scene: SceneId, index: u32, out: &mut Output) {
-        let Some(redraw) = self
-            .redraw
-            .take_if(|redraw| redraw.successor == scene && index == 0)
-        else {
+    pub(super) fn redraw_shown(&mut self, scene: SceneId, out: &mut Output) {
+        let Some(redraw) = self.redraw.take_if(|redraw| redraw.successor == scene) else {
             return;
         };
-        if !redraw.originals.iter().all(|original| {
-            self.live(original.id).is_some_and(|at| {
-                let held = &self.scenes[at];
-                held.author == original.author
-                    && held.state.revision() == original.revision
-                    && held.state.cut_revision() == original.cut
-            })
-        }) {
-            self.end_calls_in(scene, &CallError::Interrupted, out);
-            self.clear_scenes(&[scene], out);
-            return;
-        }
         let ids: Vec<_> = redraw
             .originals
             .into_iter()
+            .filter(|original| self.original_is_current(original))
             .map(|original| original.id)
             .collect();
         self.clear_scenes(&ids, out);
     }
 
-    pub(super) fn cancel_redraw(&mut self, run: Option<RunId>, out: &mut Output) {
-        let matches = |owner| run.is_none_or(|run| run == owner);
+    fn original_is_current(&self, original: &Original) -> bool {
+        self.live(original.id).is_some_and(|at| {
+            let held = &self.scenes[at];
+            held.author == original.author
+                && held.state.revision() == original.revision
+                && held.state.cut_revision() == original.cut
+        })
+    }
+
+    pub(super) fn make_room_for_write(
+        &mut self,
+        target: Option<SceneId>,
+        out: &mut Output,
+    ) -> bool {
+        let Some(redraw) = &self.redraw else {
+            return false;
+        };
+        let ids: Vec<_> = redraw
+            .originals
+            .iter()
+            .filter(|original| Some(original.id) != target && self.original_is_current(original))
+            .map(|original| original.id)
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.redraw = None;
+        self.clear_scenes(&ids, out);
+        true
+    }
+
+    pub(super) fn cancel_redraw(&mut self, run: RunId, out: &mut Output) {
         if let Some(Wait::Step(step)) = self.pending.as_mut().map(|pending| &mut pending.wait)
             && !step.redraw.is_empty()
-            && matches(step.run)
+            && step.run == run
         {
             step.clear_requested = true;
         }
-        if let Some(redraw) = self.redraw.take_if(|redraw| matches(redraw.run)) {
+        if let Some(redraw) = self.redraw.take_if(|redraw| redraw.run == run) {
             self.end_calls_in(redraw.successor, &CallError::Interrupted, out);
             self.clear_scenes(&[redraw.successor], out);
+        }
+    }
+
+    pub(super) fn disconnect_redraw(&mut self) {
+        self.redraw = None;
+        if let Some(Wait::Step(step)) = self.pending.as_mut().map(|pending| &mut pending.wait) {
+            step.redraw.clear();
         }
     }
 

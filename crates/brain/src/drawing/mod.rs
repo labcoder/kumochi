@@ -158,8 +158,8 @@ pub enum Input {
     },
     /// A ready-wait interval passed while a finished call waited for the shell.
     ReadyWait,
-    /// A failed or interrupted run, or all runs when the shell has disconnected.
-    CancelRedraw(Option<RunId>),
+    /// The shell disconnected without a paint receipt to authorize a redraw clear.
+    RedrawDisconnected,
     /// The shell couldn't prepare a step and stopped its scene at `cut`.
     StepFailed {
         /// The run that committed it.
@@ -400,6 +400,7 @@ enum Job {
         call: CallId,
         record: Box<Record>,
         step_position: Option<u32>,
+        wait_for_clear: bool,
     },
     Reject {
         run: RunId,
@@ -718,7 +719,7 @@ impl Drawing {
                 }
             }
             Input::ReadyWait => self.ready_wait(&mut out),
-            Input::CancelRedraw(run) => self.cancel_redraw(run, &mut out),
+            Input::RedrawDisconnected => self.disconnect_redraw(),
             Input::StepFailed {
                 run,
                 scene,
@@ -1004,7 +1005,12 @@ impl Drawing {
     fn pump(&mut self, out: &mut Output) {
         while self.pending.is_none() {
             self.sweep();
-            if self.clearing && self.queue.front().is_some_and(|job| self.begins_scene(job)) {
+            if self.clearing
+                && self
+                    .queue
+                    .front()
+                    .is_some_and(|job| self.waits_for_clear(job))
+            {
                 return;
             }
             let Some(job) = self.queue.pop_front() else {
@@ -1021,6 +1027,7 @@ impl Drawing {
                     call,
                     record,
                     step_position,
+                    ..
                 } => {
                     self.record(run, &call, *record, step_position, out);
                 }
@@ -1139,7 +1146,7 @@ impl fmt::Debug for Input {
             Self::StepShown { .. } => "StepShown",
             Self::StepReady { .. } => "StepReady",
             Self::ReadyWait => "ReadyWait",
-            Self::CancelRedraw(_) => "CancelRedraw",
+            Self::RedrawDisconnected => "RedrawDisconnected",
             Self::StepFailed { .. } => "StepFailed",
             Self::Clear { .. } => "Clear",
             Self::ClearScenes { .. } => "ClearScenes",

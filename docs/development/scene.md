@@ -2829,21 +2829,33 @@ whose page lands late), with no later event to see, and the order can't close th
 ### Durable cloud redraw with a spare slot
 
 A cloud model's direct `draw` can replace its thread's overlays without deleting them first.
-When there is a spare slot and the painted, semantic and retained layout charges fit for both
-sets, the brain stores the successor as an ordinary scene with no clears. It pins the old
-scene IDs, revisions, cuts and authors, then clears just that set after the successor's first
-matching `StepShown`. `StepReady` does not authorize deletion. Before the clear is submitted,
-a refusal, Stop or disconnect clears only the successor. A hidden host may not paint until
-it is visible again, so elapsed time alone leaves both drawings saved. After submission, the
-existing durable clear is owed; the redraw no longer rolls back the successor. If the process
-stops before the old clear commits, recovery may show both.
+When the successor has something to paint, there is a spare slot, and the painted, semantic
+and retained layout charges fit for both sets, the brain stores it with no clears. It pins the old
+scene IDs, revisions, cuts and authors. The first matching `StepShown` for any kept step of
+the successor clears only originals that still match those pins; a changed or dismissed
+original does not cancel the successor. `StepReady` does not authorize deletion. Before the
+clear is submitted, a shell refusal or Stop clears only the successor. Disconnect forgets
+the hold and deletes neither drawing, including when the first write is still in flight.
+Provider failure alone does not clear a saved drawing. A hidden host may not paint until it
+is visible again, so elapsed time alone leaves both drawings saved.
 
-Only one such redraw waits for first paint at a time. Another redraw while one is waiting,
-four occupied slots, a redraw that can fit only when its prior drawings leave, and a
-replacement that must retire an unpainted speech-start step still use the existing same-write
-replacement below. This preserves the ordering of the speech promise and its final chunk, and
-redraws still work at full capacity. A late failure on that path can still lose the old
-drawing (OSC-1906). The visual hold is not a durable backup.
+Only one redraw holds originals. If another drawing write arrives before first paint, the brain
+clears the still-matching originals before admitting that write, using the existing durable
+clear and retry path. A step continuing an original does not clear its own target. This keeps
+the old drawings from consuming room needed for the next step or forcing another drawing off
+the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
+If the process stops before the old clear commits, recovery may show both.
+
+Four occupied slots, a redraw that fits only when its prior drawings leave, a redraw with another
+step already queued, and a replacement that must retire an unpainted speech-start step still use
+the same-write replacement below. So do local draws, redraws replacing a local drawing, and
+Claude Code's MCP draws. That preserves the visual handoff, speech promise's ordering and
+full-stage redraws. On those paths, or after another write ends the hold, failure before paint
+can still lose the old drawing. The visual hold is not a durable backup.
+
+On the spare-slot path both drawings can overlap at the swap for as long as the successor's
+paint report and the old drawing's removal take. That interval has not been measured.
+The follow-up for full-stage redraws (OSC-1906) also removes this overlap.
 
 ### Bounded visual replacement
 

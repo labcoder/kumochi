@@ -273,7 +273,7 @@ impl Drawing {
     }
 
     pub(super) fn stop_scenes(&mut self, run: RunId, cuts: &SceneCuts, out: &mut Output) {
-        self.cancel_redraw(Some(run), out);
+        self.cancel_redraw(run, out);
         // shortcut: D1 has one run; OSC-56 needs per-run revocation for concurrency.
         for cut in cuts.iter() {
             let job = Job::Cut {
@@ -387,6 +387,7 @@ impl Drawing {
         }));
         if self.scenes[at].state.is_cleared() {
             self.scenes[at].gone = true;
+            self.forget_redraw(&[scene]);
             self.clear_stored(vec![scene], out);
         }
     }
@@ -406,6 +407,7 @@ impl Drawing {
         if let Some(paint) = &mut self.scenes[at].paint {
             paint.shown(index);
         }
+        let kept = self.scenes[at].state.step(index).is_some();
         if self.scenes[at]
             .state
             .retire(index, &mut self.global)
@@ -415,7 +417,9 @@ impl Drawing {
                 .push(Effect::Broken("a shown step the brain can't retire"));
         }
         self.answered(scene, index, out);
-        self.redraw_shown(scene, index, out);
+        if kept {
+            self.redraw_shown(scene, out);
+        }
     }
 
     /// The scenes a new one replaces: the thread's, when it says so, and one more past
