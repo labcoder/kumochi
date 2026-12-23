@@ -936,12 +936,6 @@ fn notice_rows(
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
     footer: FooterScroll,
 ) -> (impl IntoElement, impl IntoElement) {
-    let BoxState {
-        composer,
-        refusal,
-        editor,
-        ..
-    } = *state;
     let reminder = footer.reminder;
     let reading = move || footer.reading.get();
     let warning = element_ref();
@@ -951,25 +945,7 @@ fn notice_rows(
             warning.reveal(RevealOptions::default().animated(false));
         }
     });
-    // "Press Send again" ends this line in custody, but comes a step before the projection that
-    // says so.
-    let given_back = computed(move || {
-        composer
-            .with(|c| c.given_back)
-            .filter(|_| !editor.edited.get() && reminder.with(Option::is_none))
-    });
-    let shown = computed(move || {
-        let said = refusal.get().map(Said::Text).or(given_back.get());
-        composer.with(|c| notice(said, c))
-    });
-    let live = notice_live_region(
-        composer,
-        move || refusal.with(Option::is_none) && given_back.with(Option::is_some),
-        move || {
-            reminder.with(Option::is_none)
-                && shown.get() == Some(Said::Text(Text::DrawingNotReturned))
-        },
-    );
+    let (shown, live) = notice_content(*state, reminder);
     let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
         key,
         modifiers: Modifiers::default(),
@@ -1044,21 +1020,44 @@ fn notice_rows(
     )
 }
 
-fn notice_live_region(
-    composer: Signal<Composer>,
-    shows_returned: impl Fn() -> bool + 'static,
-    shows_drawing: impl Fn() -> bool + Copy + 'static,
-) -> impl Fn() -> LiveRegion {
-    let returned = said_once(composer, shows_returned, || true);
+fn notice_content(
+    state: BoxState,
+    reminder: Memo<Option<String>>,
+) -> (Memo<Option<Said>>, impl Fn() -> LiveRegion) {
+    let BoxState {
+        composer,
+        refusal,
+        editor,
+        ..
+    } = state;
+    // "Press Send again" ends this line in custody, but comes a step before the projection that
+    // says so.
+    let given_back = computed(move || {
+        composer
+            .with(|c| c.given_back)
+            .filter(|_| !editor.edited.get() && reminder.with(Option::is_none))
+    });
+    let shown = computed(move || {
+        let said = refusal.get().map(Said::Text).or(given_back.get());
+        composer.with(|c| notice(said, c))
+    });
+    let shows_drawing = move || {
+        reminder.with(Option::is_none) && shown.get() == Some(Said::Text(Text::DrawingNotReturned))
+    };
+    let returned = said_once(
+        composer,
+        move || refusal.with(Option::is_none) && given_back.with(Option::is_some),
+        || true,
+    );
     let drawing = said_once(
         composer,
         move || composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned)),
         shows_drawing,
     );
-    move || {
+    (shown, move || {
         let (returned, drawing) = (returned.get(), drawing.get());
         if shows_drawing() { drawing } else { returned }
-    }
+    })
 }
 
 /// How a line about the words of the conversation the box is on is announced: politely as it comes
