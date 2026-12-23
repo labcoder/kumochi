@@ -686,8 +686,7 @@ pub const DIAGRAM_PICTURES: bool = false;
 
 /// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
 /// drawn and no file is opened (OSC-961).
-// shortcut: dormant until the desk checks on Windows and the Mac pass (OSC-961).
-pub const CHAT_VIDEO: bool = false;
+pub const CHAT_VIDEO: bool = true;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.

@@ -4342,9 +4342,9 @@ that test red.
 
 ## Videos
 
-A message the person wrote that names a local MP4 can show a card that plays it. It is off:
-`CHAT_VIDEO` in `crates/protocol/src/constants.rs` stays false until the desk checks on Windows and
-the Mac pass, and until then no message is read for a path and no file is opened (OSC-961).
+A message the person wrote that names a local MP4 shows a card that plays it. `CHAT_VIDEO` in
+`crates/protocol/src/constants.rs` turns it on. With it false, no message is read for a path and no
+file is opened (OSC-961).
 
 The backends play one local MP4 inside this process, from a file the shell already opened:
 `video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
