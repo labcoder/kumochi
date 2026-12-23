@@ -226,10 +226,11 @@ mod tests {
             IGNORED.set(ignored);
             assert_eq!(stand(KUMO, HOST), kept, "he keeps his seat only seen there");
             assert_eq!(grip(seat), kept);
-            assert_eq!(ORDERED.take(), Some(alone));
+            assert_eq!(STANDING.get(), kept.then_some(alone));
             assert_eq!(up(), gone);
         }
 
+        ORDERED.set(None);
         IGNORED.set(usize::MAX);
         PICTURE.set(false);
         assert!(!grip(seat));
