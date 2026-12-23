@@ -369,11 +369,15 @@ fn below(window: HWND, above: HWND) -> bool {
 }
 
 /// Shows Kumo's own window directly above `host`'s, or above every window but a shown quit
-/// question; whether it's there.
+/// question; whether it's there. One hidden under a capture stays so, and the seat is asked again
+/// once that is over.
 pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
     let Some(window) = panel_like(Kind::Kumo) else {
         return false;
     };
+    if super::capture::kumo_covered() && !presence::shown(window) {
+        return true;
+    }
     let Some(host) = host else {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // SAFETY: the marker names this thread's own live top-level window.
@@ -383,7 +387,7 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
     };
     // SAFETY: the marker names this thread's own live top-level window.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
-    place_above(window.0.expose_provenance(), host).is_ok()
+    place_above(&[window.0.expose_provenance()], host).is_ok()
 }
 
 pub(super) fn hide_kumo() {
@@ -947,6 +951,10 @@ pub(super) mod tests {
 
     pub(in crate::platform::windows) fn window_under(parent: HWND) -> impl Drop {
         adopted_as(Kind::Window, parent)
+    }
+
+    pub(in crate::platform::windows) fn kumo_under(parent: HWND) -> impl Drop {
+        adopted_as(Kind::Kumo, parent)
     }
 
     /// The dock's marker, adopted under `parent` as the pin mounts it.

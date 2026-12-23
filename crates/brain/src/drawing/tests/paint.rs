@@ -91,6 +91,39 @@ fn local_scenes_leave_before_a_cloud_run_hears_there_is_too_much_to_paint() {
 }
 
 #[test]
+fn the_paint_limit_never_clears_hidden_drawings_for_a_compact_call() {
+    use crate::context::ConnectionTag;
+    use crate::coordinator::BuildKey;
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), ConnectionTag(7));
+    let hidden = store.run(
+        &mut drawing,
+        call(1, "hidden", args("hidden", &[circles("one", 0, 42)])),
+    );
+    assert_eq!(hidden.calls[0].scene, Some(SceneId(1)));
+    assert_eq!(hidden.calls[0].error, None);
+    assert_eq!(fills(&drawing), [Some(42 * 48)]);
+    let before = store.visible();
+    drawing.local_author(RunId(2), ConnectionTag(9));
+    let out = store.run(
+        &mut drawing,
+        Input::SmallCall {
+            thread: THREAD,
+            build: BuildKey { run: RunId(2), round: 1, attempt: 2 },
+            call: CallId::new("own").unwrap(),
+            targets: Vec::new(),
+            args: br#"{"alt":"Route","links":[{"from":"A","to":"B"},{"from":"B","to":"C"},{"from":"C","to":"D"},{"from":"D","to":"E"}]}"#.to_vec(),
+        },
+    );
+    assert_eq!(trace(&out), ["lookup"]);
+    assert_eq!(out.calls[0].error, TOO_MUCH);
+    assert_eq!(store.visible(), before);
+    assert_eq!(store.cleared, []);
+}
+
+#[test]
 fn dismissing_a_card_releases_its_charge_without_interrupting_an_unrelated_new_card() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();

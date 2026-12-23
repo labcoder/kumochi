@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::constants::VOICE_CONTAINER;
+use kumochi_protocol::message::SpokenLanguage;
 use kumochi_protocol::voice::VoicePart;
 use tokio::time::Instant;
 
 use super::text;
 use crate::platform::voice_wire::{
-    End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
-    check_text,
+    End, GpuVoiceError, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest, check_text,
 };
 use crate::platform::{Container, Job, ModelFiles};
 use crate::supervise::{self, Generation, Handle, Kind, ReplyStream, Zeroed};
@@ -248,12 +248,14 @@ impl GpuVoiceHandle {
     /// # Errors
     /// Returns `Speak(Text)` if the raw or spelled text can't fit a Speak, `WorkerLost` when the
     /// queue is full, or `ExitUnconfirmed`.
-    pub fn speak(&self, seq: u64, lang: Lang, text: String) -> Result<Speech, GpuVoiceError> {
+    pub fn speak(
+        &self,
+        seq: u64,
+        lang: SpokenLanguage,
+        text: String,
+    ) -> Result<Speech, GpuVoiceError> {
         check_text(&text)?;
-        let spelled = match lang {
-            Lang::English => text::english(&text),
-        };
-        let text = match spelled {
+        let text = match text::spelled(lang, &text) {
             Cow::Borrowed(_) => text,
             Cow::Owned(spelled) => spelled,
         };
@@ -264,7 +266,7 @@ impl GpuVoiceHandle {
     pub(crate) fn speak_prepared(
         &self,
         seq: u64,
-        lang: Lang,
+        lang: SpokenLanguage,
         text: String,
     ) -> Result<Speech, GpuVoiceError> {
         check_text(&text)?;
@@ -418,12 +420,13 @@ mod tests {
 
     use super::{DEADLINES, GpuVoice, GpuVoiceHandle, Spoken};
     use crate::platform::voice_wire::{
-        End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure,
+        End, GpuVoiceError, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure,
         VoiceReply, VoiceRequest,
     };
     use crate::platform::{self, ModelFiles};
     use crate::supervise::{self, Generation, Kind as _, fixture};
     use crate::test_support::Scratch;
+    use kumochi_protocol::message::SpokenLanguage;
     use kumochi_protocol::voice::VoicePart;
 
     /// The kind's limit is the one place the worker's one-process job is asked for.
@@ -441,7 +444,7 @@ mod tests {
             container: None,
         };
         let mut speech = voice
-            .speak(1, Lang::English, "About 42.".to_owned())
+            .speak(1, SpokenLanguage::English, "About 42.".to_owned())
             .expect("sent");
         let (id, request) = rig.next().await;
         assert!(matches!(
@@ -472,11 +475,13 @@ mod tests {
         let filler = "x".repeat(MAX_TEXT_BYTES - "< forty-two".len() - 1);
         let overflow = format!("<{filler} 42!");
         assert!(matches!(
-            voice.speak(1, Lang::English, overflow),
+            voice.speak(1, SpokenLanguage::English, overflow),
             Err(GpuVoiceError::Speak(SpeakFailure::Text))
         ));
         let at_limit = format!("<{filler} 42");
-        let mut speech = voice.speak(2, Lang::English, at_limit).expect("sent");
+        let mut speech = voice
+            .speak(2, SpokenLanguage::English, at_limit)
+            .expect("sent");
         let (id, request) = rig.next().await;
         assert!(matches!(
             request,
@@ -569,7 +574,7 @@ mod tests {
             container: None,
         };
         let mut speech = voice
-            .speak(7, Lang::English, "hi".to_owned())
+            .speak(7, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, request) = rig.next().await;
         assert!(matches!(request, VoiceRequest::Speak { seq: 7, .. }));
@@ -592,7 +597,7 @@ mod tests {
         assert_eq!(speech.next().await, None);
 
         let mut speech = voice
-            .speak(8, Lang::English, "hi".to_owned())
+            .speak(8, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         let pcm = vec![0; MAX_PCM_BYTES + 2];
@@ -651,7 +656,7 @@ mod tests {
     async fn a_reader_that_starts_after_the_whole_speak_gets_every_reply() {
         let mut rig = fixture::start::<GpuVoice>();
         let mut speech = voice_on(&rig)
-            .speak(1, Lang::English, "hi".to_owned())
+            .speak(1, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         for sample in 0..398_i16 {
@@ -682,7 +687,7 @@ mod tests {
         let mut rig = fixture::start::<GpuVoice>();
         let voice = voice_on(&rig);
         let speech = voice
-            .speak(3, Lang::English, "hi".to_owned())
+            .speak(3, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         rig.reply(
@@ -709,7 +714,7 @@ mod tests {
             .await;
 
         let mut speech = voice
-            .speak(4, Lang::English, "hi".to_owned())
+            .speak(4, SpokenLanguage::English, "hi".to_owned())
             .expect("sent");
         let (id, _) = rig.next().await;
         rig.reply(
@@ -767,7 +772,7 @@ mod tests {
         for (reply, expected) in cases {
             let mut rig = fixture::start::<GpuVoice>();
             let mut speech = voice_on(&rig)
-                .speak(5, Lang::English, "hi".to_owned())
+                .speak(5, SpokenLanguage::English, "hi".to_owned())
                 .expect("sent");
             let (id, _) = rig.next().await;
             rig.reply(

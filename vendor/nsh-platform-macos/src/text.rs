@@ -1,4 +1,4 @@
-// Modified for Kumochi: reuse detached test views (docs/development/shell-nsh.md).
+// Modified for Kumochi: reuse detached test views and the content fit check (docs/development/shell-nsh.md).
 //! CoreText text engine: typesets on the engine thread, draws on the main
 //! thread from finished `CTLine`s, so every text is laid out once.
 
@@ -2188,7 +2188,7 @@ pub(crate) fn overflow_width(
 /// `LayoutAnimation`'s frames) counts as smaller even where its picture,
 /// in whole pixels, reaches the box: the text is drawn again at the size it
 /// stays at.
-fn cut(content: nsh_core::Bounds<nsh_core::Points>, layer: CGSize) -> bool {
+pub(crate) fn cut(content: nsh_core::Bounds<nsh_core::Points>, layer: CGSize) -> bool {
     layer.width < (content.origin.x.0 + content.size.width.0) as CGFloat
         || layer.height < (content.origin.y.0 + content.size.height.0) as CGFloat
 }

@@ -1,6 +1,6 @@
-//! Keeps a window of ours directly above another app's window in the z-order, so whatever
-//! covers that window covers ours. One `SetWindowPos` on our own window, which never activates
-//! and sends nothing into the other app's thread.
+//! Keeps windows of ours directly above another app's window in the z-order, so whatever
+//! covers that window covers ours. One `SetWindowPos` on each window of ours that moves, which
+//! never activates and sends nothing into the other app's thread.
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -12,31 +12,50 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::host::id_of;
 use crate::platform::host::{AboveError, HostId};
 
-/// Puts `own` directly above host `id`; nothing moves when it's already there. Our window ends
-/// in the host's band: always-on-top with an always-on-top host, ordinary with an ordinary one.
-/// Nothing is ordered for a host that is gone or is another process's or thread's window by
-/// now, or for a window that isn't this thread's own. After an ordering that can't be confirmed
-/// it fails too, and ours may have moved.
+/// Puts `own`, front to back, directly above host `id` and each other; nothing moves when they are
+/// already there. They end in the host's band: always-on-top with an always-on-top host, ordinary
+/// with an ordinary one. Nothing is ordered for a host that is gone or is another process's or
+/// thread's window by now, or unless every one of ours is this thread's own. After an ordering that
+/// can't be confirmed it fails too, and any of ours may have moved.
 // shortcut: a host with nothing ordinary above it sends ours to the top of the ordinary windows,
 // and Windows doesn't always put a window there for a thread that isn't in front (seen with
 // hidden test windows, not with a real app in front, whose own input windows sit above it).
 // Then the order isn't confirmed and this fails; go through the always-on-top band if a real
 // host shows it.
-pub(crate) fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
-    let own = handle(own);
+pub(crate) fn place_above(own: &[usize], id: HostId) -> Result<(), AboveError> {
     let host = handle(id.window);
     // SAFETY: a plain read of the calling thread's id.
     let this_thread = unsafe { GetCurrentThreadId() };
-    if id_of(host) != id || id_of(own).thread != this_thread {
+    let ours = |window: &usize| id_of(handle(*window)).thread == this_thread;
+    if id_of(host) != id || !own.iter().all(ours) {
         return Err(AboveError);
     }
-    let after = match wanted(own, host)? {
-        None => return Ok(()),
-        Some(Slot::After(window)) => window,
-        Some(Slot::Top) => HWND_TOP,
-        Some(Slot::Topmost) => HWND_TOPMOST,
-        Some(Slot::NoTopmost) => HWND_NOTOPMOST,
-    };
+    let (first, behind) = own.split_first().ok_or(AboveError)?;
+    if stacked(own, host)? {
+        return Ok(());
+    }
+    if let Some(slot) = wanted(handle(*first), host)? {
+        let after = match slot {
+            Slot::After(window) => window,
+            Slot::Top => HWND_TOP,
+            Slot::Topmost => HWND_TOPMOST,
+            Slot::NoTopmost => HWND_NOTOPMOST,
+        };
+        order(handle(*first), after)?;
+    }
+    // Each goes right behind the one before it, so between that and the host.
+    for (window, after) in behind.iter().zip(own) {
+        order(handle(*window), handle(*after))?;
+    }
+    if stacked(own, host)? {
+        Ok(())
+    } else {
+        Err(AboveError)
+    }
+}
+
+/// Puts `own` right behind `after`, or at the edge of a band it names.
+fn order(own: HWND, after: HWND) -> Result<(), AboveError> {
     // SAFETY: `own` is this thread's window; a stale handle on either side only fails the call.
     unsafe {
         SetWindowPos(
@@ -49,11 +68,19 @@ pub(crate) fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
     }
-    .map_err(|_| AboveError)?;
-    match wanted(own, host)? {
-        None => Ok(()),
-        Some(_) => Err(AboveError),
+    .map_err(|_| AboveError)
+}
+
+/// Whether `own`, front to back, are directly above `host` and each other, in its band.
+fn stacked(own: &[usize], host: HWND) -> Result<bool, AboveError> {
+    let mut under = host;
+    for window in own.iter().rev().map(|window| handle(*window)) {
+        if wanted(window, under)?.is_some() {
+            return Ok(false);
+        }
+        under = window;
     }
+    Ok(true)
 }
 
 /// Where `own` must go to be directly above `host`, read now; none when it's there. Fails when
@@ -139,8 +166,8 @@ mod tests {
 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WINDOW_EX_STYLE, WS_DISABLED, WS_POPUP,
+        CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, WINDOW_EX_STYLE,
+        WS_DISABLED, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -217,19 +244,7 @@ mod tests {
     }
 
     fn order(window: HWND, after: HWND) {
-        // SAFETY: `window` is this thread's own hidden test window.
-        unsafe {
-            SetWindowPos(
-                window,
-                Some(after),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        }
-        .expect("a hidden test window reorders");
+        super::order(window, after).expect("a hidden test window reorders");
     }
 
     /// With real windows: ours goes directly above the host from the bottom, again after the
@@ -241,19 +256,19 @@ mod tests {
         let ours = own.0.expose_provenance();
         order(own, HWND_BOTTOM);
         assert_ne!(above(host), Some(own));
-        assert_eq!(place_above(ours, id_of(host)), Ok(()));
+        assert_eq!(place_above(&[ours], id_of(host)), Ok(()));
         assert_eq!(above(host), Some(own));
-        assert_eq!(place_above(ours, id_of(host)), Ok(()), "already there");
+        assert_eq!(place_above(&[ours], id_of(host)), Ok(()), "already there");
 
         order(host, HWND_TOP);
         assert_ne!(above(host), Some(own), "the raised host is over ours");
-        assert_eq!(place_above(ours, id_of(host)), Ok(()));
+        assert_eq!(place_above(&[ours], id_of(host)), Ok(()));
         assert_eq!(above(host), Some(own));
 
         order(own, HWND_TOPMOST);
         assert_eq!(band(own), Some(Topmost));
         order(host, HWND_TOP);
-        assert_eq!(place_above(ours, id_of(host)), Ok(()));
+        assert_eq!(place_above(&[ours], id_of(host)), Ok(()));
         assert_eq!(above(host), Some(own));
         assert_eq!(
             band(own),
@@ -265,6 +280,41 @@ mod tests {
         unsafe { DestroyWindow(host) }.expect("the host is destroyed");
         // SAFETY: destroys this thread's own test window.
         unsafe { DestroyWindow(own) }.expect("ours is destroyed");
+    }
+
+    /// Two of ours, front to back. Mutations: stop once the one nearest the host is there; order the
+    /// front one alone; take them the wrong way round.
+    #[test]
+    fn a_pair_of_ours_goes_above_the_host_in_its_own_order_and_back_after_a_raise() {
+        let _alone = alone();
+        let [host, front, back] = [(); 3].map(|()| window());
+        let ours = [front, back].map(|window| window.0.expose_provenance());
+        let there = || {
+            [above(host), above(back)] == [Some(back), Some(front)]
+                && [front, back].map(band) == [Some(Ordinary); 2]
+        };
+        let check = |what: &str| {
+            assert!(!there(), "{what}: not there yet");
+            assert_eq!(place_above(&ours, id_of(host)), Ok(()), "{what}");
+            assert!(there(), "{what}");
+            assert_eq!(place_above(&ours, id_of(host)), Ok(()), "{what}: again");
+            assert!(there(), "{what}: again");
+        };
+        order(front, HWND_BOTTOM);
+        order(back, HWND_BOTTOM);
+        check("from the bottom");
+        order(host, HWND_TOP);
+        check("the host raised over both");
+        order(front, back);
+        check("the back one in front");
+        order(front, HWND_TOPMOST);
+        check("the front one always on top");
+        order(front, HWND_BOTTOM);
+        check("the front one under the host");
+        for window in [host, front, back] {
+            // SAFETY: destroys this thread's own test window.
+            unsafe { DestroyWindow(window) }.expect("a test window is destroyed");
+        }
     }
 
     /// A host that is gone, a handle that is another thread's window by now, or a window that
@@ -281,7 +331,7 @@ mod tests {
         // SAFETY: destroys this thread's own test window.
         unsafe { DestroyWindow(host) }.expect("the host is destroyed");
         assert_eq!(
-            place_above(ours, gone),
+            place_above(&[ours], gone),
             Err(AboveError),
             "a host that is gone"
         );
@@ -290,16 +340,24 @@ mod tests {
         let mut another = id_of(other);
         another.thread += 1;
         assert_eq!(
-            place_above(ours, another),
+            place_above(&[ours], another),
             Err(AboveError),
             "the handle is another thread's window now"
         );
         assert_eq!(above(own), Some(other), "ours didn't move");
         assert_eq!(
-            place_above(0, id_of(other)),
+            place_above(&[0], id_of(other)),
             Err(AboveError),
             "no window of ours"
         );
+        assert_eq!(place_above(&[], id_of(other)), Err(AboveError), "none");
+        order(own, other);
+        assert_eq!(
+            place_above(&[ours, 0], id_of(other)),
+            Err(AboveError),
+            "one of the two isn't ours"
+        );
+        assert_eq!(above(own), Some(other), "neither moved");
         for window in [other, own] {
             // SAFETY: destroys this thread's own test window.
             unsafe { DestroyWindow(window) }.expect("a test window is destroyed");
