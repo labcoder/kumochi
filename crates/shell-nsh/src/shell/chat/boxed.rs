@@ -671,6 +671,8 @@ impl Model {
                     write,
                     pictured,
                 } => {
+                    // shortcut: words typed here after the hold was stopped may have taken the link, so
+                    // it shows again and can be removed; tie it to its hold's claim if that misleads.
                     self.compose.boxes.link_home(slot);
                     let says = spoken_says(pictured);
                     self.compose.boxes.lost = Some((slot, says));

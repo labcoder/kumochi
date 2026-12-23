@@ -3022,6 +3022,28 @@ fn a_hold_takes_the_link_its_box_shows_as_the_keys_come_up() {
     }
 }
 
+/// A name the brain's queue won't take fails its hold as the keys come up: the words' release never
+/// goes, also once there is room again, and the draft keeps its link. The hold's cancel doesn't fit
+/// either, which ends the pair as it does for any hold. Mutation: go on without the name.
+#[test]
+fn a_hold_whose_link_cant_be_told_fails_and_sends_nothing() {
+    let now = Instant::now();
+    let mut chat = chat_open();
+    let _ = chat.new_from_notes();
+    let join = hold_tests::listening(&mut chat.shell, GestureId(1), now);
+    chat.controls = chat.shell.link.record_controls_bounded();
+    let pair = chat.shell.session.clone().expect("pair 1 is up");
+    while chat.shell.link.send_control(&pair, ControlToBrain::Pong) {}
+    hold_tests::keys_up(&mut chat.shell, now);
+    assert_eq!(told_of_holds(&chat), [""; 0]);
+    hold_tests::collected(&mut chat.shell, join, now);
+    assert_eq!(told_of_holds(&chat), [""; 0], "nor with room again");
+    assert_eq!(hold_says(&chat), Some(Text::HoldFailed));
+    assert!(!pair.open());
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+}
+
 /// A released hold that starts no task leaves its link on the draft, whether it heard nothing, was
 /// refused, lost its brain or was rolled back after its task was named, and the next words take it.
 /// Mutations: forget it at the release; leave it with a named task whose words came home.
