@@ -57,19 +57,20 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
         | ErrorKey::ConnectionNeeded
         | ErrorKey::SessionEnded
         | ErrorKey::RenewalUnconfirmed
-        | ErrorKey::CredentialsUnavailable
-        | ErrorKey::AccountRefused
         | ErrorKey::ClaudeCodeSignedOut => FallbackReason::SignedOut,
         ErrorKey::UsageLimit => FallbackReason::PlanUsedUp,
         ErrorKey::PlanNotEnabled | ErrorKey::PlanUnavailable | ErrorKey::AccountMisconfigured => {
             FallbackReason::PlanUnavailable
         }
-        ErrorKey::AnthropicKeyRejected => FallbackReason::KeyRefused,
+        // The account may still be signed in: another copy holds it, or its saved sign-in can't be read.
+        ErrorKey::CredentialsUnavailable => FallbackReason::Unavailable,
+        ErrorKey::AccountRefused | ErrorKey::AnthropicKeyRejected => FallbackReason::KeyRefused,
         ErrorKey::AnthropicCredit => FallbackReason::OutOfCredit,
-        ErrorKey::AnthropicRateLimited => FallbackReason::Outage,
         ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
-        // Both also name a reply nobody could use, so only the proof says which it was.
-        ErrorKey::AccountOffline | ErrorKey::AnthropicUnreachable => match proof {
+        // Each also names a failure before the message went, so only the proof says which it was.
+        ErrorKey::AccountOffline
+        | ErrorKey::AnthropicUnreachable
+        | ErrorKey::AnthropicRateLimited => match proof {
             Proof::Unsent => FallbackReason::Unavailable,
             Proof::Unreachable => FallbackReason::Unreachable,
             Proof::Refused => FallbackReason::Outage,

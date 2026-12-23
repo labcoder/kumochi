@@ -26,7 +26,8 @@ const LOCAL: ConnectionKind = ConnectionKind::LocalChat;
 const SERVER: &str = "127.0.0.1:1";
 
 /// Every reason that falls back, as sent nothing, as never connected and as refused; every other key
-/// never does. Only a connection that couldn't be opened reads as unreachable. Mutations: let
+/// never does. Only a connection that couldn't be opened reads as unreachable, only a message turned
+/// away as an outage, and only a sign-in the person has to renew as signed out. Mutations: let
 /// `ModelUnavailable` or `RequestRefused` through; take `Unproven` as refused; call every unsent turn
 /// unreachable.
 #[test]
@@ -41,8 +42,8 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (ErrorKey::ConnectionNeeded, SignedOut),
         (ErrorKey::SessionEnded, SignedOut),
         (ErrorKey::RenewalUnconfirmed, SignedOut),
-        (ErrorKey::CredentialsUnavailable, SignedOut),
-        (ErrorKey::AccountRefused, SignedOut),
+        (ErrorKey::CredentialsUnavailable, Unavailable),
+        (ErrorKey::AccountRefused, KeyRefused),
         (ErrorKey::ClaudeCodeSignedOut, SignedOut),
         (ErrorKey::UsageLimit, PlanUsedUp),
         (ErrorKey::PlanNotEnabled, PlanUnavailable),
@@ -50,7 +51,6 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (ErrorKey::AccountMisconfigured, PlanUnavailable),
         (ErrorKey::AnthropicKeyRejected, KeyRefused),
         (ErrorKey::AnthropicCredit, OutOfCredit),
-        (ErrorKey::AnthropicRateLimited, Outage),
         (ErrorKey::TrustStoreUnavailable, Unreachable),
         (ErrorKey::ClaudeCodeCleanupPending, NotWorking),
         (ErrorKey::ClaudeCodeNotFound, NotWorking),
@@ -63,12 +63,18 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (Proof::Unreachable, Unreachable),
         (Proof::Refused, Outage),
     ];
+    let by_the_proof = [
+        ErrorKey::AccountOffline,
+        ErrorKey::AnthropicUnreachable,
+        ErrorKey::AnthropicRateLimited,
+    ];
     for key in ErrorKey::ALL {
         let row = falls_back.iter().find(|(listed, _)| *listed == key);
         for (proof, offline) in by_proof {
-            let expected = match key {
-                ErrorKey::AccountOffline | ErrorKey::AnthropicUnreachable => Some(offline),
-                _ => row.map(|(_, why)| *why),
+            let expected = if by_the_proof.contains(&key) {
+                Some(offline)
+            } else {
+                row.map(|(_, why)| *why)
             };
             assert_eq!(why(key, proof), expected, "{key:?} {proof:?}");
         }

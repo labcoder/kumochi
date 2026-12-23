@@ -319,7 +319,7 @@ impl Connections {
                 self.unlisted = Some(match reason {
                     KeyRejection::Refused => FallbackReason::KeyRefused,
                     KeyRejection::Credit => FallbackReason::OutOfCredit,
-                    KeyRejection::RateLimited => FallbackReason::Outage,
+                    KeyRejection::RateLimited => FallbackReason::Unavailable,
                     KeyRejection::Format
                     | KeyRejection::SubscriptionToken
                     | KeyRejection::AdminKey
