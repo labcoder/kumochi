@@ -60,8 +60,8 @@ impl Worker for SpeechWorker {
 }
 
 impl Resident {
-    /// Speaks `text` whole. A retired voice is sent nothing, and an answer that comes after it
-    /// retired is dropped. An answer that isn't about the text itself retires the voice.
+    /// Speaks `text` whole. A retired voice is sent nothing. An answer that isn't about the text
+    /// itself retires the voice.
     pub(crate) async fn speak(
         &self,
         text: String,
@@ -75,7 +75,6 @@ impl Resident {
             self.voice.speech.speak(text, language)
         };
         match spoken.await {
-            Ok(_) if !self.usable() => Err(SpeechError::WorkerLost),
             Ok((rate, pcm)) if rate == self.rate => Ok(pcm),
             Ok(_) => Err(NativeError::Synthesis.into()),
             Err(error) => {
