@@ -147,6 +147,7 @@ impl Shell {
     pub(super) fn screen_now(&self) -> Option<ScreenCheck> {
         self.typed_offer().map(|offer| ScreenCheck {
             target: offer.target.1,
+            clears: self.chat.runs().chat_clears(),
             pair: offer.session,
             choice: offer.choice,
             notice: offer.revision,
@@ -374,16 +375,11 @@ impl Shell {
         true
     }
 
-    /// The brain cleared `thread`: the message being written for it drops its screen and says so, and
-    /// a send being covered for it is taken back.
+    /// The brain cleared `thread`: a send being covered for it is taken back. Its check, like any
+    /// ticked or drawn before the clear, no longer stands, so the settle drops it and says so.
     pub(in crate::platform::shell) fn screen_cleared(&mut self, thread: ThreadId) {
-        if self.chat.runs().thread() != Some(thread) {
-            return;
-        }
-        self.cancel_cover();
-        let mut m = self.chat.0.borrow_mut();
-        if m.compose.screen.take().is_some() {
-            m.compose.screen_gone = Some(Text::TypedScreenRemovedChanged);
+        if self.chat.runs().thread() == Some(thread) {
+            self.cancel_cover();
         }
     }
 

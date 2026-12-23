@@ -10,6 +10,8 @@ pub(super) struct Clear {
     pending: Option<Receipt>,
     cleanup: Option<Receipt>,
     history_cleanup_pending: Option<bool>,
+    /// Clears the brain committed.
+    committed: u64,
     pub(super) last_run: Option<RunId>,
 }
 
@@ -101,6 +103,16 @@ impl Runs {
         Ok(())
     }
 
+    /// How often the shown chat was cleared here, so what was offered before a clear can be told from
+    /// what is offered after it. Only the main chat can be cleared.
+    pub fn chat_clears(&self) -> u64 {
+        if self.main.is_some() && self.thread() == self.main {
+            self.clear.committed
+        } else {
+            0
+        }
+    }
+
     /// If this connection is lost now, the host must reread this history before trusting it.
     pub fn unconfirmed_main_chat_clear(&self) -> Option<ThreadId> {
         self.clear.pending.map(|pending| pending.thread)
@@ -166,6 +178,7 @@ impl Runs {
             ClearChatOutcome::Failed => ClearChatUpdate::Failed,
             ClearChatOutcome::CleanupPending { last_run } => {
                 self.clear.cleanup = receipt;
+                self.clear.committed += 1;
                 let credit = self.invalidate_main_runs(thread, last_run);
                 ClearChatUpdate::CleanupPending { thread, credit }
             }

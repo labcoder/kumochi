@@ -317,6 +317,7 @@ fn only_an_accepted_send_of_the_words_still_in_the_box_clears_it() {
 fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
     let ticked = ScreenCheck {
         target: 3,
+        clears: 0,
         pair: 7,
         choice: 2,
         notice: NoticeRevision::FIRST,
@@ -358,6 +359,15 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
             Decision::Now,
             ScreenCheck {
                 target: 4,
+                ..ticked
+            },
+            Some(Err(Unpictured::Moved)),
+            false,
+        ),
+        (
+            Decision::Now,
+            ScreenCheck {
+                clears: 1,
                 ..ticked
             },
             Some(Err(Unpictured::Moved)),

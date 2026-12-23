@@ -4074,7 +4074,9 @@ fn a_switched_off_screens_button_says_what_stops_this_message() {
 
 /// Clearing Kumo's chat drops the check on the message being written there, says so, and takes
 /// back a send being covered: nothing is written and the words stay. A Clear that failed leaves
-/// both. Mutations: leave the check; leave the cover; drop them on any answer.
+/// both. A button drawn before the clear ticks nothing after it, though the visit is the same, and
+/// one drawn since does. Mutations: let a check stand through a clear; leave the cover; count a
+/// clear on any answer.
 #[test]
 fn clearing_the_chat_drops_the_screen_from_the_message_being_written() {
     use kumochi_protocol::message::ClearChatOutcome;
@@ -4083,6 +4085,7 @@ fn clearing_the_chat_drops_the_screen_from_the_message_being_written() {
     for covering in [false, true] {
         let mut typed = typed_ready(now);
         let _ = typed.field(now);
+        let drawn = typed.shell.screen_now_for_tests().expect("an offer");
         typed.tick(now);
         if covering {
             typed.press(WORDS, now);
@@ -4114,6 +4117,12 @@ fn clearing_the_chat_drops_the_screen_from_the_message_being_written() {
             assert_eq!((shown.included.is_some(), shown.gone), (kept, gone));
         }
         assert_eq!(typed.turns(), []);
+        let late = chat::screen_send::ScreenInput::Include(drawn);
+        typed.ask(chat::compose::Input::Screen(late), now);
+        assert!(!typed.checked(), "the button from before the clear");
+        typed.tick(now);
+        assert!(typed.checked(), "the button drawn since");
+        typed.untick(now);
         typed.press(WORDS, now);
         assert!(matches!(
             &typed.turns()[..],
@@ -4135,8 +4144,21 @@ fn clearing_the_chat_keeps_the_screen_on_a_message_for_another() {
     assert!(typed.shell.chat.runs_mut().select_thread(None));
     typed.tick(now);
     assert!(typed.checked(), "the other chat has an offer");
-    typed.shell.screen_cleared(ThreadId(1));
-    assert!(typed.checked());
+    let sent = typed
+        .shell
+        .chat
+        .runs_mut()
+        .confirm_clear_main_chat(|_| true);
+    assert_eq!(sent, Ok(()));
+    typed.shell.apply(LinkEvent::MainChatCleared {
+        generation: 1,
+        request: 1,
+        thread: ThreadId(1),
+        outcome: kumochi_protocol::message::ClearChatOutcome::CleanupPending { last_run: None },
+    });
+    let shown = typed.screen(now).expect("a button");
+    assert!(shown.included.is_some());
+    assert_eq!(shown.gone, None);
 }
 
 /// A dropped check says why until the box sends, and that send goes as words alone. Mutations:

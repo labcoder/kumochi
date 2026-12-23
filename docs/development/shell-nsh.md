@@ -3679,7 +3679,9 @@ being chosen; nor is it while Chat is open as a window, which no capture covers 
 
 A settle drops the check once the offer goes or its target, pair or choice moves, and keeps the line
 that says so until the next tick or send. A committed clear of Kumo's chat drops it the same way while
-that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). A press carries the check its box showed (`Seen`), so one
+that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
+its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
+nothing. A press carries the check its box showed (`Seen`), so one
 made as the check came or went is refused (`TypedScreenOther`), and the next one sends what the box
 then shows. A send that would go now or later, decided in a moved context, is refused rather than
 sent plain; so is one whose context moved while it was covered. `ScreenInput::Remove` takes back the
