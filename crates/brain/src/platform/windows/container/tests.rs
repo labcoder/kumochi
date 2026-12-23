@@ -328,9 +328,10 @@ fn a_capped_job_starts_a_contained_child_inside_another_job() {
     }
 }
 
-/// A child reads a value off the clipboard, and the same child in a capped job is refused it:
-/// contained or not, with the job alone or inside another, windowless or in front. The container by
-/// itself refuses it only until the child has a window in front, which is printed.
+/// A child reads a value off the clipboard, and Windows denies it to the same child in a capped
+/// job: contained or not, with the job alone or inside another, windowless or in front. What the
+/// container allows by itself is printed. The last line counts the capped children alone, and in
+/// front only those whose window was there at the read: CI's Windows 11 job requires all four.
 /// Mutation: the capped job sets no restrictions.
 #[test]
 #[ignore = "replaces this session's clipboard and takes its front: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
@@ -349,6 +350,7 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
         let mut lines = probe_in(jobs, container, &format!("clipboard {value}"));
         lines.retain(|line| line.starts_with("CLIPBOARD "));
         println!("this test in front: {own}; its child: {lines:?}");
+        assert_eq!(lines.len(), 2);
         lines
     };
     let limited = || Job::limited(4).expect("a job");
@@ -358,15 +360,29 @@ fn a_capped_job_keeps_the_clipboard_from_its_child() {
     assert_eq!(open[0], "CLIPBOARD windowless read");
     println!("contained, no restrictions");
     read(&[&limited()], contained);
+    let denied = |line: &str, how: &str| {
+        ["open", "read"].contains(
+            &line
+                .strip_prefix(&format!("CLIPBOARD {how} denied at "))
+                .unwrap_or_default(),
+        )
+    };
+    let (mut windowless, mut in_front) = (0, 0);
     for container in [None, contained] {
         println!("capped, contained: {}", container.is_some());
         let alone = read(&[&capped()], container);
         let nested = read(&[&limited(), &capped()], container);
-        for line in alone.iter().chain(&nested) {
-            assert!(line.contains("refused: "), "{line}");
+        for lines in [alone, nested] {
+            assert!(denied(&lines[0], "windowless"), "{lines:?}");
+            windowless += 1;
+            let front = denied(&lines[1], "front=true");
+            assert!(front || denied(&lines[1], "front=false"), "{lines:?}");
+            in_front += u32::from(front);
         }
-        assert_eq!((alone.len(), nested.len()), (2, 2));
     }
+    println!(
+        "capped children denied the clipboard: {windowless} of 4 windowless, {in_front} of 4 in front"
+    );
 }
 
 /// A grant is read and run, inherited by what the folder holds, and the chain check still holds
