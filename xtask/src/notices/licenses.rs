@@ -118,6 +118,7 @@ impl Policy {
                             | ("voice-native-runtime", "MPL-2.0")
                             | ("voice-native-runtime" | "llama-cpp-vulkan", "BSL-1.0")
                             | ("lfm3-audio", "LicenseRef-LFM-Open-License-1.0")
+                            | ("supertonic", "LicenseRef-BigScience-Open-RAIL-M")
                             | ("llama-cpp-vulkan", "Apache-2.0 WITH LLVM-exception")
                             | ("nsis", "bzip2-1.0.6")
                     )

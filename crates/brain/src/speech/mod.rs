@@ -14,12 +14,12 @@ use kumochi_protocol::frame::FrameError;
 use crate::platform::{self, Mode};
 
 pub use crate::supervise::{Generation, WorkerLost};
+#[cfg(test)]
+pub(crate) use supervisor::Speech;
 pub use supervisor::{DEADLINES, Deadlines, SpeechHandle, SpeechSupervisor};
 #[cfg(debug_assertions)]
 pub use wire::SpeechFault;
-pub use wire::{
-    MAX_PCM_BYTES, MAX_RATE, MAX_SECONDS, MIN_RATE, NativeError, SpeechError, VoiceLanguage,
-};
+pub use wire::{MAX_PCM_BYTES, MAX_RATE, MAX_SECONDS, MIN_RATE, NativeError, SpeechError};
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
 ///

@@ -9,7 +9,17 @@ pub(crate) fn spelled(language: SpokenLanguage, text: &str) -> Cow<'_, str> {
     super::numbers::spell(text, language.tag())
 }
 
-pub(crate) fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn chunks(text: &str) -> impl Iterator<Item = &str> {
+    split(text, MAX_TEXT_BYTES, text_bytes)
+}
+
+/// `text` in pieces of at most `most` bytes, each character counted by `size`, cut after a clause
+/// if a piece has one, else at a space, else between characters.
+pub(crate) fn split(
+    mut text: &str,
+    most: usize,
+    size: fn(char) -> usize,
+) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         text = text.trim_start();
         if text.is_empty() {
@@ -17,8 +27,8 @@ pub(crate) fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
         }
         let (mut bytes, mut word, mut clause) = (0, None, None);
         for (i, ch) in text.char_indices() {
-            bytes += text_bytes(ch);
-            if bytes > MAX_TEXT_BYTES {
+            bytes += size(ch);
+            if bytes > most {
                 let (head, tail) = text.split_at(clause.or(word).unwrap_or(i));
                 text = tail;
                 return Some(head.trim_end());

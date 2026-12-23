@@ -12,7 +12,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kumochi_protocol::voice::{NativeFile, SUPERTONIC_FILES};
+use kumochi_protocol::message::SpokenLanguage;
+use kumochi_protocol::voice::{ModelFile, NativeFile, VoicePart};
 use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -36,10 +37,12 @@ use super::abi::{
     GeneratedAudio, GenerationConfig, LAYOUT, RawRecognizer, RawStream, RawTts, RecognizerConfig,
     RecognizerResult, TtsConfig,
 };
-use super::staging::{NATIVE_CLOSURE, ORT, SHERPA, check_closure, only_expected_added, stage};
+use super::staging::{
+    NATIVE_CLOSURE, ORT, SHERPA, check_closure, only_expected_added, stage, staging_lock,
+};
 use super::{Fns, MAX_TRANSCRIPT_BYTES, MODEL_FILES, NativeError, Sherpa, sample_count};
 use crate::scratch::Scratch as ScratchDir;
-use crate::speech::{SpeechSupervisor, VoiceLanguage};
+use crate::speech::SpeechSupervisor;
 use crate::test_support::Scratch;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
 
@@ -312,14 +315,19 @@ struct FakeAudio {
 }
 
 /// The fake table's voice takes files that all hold `fixture`, so its pins are that content's.
-pub(super) fn voice_pins(sherpa: &Sherpa, pins: [NativeFile; 7]) -> [NativeFile; 7] {
+pub(super) fn voice_pins(
+    sherpa: &Sherpa,
+    pins: [&'static ModelFile; 7],
+) -> [&'static ModelFile; 7] {
     if sherpa.fake.is_none() {
         return pins;
     }
-    pins.map(|pin| NativeFile {
-        bytes: 7,
-        sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
-        ..pin
+    pins.map(|pin| {
+        &*Box::leak(Box::new(ModelFile {
+            bytes: 7,
+            sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+            ..*pin
+        }))
     })
 }
 
@@ -692,10 +700,12 @@ fn bad_input_is_refused_before_any_stream() {
     assert_eq!(sample_count(max + 1), Err(NativeError::Input));
 }
 
+const SUPERTONIC: VoicePart = VoicePart::SpokenRepliesMultilingual;
+
 fn voice_fixture() -> Scratch {
     let scratch = Scratch::trusted("speech-voice");
     std::fs::create_dir_all(scratch.dir()).unwrap();
-    for file in SUPERTONIC_FILES {
+    for file in SUPERTONIC.files() {
         std::fs::write(scratch.dir().join(file.name), b"fixture").unwrap();
     }
     scratch
@@ -713,10 +723,11 @@ fn a_voice_gets_supertonics_files_and_speaks_each_language_by_its_code() {
     let (sherpa, models) = voice_load(Some((vec![0.0, 0.5, -1.5, 1.0], 44_100)));
     let voice = sherpa.voice(models.dir()).expect("created");
     for (language, extra) in [
-        (VoiceLanguage::Spanish, r#"{"lang":"es","seed":42}"#),
-        (VoiceLanguage::French, r#"{"lang":"fr","seed":42}"#),
+        (SpokenLanguage::English, r#"{"lang":"en","seed":42}"#),
+        (SpokenLanguage::Spanish, r#"{"lang":"es","seed":42}"#),
+        (SpokenLanguage::French, r#"{"lang":"fr","seed":42}"#),
         (
-            VoiceLanguage::BrazilianPortuguese,
+            SpokenLanguage::BrazilianPortuguese,
             r#"{"lang":"pt","seed":42}"#,
         ),
     ] {
@@ -730,16 +741,20 @@ fn a_voice_gets_supertonics_files_and_speaks_each_language_by_its_code() {
         );
     }
     drop(voice);
-    let files =
-        SUPERTONIC_FILES.map(|file| models.dir().join(file.name).to_str().unwrap().to_owned());
+    let files = SUPERTONIC
+        .files()
+        .map(|file| models.dir().join(file.name).to_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
     assert_eq!(
         fake(&sherpa, |fake| fake.voice.clone()),
-        Some((files.to_vec(), 4, "cpu".to_owned()))
+        Some((files, 4, "cpu".to_owned()))
     );
     assert_eq!(
         calls(&sherpa),
         [
             "create voice",
+            "generate",
+            "destroy audio",
             "generate",
             "destroy audio",
             "generate",
@@ -763,7 +778,7 @@ fn unusable_audio_fails_and_is_still_destroyed() {
     ] {
         let (sherpa, models) = voice_load(Some((audio, 8_000)));
         let voice = sherpa.voice(models.dir()).expect("created");
-        assert_eq!(voice.speak("Hola.", VoiceLanguage::Spanish), want);
+        assert_eq!(voice.speak("Hola.", SpokenLanguage::Spanish), want);
         assert_eq!(
             calls(&sherpa),
             ["create voice", "generate", "destroy audio"]
@@ -773,7 +788,7 @@ fn unusable_audio_fails_and_is_still_destroyed() {
         let (sherpa, models) = voice_load(Some((vec![0.0], rate)));
         let voice = sherpa.voice(models.dir()).expect("created");
         assert_eq!(
-            voice.speak("Hola.", VoiceLanguage::Spanish),
+            voice.speak("Hola.", SpokenLanguage::Spanish),
             Err(NativeError::Synthesis),
             "{rate}"
         );
@@ -781,11 +796,11 @@ fn unusable_audio_fails_and_is_still_destroyed() {
     let (sherpa, models) = voice_load(None);
     let voice = sherpa.voice(models.dir()).expect("created");
     assert_eq!(
-        voice.speak("Hola.", VoiceLanguage::Spanish),
+        voice.speak("Hola.", SpokenLanguage::Spanish),
         Err(NativeError::Synthesis)
     );
     assert_eq!(
-        voice.speak(" ", VoiceLanguage::Spanish),
+        voice.speak(" ", SpokenLanguage::Spanish),
         Err(NativeError::Input)
     );
     assert_eq!(calls(&sherpa), ["create voice", "generate"]);
@@ -797,7 +812,7 @@ fn a_null_voice_is_create_and_a_missing_or_changed_file_makes_no_native_call() {
     fake(&sherpa, |fake| fake.null_recognizer = true);
     assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Create));
     assert_eq!(calls(&sherpa), ["create voice"]);
-    for file in &SUPERTONIC_FILES {
+    for file in SUPERTONIC.files() {
         let path = models.dir().join(file.name);
         for changed in [&b"fixturE"[..], b"fixture."] {
             std::fs::write(&path, changed).unwrap();
@@ -805,7 +820,7 @@ fn a_null_voice_is_create_and_a_missing_or_changed_file_makes_no_native_call() {
         }
         std::fs::write(&path, b"fixture").unwrap();
     }
-    std::fs::remove_file(models.dir().join(SUPERTONIC_FILES[6].name)).unwrap();
+    std::fs::remove_file(models.dir().join("voice.bin")).unwrap();
     assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Missing));
     assert_eq!(calls(&sherpa), ["create voice"]);
 }
@@ -1105,6 +1120,32 @@ fn staging_copies_checked_pins_into_owner_only_folders_and_keeps_them() {
         Some(NativeError::Missing),
         "a drifted copy is replaced, which needs the source again"
     );
+}
+
+/// Two speech workers start together, so the second waits for the first one's copy.
+#[test]
+fn a_second_worker_waits_for_the_one_staging_and_uses_its_copy() {
+    let root = stage_root("stage-two");
+    let source = root.join("source");
+    let pin = fake_pin(&source, "kumochi-test-two.dll");
+    drop(stage(&source, &root, &[]).expect("folders made"));
+    let natives = root.join("natives");
+    let first = staging_lock(&natives, Duration::ZERO).expect("the first worker");
+    assert_eq!(
+        staging_lock(&natives, Duration::from_millis(50)).err(),
+        Some(NativeError::Load),
+        "the wait ends"
+    );
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| stage(&source, &root, std::slice::from_ref(&pin)).map(drop));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !staged_dir(&root).join(pin.name).exists(),
+            "nothing is copied while another worker stages"
+        );
+        drop(first);
+        assert_eq!(second.join().expect("joined"), Ok(()));
+    });
 }
 
 #[test]

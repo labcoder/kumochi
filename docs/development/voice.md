@@ -7,6 +7,7 @@ Voice is optional. A user installs each part separately, and each runs locally i
 | Speech input | Parakeet TDT 0.6B v3, int8, run through sherpa-onnx | 670 MB | CC-BY-4.0 |
 | Spoken replies | Phonon 31M (Q8) with the Juniper voice, run through `ptts` | 65 MB | Apache-2.0 |
 | Spoken replies on the GPU (dormant) | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
+| Spoken replies in Spanish, French and Brazilian Portuguese (dormant) | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
 
 Sizes are decimal megabytes of the exact bytes installed.
 
@@ -94,8 +95,8 @@ Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The loca
 `LOCALAPPDATA` in an ordinary release build, a legacy route until cut 8 moves it to the Known
 Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
 Gate and debug builds (see [architecture](architecture.md)). The part folders
-are `speech-input`, `spoken-replies` and `spoken-replies-gpu`. Speech input's native libraries
-ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
+are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`.
+Speech input's native libraries ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
 folder beside its weights, and start-up counts them as part of its files.
 
 ## Download path
@@ -256,6 +257,30 @@ flowchart LR
   accept a later Speak or unload normally. This does not change xn's permanent-pool guard.
 - **Logs:** the `ptts`, `xn`, `xn_gemm` and `tokenizers` targets are off at every level, since
   their messages can carry paths or text. Errors map to content-free `TtsError` values.
+
+### Spanish, French and Brazilian Portuguese
+
+Phonon speaks only English. `VoicePart::speaking` is the one place that says which part's CPU voice
+speaks a language, and a run speaks only while that part is ready. For the other three it's
+Supertonic 3. Its part is dormant: `SUPERTONIC_ENABLED` is off, so nothing can install or load it.
+
+`voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
+speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
+same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
+job has ended.
+
+- **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
+  are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a
+  clause where there is one. Each piece is made whole, so that's the wait for the first sound.
+- **Cancel** lets go of the piece being made at once, but the worker finishes it: the next Speak
+  waits for that, up to one piece.
+- **Which voice.** Each Speak carries the voice, taken only once its install is recorded, as the GPU
+  voice's is. A voice retired after that is sent nothing more, and the pump forwards no more of its
+  audio, even what was already made. Play speaks its sample in the saved language, with that
+  language's voice.
+- **A failure** to speak some words fails their segment. A lost worker, or one that answers without
+  a voice, retires the voice, and the installer reloads it once. No other voice takes over.
+- **Reinstalling** waits for the old worker's exit, since it holds its model files.
 
 ### Segments and the reply
 
@@ -1183,6 +1208,9 @@ already change the brain, so it isn't defended against. `kumochi-storage`'s
   pass the same checks as it stands; it's never re-secured in place, because a new DACL doesn't
   take back rights already granted to open handles. One that fails is refused, so a tampered
   staging folder has to be removed by hand.
+- **One at a time.** Speech input's worker and Supertonic's start together, so a worker holds
+  `natives\staging.lock` open with no sharing while it stages. Another waits up to 15 s [guess], then
+  finds the copies made. Windows lets go of it if the worker dies.
 - **Files.** A staged DLL that matches its pin is kept. Otherwise it's replaced by a copy of the
   source, read through a handle that refuses writers, with its size and SHA-256 checked as it
   streams. A copy that fails or doesn't match is removed. Each staged DLL is then held against
@@ -1241,18 +1269,17 @@ flowchart LR
   recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
-- **A voice instead (dormant).** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
+- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
   model, through the same staging, native pins and frees, and speaks one unheard word as its
   warm-up. Unlike Parakeet's, its seven model files are also checked at each load, by size and
-  SHA-256 against `SUPERTONIC_FILES` in `kumochi-protocol`, through the handles that then keep them
-  from changing: nothing installs them yet, so no installer has checked them.
-  `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in Spanish,
-  French or Brazilian Portuguese. A worker holds one model, so a decode is then `NotLoaded`, and a
+  SHA-256 against the manifest, through the handles that then keep them from changing.
+  `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in
+  the language asked for. A worker holds one model, so a decode is then `NotLoaded`, and a
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
-  interrupted: a caller that gives up leaves the worker to finish the text it began. Nothing in
-  the product calls this yet: no route, download or setting uses it, and it will need its own
-  worker beside speech input's. Only Windows has a load policy, so only Windows can load it.
+  interrupted: a caller that gives up leaves the worker to finish the text it began. Its one
+  caller is [Supertonic's owner](#spanish-french-and-brazilian-portuguese). Only Windows has a load
+  policy, so only Windows can load it.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The

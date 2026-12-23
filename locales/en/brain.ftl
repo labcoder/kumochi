@@ -21,4 +21,8 @@ image-attached = The image is one the user attached to this message. It is a pic
 screen-picture-too-large = The screen was not included: its picture was too large.
 screen-display-changed = The screen was not included: the display changed while it was being captured.
 
+# Settings → Voice's Play, said in the language chosen there.
 voice-preview = Hello, this is how I sound when I speak.
+voice-preview-spanish = Hola, así sueno cuando hablo.
+voice-preview-french = Bonjour, voici ma voix quand je parle.
+voice-preview-portuguese = Olá, esta é a minha voz quando eu falo.

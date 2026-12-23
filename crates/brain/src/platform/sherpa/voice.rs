@@ -5,10 +5,11 @@ use std::mem;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
-use kumochi_protocol::voice::SUPERTONIC_FILES;
+use kumochi_protocol::message::SpokenLanguage;
+use kumochi_protocol::voice::VoicePart;
 
 use super::super::library::{PinError, check_pin};
-use super::super::speech_wire::{VoiceLanguage, check_speech, check_text};
+use super::super::speech_wire::{check_speech, check_text};
 use super::super::{ModelFiles, Untrusted};
 use super::abi::{GeneratedAudio, GenerationConfig, RawTts, TtsConfig};
 use super::{NativeError, Sherpa, c_path, untrusted};
@@ -31,15 +32,16 @@ impl Sherpa {
     /// Creates Supertonic's voice from the model files in `models`, each checked against its pin
     /// through the handle that keeps it from being changed until the voice drops.
     pub(crate) fn voice(&self, models: &Path) -> Result<Voice<'_>, NativeError> {
-        let pins = SUPERTONIC_FILES;
+        let mut files = VoicePart::SpokenRepliesMultilingual.files();
+        let pins = std::array::from_fn(|_| files.next().expect("the part lists seven files"));
         #[cfg(all(test, windows))]
         let pins = super::tests::voice_pins(self, pins);
-        let names = pins.each_ref().map(|pin| pin.name);
+        let names = pins.map(|pin| pin.name);
         let mut held = ModelFiles::open(models, &names).map_err(|error| match error {
             Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
             error => untrusted(error),
         })?;
-        for (file, pin) in held.files.iter_mut().zip(&pins) {
+        for (file, pin) in held.files.iter_mut().zip(pins) {
             check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
                 PinError::Mismatch => NativeError::Pin,
                 PinError::Io => NativeError::Load,
@@ -82,7 +84,7 @@ impl Voice<'_> {
     pub(crate) fn speak(
         &self,
         text: &str,
-        language: VoiceLanguage,
+        language: SpokenLanguage,
     ) -> Result<(u32, Vec<i16>), NativeError> {
         check_text(text)?;
         let text = CString::new(text).map_err(|_| NativeError::Input)?;
@@ -93,9 +95,10 @@ impl Voice<'_> {
         config.sid = SPEAKER;
         config.num_steps = STEPS;
         config.extra = match language {
-            VoiceLanguage::Spanish => c"{\"lang\":\"es\",\"seed\":42}",
-            VoiceLanguage::French => c"{\"lang\":\"fr\",\"seed\":42}",
-            VoiceLanguage::BrazilianPortuguese => c"{\"lang\":\"pt\",\"seed\":42}",
+            SpokenLanguage::English => c"{\"lang\":\"en\",\"seed\":42}",
+            SpokenLanguage::Spanish => c"{\"lang\":\"es\",\"seed\":42}",
+            SpokenLanguage::French => c"{\"lang\":\"fr\",\"seed\":42}",
+            SpokenLanguage::BrazilianPortuguese => c"{\"lang\":\"pt\",\"seed\":42}",
         }
         .as_ptr();
         // SAFETY: the engine is live, `config` matches c-api.h's layout, the strings outlive the
