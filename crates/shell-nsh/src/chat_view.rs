@@ -544,7 +544,7 @@ struct List {
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
     /// Counts what moves the reader, and the presses and page keys, with the diagram whose button was
     /// pressed since the last of either and its rows.
-    serial: Stored<(u64, u64, Option<(pictures::Place, Mapping)>)>,
+    serial: Stored<(u64, u64, Option<pictures::Pressed>)>,
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,

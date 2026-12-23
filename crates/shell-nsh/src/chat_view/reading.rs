@@ -10,7 +10,7 @@ use nsh_core::{KeyEvent, ListScrollPosition, keymap::Modifiers};
 
 use crate::ui::control::RING_REACH;
 
-use super::pictures::Place;
+use super::pictures::{Place, Pressed};
 use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
 };
@@ -579,7 +579,7 @@ impl List {
     }
 
     /// Drops what an earlier press still had to scroll, at once: a page key measures first.
-    fn press(self, on: Option<(Place, Mapping)>) {
+    fn press(self, on: Option<Pressed>) {
         self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
     }
 
@@ -587,7 +587,7 @@ impl List {
     /// `place` has the height its press gave it. Another press, a move by the reader or new rows
     /// drop that, and a list following its end keeps what is above it in place already.
     pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
-        let (serial, presses, pressed) = self.serial.get();
+        let (serial, count, pressed) = self.serial.get();
         let Some((_, rows)) = pressed.filter(|(pressed, _)| *pressed == place) else {
             return;
         };
@@ -599,8 +599,8 @@ impl List {
             else {
                 return;
             };
-            let same = self.serial.get() == (serial, presses, None)
-                && self.current_mapping() == Some(rows);
+            let same =
+                self.serial.get() == (serial, count, None) && self.current_mapping() == Some(rows);
             if !same || !self.active.get_untracked() || self.following_newest() {
                 return;
             }
