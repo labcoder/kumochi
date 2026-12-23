@@ -962,18 +962,13 @@ fn notice_rows(
         let said = refusal.get().map(Said::Text).or(given_back.get());
         composer.with(|c| notice(said, c))
     });
-    let returned_live = said_once(
+    let live = notice_live_region(
         composer,
         move || refusal.with(Option::is_none) && given_back.with(Option::is_some),
-        || true,
-    );
-    let shows_drawing = move || {
-        reminder.with(Option::is_none) && shown.get() == Some(Said::Text(Text::DrawingNotReturned))
-    };
-    let drawing_live = said_once(
-        composer,
-        move || composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned)),
-        shows_drawing,
+        move || {
+            reminder.with(Option::is_none)
+                && shown.get() == Some(Said::Text(Text::DrawingNotReturned))
+        },
     );
     let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
         key,
@@ -1013,10 +1008,7 @@ fn notice_rows(
             })
         })
         .element_ref(&warning)
-        .accessibility_live_region(move || {
-            let (returned, drawing) = (returned_live.get(), drawing_live.get());
-            if shows_drawing() { drawing } else { returned }
-        })
+        .accessibility_live_region(live)
         .focusable(reading)
         .focus_visible(focus_ring)
         .capture_keys(move || {
@@ -1050,6 +1042,23 @@ fn notice_rows(
         .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
         .text_color(|| theme().destructive),
     )
+}
+
+fn notice_live_region(
+    composer: Signal<Composer>,
+    shows_returned: impl Fn() -> bool + 'static,
+    shows_drawing: impl Fn() -> bool + Copy + 'static,
+) -> impl Fn() -> LiveRegion {
+    let returned = said_once(composer, shows_returned, || true);
+    let drawing = said_once(
+        composer,
+        move || composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned)),
+        shows_drawing,
+    );
+    move || {
+        let (returned, drawing) = (returned.get(), drawing.get());
+        if shows_drawing() { drawing } else { returned }
+    }
 }
 
 /// How a line about the words of the conversation the box is on is announced: politely as it comes
