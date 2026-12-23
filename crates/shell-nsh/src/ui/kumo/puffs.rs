@@ -25,7 +25,7 @@ use super::away::Picture;
 use super::view::{LateFrame, cloud};
 use super::{BODY, Place, Words};
 use crate::platform::app::dock_window_attributes;
-use crate::platform::shell::pull::KumoPull;
+use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::{ADOPTED, Dock as _, Os, PUFF_MARKER};
 
 /// The box one puff is drawn in, in points: room for the widest and its glow.
@@ -193,7 +193,7 @@ impl Behind {
 /// Gives the pull `lifted` shows its puffs. `under` says his own window shows, which the sheet
 /// goes behind.
 pub(super) fn behind(
-    lifted: Signal<Option<Body>>,
+    lifted: Signal<Option<Off>>,
     pulls: KumoPull,
     picture: Picture,
     under: Memo<bool>,
@@ -220,7 +220,7 @@ pub(super) fn behind(
     let closing = Rc::clone(&behind);
     cleanup(move || closing.borrow_mut().close());
     effect(move || {
-        if !behind.borrow_mut().step(lifted.get()) {
+        if !behind.borrow_mut().step(lifted.get().map(|off| off.body)) {
             return;
         }
         let behind = Rc::clone(&behind);
@@ -228,7 +228,8 @@ pub(super) fn behind(
         spawn(async move {
             loop {
                 next_frame().await;
-                if !behind.borrow_mut().step(lifted.get_untracked()) {
+                let at = lifted.get_untracked().map(|off| off.body);
+                if !behind.borrow_mut().step(at) {
                     return;
                 }
             }

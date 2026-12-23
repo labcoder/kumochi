@@ -545,6 +545,7 @@ fn inline_compaction_does_not_consume_or_leak_the_repair_hold() {
             JobAsk {
                 generation: Generation(1),
                 built: Built {
+                    left_out: false,
                     request: request(),
                     sources: vec![T],
                 },

@@ -4,13 +4,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::ShortcutChord;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_HOTKEY, WM_INPUT};
 
 use super::tests::{TestWindow, raw};
 use super::{EscapeHotkey, EventTime, Keys, KeysError};
 use crate::escape::SpeechEscapeOwner;
-use crate::input::{Edge, Event, Key};
+use crate::input::{Edge, Event, Key, PhysicalKey};
 
 #[test]
 fn wm_input_always_goes_on_to_def_window_proc() {
@@ -235,4 +236,63 @@ fn a_talk_escape_is_given_back_only_after_its_event_is_delivered() {
         assert_eq!(*seen.borrow(), delivered);
         assert!(!keys.escape_trusted());
     }
+}
+
+/// A hotkey names a chord's modifiers once each, whichever side. Mutations: read left keys alone;
+/// drop one.
+#[test]
+fn a_custom_chord_s_escape_has_its_modifiers_whichever_side() {
+    use super::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN};
+    for (modifiers, expected) in [
+        (1, MOD_CONTROL),
+        (2, MOD_CONTROL),
+        (1 | 2, MOD_CONTROL),
+        (4, MOD_ALT),
+        (4 | 32, MOD_ALT | MOD_SHIFT),
+        (16 | 128, MOD_SHIFT | MOD_WIN),
+        (1 | 4 | 64, MOD_CONTROL | MOD_ALT | MOD_WIN),
+    ] {
+        let chord = ShortcutChord::new(modifiers, Some(6)).unwrap();
+        assert_eq!(super::modifiers(chord), expected | MOD_NOREPEAT);
+    }
+}
+
+/// The edges that retire the default's Esc, a held function key's repeat among them, leave a
+/// custom chord's held. Its press resets the keys, and one queued behind its give-back is nobody's.
+/// Mutations: hold it as the default's; don't hear its press; reuse the default's id.
+#[test]
+fn a_custom_chord_s_escape_is_held_until_its_hold_gives_it_back() {
+    let keys = Keys::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&seen);
+    assert!(
+        keys.deliver
+            .set(Box::new(move |event, _| {
+                record.borrow_mut().push(event);
+                None
+            }))
+            .is_ok()
+    );
+    let chord = ShortcutChord::new(4, Some(6)).unwrap();
+    let lease = EscapeHotkey::register_with_chord(HWND::default(), &keys, chord).unwrap();
+    let press = usize::try_from(lease.1).unwrap();
+    let repeat = Event::Key {
+        key: Key::Other(PhysicalKey::new(0x40).unwrap()),
+        edge: Edge::Down,
+    };
+    let up = Event::Key {
+        key: Key::ChordSecond,
+        edge: Edge::Up,
+    };
+    for event in [repeat, up] {
+        let at = EventTime::new(Instant::now());
+        keys.forward(HWND::default(), event, None, at);
+    }
+    let fire = || keys.on_message(HWND::default(), WM_HOTKEY, WPARAM(press), LPARAM(0));
+    assert!(fire());
+    assert_eq!(seen.take(), [repeat, up, Event::Reset]);
+    drop(lease);
+    assert!(!fire());
+    assert_eq!(seen.take(), []);
+    assert!(keys.escape_trusted());
 }

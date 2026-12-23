@@ -239,6 +239,10 @@ impl crate::platform::Dock for super::Mac {
         super::binding::place_puffs(frame, scale)
     }
 
+    fn tell(event: NativeEvent) {
+        super::binding::tell(event);
+    }
+
     fn offer(id: Option<u64>) -> Option<bool> {
         Some(offer(id))
     }

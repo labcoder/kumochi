@@ -113,6 +113,7 @@ fn built(choice: Option<&str>, tools: Vec<ToolSchema>) -> Input {
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: None,
                 instructions: String::new(),
@@ -674,6 +675,7 @@ fn note_local(core: &mut Coordinator, input: &Input) {
             )
             .unwrap(),
             screen: false,
+            window: Some(crate::context::window::Window::of(Some(32_768))),
         }));
     }
 }
@@ -1722,6 +1724,75 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
         Ok(failed(Some(local_moved())))
     );
     assert_eq!(core.local_tag(&request), None);
+}
+
+/// A run whose server gives no context size in its list asks for it once its first build is
+/// accepted, and builds again with the answer; a build after that asks nothing. Only the answer to
+/// the build that waits counts, once.
+#[test]
+fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_context() {
+    use crate::context::window::Window;
+
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let ready = kind_ready(local, 5);
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    note_local(&mut core, &ready);
+    core.handle(ready).expect("never stale");
+    let unasked = crate::coordinator::LocalArrival {
+        window: None,
+        ..core.local_arrival().expect("arrived").clone()
+    };
+    core.set_local_arrival(Some(unasked.clone()));
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "hi".into(),
+    })
+    .expect("a turn is never stale");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    let Input::ContextBuilt(unsized_build) = built_on(local, "haiku") else {
+        unreachable!("a build result");
+    };
+    let unsized_build = ContextBuilt {
+        result: Err(crate::coordinator::Unbuilt::Unsized),
+        ..unsized_build
+    };
+    let key = unsized_build.key;
+    let asked = core
+        .handle(Input::ContextBuilt(unsized_build))
+        .expect("current");
+    assert!(
+        matches!(asked.as_slice(), [Effect::ArmDeadlineAt { run: R, .. }, Effect::SizeLocal { key: asked, local }]
+            if *asked == key && *local == unasked),
+        "{asked:?}"
+    );
+    let answer = |key, size| Input::LocalSized {
+        key,
+        size: Ok(size),
+    };
+    let displaced = BuildKey {
+        attempt: key.attempt + 1,
+        ..key
+    };
+    assert_eq!(
+        core.handle(answer(displaced, Some(8_192))),
+        Err(crate::coordinator::Stale)
+    );
+    let rebuilt = core.handle(answer(key, Some(32_768))).expect("current");
+    let [Effect::Store(StoreOp::BuildContext(build))] = rebuilt.as_slice() else {
+        panic!("the request is built: {rebuilt:?}");
+    };
+    assert_eq!(build.arrived.window(), Some(Window::of(Some(32_768))));
+    assert_eq!(
+        core.handle(answer(key, Some(4_096))),
+        Err(crate::coordinator::Stale),
+        "an answer counts once"
+    );
+    assert_eq!(
+        core.arrived_now().window(),
+        None,
+        "the next run asks for itself"
+    );
 }
 
 /// A turn pinned to `ChatGPT` arrived while only the local server was ready. Retiring it before

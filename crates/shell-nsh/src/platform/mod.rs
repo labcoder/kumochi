@@ -365,6 +365,9 @@ pub(crate) trait Dock {
         false
     }
 
+    /// Tells the pump `event` from the UI thread.
+    fn tell(_event: NativeEvent) {}
+
     /// Puts the puffs' sheet at `frame` as [`Self::place_kumo`] does his window, and directly
     /// behind that window while it is there.
     fn place_puffs(_frame: [i32; 4], _scale: f32) -> bool {
