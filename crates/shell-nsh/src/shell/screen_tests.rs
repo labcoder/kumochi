@@ -476,6 +476,7 @@ fn ready_on(generation: u64) -> [LinkEvent; 3] {
     let voice = VoiceView {
         speech_input: PartState::Ready,
         spoken_replies: PartState::Ready,
+        multilingual: None,
     };
     let [settings, models] = defaulted(generation, &luna());
     [

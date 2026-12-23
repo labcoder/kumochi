@@ -140,6 +140,7 @@ fn voice_tags_are_pinned() {
                 key: ErrorKey::VoiceCorrupt,
                 installed: false,
             },
+            multilingual: None,
         },
         VoiceView {
             speech_input: PartState::Failed {
@@ -147,6 +148,7 @@ fn voice_tags_are_pinned() {
                 installed: true,
             },
             spoken_replies: downloading,
+            multilingual: Some(downloading),
         },
     ] {
         let bytes = postcard::to_allocvec(&view).expect("encodes");

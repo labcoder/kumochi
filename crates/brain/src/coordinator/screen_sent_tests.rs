@@ -529,7 +529,7 @@ fn sent_on_with(picked: crate::coordinator::Picked) -> Coordinator {
     assert!(
         begun.iter().any(|effect| matches!(
             effect,
-            Effect::Store(StoreOp::BeginTurn { audience: Audience::SentOn(only), .. })
+            Effect::Store(StoreOp::BeginTurn { audience: Audience::SentOn(only), written: true, .. })
                 if *only == captured()
         )),
         "{begun:?}"

@@ -1758,6 +1758,7 @@ fn history_event(store: &Store, id: u64, kind: PageEventKind, text: &str) -> Pag
         kind,
         text: text.to_owned(),
         cut: false,
+        written: false,
     }
 }
 

@@ -92,6 +92,7 @@ fn new_hold_stores_exact_words_once_only_after_submit() {
             app: None,
             run: RunId(10),
             text: "recognized-history-sentinel".into(),
+            written: true,
             screen: None,
             local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),

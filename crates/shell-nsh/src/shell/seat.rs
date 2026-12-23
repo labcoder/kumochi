@@ -107,7 +107,8 @@ impl<H: Hosts> Desk<H> {
             Ask::Pose(pose) => return [self.pose(&pose), None],
             // Hidden meanwhile, his window wasn't shown again, and no press could take him.
             Ask::Uncovered if self.perch.host().is_none() => {
-                self.hosts.stand(None);
+                self.down = true;
+                self.raise();
             }
             Ask::Uncovered if self.perch.body().is_some() => {
                 return [self.follow(Look::Stay(true)), None];

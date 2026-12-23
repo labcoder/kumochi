@@ -201,32 +201,35 @@ pub(super) fn card(
                     let sized = grows.get() || large.get().is_some();
                     sized && face.with(Option::is_some)
                 };
-                let buttons = buttons(&words, pictures, at, reads, large, computed(sized));
+                let pressed = move |at| {
+                    if let Some(list) = list {
+                        list.pressed(at, row.key, frame);
+                    }
+                };
+                let buttons = buttons(&words, pictures, at, reads, large, computed(sized), pressed);
                 view().element_ref(&under).child(buttons)
             },
         ))
 }
 
 /// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
-fn buttons(
+fn buttons<P: Fn(Place) + Copy + 'static>(
     words: &Rc<Strings>,
     pictures: Pictures,
     at: Memo<Option<Place>>,
     reads: Memo<bool>,
     large: Memo<Option<Place>>,
     sized: Memo<bool>,
-) -> impl IntoElement + use<> {
+    pressed: P,
+) -> impl IntoElement + use<P> {
     let word = {
         let words = Rc::clone(words);
         move |text| words.get(text)
     };
-    let list = use_context::<List>();
     let press = move |act: fn(Pictures, Place)| {
         move || {
             if let Some(at) = at.get_untracked() {
-                if let Some(list) = list {
-                    list.pressed(at);
-                }
+                pressed(at);
                 act(pictures, at);
             }
         }

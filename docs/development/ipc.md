@@ -788,13 +788,15 @@ flowchart LR
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
 | `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`, optional `app`), `next` |
 | `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `working`, `as_of_ms`), `Changed` or `Narrow` |
-| `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
+| `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`, `written`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
 An event request walks from its exclusive id in the requested direction. The reply is
 always newest first; `next` is the farthest id actually sent in that direction.
 `created_ms` is the stored Unix time for display; ids still order every page. These
 frames use the existing exact-build handshake, not mixed-build decoding.
+`written` is true only for a turn stored as typed or spoken by the person (`runs.written`): false for
+one Kumochi composed, one stored before store version 23 and every other event.
 
 The plain list and search attach the same read-only task fact from the page's store snapshot.
 Kumo's chat has no task fact. A task carries its latest saved run ID and outcome, last real
@@ -893,12 +895,16 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
-  mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
+  mixed pair first. The settings exchanges still carry only name and length in a recording.
   `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
   `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
   ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
   `SettingsOp::ListLocalModels` appends tag 26, and `ControlToShell::LocalModels` (52) answers the last
   one with what the server at its address lists, or why that wasn't read.
+  `SettingsOp::SetSpokenLanguage` appends tag 27, and `SettingsView.spoken_language` follows the help
+  instructions. `VoiceView.multilingual` follows the two parts it had, and is empty where the brain
+  can't offer that voice. Recordings keep `VoiceView`'s payload, so their format is now `KTAP`
+  version 4, and `pipe-dump` refuses an older file at its header.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

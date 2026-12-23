@@ -702,6 +702,7 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
             microphone: None,
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: kumochi_protocol::message::SpokenLanguage::English,
         },
         answer: false,
     }
@@ -1987,6 +1988,7 @@ fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
                 kind: PageEventKind::User,
                 text: "first".into(),
                 cut: false,
+                written: false,
             }],
         },
     });
