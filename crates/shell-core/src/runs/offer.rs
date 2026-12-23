@@ -9,12 +9,15 @@ use kumochi_protocol::message::{
 
 use super::{MODEL_READ_RETRY, MODEL_READ_TIME, Runs, ScreenLine, ScreenTarget};
 
-/// What `state` says of every target: a refusal no model changes. A typed-only offer is the
-/// user's switch for any other target than its own.
+/// What `state` says of every target: a refusal no model changes. With the user's switch off, what
+/// a typed message may do on one model says only the switch of any other.
 fn global(state: &ScreenHolds) -> Option<ScreenHolds> {
-    match state.for_hold() {
-        Err(off @ (ScreenOff::TurnedOff | ScreenOff::Unsupported)) => Some(ScreenHolds::Off(off)),
-        _ => None,
+    match state {
+        ScreenHolds::Off(ScreenOff::TurnedOff | ScreenOff::Unsupported) => Some(state.clone()),
+        ScreenHolds::TypedOnly { .. } | ScreenHolds::TypedOff(_) => {
+            Some(ScreenHolds::TypedOff(ScreenOff::NotReady))
+        }
+        ScreenHolds::On { .. } | ScreenHolds::Off(_) => None,
     }
 }
 
@@ -37,7 +40,7 @@ impl Asked {
     fn permits(&self, state: &ScreenHolds) -> bool {
         state.for_typed().is_ok_and(|offer| {
             offer.connection == self.model.connection && *offer.slug == self.model.slug
-        }) || matches!(state, ScreenHolds::Off(_))
+        }) || matches!(state, ScreenHolds::Off(_) | ScreenHolds::TypedOff(_))
     }
 }
 

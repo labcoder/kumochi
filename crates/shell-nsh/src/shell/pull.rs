@@ -23,8 +23,8 @@ pub(crate) const PULL_ENABLED: bool = false;
 pub(crate) enum Origin {
     /// The dock's open peek, held open for the pull.
     Dock,
-    /// Another app's window, where he rested as this body.
-    App(Body),
+    /// Another app's window, where he sat like this.
+    App(Perched),
 }
 
 impl Origin {
@@ -144,6 +144,12 @@ impl KumoPull {
         if !self.0.enabled || self.held().is_some() {
             return false;
         }
+        let sat = self.0.seat.get().map(|seat| seat.revision);
+        if let Origin::App(seat) = origin
+            && sat != Some(seat.revision)
+        {
+            return false;
+        }
         let Some(home) = self.rest(origin) else {
             return false;
         };
@@ -179,10 +185,14 @@ impl KumoPull {
         self.0.offer.set(None);
         if let PullInput::Landed(seat) = input {
             self.0.seat.set(Some(seat));
-            live.origin = Origin::App(seat.body);
+            live.origin = Origin::App(seat);
             live.lift.return_to(seat.body, now);
             self.show(Some(live));
             return;
+        }
+        // The seat he was taken from is told as over before the pull is.
+        if self.0.seat.get().is_none() {
+            live.origin = Origin::Dock;
         }
         let home = self
             .home(live.origin)
@@ -310,7 +320,7 @@ impl KumoPull {
         match origin {
             Origin::Dock if self.0.seat.get().is_some() => None,
             Origin::Dock => pull_body(self.0.dock.get()?),
-            Origin::App(body) => Some(body),
+            Origin::App(_) => self.0.seat.get().map(|seat| seat.body),
         }
     }
 
@@ -360,7 +370,9 @@ impl KumoPull {
         self.0.live.set(live);
         self.0.framing.set(frames);
         self.tell_away();
-        let seat = self.0.seat.get();
+        // In the hand he is on no seat, though the pull may still give one back.
+        let held = live.is_some_and(|live| live.held.is_some());
+        let seat = self.0.seat.get().filter(|_| !held);
         let body = live.map(|live| live.lift.body(now));
         let off = body.or(seat.map(|seat| seat.body)).map(|body| Off {
             body,
@@ -427,17 +439,58 @@ mod tests {
         let later = now + Duration::from_secs(1);
         assert!((width(&pulled(now), later) - 48.0).abs() < 0.25);
         let pulls = KumoPull::enabled();
-        let small = Body {
-            floor: [300.0, 200.0],
-            width: 32.0,
-        };
-        assert!(pulls.grab(7, Origin::App(small), [300, 190], now));
+        let small = seat(4, 300.0);
+        pulls.perched(Some(small), now);
+        assert!(pulls.grab(7, Origin::App(small), [300, 290], now));
         assert!((width(&pulls, later) - 48.0).abs() < 0.25);
         pulls.step(PullInput::Lost, later);
+        let rest = later + Duration::from_secs(1);
+        assert!((width(&pulls, rest) - 32.0).abs() < 0.25, "on it again");
+    }
+
+    /// Mutations: take him from a seat he has left; draw him on it in the hand; go back to where the
+    /// seat was when he was taken; fly back to a seat that is over; hold the dock.
+    #[test]
+    fn a_pull_off_his_seat_goes_back_to_it_as_it_is_now_or_home() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let rest = later + Duration::from_secs(1);
+        let taken = || {
+            let pulls = pulled(now);
+            pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+            pulls.sample(later, FULL);
+            assert!(!pulls.grab(8, Origin::App(seat(3, 500.0)), [500, 290], later));
+            assert!(pulls.grab(8, Origin::App(seat(4, 500.0)), [500, 290], later));
+            assert!(!pulls.holds_dock());
+            let off = pulls.sample(later, FULL).0.expect("held");
+            assert_eq!((off.body, off.seat), (seat(4, 500.0).body, None));
+            pulls.step(PullInput::Move([900, 600]), later);
+            pulls
+        };
+
+        let pulls = taken();
+        pulls.perched(Some(seat(6, 560.0)), later);
+        assert!(pulls.held().is_some());
+        pulls.step(PullInput::Escaped, later);
+        let off = pulls.sample(later, FULL).0.expect("on his way");
+        assert!((off.body.floor[0] - 560.0).abs() > 50.0, "no jump");
+        let off = pulls.sample(rest, FULL).0.expect("seated");
         assert_eq!(
-            pulls.sample(later + Duration::from_secs(1), FULL),
-            (None, false)
+            (off.body, off.seat),
+            (seat(6, 560.0).body, Some(seat(6, 560.0)))
         );
+
+        let pulls = taken();
+        pulls.perched(None, later);
+        pulls.step(PullInput::Up([900, 600]), later);
+        assert!(
+            pulls
+                .sample(later, FULL)
+                .0
+                .is_some_and(|off| off.seat.is_none())
+        );
+        assert_eq!(pulls.sample(rest, FULL), (None, false), "on the peek");
+        assert!(!pulls.away());
     }
 
     #[test]
