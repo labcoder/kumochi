@@ -35,6 +35,23 @@ pub(crate) fn picture(ink: AdaptiveColor) -> Painter {
         .stroke()
 }
 
+/// A screen: a display on its stand.
+pub(crate) fn screen(ink: AdaptiveColor) -> Painter {
+    pen(ink)
+        .begin_path()
+        .round_rect(
+            bounds(point(px(1.5), px(2.0)), size(px(11.0), px(7.5))),
+            px(1.5),
+        )
+        .stroke()
+        .begin_path()
+        .move_to(7.0, 9.5)
+        .line_to(7.0, 12.0)
+        .move_to(4.5, 12.0)
+        .line_to(9.5, 12.0)
+        .stroke()
+}
+
 /// Takes something away.
 pub(crate) fn cross(ink: AdaptiveColor) -> Painter {
     pen(ink)

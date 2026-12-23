@@ -249,6 +249,12 @@ typed-screen-window = Your screen can't be included while Chat is open as a wind
 typed-screen-image = Remove the image first to include your screen.
 typed-screen-other = Your screen was added or removed as you sent. Check it, then send again. Nothing was sent.
 typed-screen-removed = Your screen was removed from this message. To send it, include it again.
+# The screen button by what it does, and its chip. Its note and a screen reader say the -ready line.
+typed-screen-include = Include your screen
+typed-screen-chip = Your screen
+typed-screen-remove = Don't include your screen
+typed-screen-ready = When you send this message, one screenshot of your screen goes to { $model } with it.
+typed-screen-ready-unsure = When you send this message, one screenshot of your screen goes with it.
 # A press while the box holds an attached image that can't go with it.
 attach-not-ready = The image isn't ready to send yet. Nothing was sent.
 attach-picking = Finish choosing an image first. Nothing was sent.
