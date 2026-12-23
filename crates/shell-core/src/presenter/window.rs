@@ -144,13 +144,13 @@ impl Presenter {
         head.step
             .validate(scene.state.view(), &scene.rest)
             .map_err(|_| ConsumeError::Stale)?;
-        let before = scene.view.card_geometry();
         let mut activation = scene
             .view
             .prepare_activation(&head.step, scene_time, segment_ms)
             .map_err(|_| ConsumeError::Stale)?;
+        let begin = scene.state.view().header();
         if let Some((stage, band)) =
-            self.stage_for(id, scene.state.view().header(), activation.view())
+            self.stage_for(id, begin, activation.view(), &self.selected_cards)
         {
             activation.set_band(stage, band);
         }
@@ -249,8 +249,7 @@ impl Presenter {
                 sum.max(ready.step.after.paint_work())
             });
         scene.pending_consumption = None;
-        let after = scene.view.card_geometry();
-        self.refresh_kept_after(id, before, after);
+        self.refresh_kept_after(id);
         self.returned.fetch_add(bytes, Ordering::Relaxed);
         let step = ConsumedStep {
             step,
