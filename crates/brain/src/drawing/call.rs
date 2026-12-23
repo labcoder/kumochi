@@ -574,8 +574,13 @@ impl Drawing {
             targets
                 .iter()
                 .map(|target| {
-                    self.live(target.scene)
-                        .map(|index| &self.scenes[index].state)
+                    self.live(target.scene).map(|index| {
+                        let held = &self.scenes[index];
+                        small::Diagram {
+                            state: &held.state,
+                            started_here: held.committers.first() == Some(&Some(call.run)),
+                        }
+                    })
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or(small::SmallError::StaleTarget)
