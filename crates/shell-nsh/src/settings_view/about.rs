@@ -183,6 +183,7 @@ fn licenses(
             .content(
                 view()
                     .items_center()
+                    .text_center()
                     .pt(px(4.0))
                     .gap(|| px(if large_text() { 8.0 } else { 0.0 }))
                     .children(links),
