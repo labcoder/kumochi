@@ -65,6 +65,7 @@ impl Coordinator {
 
     /// A pair starts or is lost: its reads are cancelled and none of its answers go out again.
     pub(super) fn begin_model_session(&mut self) {
+        self.task_app = None;
         let choices = &mut self.model_choices;
         choices.session = choices
             .session

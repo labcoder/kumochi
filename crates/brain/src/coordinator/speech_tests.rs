@@ -1140,6 +1140,7 @@ fn a_new_turn_while_draining_revokes_the_old_speech_and_starts_at_once() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: next,
                 text: "next".into(),
                 screen: None,

@@ -6,7 +6,8 @@ use std::fmt;
 #[cfg(test)]
 use kumochi_protocol::message::ModelChoice;
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ConnectionKind, EventId, RunId, SavedChoice, ThreadId, ThreadKind,
+    AppName, ChoiceRead, ChoiceRev, ConnectionKind, EventId, RunId, SavedChoice, ThreadId,
+    ThreadKind,
 };
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
@@ -16,6 +17,17 @@ use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
 use crate::context::{Body, ConnectionTag, Item, Summary};
 use crate::engines::CallId;
+
+/// SQL for whether a reader may have event `e` of run `s`, by its [`Reader::local_tag`] as `?2` and
+/// its [`Reader::answering`] as `?3` and `?4`.
+macro_rules! reads {
+    () => {
+        "CASE WHEN ?2 IS NULL THEN s.cloud = 1 OR (s.id = ?3 AND s.sent_on = ?4)
+         ELSE s.local_tag IS ?2 OR ((s.cloud = 1 OR s.sent_on IS NOT NULL)
+                                    AND e.kind IN ('user', 'assistant_text'))
+         END"
+    };
+}
 
 /// A thread as a reference finds it.
 #[derive(Clone, PartialEq, Eq)]
@@ -236,21 +248,19 @@ impl Snapshot<'_> {
     ) -> Result<(Vec<Item>, bool), StoreError> {
         let thread = sql_id(thread.0, StoreError::NoThread)?;
         let after = after.map_or(Ok(0), |id| sql_id(id.0, StoreError::Read))?;
-        let mut statement = self.0.prepare(
+        let mut statement = self.0.prepare(concat!(
             "SELECT e.id, e.run, e.kind, coalesce(e.text, ''), coalesce(e.body, '')
              FROM events e JOIN runs s ON s.id = e.run
-             WHERE e.thread = ?1 AND e.id > ?2
+             WHERE e.thread = ?1 AND e.id > ?5
              AND e.run NOT IN (SELECT o.run FROM runs r JOIN events o ON o.id = r.repeats
                                WHERE r.thread = ?1 AND o.run IS NOT NULL)
              AND e.kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
-             AND CASE WHEN ?3 IS NULL THEN s.cloud = 1 OR (s.id = ?4 AND s.sent_on = ?5)
-                 ELSE s.local_tag IS ?3 OR ((s.cloud = 1 OR s.sent_on IS NOT NULL)
-                                            AND e.kind IN ('user', 'assistant_text'))
-                 END
-             ORDER BY e.id DESC",
-        )?;
+             AND ",
+            reads!(),
+            " ORDER BY e.id DESC"
+        ))?;
         let (run, sent_on) = reader.answering();
-        let mut rows = statement.query(params![thread, after, reader.local_tag(), run, sent_on])?;
+        let mut rows = statement.query(params![thread, reader.local_tag(), run, sent_on, after])?;
         let mut items: Vec<Item> = Vec::new();
         let (mut bytes, mut stopped) = (0_usize, false);
         while let Some(row) = rows.next()? {
@@ -281,6 +291,44 @@ impl Snapshot<'_> {
         }
         items.reverse();
         Ok((items, stopped))
+    }
+
+    /// The app `thread` was started from, when `reader` may read the message that brought its name:
+    /// the thread's first, or one that repeats it.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn linked_app(
+        &self,
+        thread: ThreadId,
+        reader: Reader<'_>,
+    ) -> Result<Option<AppName>, StoreError> {
+        let (run, sent_on) = reader.answering();
+        let app: Option<String> = self
+            .0
+            .query_row(
+                concat!(
+                    "WITH RECURSIVE brought(id) AS (
+                         SELECT min(id) FROM events WHERE thread = ?1 AND kind = 'user'
+                         UNION
+                         SELECT o.id FROM brought b JOIN runs r ON r.repeats = b.id
+                         JOIN events o ON o.run = r.id AND o.kind = 'user')
+                     SELECT app FROM threads WHERE id = ?1 AND app IS NOT NULL
+                     AND EXISTS(SELECT 1 FROM brought b JOIN events e ON e.id = b.id
+                                JOIN runs s ON s.id = e.run WHERE ",
+                    reads!(),
+                    ")"
+                ),
+                params![
+                    sql_id(thread.0, StoreError::NoThread)?,
+                    reader.local_tag(),
+                    run,
+                    sent_on
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(app.and_then(|app| AppName::new(&app).ok()))
     }
 
     /// The thread's newest `max` deletion notes after `after`, oldest first.
