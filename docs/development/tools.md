@@ -182,17 +182,22 @@ Screen mark coordinates never feed either fingerprint. Explicit ids and the scen
 duplicate and reuse checks still apply; a later change needs a new step id or no written id.
 Only the resulting ordinary v1 record is written, not a new record type.
 
-The small local drawing adapter (`drawing/small.rs`) is currently test-only, with no tool offered.
-It expands links or shape presets into the same complete draw records. Labels identify boxes
-exactly, and numbered stages become ordinary steps. Empty lists are ignored; when both lists
-contain items, links win and the result says so. Adding a link already in the diagram writes
-nothing. A text shape is merged only when it repeats exactly one shape label at the same position.
-The adapter uses the current scene's live objects for additions, so existing boxes and links
-keep their IDs. Local models often can't change or remove part of a drawing correctly. The small
-form does not remove anything in place. An explicit `redraw: true` takes a nonempty final diagram
-in one stage and plans a fresh scene rather than deleting any old objects. If the list already
-includes every current box and arrow, it is just an addition. A redraw that would lose styling
-or other unsupported details is refused. An empty list never clears a drawing.
+The local route, gated by `LOCAL_CHAT`, prefers the full `records` tool when it fits. In a smaller
+context it can offer compact create and add as `draw` instead. Only a complete compact call from
+a finished round runs. The adapter expands
+one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
+same checked records. Labels match exactly; numbered stages become ordinary steps. Empty lists
+are ignored; when both lists contain items, links win and the result says so. Adding a link
+already in the diagram writes nothing. A text shape merges only with one identical shape label
+at the same position.
+
+Links use the unique eligible same-thread overlay from the same local server, if any. Admission
+checks the target set and revisions captured by the build. Ambiguous or stale targets are refused.
+New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
+New overlays require room without evicting another drawing. Shapes create a separate overlay.
+The offer and active parser do not accept `redraw`. Omission never removes anything, and the model
+is instructed to say it cannot remove existing objects. The dormant replacement planner is
+exercised in tests only. Native history pairs the original compact call with its own result.
 Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
 `brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original
 canvas when a continuation restates `size`; the screen still requires its stamped size.

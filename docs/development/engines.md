@@ -917,14 +917,14 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
 
 | Context | Answer (`max_tokens`) | Request, at 3 bytes a token | Drawing |
 | --- | --- | --- | --- |
-| Not reported, taken as 4,096 | 1,024 | 9,216 bytes | No |
-| 16,384 | 4,096 | 36,864 bytes | No |
-| 32,768 | 4,096 | 86,016 bytes | Yes |
+| Not reported, taken as 4,096 | 1,024 | 9,216 bytes | Compact |
+| 16,384 | 4,096 | 36,864 bytes | Compact |
+| 32,768 | 4,096 | 86,016 bytes | Full |
 
 - The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is a guess on the low
   side, since a server either refuses an overlong request or cuts it without saying so.
-- `window::drawing` is the one place that picks the drawing tool a request is offered: `draw`, or
-  none when its description would take over half the request. The request then says nothing of
+- `window::drawing` picks the full `draw` if it fits in half the request, the compact `draw`
+  otherwise if it fits, or neither. Without a tool, the request says nothing of
   drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't draw here and why.
 - Older whole runs go first. The first request that leaves one out stores an `older_left_out` line
   ([store.md](store.md)), which the chat shows once until the thread's model changes. A run whose
@@ -934,9 +934,12 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
 - A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
   that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 
-**What it draws.** A scene a local run drew in is `Author::Local` with the server's tag: only that
-server's runs get it on their `Drawings on screen` line, whoever draws in it later. Its steps are
-stored `protected`, so after a restart no model does.
+**What it draws.** The compact offer creates diagrams and shapes or adds boxes and arrows; it
+cannot remove anything. Compact calls go through the draw validator after the native round finishes
+and return their results to the model. A run moved to a local model builds a fresh request with that
+server's context size and offers no cloud tools. A scene a local run drew in is `Author::Local` with
+the server's tag: only that server's runs get it on their `Drawings on screen` line, whoever draws
+in it later. Its steps are stored `protected`, so after a restart no model does.
 
 The other tools either quote a local task as unavailable or leave the machine, so none is
 offered.
@@ -960,10 +963,10 @@ written. A screen that went as not included is kept with its turn, which goes on
 A picture that may no longer go, such as one whose server stopped taking pictures before
 admission, goes as not included with its fixed line, as on every route. The request then holds the picture after the newest user message, its screen lines
 after it, and the lease carries the coordinator's picture grant, without which the transport
-connects to nothing. A pictured round's calls and results are stored as the task's own rows, its
-screen draws without their boxes (`drawing::stored_item` reads a chat call's `function` as it
-reads a Responses call), and they replay only to the same server, so no `screen_model` scrubbing
-is needed.
+connects to nothing. A pictured local round's calls and results are stored as the task's own
+rows and replay only to that server. A valid compact `draw` call keeps its original arguments;
+an invalid compact call's argument object is emptied so it cannot keep screen coordinates from
+a refused full envelope.
 
 **What it refuses.** Admission fails an oversized local run rather than compacting. No title
 or summary job starts on a local route, and the store-side job and compaction reads refuse one

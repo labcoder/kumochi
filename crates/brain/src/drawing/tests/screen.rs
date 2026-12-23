@@ -455,7 +455,7 @@ fn recovery_leaves_out_a_screen_scene_and_restores_the_scene_beside_it() {
     );
 }
 
-/// A Chat Completions call, as the local route stores one, is read the same way: a screen call's
+/// A full Chat Completions draw envelope is read the same way: a screen call's
 /// records lose their boxes and the chat encoder still takes it back whole, while a card call
 /// stays as it came. Mutation: read only the Responses shape.
 #[test]
@@ -486,6 +486,27 @@ fn a_chat_screen_call_keeps_its_records_without_boxes() {
     );
     let item = chat(std::str::from_utf8(&card).expect("UTF-8"));
     assert_eq!(stored_item(item.clone()).bytes(), item.bytes());
+}
+
+#[test]
+fn a_pictured_local_round_keeps_compact_draw_arguments_but_cannot_store_screen_records() {
+    let chat = |args: &str| {
+        let item =
+            json!({"id":"call_0","type":"function","function":{"name":"draw","arguments":args}});
+        Opaque::new(serde_json::to_vec(&item).expect("fixture")).expect("a small item")
+    };
+    let compact = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let screen = String::from_utf8(envelope(&screen_begin("marks", ""), &[marked("s1", "x")]))
+        .expect("JSON");
+    for (args, expected) in [(compact, compact), (screen.as_str(), "{}")] {
+        let stored = crate::drawing::stored_small_item(chat(args));
+        let call = crate::connections::chat::request::Call::stored(stored.bytes()).expect("a call");
+        let call = call.call();
+        assert_eq!(
+            (call.id, call.name, call.arguments),
+            ("call_0", "draw", expected)
+        );
+    }
 }
 
 #[test]

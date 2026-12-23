@@ -1995,6 +1995,14 @@ fn key_offered() -> Coordinator {
 
 /// A run on `kind`'s route, tag 41, whose first round offers the provider-streamed draw.
 fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> Coordinator {
+    offered_with(kind, model, None)
+}
+
+fn offered_with(
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -2032,22 +2040,27 @@ fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> C
             _ => None,
         })
         .expect("build");
-    let started = key_build(
-        &mut core,
-        key,
-        Some(RunSnapshot {
-            origin: Origin::Task(T),
-            assistant: AssistantName::new("Kumo").expect("name"),
-            user: None,
-            choice: Some(ModelChoice {
-                connection: kind,
-                model,
-                effort: Effort::Low,
-            }),
-            connection: ConnectionTag(41),
-            help_instructions: None,
+    let Input::ContextBuilt(mut built) = super::built(key, vec![T]) else {
+        panic!("a build");
+    };
+    if let Some(tool) = tools {
+        built.result.as_mut().expect("built").request.tools = vec![tool];
+    }
+    built.snapshot = Some(RunSnapshot {
+        origin: Origin::Task(T),
+        assistant: AssistantName::new("Kumo").expect("name"),
+        user: None,
+        choice: Some(ModelChoice {
+            connection: kind,
+            model,
+            effort: Effort::Low,
         }),
-    );
+        connection: ConnectionTag(41),
+        help_instructions: None,
+    });
+    let started = core
+        .handle(Input::ContextBuilt(built))
+        .expect("current build");
     assert!(
         started
             .iter()
@@ -5519,6 +5532,79 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
         assert_eq!(key, (shown, vec![false], false, true));
         assert_eq!(local, key);
     }
+}
+
+#[test]
+fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() {
+    use crate::engines::Opaque;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let scratch = Scratch::new("provider-local-draw");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("a compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    let args = r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let opaque = Opaque::new(
+        serde_json::to_vec(&json!({
+            "id":"call_0", "type":"function",
+            "function":{"name":"draw","arguments":args}
+        }))
+        .expect("native call JSON"),
+    )
+    .expect("bounded native call");
+    start(&mut core, "call_0");
+    assert_eq!(delta(&mut core, "call_0", args), []);
+    assert_eq!(ready(&mut core, "call_0", args), []);
+    assert_eq!(
+        send(
+            &mut core,
+            TurnEvent::OutputItem {
+                index: 0,
+                item: opaque.clone()
+            }
+        ),
+        []
+    );
+    assert_eq!(
+        store
+            .drawing_scenes()
+            .expect("no partial scene")
+            .scenes
+            .len(),
+        0
+    );
+
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let mut effects = drain(&mut core, &mut store, finished);
+    assert_prefix(&store, &["small-4"]);
+    let scene = store.drawing_scenes().expect("local scene").scenes[0].scene;
+    effects.extend(
+        core.handle(Input::Drawing(crate::drawing::Input::StepReady {
+            run: R,
+            scene,
+            index: 0,
+        }))
+        .expect("first step prepared"),
+    );
+    let committed = result(&effects);
+    assert_eq!(
+        committed.output,
+        ToolOutput::Text("drawn: [small-4]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; This tool cannot remove existing boxes or arrows.".into())
+    );
+    let stored = commit_result(&mut core, &mut store, &scratch, &committed);
+    let round = stored
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+            _ => None,
+        })
+        .expect("native round with its result");
+    assert_eq!(round.connection.kind, ConnectionKind::LocalChat);
+    assert_eq!(round.items, [opaque]);
+    assert_eq!(round.calls, [(id("call_0"), committed.output)]);
 }
 
 #[test]

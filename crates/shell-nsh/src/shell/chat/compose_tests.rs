@@ -345,12 +345,16 @@ impl Opened {
 
     /// Kumo's history reads `kind` as its one message, event 1.
     fn stored(&mut self, kind: PageEventKind) {
+        self.stored_words(kind, "my words".into());
+    }
+
+    fn stored_words(&mut self, kind: PageEventKind, text: String) {
         self.paged(vec![PageEvent {
             id: EventId(1),
             created_ms: 0,
             run: None,
             kind,
-            text: "my words".into(),
+            text,
             cut: false,
         }]);
     }
@@ -573,6 +577,26 @@ fn a_box_entered_before_the_pair_opens_goes_online_as_it_connects_with_no_input(
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     shell.chat_settle(Instant::now());
     assert_eq!(composers(&mut shell), [true], "the offline line clears");
+}
+
+#[cfg(windows)]
+#[test]
+fn sending_by_box_repeat_or_voice_returns_to_the_latest_message() {
+    for send in [
+        |chat: &mut Opened| assert_eq!(cleared(&chat.send("new")), ["new"]),
+        |chat: &mut Opened| {
+            chat.repeat();
+            assert_eq!(chat.repeats().len(), 1);
+        },
+        |chat: &mut Opened| hold_tests::thinking_in_chat(&mut chat.shell),
+    ] {
+        let mut chat = chat_open();
+        let _ = chat.field();
+        chat.stored_words(PageEventKind::FailedUser, "An earlier message. ".repeat(90));
+        crate::platform::chat_view::tests::assert_send_follows(chat.shell.chat.clone(), || {
+            send(&mut chat);
+        });
+    }
 }
 
 #[test]

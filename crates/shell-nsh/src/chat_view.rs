@@ -126,6 +126,7 @@ struct Cell {
 #[derive(PartialEq)]
 struct Page {
     life: Option<(u64, ThreadId)>,
+    sent: u64,
     mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
@@ -235,6 +236,7 @@ impl Conversation {
         });
         Page {
             life: chat.reading_life(),
+            sent: chat.sent(),
             mapping,
             rows,
             tail,
@@ -248,13 +250,15 @@ impl Conversation {
 
     pub(crate) fn changed(self) {
         let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
-        let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
+        let (life, writing, sent) = self
+            .chat
+            .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
         // What was left goes before any frame, which a hidden host doesn't draw.
         if left
             || life.is_none()
-            || self
-                .page
-                .with_untracked(|page| page.life != life || (page.writing && !writing))
+            || self.page.with_untracked(|page| {
+                page.life != life || page.sent != sent || (page.writing && !writing)
+            })
         {
             self.publish();
             return;
@@ -290,11 +294,14 @@ impl Conversation {
             (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
         });
         if let Some((version, page)) = page {
-            if self.page.with_untracked(|old| old.life != page.life) {
-                self.opened.with(HashMap::clear);
+            let retired = self.page.with_untracked(|old| old.life != page.life);
+            if retired || self.page.with_untracked(|old| old.sent != page.sent) {
                 self.known_end.replace(None);
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
+            }
+            if retired {
+                self.opened.with(HashMap::clear);
             } else {
                 if let Some(alias) = page.alias.as_ref().filter(|alias| {
                     self.page
@@ -773,6 +780,7 @@ impl List {
                     self.move_cursor(key);
                 }
             })
+            .reader_focus(true)
             .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
                 if Some(event.scope) == visit {
                     self.scrolled(event);
@@ -826,11 +834,13 @@ pub(crate) fn content(
 ) -> (impl IntoElement, impl IntoElement) {
     let active = computed(active);
     let life = conversation.life;
+    let submission = computed(move || conversation.page.with(|p| p.sent));
     let scope = computed(move || {
         if !active.get() || life.get().is_none() {
             return None;
         }
         let visit = authority.get()?;
+        submission.get();
         let id = conversation.visits.with(|v| {
             *v = v.wrapping_add(1);
             *v

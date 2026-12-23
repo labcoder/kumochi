@@ -73,9 +73,9 @@ struct State {
     moved: Cell<bool>,
     /// The last sample asked for another frame, which will read what changed since.
     framing: Cell<bool>,
-    /// The view has a window of his own open for him.
-    window: Cell<bool>,
-    /// The dock's scale as he was grabbed, which that window keeps.
+    /// How many windows the view has open for him: his own and his puffs' sheet.
+    windows: Cell<u8>,
+    /// The dock's scale as he was grabbed, which his own window keeps.
     scale: Cell<f32>,
     view: RefCell<Weak<dyn Fn()>>,
     /// Told whether he is away, for a mount to outlive the peek while he is.
@@ -109,7 +109,7 @@ impl KumoPull {
             offer: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
-            window: Cell::new(false),
+            windows: Cell::new(0),
             scale: Cell::new(1.0),
             view: RefCell::new(Weak::<fn()>::new()),
             away: RefCell::new(Weak::<fn(bool)>::new()),
@@ -123,7 +123,7 @@ impl KumoPull {
     }
 
     /// The stamp of the press that holds him.
-    pub(super) fn held(&self) -> Option<u64> {
+    pub(crate) fn held(&self) -> Option<u64> {
         self.0.live.get()?.held
     }
 
@@ -236,20 +236,26 @@ impl KumoPull {
         }
     }
 
-    /// Whether he is off the peek or still has a window of his own, which no capture leaves out.
+    /// Whether he is off the peek or still has a window open, which no capture leaves out.
     pub(crate) fn away(&self) -> bool {
-        self.0.live.get().is_some() || self.0.seat.get().is_some() || self.0.window.get()
+        self.0.live.get().is_some() || self.0.seat.get().is_some() || self.0.windows.get() > 0
     }
 
-    /// The view opened a window of his own.
+    /// The view opened a window for him, which it says it closed once.
     pub(crate) fn window_opened(&self) {
-        self.0.window.set(true);
+        self.0.windows.set(self.0.windows.get() + 1);
         self.tell_away();
     }
 
     pub(crate) fn window_closed(&self) {
-        self.0.window.set(false);
+        self.0.windows.set(self.0.windows.get().saturating_sub(1));
         self.tell_away();
+    }
+
+    /// Whether the dock's scale changed since he was grabbed, which his windows keep.
+    pub(crate) fn rescaled(&self) -> bool {
+        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
+        scale.is_some_and(|scale| scale != self.0.scale.get().to_bits())
     }
 
     /// Tells `told` whether he is away as that changes.
@@ -285,8 +291,7 @@ impl KumoPull {
     /// Where he goes from `origin`: the peek, or the bar it closed into. None once the dock's scale
     /// changed: his window can't take him there, so he is just there again.
     fn home(&self, origin: Origin) -> Option<Body> {
-        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
-        if scale.is_some_and(|scale| scale != self.0.scale.get().to_bits()) {
+        if self.rescaled() {
             return None;
         }
         self.rest(origin).or_else(|| bar_body(self.0.dock.get()?))

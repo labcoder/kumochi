@@ -13,8 +13,9 @@ use crate::dispatch::{DrawRecords, MAX_ARGS, validate_draw};
 
 const MAX_ITEMS: usize = 32;
 
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub(super) enum SmallError {
+/// A local drawing refusal without argument or scene content.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SmallError {
     #[error("Invalid drawing fields.")]
     Invalid,
     #[error("Drawing arguments are too large.")]
@@ -35,8 +36,25 @@ pub(super) enum SmallError {
     AmbiguousBox,
     #[error("More than one arrow has those endpoints.")]
     AmbiguousLink,
+    #[error("More than one diagram can take these links.")]
+    AmbiguousTarget,
+    #[error("The diagram changed while this request was running.")]
+    StaleTarget,
+    #[error("Drawing is not ready.")]
+    Busy,
+    #[error("Redraw is not available.")]
+    RedrawUnavailable,
     #[error(transparent)]
     Record(#[from] CallError),
+}
+
+impl SmallError {
+    pub(super) fn call_error(self) -> CallError {
+        match self {
+            Self::Record(error) => error,
+            error => CallError::Small(Box::new(error)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -48,16 +66,24 @@ pub(super) struct Expansion {
 #[derive(Debug)]
 pub(super) enum Plan {
     Draw(DrawRecords),
+    #[cfg(test)]
     Replace(DrawRecords),
     Unchanged,
+}
+
+#[derive(Clone, Copy)]
+enum Offer {
+    CreateAdd,
+    #[cfg(test)]
+    Redraw,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
     alt: Text,
-    #[serde(default)]
-    redraw: bool,
+    #[serde(default, deserialize_with = "present")]
+    redraw: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     links: Option<Bounded<Link, MAX_STEP_OPS>>,
     #[serde(default, deserialize_with = "present")]
@@ -185,12 +211,12 @@ impl<'a> Graph<'a> {
         if scene.header().surface != Surface::Overlay || scene.is_cleared() {
             return Err(SmallError::AddTarget);
         }
+        ids.taken.extend(scene.reserved_ids().map(WireId::as_str));
         let mut graph = Self::default();
         for event in scene.recovery_log() {
             let SceneEvent::Step { revision, step } = event else {
                 continue;
             };
-            ids.taken.insert(step.id.as_str());
             let kept = scene.step(revision - 1).is_some();
             if kept
                 && step
@@ -202,7 +228,6 @@ impl<'a> Graph<'a> {
             }
             for op in &*step.put {
                 if let Some(id) = authored_id(op) {
-                    ids.taken.insert(id.as_str());
                     if !kept || scene.handle(id).is_none() {
                         continue;
                     }
@@ -344,23 +369,57 @@ fn plain_edge(edge: &Edge) -> bool {
     )
 }
 
+#[cfg(test)]
 pub(super) fn expand(
     raw: &[u8],
     new_name: &WireId,
     current: Option<&SceneState>,
 ) -> Result<Expansion, SmallError> {
+    expand_inner(raw, new_name, Ok(current), Offer::Redraw)
+}
+
+pub(super) fn create_or_add(
+    raw: &[u8],
+    new_name: &WireId,
+    current: Result<Option<&SceneState>, SmallError>,
+) -> Result<Expansion, SmallError> {
+    expand_inner(raw, new_name, current, Offer::CreateAdd)
+}
+
+pub(super) fn screen_safe(raw: &[u8]) -> bool {
+    arguments(raw, Offer::CreateAdd).is_ok()
+}
+
+fn arguments(raw: &[u8], offer: Offer) -> Result<Args, SmallError> {
     if raw.len() > MAX_ARGS {
         return Err(SmallError::TooLarge);
     }
+    if raw.trim_ascii_start().first() != Some(&b'{') {
+        return Err(SmallError::Invalid);
+    }
+    let args: Args = serde_json::from_slice(raw).map_err(|_| SmallError::Invalid)?;
+    if args.alt.as_str().trim().is_empty() {
+        return Err(SmallError::Invalid);
+    }
+    if matches!(offer, Offer::CreateAdd) && args.redraw.is_some() {
+        return Err(SmallError::RedrawUnavailable);
+    }
+    Ok(args)
+}
+
+fn expand_inner(
+    raw: &[u8],
+    new_name: &WireId,
+    current: Result<Option<&SceneState>, SmallError>,
+    offer: Offer,
+) -> Result<Expansion, SmallError> {
     let Args {
         alt,
         redraw,
         links,
         shapes,
-    } = serde_json::from_slice(raw).map_err(|_| SmallError::Invalid)?;
-    if alt.as_str().trim().is_empty() {
-        return Err(SmallError::Invalid);
-    }
+    } = arguments(raw, offer)?;
+    let redraw = redraw == Some(true);
     let mut notes = Vec::new();
     let links = nonempty(links, "Ignored empty links.", &mut notes);
     let shapes = nonempty(shapes, "Ignored empty shapes.", &mut notes);
@@ -373,13 +432,18 @@ pub(super) fn expand(
             if shapes.is_some() {
                 notes.push("Used links and skipped the shapes.");
             }
-            let (graph, begin, replace) =
-                link_target(new_name, current, &alt, redraw.then_some(&*links), &mut ids)?;
+            let (graph, begin, replace) = link_target(
+                new_name,
+                current?,
+                &alt,
+                redraw.then_some(&*links),
+                &mut ids,
+            )?;
             (link_stages(graph, &links, &mut ids)?, begin, replace)
         }
         (None, Some(shapes)) if !redraw => (
             vec![shape_puts(&shapes, &mut ids, &mut notes)?],
-            begin(new_name, &alt, Others::Clear),
+            begin(new_name, &alt, Others::Keep),
             false,
         ),
         (None, Some(_)) => return Err(SmallError::Target),
@@ -402,12 +466,19 @@ pub(super) fn expand(
         return Err(SmallError::TooLarge);
     }
     let records = validate_draw(&bytes)?.records;
-    let plan = if replace {
-        Plan::Replace(records)
-    } else {
-        Plan::Draw(records)
-    };
-    Ok(Expansion { plan, notes })
+    if replace {
+        #[cfg(test)]
+        return Ok(Expansion {
+            plan: Plan::Replace(records),
+            notes,
+        });
+        #[cfg(not(test))]
+        return Err(SmallError::RedrawUnavailable);
+    }
+    Ok(Expansion {
+        plan: Plan::Draw(records),
+        notes,
+    })
 }
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
@@ -425,7 +496,7 @@ fn link_target<'a>(
         return if redraw.is_some() {
             Err(SmallError::Target)
         } else {
-            Ok((Graph::default(), begin(new_name, alt, Others::Clear), false))
+            Ok((Graph::default(), begin(new_name, alt, Others::Keep), false))
         };
     };
     let graph = Graph::current(current, ids).map_err(|error| match (redraw, error) {
