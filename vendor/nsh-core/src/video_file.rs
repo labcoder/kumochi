@@ -72,6 +72,14 @@ impl VideoFile {
     }
 }
 
+/// For a system that reads an open file by its number.
+#[cfg(unix)]
+impl std::os::fd::AsFd for VideoFile {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.0.file.as_fd()
+    }
+}
+
 /// The same opening of a file, not the same content.
 impl PartialEq for VideoFile {
     fn eq(&self, other: &Self) -> bool {
