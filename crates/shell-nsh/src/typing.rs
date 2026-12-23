@@ -968,6 +968,7 @@ fn send_row(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),
                     Placement::Top,
+                    picker::ChipHeight::Row,
                     move |input| pick(compose::Input::Pick(input)),
                 )),
         )

@@ -1010,15 +1010,23 @@ pub(super) fn takes(message: &DataToShell) -> bool {
 }
 
 impl Shell {
-    /// Shows the live reply as far as playback has reached, and asks to be woken at the run's
+    /// Ends a fenced answer, shows the reply as far as playback has reached and asks to be woken at the run's
     /// pacing deadline. The output owner's changes wake the pump with a `Tick`.
-    fn pace(&mut self, now: Instant) {
+    fn settle_answer(&mut self, now: Instant) {
         let level = self.session.as_ref().and_then(Session::frontier);
         let mut m = self.chat.0.borrow_mut();
         if let Some(level) = level {
             m.runs.frontier(level, now);
         }
         m.runs.pace(now);
+        if let Some(mut live) = m.phase
+            && live.answer == Answer::Writing
+            && m.runs.output_fenced(live.run)
+        {
+            live.answer = Answer::Stopped;
+            m.phase = Some(live);
+            m.refresh();
+        }
         let current = m.runs.shown().map(paced);
         let published = std::mem::replace(&mut m.published, current);
         if current.map(|(rows, _)| rows) != published.map(|(rows, _)| rows) {
@@ -1190,7 +1198,7 @@ impl Shell {
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.send_preview_cancels();
         self.follow_drawn();
-        self.pace(now);
+        self.settle_answer(now);
         // A host lost this turn moves the target first, so custody follows where input is now.
         let hosts = {
             let m = self.chat.0.borrow();
