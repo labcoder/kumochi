@@ -625,7 +625,11 @@ impl CoreTextEngine {
         {
             let mut utf16: Vec<u16> = text.text.encode_utf16().collect();
             for &index in alignments.span_padding() {
-                utf16[index as usize] = 0x00a0;
+                utf16[index as usize] = match alignments.padding_breaks(index) {
+                    (true, _) => b'(' as u16,
+                    (_, true) => b')' as u16,
+                    _ => 0x2011,
+                };
             }
             // SAFETY: a live buffer of exactly `utf16.len()` UTF-16 units;
             // CFStringCreateWithCharacters copies it.

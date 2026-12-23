@@ -1040,7 +1040,7 @@ struct AttachmentBox {
     index: u32,
     width: f32,
     height: f32,
-    padding: bool,
+    breaks: (bool, bool),
     /// How far its top is above the baseline.
     top: f32,
     /// What its line reserves above and below the baseline.
@@ -1469,11 +1469,10 @@ impl NativePrepared {
                     before: DWRITE_BREAK_CONDITION_NEUTRAL,
                     after: DWRITE_BREAK_CONDITION_NEUTRAL,
                 };
-                if a.padding {
-                    let previous = self.text[..a.index as usize].last();
-                    if !is_break(previous) && !matches!(previous, None | Some(0x09 | 0x20 | 0x200B)) {
-                        object.before = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
-                    }
+                if !a.breaks.0 {
+                    object.before = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+                }
+                if !a.breaks.1 {
                     object.after = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
                 }
                 object.into()
@@ -2900,7 +2899,7 @@ impl DWriteTextEngine {
                         index: a.index,
                         width: a.width.0,
                         height: a.height.0,
-                        padding: alignments.span_padding().binary_search(&a.index).is_ok(),
+                        breaks: alignments.padding_breaks(a.index),
                         top: alignments.ascent(a, font).0,
                         up: up.0,
                         down: down.0,

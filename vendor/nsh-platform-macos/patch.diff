@@ -1989,7 +1989,7 @@ index b5a35b3..f4d2442 100644
      fn vsync_gaps_follow_display_timestamps() {
          // The display link fires for refreshes exactly 1/120 s apart, a
 diff --git a/src/text.rs b/src/text.rs
-index 8addef1..cead3f1 100644
+index 8addef1..fdd5909 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
@@ -2006,7 +2006,7 @@ index 8addef1..cead3f1 100644
 
  pub(crate) use raster::{
      Raster, Rasters, State as RasterState, UNIT as UNIT_RECT, prerender,
-@@ -618,8 +621,12 @@ impl CoreTextEngine {
+@@ -618,8 +621,16 @@ impl CoreTextEngine {
          // CFString's UTF-8 decoder consumes a leading BOM, even when the
          // input is not an external representation. Keep it as a character:
          // the spans and attachments count it in their UTF-16 offsets.
@@ -2016,7 +2016,11 @@ index 8addef1..cead3f1 100644
 +        {
 +            let mut utf16: Vec<u16> = text.text.encode_utf16().collect();
 +            for &index in alignments.span_padding() {
-+                utf16[index as usize] = 0x00a0;
++                utf16[index as usize] = match alignments.padding_breaks(index) {
++                    (true, _) => b'(' as u16,
++                    (_, true) => b')' as u16,
++                    _ => 0x2011,
++                };
 +            }
              // SAFETY: a live buffer of exactly `utf16.len()` UTF-16 units;
              // CFStringCreateWithCharacters copies it.

@@ -2205,11 +2205,13 @@ A settled answer spans the list. Its paragraphs and headings keep the reading wi
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
 level. Code blocks and tables may use the whole width and only then scroll sideways.
 Code in a line sits on the lavender `code` chip with four points of room on each side.
-In both the formatted prefix and the finished answer, that room adds no break between a
-word and its punctuation. A space before the chip still lets the word move to the next line.
-`nsh-core` passes the padding offsets to both text engines separately from inline views.
-DirectWrite gives those placeholders break conditions, and CoreText sees nonbreaking spaces
-of the specified width only in its layout string. Neither changes the text readers select or copy.
+In both the formatted prefix and the finished answer, that room stays with the chip.
+`nsh-core` finds the Unicode line breaks without the padding, keeping real inline views.
+Only an outer edge at one of those breaks may wrap: after a space, a slash or a hyphen,
+for example, or next to Chinese text, but not before a full stop. DirectWrite gives the
+placeholders break conditions. CoreText gives them the line-break class of an opening
+or closing parenthesis or a nonbreaking hyphen, only in its layout string. The delegate
+supplies the width. Neither changes the text readers select or copy.
 On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
 blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column

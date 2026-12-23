@@ -12270,6 +12270,7 @@ impl<M: TextEngine> Core<M> {
             next_baseline: 0,
         };
         self.collect_text(key, base, &mut text, &mut parts, false);
+        parts.alignments.resolve_padding(&text.text);
         // Kept for as long as the block shows it: no room past its runs.
         text.spans.shrink_to_fit();
         let alignments = parts.alignments;
@@ -12443,15 +12444,16 @@ impl<M: TextEngine> Core<M> {
                     // inline box's does: an empty attachment at each end in
                     // the span's style, so its background spans it too.
                     let (first, last) = span_padding(child, out.rtl);
-                    let pad = |out: &mut AttributedText, spacers: &mut Vec<u32>, w: f32| {
-                        if w > 0.0 {
-                            spacers.push(out.len_utf16());
-                            out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
-                        }
-                    };
-                    pad(out, &mut parts.alignments.spacers, first);
+                    let pad =
+                        |out: &mut AttributedText, parts: &mut TextAttachments, w: f32, opening| {
+                            if w > 0.0 {
+                                parts.alignments.pad(out.len_utf16(), opening);
+                                out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
+                            }
+                        };
+                    pad(out, parts, first, true);
                     self.collect_text(c, inner, out, parts, in_press || press);
-                    pad(out, &mut parts.alignments.spacers, last);
+                    pad(out, parts, last, false);
                     // A link with a hint (its URL) hears the pointer come
                     // over its characters and leave them. A span that takes
                     // no presses (a `RichEditor`'s link mark: the editor's

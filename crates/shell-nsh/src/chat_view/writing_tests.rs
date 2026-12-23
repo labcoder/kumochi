@@ -257,40 +257,46 @@ fn words(batch: &MountBatch) -> impl Iterator<Item = (NodeId, &str)> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+fn paragraph_lines(arm: Arm, markdown: &str, width: f32) -> Vec<String> {
+    use nsh_core::TextEngine as _;
+    let mut mounted = Mounted::new(arm);
+    mounted.core.set_font_scale(1.5);
+    mounted
+        .core
+        .set_viewport(Bounds::new(Points(width), Points(600.)));
+    let batch = mounted.frame(&format!("{markdown}\n\nNext."));
+    let (text, layout) = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { text, layout, .. } if text.text.contains("vapour") => {
+                Some((text, layout))
+            }
+            _ => None,
+        })
+        .expect("mounted first paragraph");
+    assert!(!text.text.contains('`'));
+    TextEngine::default()
+        .lines(layout)
+        .into_iter()
+        .map(|l| text.text_without_attachments(l.start..l.end))
+        .collect()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn punctuation_stays_with_the_last_letter_of_a_styled_word() {
-    use nsh_core::TextEngine as _;
-    let engine = TextEngine::default();
     for arm in [Arm::Live, Arm::Whole] {
         for word in ["vapour", "**vapour**", "`vapour`"] {
             for mark in ['.', ',', ')', ']'] {
                 let expected = format!("vapour{mark}");
                 let mut wrapped_at_space = false;
-                for width in [407., 412., 418., 460., 480., 486., 492.] {
-                    let mut mounted = Mounted::new(arm);
-                    mounted.core.set_font_scale(1.5);
-                    mounted
-                        .core
-                        .set_viewport(Bounds::new(Points(width), Points(600.)));
-                    let batch = mounted.frame(&format!(
-                        "Water **warms** in the sea and rises as {word}{mark} It cools as it climbs.\n\nNext."
-                    ));
-                    let (text, layout) = batch
-                        .items
-                        .iter()
-                        .find_map(|item| match item {
-                            MountItem::Text { text, layout, .. }
-                                if text.text.contains("vapour") =>
-                            {
-                                Some((text, layout))
-                            }
-                            _ => None,
-                        })
-                        .expect("mounted first paragraph");
-                    let line = engine
-                        .lines(layout)
+                let paragraph = format!(
+                    "Water **warms** in the sea and rises as {word}{mark} It cools as it climbs."
+                );
+                for width in [178., 180., 407., 412., 418., 460., 480., 486., 492.] {
+                    let line = paragraph_lines(arm, &paragraph, width)
                         .into_iter()
-                        .map(|l| text.text_without_attachments(l.start..l.end))
                         .find(|line| line.contains("vapour"))
                         .expect("the word fits on one line");
                     assert!(line.contains(&expected), "{word}{mark} at {width}: {line}");
@@ -301,6 +307,33 @@ fn punctuation_stays_with_the_last_letter_of_a_styled_word() {
                     "a space still allows a break before {word}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn inline_padding_keeps_the_words_natural_breaks() {
+    for arm in [Arm::Live, Arm::Whole] {
+        for (left, right) in [
+            ("src/", "`vapour`"),
+            ("non-", "`vapour`"),
+            ("使用", "`vapour`"),
+            ("`vapour`", "函数"),
+            ("`vapour`、", "`water`"),
+        ] {
+            let paragraph = format!("Read **about** the {left}{right} example.");
+            let ending = left.replace('`', "");
+            let start = right.replace('`', "");
+            let wraps = |source: &str| {
+                (210_u16..=420).step_by(10).any(|width| {
+                    paragraph_lines(arm, source, f32::from(width))
+                        .windows(2)
+                        .any(|pair| pair[0].ends_with(&ending) && pair[1].starts_with(&start))
+                })
+            };
+            assert!(wraps(&paragraph.replace('`', "")), "plain {left}|{right}");
+            assert!(wraps(&paragraph), "padded {left}|{right}");
         }
     }
 }

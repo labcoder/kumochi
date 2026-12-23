@@ -991,7 +991,7 @@ index ae5519b..12c67e7 100644
      fn bottom_aligned_list_preserves_native_bottom_bounce() {
          let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..25cb728 100644
+index 6c63e63..a625cd9 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -1337,7 +1337,7 @@ index 6c63e63..25cb728 100644
                      });
                  }
              }
-@@ -12140,18 +12266,13 @@ impl<M: TextEngine> Core<M> {
+@@ -12140,18 +12266,14 @@ impl<M: TextEngine> Core<M> {
          let baselines = self.attachment_baselines(key);
          let mut parts = TextAttachments {
              alignments: crate::AttachmentAlignments::default(),
@@ -1346,6 +1346,7 @@ index 6c63e63..25cb728 100644
              next_baseline: 0,
          };
          self.collect_text(key, base, &mut text, &mut parts, false);
++        parts.alignments.resolve_padding(&text.text);
          // Kept for as long as the block shows it: no room past its runs.
          text.spans.shrink_to_fit();
 -        let TextAttachments {
@@ -1357,7 +1358,7 @@ index 6c63e63..25cb728 100644
          self.hide_attachments(key, false);
          if multiplier != 1.0 {
              if let Some(strut) = &mut text.paragraph_strut {
-@@ -12165,22 +12286,43 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,22 +12287,43 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -1404,7 +1405,7 @@ index 6c63e63..25cb728 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12336,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12337,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -1414,7 +1415,7 @@ index 6c63e63..25cb728 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12356,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12357,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -1433,7 +1434,7 @@ index 6c63e63..25cb728 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12375,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12376,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -1444,19 +1445,32 @@ index 6c63e63..25cb728 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -12299,9 +12449,9 @@ impl<M: TextEngine> Core<M> {
-                             out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
-                         }
-                     };
+@@ -12293,15 +12444,16 @@ impl<M: TextEngine> Core<M> {
+                     // inline box's does: an empty attachment at each end in
+                     // the span's style, so its background spans it too.
+                     let (first, last) = span_padding(child, out.rtl);
+-                    let pad = |out: &mut AttributedText, spacers: &mut Vec<u32>, w: f32| {
+-                        if w > 0.0 {
+-                            spacers.push(out.len_utf16());
+-                            out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
+-                        }
+-                    };
 -                    pad(out, &mut parts.spacers, first);
-+                    pad(out, &mut parts.alignments.spacers, first);
++                    let pad =
++                        |out: &mut AttributedText, parts: &mut TextAttachments, w: f32, opening| {
++                            if w > 0.0 {
++                                parts.alignments.pad(out.len_utf16(), opening);
++                                out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
++                            }
++                        };
++                    pad(out, parts, first, true);
                      self.collect_text(c, inner, out, parts, in_press || press);
 -                    pad(out, &mut parts.spacers, last);
-+                    pad(out, &mut parts.alignments.spacers, last);
++                    pad(out, parts, last, false);
                      // A link with a hint (its URL) hears the pointer come
                      // over its characters and leave them. A span that takes
                      // no presses (a `RichEditor`'s link mark: the editor's
-@@ -13684,9 +13834,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13836,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -1467,7 +1481,7 @@ index 6c63e63..25cb728 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13860,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13862,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -1479,7 +1493,7 @@ index 6c63e63..25cb728 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13875,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13877,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -1490,7 +1504,7 @@ index 6c63e63..25cb728 100644
                      cx.prepared = None;
                  }
              }
-@@ -13748,9 +13899,13 @@ impl<M: TextEngine> Core<M> {
+@@ -13748,9 +13901,13 @@ impl<M: TextEngine> Core<M> {
          if let Some(l) = self.nodes[key as usize].layout {
              // Padding of spans is no view's.
              let cx = self.text_cx(l);
@@ -1506,7 +1520,7 @@ index 6c63e63..25cb728 100644
              }
          }
          let attached = self.nodes[key as usize]
-@@ -15414,7 +15569,14 @@ fn commit_text<M: TextEngine>(
+@@ -15414,7 +15571,14 @@ fn commit_text<M: TextEngine>(
              EventKind::TextLayout,
              text_lines(engine, &text, &layout),
          ));
@@ -1522,7 +1536,7 @@ index 6c63e63..25cb728 100644
      }
      if !text.attachments.is_empty() {
          placements.push((key, layout.clone(), content));
-@@ -15447,9 +15609,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15611,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -1533,7 +1547,7 @@ index 6c63e63..25cb728 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15972,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15974,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1544,7 +1558,7 @@ index 6c63e63..25cb728 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16181,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16183,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1557,7 +1571,7 @@ index 6c63e63..25cb728 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16204,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16206,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1566,7 +1580,7 @@ index 6c63e63..25cb728 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16218,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16220,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1580,7 +1594,7 @@ index 6c63e63..25cb728 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16259,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16261,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1591,7 +1605,7 @@ index 6c63e63..25cb728 100644
              if greedy && size.width.0 <= measured {
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
-@@ -16827,8 +16989,6 @@ fn shown_by(item: &MountItem) -> Shown {
+@@ -16827,8 +16991,6 @@ fn shown_by(item: &MountItem) -> Shown {
  struct TextAttachments<'a> {
      /// Where each sits in its line.
      alignments: crate::AttachmentAlignments,
@@ -5966,7 +5980,7 @@ index 63aed7a..566b3ab 100644
                  end: true,
              },
 diff --git a/src/text.rs b/src/text.rs
-index f07061d..644d069 100644
+index f07061d..659b9e4 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
@@ -5974,27 +5988,65 @@ index f07061d..644d069 100644
  use std::{
      any::Any,
      fmt,
-@@ -513,6 +514,7 @@ impl TextAttachment {
+@@ -513,6 +514,8 @@ impl TextAttachment {
  #[non_exhaustive]
  pub struct AttachmentAlignments {
      values: Vec<(u32, VerticalAlign)>,
 +    pub(crate) spacers: Vec<u32>,
++    breaks: Vec<(bool, bool)>,
      /// How far below its top an attachment's own baseline is, where it
      /// has one (the first baseline of the text in it): the bits of the points, so the table
      /// compares and hashes.
-@@ -520,6 +522,11 @@ pub struct AttachmentAlignments {
+@@ -520,6 +523,48 @@ pub struct AttachmentAlignments {
  }
 
  impl AttachmentAlignments {
++    pub(crate) fn pad(&mut self, index: u32, opening: bool) {
++        self.spacers.push(index);
++        self.breaks.push((opening, !opening));
++    }
++
++    pub(crate) fn resolve_padding(&mut self, text: &str) {
++        if self.spacers.is_empty() {
++            return;
++        }
++        let mut plain = String::with_capacity(text.len());
++        let (mut byte, mut at) = (0, 0);
++        for &index in &self.spacers {
++            let (end, _) = seek(text, byte, at, index);
++            plain.push_str(&text[byte..end]);
++            byte = end + ATTACHMENT_CHAR.len_utf8();
++            at = index + 1;
++        }
++        plain.push_str(&text[byte..]);
++
++        let mut boundaries = unicode_linebreak::linebreaks(&plain).peekable();
++        (byte, at) = (0, 0);
++        for (i, &index) in self.spacers.iter().enumerate() {
++            (byte, at) = seek(&plain, byte, at, index - i as u32);
++            while boundaries.next_if(|&(end, _)| end < byte).is_some() {}
++            if !matches!(boundaries.peek(), Some(&(end, _)) if end == byte) {
++                self.breaks[i] = (false, false);
++            }
++        }
++    }
++
 +    #[doc(hidden)]
 +    pub fn span_padding(&self) -> &[u32] {
 +        &self.spacers
 +    }
 +
++    #[doc(hidden)]
++    pub fn padding_breaks(&self, index: u32) -> (bool, bool) {
++        self.spacers
++            .binary_search(&index)
++            .map_or((true, true), |i| self.breaks[i])
++    }
++
      /// The alignment at `index`; unspecified attachments stand on the baseline.
      pub fn get(&self, index: u32) -> VerticalAlign {
          self.values
-@@ -608,7 +615,7 @@ impl AttachmentAlignments {
+@@ -608,7 +653,7 @@ impl AttachmentAlignments {
 
      /// The text's layout hash including attachment alignment.
      pub fn layout_hash(&self, text: &AttributedText) -> u64 {
@@ -6003,7 +6055,7 @@ index f07061d..644d069 100644
              return text.layout_hash();
          }
          use std::hash::{Hash, Hasher};
-@@ -1528,6 +1535,22 @@ pub trait TextEngine {
+@@ -1528,6 +1573,22 @@ pub trait TextEngine {
          self.prepare_aligned(text, alignments)
      }
  
@@ -6026,7 +6078,7 @@ index f07061d..644d069 100644
      /// Size of the prepared text with an optional maximum width.
      fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
  
-@@ -1642,6 +1665,7 @@ pub trait TextEngine {
+@@ -1642,6 +1703,7 @@ pub trait TextEngine {
  
  /// A shared engine, e.g. one the core lays text out with and canvas
  /// `measureText` measures with.
@@ -6034,7 +6086,7 @@ index f07061d..644d069 100644
  impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
      type Prepared = T::Prepared;
  
-@@ -1666,6 +1690,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
+@@ -1666,6 +1728,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
          (**self).prepare_with(text, alignments, options)
      }
  
@@ -6052,6 +6104,30 @@ index f07061d..644d069 100644
      fn breaks_lines_greedily(&self) -> bool {
          (**self).breaks_lines_greedily()
      }
+@@ -2548,6 +2621,23 @@ fn font_name(font: &skrifa::FontRef<'_>, id: skrifa::raw::types::NameId) -> Opti
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn padding_keeps_only_outer_breaks_and_counts_real_objects() {
++        let mut alignments = AttachmentAlignments::default();
++        let text = "😀\u{fffc}a\u{fffc}b\u{fffc}\u{fffc}c\u{fffc}、\u{fffc}d\u{fffc}右";
++        for (open, close) in [(4, 6), (7, 9), (11, 13)] {
++            alignments.pad(open, true);
++            alignments.pad(close, false);
++        }
++        alignments.resolve_padding(text);
++        assert_eq!(alignments.padding_breaks(2), (true, true));
++        for index in [4, 6, 7, 9] {
++            assert_eq!(alignments.padding_breaks(index), (false, false));
++        }
++        assert_eq!(alignments.padding_breaks(11), (true, false));
++        assert_eq!(alignments.padding_breaks(13), (false, true));
++    }
++
+     #[test]
+     fn push_merges_and_counts_utf16() {
+         let mut t = AttributedText::default();
 diff --git a/unitless.txt b/unitless.txt
 index 9b89f8f..a24d297 100644
 --- a/unitless.txt
