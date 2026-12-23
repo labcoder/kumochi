@@ -58,6 +58,9 @@ impl Drawing {
                 let held = &self.scenes[self.live(*id)?];
                 (held.thread == step.thread
                     && held.state.header().surface == Surface::Overlay
+                    // shortcut: preserve the queued narration retirement fence until it can
+                    // settle independently of replacing the drawing.
+                    && !held.state.has_unshown_speech_start()
                     && !held.author.is_local())
                 .then(|| Original {
                     id: *id,

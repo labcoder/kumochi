@@ -5527,7 +5527,7 @@ fn a_cloud_replacement_refused_before_first_paint_keeps_the_original_saved_diagr
     let scratch = Scratch::new("cloud-redraw-late-refusal");
     let mut store = store(&scratch);
     let mut core = key_offered();
-    let (old, new) = cloud_redraw_pair(&mut core, &mut store);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
     let refused = core
         .handle(Input::Drawing(DrawInput::SceneFailed { scene: new }))
         .expect("shell refused before first paint");
@@ -5538,10 +5538,14 @@ fn a_cloud_replacement_refused_before_first_paint_keeps_the_original_saved_diagr
     assert_eq!(saved_scene_ids(&store), [old]);
 }
 
-fn cloud_redraw_pair(core: &mut Coordinator, store: &mut Store) -> (SceneId, SceneId) {
+fn cloud_redraw_pair(
+    core: &mut Coordinator,
+    store: &mut Store,
+    original: &str,
+) -> (SceneId, SceneId) {
     use crate::drawing::Input as DrawInput;
 
-    let original = format!("{PREFIX}{END}");
+    let original = format!("{original}{END}");
     let (dispatch, effects) = call(core, "old", original.as_bytes());
     assert_eq!(dispatch, Dispatch::Committing);
     drain(core, store, effects);
@@ -5600,7 +5604,8 @@ fn a_spare_cloud_redraw_clears_its_original_on_first_paint_not_ready() {
     let scratch = Scratch::new("cloud-redraw-first-paint");
     let mut store = store(&scratch);
     let mut core = key_offered();
-    let (old, new) = cloud_redraw_pair(&mut core, &mut store);
+    let narrated = PREFIX.replace(r#""id":"s1","#, r#""id":"s1","say":"A first box.","#);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, &narrated);
     let ready = core
         .handle(Input::Drawing(DrawInput::StepReady {
             run: R,
@@ -5646,7 +5651,7 @@ fn a_spare_cloud_redraw_without_first_paint_expires_without_erasing_its_original
     let scratch = Scratch::new("cloud-redraw-paint-timeout");
     let mut store = store(&scratch);
     let mut core = key_offered();
-    let (old, new) = cloud_redraw_pair(&mut core, &mut store);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
     for _ in 0..30 {
         let tick = core.handle(Input::ReadyWait).expect("drawing wait tick");
         assert_eq!(cleared_ids(&tick), []);
@@ -5668,7 +5673,7 @@ fn a_spare_cloud_redraw_will_not_clear_a_newer_revision_of_its_original() {
     let scratch = Scratch::new("cloud-redraw-changed-original");
     let mut store = store(&scratch);
     let mut core = key_offered();
-    let (old, new) = cloud_redraw_pair(&mut core, &mut store);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
     let continuation = format!(
         "{}{END}",
         PREFIX
@@ -5700,7 +5705,7 @@ fn a_spare_cloud_redraw_stop_beats_queued_first_paint() {
     let scratch = Scratch::new("cloud-redraw-stop-before-queued-paint");
     let mut store = store(&scratch);
     let mut core = key_offered();
-    let (old, new) = cloud_redraw_pair(&mut core, &mut store);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
     let unrelated = format!(
         "{}{END}",
         PREFIX.replace("diagram", "another").replace(

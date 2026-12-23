@@ -2837,10 +2837,12 @@ a refusal, Stop, disconnect or expired paint wait clears only the successor. Aft
 the existing durable clear is owed; the redraw no longer rolls back the successor. If the
 process stops before the old clear commits, recovery may show both.
 
-Only one such redraw waits for first paint at a time. Four occupied slots, or a redraw that
-can fit only when its prior drawings leave, still use the existing same-write replacement
-below. It still works at full capacity, but a late failure there can lose the old drawing
-(OSC-1906). The visual hold is not a durable backup.
+Only one such redraw waits for first paint at a time. Four occupied slots, a redraw that
+can fit only when its prior drawings leave, and a replacement that must retire an unpainted
+speech-start step still use the existing same-write replacement below. This preserves the
+ordering of the speech promise and its final chunk, and redraws still work at full capacity.
+A late failure on that path can still lose the old drawing (OSC-1906). The visual hold is not
+a durable backup.
 
 ### Bounded visual replacement
 
