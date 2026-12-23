@@ -464,7 +464,7 @@ async fn a_401_retires_its_key_at_the_head_whatever_becomes_of_its_body_or_run()
     let next = Fence::default();
     assert!(send(&next).await.is_err());
     assert_eq!(*told.lock().expect("told"), once);
-    let sent = peer.0.lock().expect("peer");
-    let posts = sent.requests.iter().filter(|bytes| !bytes.is_empty());
+    let script = peer.0.lock().expect("peer");
+    let posts = script.requests.iter().filter(|bytes| !bytes.is_empty());
     assert_eq!(posts.count(), 1);
 }
