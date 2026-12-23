@@ -141,8 +141,12 @@ impl ViewState {
     /// Custody's tells for one editor: a box's or a card's reply field.
     pub(super) fn told(self, told: Told) {
         let Told::Box(told) = told;
-        // An accepted send takes the last refusal with it, as an edit does.
-        let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
+        // An accepted send takes the last refusal with it, as an edit does, and so does the line
+        // that says whose the words were.
+        let sent = matches!(
+            told,
+            chat::boxed::BoxTold::Clear { .. } | chat::boxed::BoxTold::Remind { .. }
+        );
         if self.tasks.editors.field(&told) == Field::Card {
             return self.tasks.told(told);
         }

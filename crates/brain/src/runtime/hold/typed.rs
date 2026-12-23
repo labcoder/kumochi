@@ -399,6 +399,7 @@ impl Brain {
                     screen: Screen::Picture(context.into_jpeg(), ink, geometry),
                     recipient,
                     picked: crate::coordinator::Picked::Screen,
+                    sent_on: typed.sent_on,
                 }))
             }
             verdict => {

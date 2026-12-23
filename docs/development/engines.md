@@ -536,8 +536,8 @@ the turn's. Known limits:
 | `NoTurn` | The run's turn isn't stored. |
 | `InvalidCut` | A tool call is apart from its result, or an item repeats. |
 | `TooLarge { room }` | The parts that can't be dropped are over the bound; `room` is what's left for a summary when the current run fits without one. |
-| `Unbound` | A local build's thread isn't a task whose own saved route is local and bound to the run's local server. |
-| `LocalContent` | A local task holds what it can't carry: a repair note, a history call or result (a stored round's history result included), a recall, or another route's or server's stored round. |
+| `Unbound` | A local build's thread is a task whose own saved route isn't local and bound to the run's local server. |
+| `LocalContent` | One of a local server's own runs holds what its request can't carry: a repair note, a history call or result (a stored round's history result included), a recall, or another route's or server's stored round. |
 | `Store` | The read failed. |
 
 No error and no `Debug` output carries message text or names.
@@ -875,14 +875,14 @@ head included, are zeroed when they drop. Transport tests use real sockets on `1
 
 ## The local engine
 
-`engines/local.rs` answers a local task's runs over the transport above. It's tests-only while
+`engines/local.rs` answers a local run, in a task or Kumo's chat, over the transport above. It's tests-only while
 `LOCAL_CHAT` is off: nothing in a shipped build sets the runtime's local server, so the dispatcher
 answers the local kind with a refusal, and the store refuses every local turn that arrived with no
 server ready (see [store](store.md)), so no run reaches it.
 
 ```mermaid
 flowchart LR
-    P["page reader: choice is local"] --> L["build_local: the task's turns and rounds, drawings, draw offered"]
+    P["page reader: choice is local"] --> L["build_local: the turns this server may read, drawings, draw offered"]
     L --> A["admission: the screen only if the server takes pictures, no inline summary"]
     A --> G["LocalEngine: pinned model, engines::chat::encode"]
     G --> S["stream"]
@@ -894,19 +894,26 @@ flowchart LR
 `context::local::build_local` instead of the usual build, so it reads no local time or summary.
 On a run's first build admission doesn't know the route yet, so the key results it gathered are
 dropped unsent; once the run is bound to a local route, its rebuilds gather none. The read runs under the reader's scope: its queries stop when it's cancelled or past its
-deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts only a live task (`Origin::Task` of that thread) whose own saved
-route is `local_chat` and that is bound to the server the run arrived under (`Unbound`
-otherwise; one that only inherits a local default isn't bound). It reads the task's conversation as
-any build does, and a repair note, a history call or result, a recall, or a stored round from
-another kind or server fails the build as `LocalContent`. A stored round's history result reads
+deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts Kumo's
+own chat, and a live task whose saved route is `local_chat` and that is bound to the server the run
+arrived under (`Unbound` otherwise). It reads the runs stored for that server, and the messages of
+cloud ones ([who a run is for](store.md#who-a-run-is-for)). In the server's own runs a repair note, a
+history call or result, a recall, or a stored round from another kind or server fails the build as
+`LocalContent`. A stored round's history result reads
 back as its own `Body::Quoted`, so the refusal sees it before it becomes ordinary output; a
 cloud build replays it as its references' JSON, as before. Each run then goes through the shared
 render, so a run whose own rounds pair up replays them natively (`Replay::Calls`, as the key's
 do) and any other run replays as its text. The current run's turn ends with the usual `Drawings
-on screen` line: the thread's drawings, with a screen scene listed only when the run's own route
+on screen` line: the thread's drawings this server may read, with a screen scene listed only when the run's own route
 and model are its picture's recipient and may be sent the screen now. The request is the app's
-instructions, those runs, and `draw` alone as the offer, keeping the newest whole runs that fit; nothing summarizes a
-local task, so a current run alone over the bound fails its budget. Its only source is the task.
+instructions, those runs, and `draw` alone as the offer, keeping the newest whole runs that fit; nothing summarizes for a
+local model, so a current run alone over the bound fails its budget. Its only source is the thread.
+Kumo's chat gets a role of its own (`prompts/kumo-local.md`), which says it can't reach the tasks.
+
+**What it draws.** A scene a local run drew in is `Author::Local` with the server's tag: only that
+server's runs get it on their `Drawings on screen` line, whoever draws in it later. Its steps are
+stored `protected`, so after a restart no model does.
+
 The other tools either quote a local task as unavailable or leave the machine, so none is
 offered.
 

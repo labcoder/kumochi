@@ -858,6 +858,98 @@ fn a_blank_reply_never_moves_the_target() {
     assert_eq!(revision(&shell), before, "no switch to the task and back");
 }
 
+/// A card's reply is told whose its words were by its task's own model, whatever the box's is.
+/// Mutation: read the box's reader for a card, or take a row with no choice for a cloud one.
+#[test]
+fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let (mut shell, visit, sent) = answerable();
+    let _ = shell.apply(default("here", ConnectionKind::LocalChat));
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "mine"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert!(
+        reads(&sent).contains(&DataToBrain::LocalText {
+            turn: 1,
+            thread: Some(ThreadId(3)),
+            working: None,
+            sent_on: None,
+            text: "mine".into(),
+        }),
+        "marked for the local model"
+    );
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+        reason: None,
+    });
+    assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
+    let _ = shell.apply(default("gpt-a", ConnectionKind::ChatGpt));
+    let (source, words) = card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes");
+    assert_eq!(words, "mine");
+    let mut press = |input| {
+        let input = TasksInput::Card(ThreadId(3), input);
+        let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+        shell.chat_settle(Instant::now());
+        std::mem::take(&mut shell.owed)
+            .into_iter()
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Compose(Told::Box(BoxTold::Remind { line, model, .. }))) => {
+                    Some((line, model))
+                }
+                _ => None,
+            })
+    };
+    let (line, model) = press(BoxInput::Press {
+        source,
+        words: words.clone(),
+        seen: Seen::default(),
+    })
+    .expect("the line");
+    assert_eq!(model, "gpt-a");
+    assert_eq!(typed(&sent), []);
+    let told = press(BoxInput::PressAgain {
+        source,
+        words,
+        line,
+        seen: Seen::default(),
+    });
+    assert_eq!(told, None);
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::LocalText {
+            turn: 2,
+            thread: Some(ThreadId(3)),
+            working: None,
+            sent_on: Some(kumochi_protocol::message::ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: kumochi_protocol::message::ModelSlug::new("gpt-a").expect("a slug"),
+            }),
+            text: "mine".into(),
+        }],
+        "only for the model the line named"
+    );
+}
+
+/// Settings whose default model is `slug` on `connection`.
+fn default(slug: &str, connection: kumochi_protocol::message::ConnectionKind) -> LinkEvent {
+    use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug};
+
+    let mut event = settings_at(1, DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("settings_at gives settings");
+    };
+    view.default_model = Some(ModelChoice {
+        model: ModelSlug::new(slug).expect("a slug"),
+        effort: Effort::Low,
+        connection,
+    });
+    event
+}
+
 /// The card whose reply asks the one-task question, with what it asks.
 type Question = Option<CardQuestion>;
 
@@ -2473,6 +2565,35 @@ fn carry_on_sends_one_turn_into_the_stopped_task() {
         origin: Some(RunOrigin::Typed { turn: 1 }),
     });
     assert_eq!(carry_on_told(&mut shell), (None, 0));
+}
+
+/// A Carry on whose task the model on this computer answers says so, as a typed send does.
+/// Mutation: send it with no reader.
+#[test]
+fn carry_on_for_a_local_model_is_marked_for_it() {
+    let (mut shell, visit, sent) = stopped_open();
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let _ = shell.apply(default("here", local));
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::CarryOn),
+        Instant::now(),
+    );
+    assert_eq!(
+        reads(&sent)
+            .into_iter()
+            .filter(|frame| matches!(
+                frame,
+                DataToBrain::LocalText { .. } | DataToBrain::TextSubmit { .. }
+            ))
+            .collect::<Vec<_>>(),
+        [DataToBrain::LocalText {
+            turn: 1,
+            thread: Some(ThreadId(3)),
+            working: None,
+            sent_on: None,
+            text: "Carry on.".into(),
+        }]
+    );
 }
 
 /// A Carry on holds its task's slot as a send does: the task's box pressed right after is kept

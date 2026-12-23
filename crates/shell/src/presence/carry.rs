@@ -199,6 +199,7 @@ fn carry_signal(event: PresenceEvent) -> Option<CarryEvent> {
 mod tests {
     use super::{CarryEvent, Label, PresenceEvent, Strings, carry_signal, label};
     use crate::platform::host::HostChange;
+    use crate::platform::host::fixture::assert_no_sentinel;
     use kumochi_shell_core::presence::perch::target_fixtures::watch;
 
     #[test]
@@ -215,6 +216,20 @@ mod tests {
             carry_signal(PresenceEvent::HostChanged { w: watch, change }),
             Some(CarryEvent::HostChanged { watch, change })
         );
+    }
+
+    #[test]
+    fn no_title_reaches_a_host_event_or_error() {
+        assert_no_sentinel(&format!(
+            "{:?}",
+            PresenceEvent::HostChanged {
+                w: watch(1),
+                change: HostChange::Gone,
+            }
+        ));
+        let error = crate::platform::PresenceError::HostWatch;
+        assert_eq!(error.to_string(), "can't watch the host window");
+        assert_no_sentinel(&format!("{error} {error:?}"));
     }
 
     #[test]
