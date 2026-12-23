@@ -14,9 +14,11 @@ use crate::runs::{Asking, Shown};
 use crate::strings::Text;
 
 mod card;
+mod fell_back;
 mod handoff;
 
 pub use card::{Card, CardFacts, Connected, card};
+pub use fell_back::fell_back_line;
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -182,6 +184,8 @@ pub enum Notice {
     TaskStopped,
     /// The next turn leaves out the ones before it, which were for a model on this computer.
     TurnsLeftOut,
+    /// The model on this computer took the turn before it, and why.
+    FellBack,
     Screen,
 }
 
@@ -794,11 +798,16 @@ fn project_event(
                 Row::Notice,
             ));
         }
+        PageEventKind::FellBack { .. } => {
+            return Some((
+                RowKey::Notice(Notice::FellBack, Some(event.id)),
+                Row::Notice,
+            ));
+        }
         PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::SceneStep
-        | PageEventKind::NoVisual { .. }
-        | PageEventKind::FellBack { .. } => return None,
+        | PageEventKind::NoVisual { .. } => return None,
     };
     let screen = match &event.kind {
         PageEventKind::HeldTurn { screen } | PageEventKind::FailedHeldTurn { screen } => {

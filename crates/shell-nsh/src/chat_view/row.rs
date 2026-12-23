@@ -95,7 +95,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Notice(Notice::TurnsLeftOut, _), _) => {
             centered(caption(strings.get(Text::ChatTurnsLeftOut)))
         }
-        (RowKey::Notice(Notice::ModelChanged, _), _) => {
+        (RowKey::Notice(Notice::ModelChanged | Notice::FellBack, _), _) => {
             let body = words(c, key);
             centered(caption(move || body.with(|(line, _)| line.clone())))
         }

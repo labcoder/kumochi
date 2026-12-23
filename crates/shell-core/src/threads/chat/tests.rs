@@ -1,9 +1,11 @@
 use super::*;
 use crate::runs::turn::Entry;
+use crate::strings::Strings;
 use crate::threads::MainHistoryInvalidation::{CommittedClear, UnconfirmedClear};
 use kumochi_protocol::message::{
-    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, MAX_VISIBLE_SCENES, PageOf,
-    SceneId, ScreenClass, ThreadKind, ThreadRow, Work,
+    CallOutcome, ConnectionKind, DataToBrain, DataToShell, FallbackReason, HeldScreen,
+    HistoryFailure, MAX_VISIBLE_SCENES, ModelName, PageOf, SceneId, ScreenClass, ThreadKind,
+    ThreadRow, Work,
 };
 
 mod card;
@@ -2266,4 +2268,144 @@ fn an_answers_rows_above_are_its_own_text_and_unknown_while_older_ones_may_be() 
     assert_eq!(above(&newest_first[..3], Some(5), 6), Some(vec![]));
     assert_eq!(above(&newest_first[..3], None, 5), Some(vec![]));
     assert_eq!(above(&newest_first, None, 9), None, "no such row");
+}
+
+fn fell_back(id: u64, run: u64) -> PageEvent {
+    PageEvent {
+        run: Some(RunId(run)),
+        kind: PageEventKind::FellBack {
+            why: FallbackReason::PlanUsedUp,
+            from: ConnectionKind::ChatGpt,
+            model: ModelName::new("Qwen3 8B").expect("name"),
+        },
+        text: String::new(),
+        ..event(id, 0)
+    }
+}
+
+/// The line saying which model took a turn stands under that turn, above its live answer and above
+/// the stored one. Mutation: leave the event out of the rows.
+#[test]
+fn a_fell_back_line_stands_between_its_turn_and_the_answer() {
+    let run = RunId(4);
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    let asked = PageEvent {
+        run: Some(run),
+        ..event(1, 1)
+    };
+    page(&mut threads, id, vec![fell_back(2, 4), asked.clone()], None);
+    let shown = Shown::replied(1);
+    let preview = RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer: Answer::Writing,
+        }),
+        clearing: None,
+        shown: Some(&shown),
+    };
+    chat.update(&threads, preview, day, |_| MineFacts::default());
+    let line = RowKey::Notice(Notice::FellBack, Some(EventId(2)));
+    let above = [RowKey::Day(Day(1)), RowKey::Event(EventId(1)), line];
+    assert_eq!(keys(&chat)[..3], above);
+    assert_eq!(keys(&chat)[3..], [RowKey::Answer(run)]);
+
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let answer = PageEvent {
+        run: Some(run),
+        kind: PageEventKind::AssistantText,
+        ..event(3, 1)
+    };
+    page(&mut threads, id, vec![answer, fell_back(2, 4), asked], None);
+    let mut chat = ChatRows::default();
+    update(&mut chat, &threads);
+    assert_eq!(keys(&chat)[..3], above);
+    assert_eq!(keys(&chat)[3..], [RowKey::Event(EventId(3))]);
+}
+
+/// A turn fell back when a line of its own run says so. Mutations: take any run's line; or a
+/// line and a turn with no run at all.
+#[test]
+fn only_a_turn_with_its_own_line_fell_back() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let turn = |id, run| PageEvent {
+        run,
+        kind: PageEventKind::FailedLocal { failure: None },
+        ..event(id, 1)
+    };
+    let mut stray = fell_back(4, 1);
+    stray.run = None;
+    let events = vec![
+        turn(5, None),
+        stray,
+        turn(3, Some(RunId(5))),
+        fell_back(2, 4),
+        turn(1, Some(RunId(4))),
+    ];
+    page(&mut threads, id, events, None);
+    let said = [1, 3, 5, 9].map(|id| threads.fell_back(EventId(id)));
+    assert_eq!(said, [true, false, false, false]);
+}
+
+/// What the person reads for each reason and connection, written out by hand.
+#[test]
+fn a_fell_back_line_says_why_and_which_model_answered() {
+    use ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode};
+    use FallbackReason::{
+        KeyRefused, NotWorking, OutOfCredit, Outage, PlanUnavailable, PlanUsedUp, SignedOut,
+        Unreachable,
+    };
+
+    let strings = Strings::english();
+    let model = ModelName::new("Qwen3 8B").expect("name");
+    for (why, from, sentence) in [
+        (SignedOut, ChatGpt, "ChatGPT is signed out."),
+        (SignedOut, ClaudeCode, "Claude Code is signed out."),
+        (
+            SignedOut,
+            AnthropicKey,
+            "I don't have an Anthropic key I can use.",
+        ),
+        (PlanUsedUp, ChatGpt, "Your ChatGPT plan is used up for now."),
+        (
+            PlanUnavailable,
+            ChatGpt,
+            "This ChatGPT account can't use its plan in this app.",
+        ),
+        (KeyRefused, AnthropicKey, "Anthropic turned my key down."),
+        (
+            OutOfCredit,
+            AnthropicKey,
+            "Your Anthropic account is out of credit.",
+        ),
+        (Unreachable, ChatGpt, "I couldn't reach ChatGPT."),
+        (Unreachable, AnthropicKey, "I couldn't reach Anthropic."),
+        (Outage, ChatGpt, "ChatGPT isn't taking requests right now."),
+        (
+            Outage,
+            AnthropicKey,
+            "Anthropic isn't taking requests right now.",
+        ),
+        (
+            NotWorking,
+            ClaudeCode,
+            "Claude Code isn't working right now.",
+        ),
+        (
+            PlanUsedUp,
+            ClaudeCode,
+            "Claude Code isn't working right now.",
+        ),
+    ] {
+        assert_eq!(
+            fell_back_line(&strings, why, from, &model),
+            format!("{sentence} Qwen3 8B on this computer took this one."),
+            "{why:?} {from:?}"
+        );
+    }
 }
