@@ -1,6 +1,6 @@
 use super::{
     Glide, LayoutState, PrepareError, PrepareInput, PreparedStep, PreparedView, RecoveryError,
-    SceneRecovery, SurfaceGeometry, compound, edge_labels, edges, heap, nodes,
+    SceneRecovery, SurfaceGeometry, Unplaced, compound, edge_labels, edges, heap, nodes,
     primitives::{Build, invariant, layout_error, rect},
     state::{Placed, Rest},
 };
@@ -28,31 +28,49 @@ use std::{
 const PAINT_DRIFT: f32 = 1.0 + 1.0 / 65_536.0;
 
 /// Builds one immutable picture update from its immediately preceding prepared state.
+/// A step that only fails because its new things were moved is built with them where they were.
 /// # Errors
 /// Rejects cancellation, stale inputs, text shaping failures and unsafe generated work.
 /// # Panics
 /// Panics only if an opaque commit ticket violates admission's checked invariants.
+pub fn prepare(
+    mut input: PrepareInput,
+    measure: &mut dyn TextMeasure,
+    cancel: &AtomicBool,
+) -> Result<PreparedStep, PrepareError> {
+    match prepare_once(&input, measure, cancel) {
+        Err(error)
+            if input.unplaced == Unplaced::Move && !matches!(error, PrepareError::Cancelled) =>
+        {
+            input.unplaced = Unplaced::Leave;
+            prepare_once(&input, measure, cancel)
+        }
+        built => built,
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "keep the ordered preparation phases and atomic publication together"
 )]
-pub fn prepare(
-    input: PrepareInput,
+fn prepare_once(
+    input: &PrepareInput,
     measure: &mut dyn TextMeasure,
     cancel: &AtomicBool,
 ) -> Result<PreparedStep, PrepareError> {
-    let PrepareInput {
-        mut ticket,
-        before,
+    let &PrepareInput {
+        ref ticket,
+        ref before,
         surface,
-        theme,
+        ref theme,
         paint_cap,
         report_cuts,
+        unplaced,
     } = input;
     let viewport = surface.viewport(ticket.canvas_size)?;
     let mut build = Build {
         viewport,
-        theme: &theme,
+        theme,
         measure,
         cancel,
         scales: &ticket.path_scales,
@@ -79,7 +97,7 @@ pub fn prepare(
     after.halo = Some(theme.ink_halo());
     after.builtin_overlay = after.surface == crate::record::Surface::Overlay
         && matches!(surface, SurfaceGeometry::Overlay { .. })
-        && (*theme == Theme::default() || *theme == Theme::light());
+        && (**theme == Theme::default() || **theme == Theme::light());
     if !ticket.extras.is_empty() {
         after
             .extras
@@ -204,7 +222,7 @@ pub fn prepare(
             rests
                 .entry(anim.target.clone())
                 .or_insert_with(Rest::default)
-                .set(anim.track, crate::motion::final_key(anim), &theme);
+                .set(anim.track, crate::motion::final_key(anim), theme);
             if anim.track == Track::Pos {
                 explicit_pos.insert(anim.target.clone());
             }
@@ -274,10 +292,10 @@ pub fn prepare(
         after.objects.insert(id, object);
     }
     if tables {
-        super::table::place(&sources, &before, &mut after, &removed, &mut build)?;
+        super::table::place(&sources, before, &mut after, &removed, &mut build)?;
     }
     let chart_bytes = if charts {
-        super::chart::place(&sources, &before, &mut after, &removed, &mut build)?
+        super::chart::place(&sources, before, &mut after, &removed, &mut build)?
     } else {
         0
     };
@@ -301,7 +319,8 @@ pub fn prepare(
             .cloned()
             .collect()
     };
-    let unplaced = build.screen.is_none()
+    let unplaced = unplaced == Unplaced::Move
+        && build.screen.is_none()
         && sources.values().any(|(handle, op)| {
             handle.revision() == ticket.revision
                 && matches!(
@@ -316,7 +335,8 @@ pub fn prepare(
             .filter(|id| {
                 let source = &sources[id].1;
                 matches!(&**source, Op::Text(_) | Op::Shape(_) | Op::Path(_))
-                    && object::reference_ids(source).is_empty()
+                    && object::reference_ids(source).len()
+                        == usize::from(object::visual(source).is_some_and(|v| v.parent.is_some()))
             })
             .collect();
         prebuilt.extend(by_hand.iter().cloned());
@@ -360,7 +380,7 @@ pub fn prepare(
     }
     update_group_bounds(&mut after);
     if unplaced {
-        let moved = compound::place_unplaced(&mut after, &before, surface)?;
+        let moved = compound::place_unplaced(&mut after, before, surface, &motions)?;
         if !moved.is_empty() {
             // A group's own arrows and marks were built against its boxes before they moved.
             let mut stale = moved;
@@ -399,13 +419,13 @@ pub fn prepare(
                 .behind = Some(anchor);
         }
     }
-    after.hold_dropped_anchors(&before);
-    let undetoured = if motions.is_empty() && edges::clearance::reuse(&mut after, &before) {
+    after.hold_dropped_anchors(before);
+    let undetoured = if motions.is_empty() && edges::clearance::reuse(&mut after, before) {
         Vec::new()
     } else {
         let mut routes = edges::route(&mut after, &build)?;
         update_group_bounds(&mut after);
-        let ink = edge_labels::separate(&mut after, &before, &mut routes.labels, &build)?;
+        let ink = edge_labels::separate(&mut after, before, &mut routes.labels, &build)?;
         let undetoured = edges::clearance::route(&mut after, &build, &routes)?;
         edge_labels::follow_detours(&mut after, &routes.labels, &ink, &undetoured, &build)?;
         undetoured
@@ -540,7 +560,7 @@ pub fn prepare(
             before.views.get(&update.id).map(|view| &**view),
             &colors,
             &ends,
-            &theme,
+            theme,
             cancel,
             scratch.get_or_insert_with(MeshScratch::new),
         )
@@ -568,7 +588,7 @@ pub fn prepare(
                 continue;
             }
             build.check_cancel()?;
-            let geometry = Arc::new(old.restyled(&colors, &ends, &theme));
+            let geometry = Arc::new(old.restyled(&colors, &ends, theme));
             after.views.insert(id.clone(), Arc::clone(&geometry));
             views.push(PreparedView {
                 view: old.handle,
@@ -606,7 +626,7 @@ pub fn prepare(
         .map(|(_, object)| object.item.clone())
         .collect();
     items.sort_by_key(|item| item.handle);
-    let labels_cut = report_cuts && cuts_label(&items, &before, &mut build)?;
+    let labels_cut = report_cuts && cuts_label(&items, before, &mut build)?;
     let resident_bytes = residency(before.objects.values().map(|object| &object.item), &items)
         + heap::shared_bytes(before.objects.values(), after.objects.values())
         + heap::compiled_bytes(&ticket.step, &ticket.run)
@@ -627,9 +647,6 @@ pub fn prepare(
     after.revision = ticket.revision;
     after.version = Arc::new(());
     build.check_cancel()?;
-    // Only preparation reads the sizing facts, so the held result keeps none.
-    ticket.path_scales.clear();
-    ticket.views = Vec::new();
     Ok(PreparedStep {
         index: ticket.revision - 1,
         display: DisplayList { items },
@@ -641,9 +658,9 @@ pub fn prepare(
         resident_bytes,
         scratch_bytes,
         labels_cut,
-        ticket,
+        ticket: ticket.held(),
         base: Arc::clone(&before.version),
-        theme,
+        theme: Arc::clone(theme),
     })
 }
 
@@ -700,6 +717,34 @@ pub fn recover(
     cancel: &AtomicBool,
     paint_cap: Option<PaintWork>,
 ) -> Result<(SceneState, LayoutState), RecoveryError> {
+    let mut replay = |header, unplaced| {
+        replay(
+            header, log, surface, theme, measure, cancel, paint_cap, unplaced,
+        )
+    };
+    match replay(header.clone(), Unplaced::Move) {
+        // A drawing saved before new things were moved may only fit without the moves.
+        Err(error) if !matches!(error.error, PrepareError::Cancelled) => {
+            replay(header, Unplaced::Leave)
+        }
+        replayed => replayed,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recovery's own inputs, and whether to move new things"
+)]
+fn replay(
+    header: Begin,
+    log: &[SceneEvent],
+    surface: SurfaceGeometry,
+    theme: &Arc<Theme>,
+    measure: &mut dyn TextMeasure,
+    cancel: &AtomicBool,
+    paint_cap: Option<PaintWork>,
+    unplaced: Unplaced,
+) -> Result<(SceneState, LayoutState), RecoveryError> {
     if log.len() > crate::limits::MAX_STEPS * 2 {
         return Err(crate::StepError::new(ErrorCode::TooLong).into());
     }
@@ -726,7 +771,7 @@ pub fn recover(
                 SceneEvent::Step { revision, .. } if !skipped.contains(revision) => {
                     let result = (|| {
                         let committed = committed.ok_or_else(invariant)?;
-                        let input = PrepareInput::new(
+                        let mut input = PrepareInput::new(
                             committed.preparation,
                             before.clone(),
                             surface,
@@ -734,6 +779,7 @@ pub fn recover(
                         )
                         .map_err(|(error, _)| error)?
                         .with_paint_cap(paint_cap);
+                        input.unplaced = unplaced;
                         let prepared = prepare(input, measure, cancel)?;
                         prepared.validate(scene, before)?;
                         Ok::<_, PrepareError>(prepared.after)

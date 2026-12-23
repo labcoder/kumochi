@@ -5,16 +5,17 @@
 
 use super::{
     PrepareError, SurfaceGeometry, diagram,
-    primitives::{plate_bounds, text_origin},
+    primitives::{layout_error, plate_bounds, text_origin},
     state::{LayoutState, Placed},
 };
 use crate::{
-    Handle, Op, WireId,
+    ErrorCode, Handle, Op, WireId,
     display::Prim,
     geom::{Affine, Rect, Vec2},
     limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
     record::Direction,
+    state::work::Motion,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -171,7 +172,12 @@ struct Area {
     root: Handle,
     /// The object whose transform places it, when the step may still move it.
     batch: Option<(Batch, Handle)>,
+    /// How far this step's animations take it from its resting place, at most.
+    reach: f32,
 }
+
+/// The step's explicit motion, by target and property.
+pub(super) type StepMotions = BTreeMap<(WireId, &'static str), Motion>;
 
 fn shifted(rect: Rect, by: Vec2) -> Rect {
     Rect {
@@ -180,7 +186,18 @@ fn shifted(rect: Rect, by: Vec2) -> Rect {
     }
 }
 
-fn areas(state: &LayoutState) -> Result<Vec<Area>, PrepareError> {
+fn areas(state: &LayoutState, motions: &StepMotions) -> Result<Vec<Area>, PrepareError> {
+    let mut reaches = BTreeMap::new();
+    for ((id, property), motion) in motions {
+        if matches!(*property, "x" | "y" | "pos") {
+            let far = motion.min.iter().chain(&motion.max);
+            *reaches.entry(id).or_insert(0.0) += far.fold(0.0_f32, |far, at| far.max(at.abs()));
+        }
+    }
+    let reach = |object: &Placed| {
+        let id = &state.handles[&object.item.handle];
+        reaches.get(id).copied().unwrap_or(0.0)
+    };
     let fresh = |handle: Handle| handle.revision() > state.revision;
     let mut areas = Vec::new();
     for object in state.objects.values() {
@@ -198,12 +215,14 @@ fn areas(state: &LayoutState) -> Result<Vec<Area>, PrepareError> {
             continue;
         }
         let (mut root, mut member) = (object, object);
+        let mut far = reach(object);
         for _ in 0..MAX_OBJECT_DEPTH {
             let Some(parent) = root.item.parent.and_then(|parent| get(state, parent)) else {
                 break;
             };
             member = root;
             root = parent;
+            far += reach(root);
         }
         let (top, member) = (root.item.handle, member.item.handle);
         let batch = match &*root.source {
@@ -233,6 +252,7 @@ fn areas(state: &LayoutState) -> Result<Vec<Area>, PrepareError> {
             owner: object.item.handle,
             root: top,
             batch,
+            reach: far,
         });
     }
     Ok(areas)
@@ -240,7 +260,7 @@ fn areas(state: &LayoutState) -> Result<Vec<Area>, PrepareError> {
 
 /// Whether a drawn diagram can glide `by` without covering something it doesn't cover now.
 pub(super) fn can_glide(state: &LayoutState, root: Handle, by: Vec2) -> Result<bool, PrepareError> {
-    let areas = areas(state)?;
+    let areas = areas(state, &StepMotions::new())?;
     let hits = |rect: Rect, by: Vec2| {
         areas
             .iter()
@@ -297,29 +317,25 @@ fn slide(batch: Rect, obstacles: &[Rect], side: Side, gap: f32) -> Vec2 {
 }
 
 /// The move that takes a batch's `rects` off every obstacle: none when they cover nothing, or when
-/// none of the `sides`, tried in order with their gaps, is free. For boxes added to an earlier
-/// group, `frame` is the one it had, and an obstacle is marked when it is one of its own boxes.
+/// none of the `sides`, tried in order with their gaps, is free. `reach` is how far an animation
+/// takes the batch. For boxes added to an earlier titled group, `frame` is the one it had and the
+/// one a move gives it, and an obstacle is marked when it is one of its own boxes.
 fn free_move(
     rects: &[Rect],
     whole: Rect,
-    frame: Option<Rect>,
+    reach: f32,
+    frame: Option<(Rect, &dyn Fn(Vec2) -> Rect)>,
     obstacles: &[(bool, Rect)],
     canvas: Rect,
     sides: &[(Side, f32)],
 ) -> Vec2 {
     let clear = |by: Vec2| {
-        let pad = Vec2::new(FRAME_PAD, FRAME_PAD);
-        let grown = frame.map(|frame| {
-            frame.union(Rect {
-                origin: whole.origin + by - pad,
-                size: whole.size + pad * 2.0,
-            })
-        });
+        let grown = frame.map(|(_, after)| after(by));
         obstacles.iter().all(|&(own, rect)| {
             !rects.iter().any(|&area| shifted(area, by).intersects(rect))
                 && (own
                     || !grown.is_some_and(|grown| grown.intersects(rect))
-                    || frame.is_some_and(|frame| frame.intersects(rect)))
+                    || frame.is_some_and(|(before, _)| before.intersects(rect)))
         })
     };
     if clear(Vec2::default()) {
@@ -332,7 +348,7 @@ fn free_move(
         let (from, to) = (at.origin, at.max());
         [from.x, from.y, to.x, to.y]
             .iter()
-            .all(|at| at.abs() <= crate::limits::MAX_COORD * 0.5)
+            .all(|at| at.abs() + reach <= crate::limits::MAX_COORD * 0.5)
             && match side {
                 Side::Left => at.origin.x >= canvas.origin.x,
                 Side::Right => at.max().x <= canvas.max().x,
@@ -362,6 +378,39 @@ fn free_move(
         .map_or_else(Vec2::default, |(_, by)| by)
 }
 
+/// The frame a titled `group` gets when its new boxes, now at `whole`, move by an offset.
+fn growth(
+    state: &LayoutState,
+    group: Handle,
+    whole: Rect,
+    own: &[&Area],
+) -> Result<Box<dyn Fn(Vec2) -> Rect>, PrepareError> {
+    let transform = state.resting_transform(group)?;
+    let inverse = transform
+        .inverse()
+        .ok_or_else(|| layout_error(ErrorCode::TransformOverflow))?;
+    let title = get(state, group)
+        .and_then(|group| group.title)
+        .unwrap_or_default();
+    let new: BTreeSet<_> = own
+        .iter()
+        .filter_map(|area| area.batch.map(|(_, member)| member))
+        .collect();
+    let earlier = contents(state.objects.values().filter(|object| {
+        object.item.parent == Some(group)
+            && !new.contains(&object.item.handle)
+            && !matches!(
+                &*object.source,
+                Op::Edge(_) | Op::Line(_) | Op::Arrow(_) | Op::Callout(_) | Op::Highlight(_)
+            )
+    }));
+    Ok(Box::new(move |by| {
+        let moved = inverse.bounds(shifted(whole, by));
+        let all = earlier.map_or(moved, |earlier| earlier.union(moved));
+        transform.bounds(banded(all, title).0)
+    }))
+}
+
 /// Moves each batch of new things that has no position off everything else at rest, before
 /// arrows and labels take their anchors, and returns what moved. Nothing drawn earlier, and
 /// nothing the model placed, moves; a batch with no free place stays where it is.
@@ -369,9 +418,10 @@ pub(super) fn place_unplaced(
     state: &mut LayoutState,
     before: &LayoutState,
     surface: SurfaceGeometry,
+    motions: &StepMotions,
 ) -> Result<BTreeSet<Handle>, PrepareError> {
     let mut moved = BTreeSet::new();
-    let areas = areas(state)?;
+    let areas = areas(state, motions)?;
     let mut batches: Vec<_> = areas.iter().filter_map(|area| area.batch).collect();
     batches.sort_unstable_by_key(|&(batch, member)| (member, batch));
     let mut seen = BTreeSet::new();
@@ -411,6 +461,10 @@ pub(super) fn place_unplaced(
             .and_then(|group| get(before, group))
             .map(|old| before.world_bounds(old))
             .transpose()?;
+        let grown = group
+            .filter(|_| frame.is_some())
+            .map(|group| growth(state, group, whole, &own))
+            .transpose()?;
         // The group's own frame is around its boxes, not in their way.
         let obstacles: Vec<_> = settled
             .iter()
@@ -422,13 +476,23 @@ pub(super) fn place_unplaced(
             (None, true) => &sides[1..],
             (None, false) => &sides[2..],
         };
-        let by = free_move(&rects, whole, frame, &obstacles, state.canvas, sides);
+        let reach = own.iter().map(|area| area.reach).fold(0.0, f32::max);
+        let frame = frame.zip(grown.as_deref());
+        let by = free_move(&rects, whole, reach, frame, &obstacles, state.canvas, sides);
         settled.extend(
             own.iter()
                 .map(|area| (area.owner, area.root, shifted(area.rect, by))),
         );
         if by == Vec2::default() {
             continue;
+        }
+        // Later batches must clear the frame this one leaves, not the one it was measured with.
+        if let Some((_, grown)) = frame {
+            for (owner, _, rect) in &mut settled {
+                if Some(*owner) == group {
+                    *rect = grown(by);
+                }
+            }
         }
         let offset = match group {
             Some(group) => match state.resting_transform(group)?.inverse() {

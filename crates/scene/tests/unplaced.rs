@@ -1,8 +1,9 @@
 //! Things the model gave no position are kept off everything else, and nothing drawn moves.
 use kumochi_scene::{
-    GlobalBudget, SceneState, StopCut,
+    Admission, GlobalBudget, Record, SceneState, StopCut,
     geom::{Rect, Vec2},
     layout::{LayoutState, SurfaceGeometry, recover},
+    parse_record,
     text::Bounded,
     theme::Theme,
 };
@@ -17,12 +18,28 @@ const OVERLAY: SurfaceGeometry = SurfaceGeometry::Overlay {
     default_canvas: [960.0, 600.0],
 };
 
+const INLINE: SurfaceGeometry = SurfaceGeometry::Inline { width: 360.0 };
+
 fn scene(surface: SurfaceGeometry) -> SceneState {
     let mut header = new_scene("unplaced").header().clone();
     if matches!(surface, SurfaceGeometry::Overlay { .. }) {
         header.surface = kumochi_scene::record::Surface::Overlay;
     }
     SceneState::begin(header).expect("scene")
+}
+
+fn reopen(scene: &SceneState, surface: SurfaceGeometry) -> LayoutState {
+    recover(
+        scene.header().clone(),
+        scene.recovery_log(),
+        surface,
+        &Arc::new(Theme::default()),
+        &mut Measure,
+        &AtomicBool::new(false),
+        None,
+    )
+    .expect("reopened")
+    .1
 }
 
 /// Draws the steps in turn, and checks the drawing reopened after each one is the same.
@@ -34,16 +51,7 @@ fn draw(surface: SurfaceGeometry, steps: &[Vec<Value>]) -> Vec<LayoutState> {
     for (index, put) in steps.iter().enumerate() {
         let value = json!({"id":format!("s{index}"),"put":put});
         before = prepared_on(&mut scene, &mut budget, &before, value, surface).after;
-        let (_, reopened) = recover(
-            scene.header().clone(),
-            scene.recovery_log(),
-            surface,
-            &Arc::new(Theme::default()),
-            &mut Measure,
-            &AtomicBool::new(false),
-            None,
-        )
-        .expect("reopened");
+        let reopened = reopen(&scene, surface);
         assert_eq!(reopened.items(), before.items(), "reopened after {index}");
         drawn.push(before.clone());
     }
@@ -330,6 +338,89 @@ fn a_thing_with_no_room_before_the_coordinate_limit_stays() {
         prepared(&mut scene, &mut GlobalBudget::default(), &empty, step).after
     });
     assert_eq!(bounds(&alone, "t1a"), bounds(&walled, "t1a"));
+}
+
+/// A loose box that has to move off a wall, and an animation.
+fn walled(track: &Value) -> Vec<Value> {
+    let wall = json!({"shape":{"id":"wall","kind":"rect","box":[0,0,360,2000]}});
+    vec![node("n", None), wall, track.clone()]
+}
+
+fn far(target: &str) -> Value {
+    json!({"anim":{"target":target,"track":"y","ease":"linear","keys":[[0,0],[100,19000],[200,0]]}})
+}
+
+#[test]
+fn a_thing_whose_animation_would_pass_the_limit_stays_and_the_rest_moves() {
+    let others = [thing("diagram", 1).0, thing("diagram", 2).0].concat();
+    let alone = draw(INLINE, &[vec![node("n", None)]]);
+    let drawn = draw(INLINE, &[[walled(&far("n")), others].concat()]);
+    assert_eq!(bounds(&drawn[0], "n"), bounds(&alone[0], "n"));
+    assert!(!bounds(&drawn[0], "t1a").intersects(bounds(&drawn[0], "t2a")));
+    assert!(!bounds(&drawn[0], "t1a").intersects(bounds(&drawn[0], "wall")));
+}
+
+#[test]
+fn a_step_that_only_fits_unmoved_is_drawn_unmoved() {
+    let inside = json!({"line":{"id":"l","in":"t1","from":[0,0],"to":[9,9]}});
+    let put = [walled(&far("l")), thing("diagram", 1).0, vec![inside]].concat();
+    let alone = draw(INLINE, &[thing("diagram", 1).0]);
+    let drawn = draw(INLINE, &[put]);
+    assert_eq!(bounds(&drawn[0], "t1a"), bounds(&alone[0], "t1a"));
+}
+
+#[test]
+fn a_saved_drawing_that_only_fits_unmoved_still_opens() {
+    let mut scene = scene(INLINE);
+    let mut budget = GlobalBudget::default();
+    let still = json!({"anim":{"target":"n","track":"y","keys":[[0,0]]}});
+    for (name, put) in [("a", walled(&still)), ("b", vec![far("n")])] {
+        let bytes = serde_json::to_vec(&json!({"step":{"id":name,"put":put}})).expect("step");
+        let Ok(Record::Step(step)) = parse_record(&bytes) else {
+            panic!("step fixture");
+        };
+        let Admission::New(candidate) = scene.admit(&step, &budget).expect("admitted") else {
+            panic!("new step");
+        };
+        scene.commit(candidate, &mut budget).expect("committed");
+    }
+    let opened = reopen(&scene, INLINE);
+    let alone = draw(INLINE, &[vec![node("n", None)]]);
+    assert_eq!(bounds(&opened, "n"), bounds(&alone[0], "n"));
+}
+
+#[test]
+fn a_hand_placed_shape_inside_a_boxed_diagram_is_in_the_way() {
+    let boxed = json!({"diagram":{"id":"g","box":[0,0,360,200]}});
+    let shape = json!({"shape":{"id":"s","in":"g","kind":"rect","box":[0,0,360,100]}});
+    for put in [
+        vec![node("n", None), boxed.clone(), shape.clone()],
+        vec![boxed, shape, node("n", None)],
+    ] {
+        let drawn = draw(INLINE, &[put]);
+        assert!(!bounds(&drawn[0], "n").intersects(bounds(&drawn[0], "s")));
+    }
+}
+
+#[test]
+fn a_later_diagram_clears_the_frame_a_group_grew_to() {
+    let group = json!({"diagram":{"id":"g","title":"Group"}});
+    let grow = vec![
+        node("b", Some("g")),
+        json!({"diagram":{"id":"d"}}),
+        node("n", Some("d")),
+        json!({"anim":{"target":"d","track":"x","keys":[[0,-152]]}}),
+        json!({"shape":{"id":"w","kind":"rect","box":[445,140,25,20]}}),
+    ];
+    let drawn = draw(OVERLAY, &[vec![group, node("a", Some("g"))], grow]);
+    assert_eq!(bounds(&drawn[0], "a"), bounds(&drawn[1], "a"));
+    assert!(bounds(&drawn[1], "b").max().x < bounds(&drawn[1], "a").origin.x);
+    for name in ["n", "w"] {
+        assert!(
+            !bounds(&drawn[1], "g").intersects(bounds(&drawn[1], name)),
+            "{name}"
+        );
+    }
 }
 
 #[test]

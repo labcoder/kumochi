@@ -83,6 +83,15 @@ pub struct PrepareInput {
     theme: Arc<Theme>,
     paint_cap: Option<crate::display::PaintWork>,
     report_cuts: bool,
+    unplaced: Unplaced,
+}
+/// What happens to new things without a position that cover something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unplaced {
+    /// They move off it.
+    Move,
+    /// They stay, as a drawing that only fits that way needs.
+    Leave,
 }
 impl PrepareInput {
     /// Joins commit-time sizing facts with the immediately preceding prepared state.
@@ -120,6 +129,7 @@ impl PrepareInput {
             theme,
             paint_cap: None,
             report_cuts: false,
+            unplaced: Unplaced::Move,
         })
     }
     /// Refuses the step with `OverPaintWork` once the scene's own paint work passes `cap`,

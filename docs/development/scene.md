@@ -1789,15 +1789,19 @@ each new thing without a position off everything else at rest:
   and below, first straight across and then in line with the earlier boxes, and a titled group's
   frame may not grow over a neighbor.
 
-Nothing drawn earlier moves, and nothing the model placed. With no free place, or none within
-10,000 units of the origin, a thing stays where it was and may cover something. That is half the
-coordinate limit, so the step's arrows, marks and entrances still fit. So may a table that
-gains rows, a box added to a group nested in another, and a callout that widens a titled group. The
-move is part of the object's own transform, so later steps keep it. `Fit::shift` holds it
-for a diagram too, which then grows as if it had not moved. A glide that brings a new box into view
-is left out when the diagram would slide over something it doesn't cover now. Replay and a reopened
-drawing follow the same rules, even if a later removal hides the original overlap. Screen marks are
-not touched.
+Nothing drawn earlier moves, and nothing the model placed. The move is part of the object's own
+transform, so later steps keep it. `Fit::shift` holds it for a diagram too, which then grows as if it
+had not moved. A glide that brings a new box into view is left out when the diagram would slide over
+something it doesn't cover now. Screen marks are not touched.
+
+These may still cover something: a thing with no free place, a table that gains rows, a box added to
+a group nested in another, and a callout that widens a titled group. A place is free only within
+10,000 units of the origin, counting the thing's own animations. That is half the coordinate limit,
+which leaves the step's arrows, marks and entrances the rest.
+
+A step that fails with its things moved is prepared again with them unmoved. Replay and a reopened
+drawing follow the same rules, even if a later removal hides the original overlap. When a saved
+drawing doesn't replay, all of it is replayed unmoved, so one saved before this rule still opens.
 
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
