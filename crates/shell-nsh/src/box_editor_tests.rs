@@ -409,6 +409,48 @@ fn an_erase_before_the_press_leaves_an_appended_draft_to_the_clear() {
     assert_eq!(field.draft.get_untracked(), "pple");
 }
 
+#[test]
+fn a_late_clear_removes_only_the_original_sent_range() {
+    let remaining = |start, insert: &str| {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let field = desk.mount();
+        desk.show(field, 0);
+        let mut input = nsh_core::text_edit::Model::default();
+        input.set_text("a");
+        assert!(field.edited(input.text()));
+        field.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        input.select(start, 1);
+        assert_eq!(input.insert(insert, None).as_deref(), Some(insert));
+        field.edited(input.text());
+        let clear = desk
+            .custody
+            .sent(permit, 1, "a".into())
+            .clear
+            .expect("the field is cleared");
+        let told = BoxTold::Clear {
+            write: clear,
+            sent: "a".into(),
+        };
+        assert_eq!(desk.editors.told(told), None);
+        desk.settle();
+        field.draft.get_untracked()
+    };
+    assert_eq!(
+        [
+            remaining(1, "pple"),
+            remaining(0, "apple"),
+            remaining(0, "a")
+        ],
+        ["pple", "apple", "a"]
+    );
+}
+
 /// A ticket resumes the box that pressed and no other: a box that mounted since posts nothing.
 /// Mutation: resume whichever box writes.
 #[test]
