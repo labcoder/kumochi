@@ -142,7 +142,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let strings = list.conversation.strings.get();
     let (frame, name) = (element_ref(), clip.name().to_owned());
     // Below the picture: the button, the seek bar and why nothing plays.
-    let (under, bar, button) = (element_ref(), element_ref(), element_ref());
+    let (under, button) = (element_ref(), element_ref());
     let (at, height) = ((key, 0), stored(px(0.0)));
     let pressed = move || list.pressed(at, key, frame);
     let state = move || {
@@ -189,11 +189,6 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let play_or_pause = compact(label, Kind::Secondary, move || !list.active.get())
         .element_ref(&button)
         .on_press(press);
-    keep_focus(
-        bar,
-        move || controls.get().is_some(),
-        move || button.focus(),
-    );
     let position = strings.get(Text::ChatVideoPosition);
     view()
         .element_ref(&frame)
@@ -231,18 +226,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                 .element_ref(&under)
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(play_or_pause)
-                        .child(dynamic(move || {
-                            controls
-                                .get()
-                                .map(|controls| controls.row(position.clone()).element_ref(&bar))
-                        })),
-                )
+                .child(buttons(play_or_pause, button, controls, position))
                 .child(when(
                     move || refused.get().is_some(),
                     move || {
@@ -253,6 +237,28 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                     },
                 )),
         )
+}
+
+/// Play or Pause, then the seek bar and the time while a video is open. When those go, the focus in
+/// them goes to `play`.
+fn buttons(
+    play_or_pause: impl IntoElement,
+    play: ElementRef,
+    controls: Signal<Option<Controls>>,
+    position: String,
+) -> View {
+    let bar = element_ref();
+    keep_focus(bar, move || controls.get().is_some(), move || play.focus());
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(play_or_pause)
+        .child(dynamic(move || {
+            controls
+                .get()
+                .map(|controls| controls.row(position.clone()).element_ref(&bar))
+        }))
 }
 
 fn picture(
