@@ -962,9 +962,11 @@ fn notice_rows(
         let said = refusal.get().map(Said::Text).or(given_back.get());
         composer.with(|c| notice(said, c))
     });
-    let live = said_once(composer, move || {
-        (refusal.with(Option::is_none) && given_back.with(Option::is_some))
-            || shown.get() == Some(Said::Text(Text::DrawingNotReturned))
+    let returned_live = said_once(composer, move || {
+        refusal.with(Option::is_none) && given_back.with(Option::is_some)
+    });
+    let drawing_live = said_once(composer, move || {
+        composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned))
     });
     let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
         key,
@@ -1004,7 +1006,14 @@ fn notice_rows(
             })
         })
         .element_ref(&warning)
-        .accessibility_live_region(move || live.get())
+        .accessibility_live_region(move || {
+            let (returned, drawing) = (returned_live.get(), drawing_live.get());
+            if shown.get() == Some(Said::Text(Text::DrawingNotReturned)) {
+                drawing
+            } else {
+                returned
+            }
+        })
         .focusable(reading)
         .focus_visible(focus_ring)
         .capture_keys(move || {
@@ -2977,11 +2986,12 @@ pub(super) mod tests {
                 _ => None,
             })
             .expect("history viewport with room to scroll");
-        let project = |core: &mut Core<TextEngine>, slot, drawing_notice| {
+        let project = |core: &mut Core<TextEngine>, slot, drawing_notice, given_back| {
             send.try_send(compose::Composer {
                 slot: Some((slot, Custody::default().pane())),
                 online: true,
                 drawing_notice,
+                given_back,
                 ..compose::Composer::default()
             })
             .unwrap();
@@ -2991,7 +3001,7 @@ pub(super) mod tests {
                 .flat_map(|b| b.items)
                 .collect::<Vec<_>>()
         };
-        drop(project(&mut core, SlotKey::Kumo, None));
+        drop(project(&mut core, SlotKey::Kumo, None, None));
         let before_scroll = core.measure(history).expect("earlier answer").page.y;
         core.set_scroll_offset(scroll, nsh_core::element::point(px(0.0), px(130.0)), 0);
         let resting = core
@@ -3002,7 +3012,7 @@ pub(super) mod tests {
         assert_eq!(before_scroll - resting, px(130.0));
 
         let notice = Some(Text::DrawingNotReturned);
-        let changed = project(&mut core, SlotKey::Kumo, notice);
+        let changed = project(&mut core, SlotKey::Kumo, notice, None);
         let node = find_text(&changed, LINE).expect("the mounted warning got its text");
         let region = |items: &[MountItem]| {
             items.iter().rev().find_map(|item| match item {
@@ -3030,8 +3040,23 @@ pub(super) mod tests {
             core.measure(history).expect("the same answer").page.y,
             resting
         );
-        drop(project(&mut core, SlotKey::Task(ThreadId(9)), None));
-        let back = project(&mut core, SlotKey::Kumo, notice);
+        drop(project(&mut core, SlotKey::Task(ThreadId(9)), None, None));
+        let back = project(&mut core, SlotKey::Kumo, notice, None);
+        assert_eq!(find_text(&back, LINE), Some(node));
+        assert_eq!(region(&back), Some(LiveRegion::None));
+
+        let returned = project(
+            &mut core,
+            SlotKey::Kumo,
+            notice,
+            Some(Said::Text(Text::HoldLostRestored)),
+        );
+        assert_eq!(
+            find_text(&returned, "Not sent. Your words are in the box."),
+            Some(node)
+        );
+        assert_eq!(region(&returned), Some(LiveRegion::Polite));
+        let back = project(&mut core, SlotKey::Kumo, notice, None);
         assert_eq!(find_text(&back, LINE), Some(node));
         assert_eq!(region(&back), Some(LiveRegion::None));
     }

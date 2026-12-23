@@ -163,14 +163,16 @@ fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
         let mut opened = chat_open();
         opened.shell.apply(run_state(1, 7, Phase::Thinking));
         opened.step();
-        let notice = |key| LinkEvent::DrawingNotice {
+        let notice = |run, key| LinkEvent::DrawingNotice {
             generation: 1,
             key,
             thread: ThreadId(1),
-            run: RunId(7),
+            run: RunId(run),
         };
+        opened.shell.apply(notice(6, DrawingNotReturned));
+        assert_eq!(opened.step().0, None, "an older run cannot add a notice");
         for key in keys {
-            opened.shell.apply(notice(key));
+            opened.shell.apply(notice(7, key));
         }
         opened.shell.apply(run_state(1, 7, Phase::Done));
         let composer = opened.step().0.expect("the box gets the failure");
@@ -188,7 +190,7 @@ fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
             .apply(accepted_turn(1, 8, RunOrigin::Typed { turn: 1 }));
         assert_eq!(opened.step().0.expect("the next turn").drawing_notice, None);
         for key in keys {
-            opened.shell.apply(notice(key));
+            opened.shell.apply(notice(7, key));
         }
         assert_eq!(opened.step().0, None, "an obsolete notice stays dismissed");
     }

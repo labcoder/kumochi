@@ -2832,12 +2832,9 @@ impl Shell {
                 && origin.is_some()
                 && matches!(applied.registration, Registration::Named(_))
             {
-                if self
+                self.drawing_turn_notice = self
                     .drawing_turn_notice
-                    .is_some_and(|(owner, _)| owner == thread)
-                {
-                    self.drawing_turn_notice = None;
-                }
+                    .filter(|(owner, _)| *owner != thread);
                 if self.saved_drawing_notice == SavedDrawingNotice::Showing {
                     self.saved_drawing_notice = SavedDrawingNotice::Dismissed;
                 }
@@ -2906,11 +2903,11 @@ impl Shell {
             {
                 let runs = self.chat.runs();
                 let loss = key == ErrorKey::DrawingReplacementFailed;
-                let current = run == runs.newest_run() && !runs.output_fenced(run);
+                let admissible = loss || (run == runs.newest_run() && !runs.output_fenced(run));
                 let supersedes = loss
                     && self.drawing_notice_run == Some(run)
                     && self.drawing_turn_notice == Some((thread, Text::DrawingNotReturned));
-                if (loss || current)
+                if admissible
                     && (supersedes || self.drawing_notice_run.is_none_or(|previous| run > previous))
                 {
                     self.drawing_notice_run = Some(run);

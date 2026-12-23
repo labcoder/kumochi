@@ -176,7 +176,7 @@ fn a_refused_edit_counts_as_no_drawing_until_the_turn_draws_something() {
     let targets = drawing.small_targets(THREAD, LOCAL);
     assert_eq!(targets.len(), 1);
     let remove = r#"{"alt":"Remove the Zoo arrow","redraw":true,"links":[{"from":"Park","to":"Lake"},{"from":"Zoo"}]}"#;
-    let refused = store.run(&mut drawing, local(edit.0, "edit", targets, remove));
+    let refused = store.run(&mut drawing, local(edit.0, "edit", targets.clone(), remove));
     assert_eq!(
         refused.calls[0].tool_text(),
         "drawn: []; stopped: Redraw is not available.; This tool cannot remove existing boxes or arrows."
@@ -184,7 +184,7 @@ fn a_refused_edit_counts_as_no_drawing_until_the_turn_draws_something() {
     assert_eq!(store.visible(), original);
     assert!(drawing.drew_nothing(edit));
 
-    let drew = store.run(&mut drawing, local(edit.0, "new", vec![], TEA));
+    let drew = store.run(&mut drawing, local(edit.0, "new", targets, TEA));
     assert_eq!(drew.calls[0].drawn, [wire("small-4")]);
     assert_eq!(store.visible().len(), 2);
     assert!(!drawing.drew_nothing(edit));
