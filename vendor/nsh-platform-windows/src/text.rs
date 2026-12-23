@@ -960,6 +960,8 @@ impl IDWriteTextRenderer_Impl for Recorder_Impl {
 struct Placeholder {
     width: f32,
     height: f32,
+    before: DWRITE_BREAK_CONDITION,
+    after: DWRITE_BREAK_CONDITION,
 }
 
 impl IDWriteInlineObject_Impl for Placeholder_Impl {
@@ -996,8 +998,8 @@ impl IDWriteInlineObject_Impl for Placeholder_Impl {
     ) -> windows::core::Result<()> {
         // SAFETY: DirectWrite passes valid out pointers.
         unsafe {
-            *before = DWRITE_BREAK_CONDITION_NEUTRAL;
-            *after = DWRITE_BREAK_CONDITION_NEUTRAL;
+            *before = self.before;
+            *after = self.after;
         }
         Ok(())
     }
@@ -1038,6 +1040,7 @@ struct AttachmentBox {
     index: u32,
     width: f32,
     height: f32,
+    padding: bool,
     /// How far its top is above the baseline.
     top: f32,
     /// What its line reserves above and below the baseline.
@@ -1151,6 +1154,8 @@ impl Indented {
                     Placeholder {
                         width: self.indent_width,
                         height: 0.0,
+                        before: DWRITE_BREAK_CONDITION_NEUTRAL,
+                        after: DWRITE_BREAK_CONDITION_NEUTRAL,
                     }
                     .into(),
                 )
@@ -1452,6 +1457,30 @@ struct NativePrepared {
 }
 
 impl NativePrepared {
+    fn placeholders(&self) -> Vec<IDWriteInlineObject> {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+
+        self.attachments
+            .iter()
+            .map(|a| {
+                let mut object = Placeholder {
+                    width: a.width,
+                    height: a.height,
+                    before: DWRITE_BREAK_CONDITION_NEUTRAL,
+                    after: DWRITE_BREAK_CONDITION_NEUTRAL,
+                };
+                if a.padding {
+                    let previous = self.text[..a.index as usize].last();
+                    if !is_break(previous) && !matches!(previous, None | Some(0x09 | 0x20 | 0x200B)) {
+                        object.before = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+                    }
+                    object.after = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+                }
+                object.into()
+            })
+            .collect()
+    }
+
     /// The text its layout is made of.
     fn laid(&self) -> &[u16] {
         self.indented.laid(&self.text)
@@ -1915,17 +1944,7 @@ impl DWriteTextEngine {
         let Some(format) = self.format(t, p.rtl) else {
             return false;
         };
-        let placeholders: Vec<IDWriteInlineObject> = t
-            .attachments
-            .iter()
-            .map(|a| {
-                Placeholder {
-                    width: a.width.0,
-                    height: a.height.0,
-                }
-                .into()
-            })
-            .collect();
+        let placeholders = p.placeholders();
         let indents = p.indented.inline_objects();
         let Some(layout) = self.build(
             t,
@@ -2280,17 +2299,7 @@ impl DWriteTextEngine {
             .spans
             .get(span_at(&t.spans, end.saturating_sub(1)))
             .map_or_else(ResolvedTextStyle::default, |s| s.style);
-        let placeholders: Vec<IDWriteInlineObject> = t
-            .attachments
-            .iter()
-            .map(|a| {
-                Placeholder {
-                    width: a.width.0,
-                    height: a.height.0,
-                }
-                .into()
-            })
-            .collect();
+        let placeholders = p.placeholders();
         let layout = self.build(
             t,
             format,
@@ -2369,17 +2378,7 @@ impl DWriteTextEngine {
                 1 => vec![(0, dw.indents[0].1.clone())],
                 _ => Vec::new(),
             };
-            let placeholders: Vec<IDWriteInlineObject> = t
-                .attachments
-                .iter()
-                .map(|a| {
-                    Placeholder {
-                        width: a.width.0,
-                        height: a.height.0,
-                    }
-                    .into()
-                })
-                .collect();
+            let placeholders = p.placeholders();
             let layout = self.build(
                 t,
                 format,
@@ -2901,6 +2900,7 @@ impl DWriteTextEngine {
                         index: a.index,
                         width: a.width.0,
                         height: a.height.0,
+                        padding: alignments.span_padding().binary_search(&a.index).is_ok(),
                         top: alignments.ascent(a, font).0,
                         up: up.0,
                         down: down.0,

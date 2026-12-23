@@ -514,6 +514,7 @@ impl TextAttachment {
 #[non_exhaustive]
 pub struct AttachmentAlignments {
     values: Vec<(u32, VerticalAlign)>,
+    pub(crate) spacers: Vec<u32>,
     /// How far below its top an attachment's own baseline is, where it
     /// has one (the first baseline of the text in it): the bits of the points, so the table
     /// compares and hashes.
@@ -521,6 +522,11 @@ pub struct AttachmentAlignments {
 }
 
 impl AttachmentAlignments {
+    #[doc(hidden)]
+    pub fn span_padding(&self) -> &[u32] {
+        &self.spacers
+    }
+
     /// The alignment at `index`; unspecified attachments stand on the baseline.
     pub fn get(&self, index: u32) -> VerticalAlign {
         self.values
@@ -609,7 +615,7 @@ impl AttachmentAlignments {
 
     /// The text's layout hash including attachment alignment.
     pub fn layout_hash(&self, text: &AttributedText) -> u64 {
-        if self.is_empty() {
+        if self.is_empty() && self.spacers.is_empty() {
             return text.layout_hash();
         }
         use std::hash::{Hash, Hasher};

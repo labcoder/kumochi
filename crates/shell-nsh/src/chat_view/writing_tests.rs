@@ -256,6 +256,55 @@ fn words(batch: &MountBatch) -> impl Iterator<Item = (NodeId, &str)> {
     })
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn punctuation_stays_with_the_last_letter_of_a_styled_word() {
+    use nsh_core::TextEngine as _;
+    let engine = TextEngine::default();
+    for arm in [Arm::Live, Arm::Whole] {
+        for word in ["vapour", "**vapour**", "`vapour`"] {
+            for mark in ['.', ',', ')', ']'] {
+                let expected = format!("vapour{mark}");
+                let mut wrapped_at_space = false;
+                for width in [407., 412., 418., 460., 480., 486., 492.] {
+                    let mut mounted = Mounted::new(arm);
+                    mounted.core.set_font_scale(1.5);
+                    mounted
+                        .core
+                        .set_viewport(Bounds::new(Points(width), Points(600.)));
+                    let batch = mounted.frame(&format!(
+                        "Water **warms** in the sea and rises as {word}{mark} It cools as it climbs.\n\nNext."
+                    ));
+                    let (text, layout) = batch
+                        .items
+                        .iter()
+                        .find_map(|item| match item {
+                            MountItem::Text { text, layout, .. }
+                                if text.text.contains("vapour") =>
+                            {
+                                Some((text, layout))
+                            }
+                            _ => None,
+                        })
+                        .expect("mounted first paragraph");
+                    let line = engine
+                        .lines(layout)
+                        .into_iter()
+                        .map(|l| text.text_without_attachments(l.start..l.end))
+                        .find(|line| line.contains("vapour"))
+                        .expect("the word fits on one line");
+                    assert!(line.contains(&expected), "{word}{mark} at {width}: {line}");
+                    wrapped_at_space |= line.starts_with(&expected);
+                }
+                assert!(
+                    wrapped_at_space,
+                    "a space still allows a break before {word}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn the_writing_row_owns_one_name_before_and_after_a_split() {
     let (mut m, mount) = Mounted::mount(Arm::Live);

@@ -1382,9 +1382,6 @@ struct TextContext<P> {
     /// What the block asks of its engine beyond its characters
     /// ([`crate::TextOptions`]: `textIndent`).
     options: crate::TextOptions,
-    /// The UTF-16 offsets of the attachments of [`Self::text`] that are
-    /// the horizontal padding of a span ([`span_padding`]), not views.
-    spacers: Vec<u32>,
     /// `text.layout_hash()`, computed once per content.
     layout_hash: u64,
     /// Platform typesetting state, created on first use.
@@ -1554,7 +1551,6 @@ impl<P> TextContext<P> {
             layout_hash: text.layout_hash(),
             alignments: Default::default(),
             options: Default::default(),
-            spacers: Vec::new(),
             text,
             prepared: None,
             retained: None,
@@ -12270,18 +12266,13 @@ impl<M: TextEngine> Core<M> {
         let baselines = self.attachment_baselines(key);
         let mut parts = TextAttachments {
             alignments: crate::AttachmentAlignments::default(),
-            spacers: Vec::new(),
             baselines: &baselines,
             next_baseline: 0,
         };
         self.collect_text(key, base, &mut text, &mut parts, false);
         // Kept for as long as the block shows it: no room past its runs.
         text.spans.shrink_to_fit();
-        let TextAttachments {
-            alignments,
-            spacers,
-            ..
-        } = parts;
+        let alignments = parts.alignments;
         self.hide_attachments(key, false);
         if multiplier != 1.0 {
             if let Some(strut) = &mut text.paragraph_strut {
@@ -12300,7 +12291,7 @@ impl<M: TextEngine> Core<M> {
             && !pretty
             && !block.rare().paragraph.fit
             && alignments.is_empty()
-            && spacers.is_empty()
+            && alignments.spacers.is_empty()
             && text.copy_texts.is_empty()
             && self.folded_text(key).is_none()
         {
@@ -12318,7 +12309,6 @@ impl<M: TextEngine> Core<M> {
         let cx = self.text_cx(layout);
         let full_reset = cx.retained.take().is_some() || retained_raw.is_some();
         cx.deferred = deferred;
-        cx.spacers = spacers;
         let pretty_changed = cx.pretty.is_some() != pretty;
         if pretty_changed {
             cx.pretty = pretty.then(|| Box::new(Pretty::new()));
@@ -12459,9 +12449,9 @@ impl<M: TextEngine> Core<M> {
                             out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
                         }
                     };
-                    pad(out, &mut parts.spacers, first);
+                    pad(out, &mut parts.alignments.spacers, first);
                     self.collect_text(c, inner, out, parts, in_press || press);
-                    pad(out, &mut parts.spacers, last);
+                    pad(out, &mut parts.alignments.spacers, last);
                     // A link with a hint (its URL) hears the pointer come
                     // over its characters and leave them. A span that takes
                     // no presses (a `RichEditor`'s link mark: the editor's
@@ -13909,9 +13899,13 @@ impl<M: TextEngine> Core<M> {
         if let Some(l) = self.nodes[key as usize].layout {
             // Padding of spans is no view's.
             let cx = self.text_cx(l);
-            if !cx.spacers.is_empty() {
+            if !cx.alignments.spacers.is_empty() {
                 let mut indices = cx.text.attachments.iter().map(|a| a.index);
-                points.retain(|_| indices.next().is_none_or(|i| !cx.spacers.contains(&i)));
+                points.retain(|_| {
+                    indices
+                        .next()
+                        .is_none_or(|i| !cx.alignments.spacers.contains(&i))
+                });
             }
         }
         let attached = self.nodes[key as usize]
@@ -15575,7 +15569,14 @@ fn commit_text<M: TextEngine>(
             EventKind::TextLayout,
             text_lines(engine, &text, &layout),
         ));
-        keep_geometry(geometry_engine, geometries, id, &layout, &text, &cx.spacers);
+        keep_geometry(
+            geometry_engine,
+            geometries,
+            id,
+            &layout,
+            &text,
+            &cx.alignments.spacers,
+        );
     }
     if !text.attachments.is_empty() {
         placements.push((key, layout.clone(), content));
@@ -16988,8 +16989,6 @@ fn shown_by(item: &MountItem) -> Shown {
 struct TextAttachments<'a> {
     /// Where each sits in its line.
     alignments: crate::AttachmentAlignments,
-    /// The empty attachments standing for spans' horizontal padding.
-    spacers: Vec<u32>,
     /// The baselines of their own the views holding text stand by
     /// ([`Core::attachment_baselines`]).
     baselines: &'a [(Key, Points)],

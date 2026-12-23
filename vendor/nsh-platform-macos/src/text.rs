@@ -621,8 +621,12 @@ impl CoreTextEngine {
         // CFString's UTF-8 decoder consumes a leading BOM, even when the
         // input is not an external representation. Keep it as a character:
         // the spans and attachments count it in their UTF-16 offsets.
-        let content = if text.text.starts_with('\u{feff}') {
-            let utf16: Vec<u16> = text.text.encode_utf16().collect();
+        let content = if text.text.starts_with('\u{feff}') || !alignments.span_padding().is_empty()
+        {
+            let mut utf16: Vec<u16> = text.text.encode_utf16().collect();
+            for &index in alignments.span_padding() {
+                utf16[index as usize] = 0x00a0;
+            }
             // SAFETY: a live buffer of exactly `utf16.len()` UTF-16 units;
             // CFStringCreateWithCharacters copies it.
             unsafe { CFString::with_characters(None, utf16.as_ptr(), utf16.len() as CFIndex) }

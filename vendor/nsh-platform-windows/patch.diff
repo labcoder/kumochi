@@ -7786,7 +7786,7 @@ index 0d6d907..7f5b318 100644
      fn an_ending_session_puts_the_app_in_the_background() {
          assert_eq!(lifecycle_of(true, true, false, || true), Lifecycle::Active);
 diff --git a/src/text.rs b/src/text.rs
-index 6a2f9f8..64ba5a9 100644
+index 6a2f9f8..cf9f309 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
@@ -7848,7 +7848,44 @@ index 6a2f9f8..64ba5a9 100644
      lines: Vec<Line>,
      attachments: Vec<Option<(f32, f32)>>,
      /// The attachments placed, to hit test lines that hold them (the text
-@@ -1263,6 +1283,7 @@ struct PreparedTransient {
+@@ -940,6 +960,8 @@ impl IDWriteTextRenderer_Impl for Recorder_Impl {
+ struct Placeholder {
+     width: f32,
+     height: f32,
++    before: DWRITE_BREAK_CONDITION,
++    after: DWRITE_BREAK_CONDITION,
+ }
+
+ impl IDWriteInlineObject_Impl for Placeholder_Impl {
+@@ -976,8 +998,8 @@ impl IDWriteInlineObject_Impl for Placeholder_Impl {
+     ) -> windows::core::Result<()> {
+         // SAFETY: DirectWrite passes valid out pointers.
+         unsafe {
+-            *before = DWRITE_BREAK_CONDITION_NEUTRAL;
+-            *after = DWRITE_BREAK_CONDITION_NEUTRAL;
++            *before = self.before;
++            *after = self.after;
+         }
+         Ok(())
+     }
+@@ -1018,6 +1040,7 @@ struct AttachmentBox {
+     index: u32,
+     width: f32,
+     height: f32,
++    padding: bool,
+     /// How far its top is above the baseline.
+     top: f32,
+     /// What its line reserves above and below the baseline.
+@@ -1131,6 +1154,8 @@ impl Indented {
+                     Placeholder {
+                         width: self.indent_width,
+                         height: 0.0,
++                        before: DWRITE_BREAK_CONDITION_NEUTRAL,
++                        after: DWRITE_BREAK_CONDITION_NEUTRAL,
+                     }
+                     .into(),
+                 )
+@@ -1263,6 +1288,7 @@ struct PreparedTransient {
      dwrite: RefCell<Option<DWriteState>>,
      /// Line metrics of the last configuration (a reused buffer).
      lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
@@ -7856,7 +7893,7 @@ index 6a2f9f8..64ba5a9 100644
      /// Latest sequence token registered in [`HotReflowCache`], or `0` when
      /// not tracked there.
      hot_seq: Cell<u64>,
-@@ -1273,6 +1294,7 @@ impl PreparedTransient {
+@@ -1273,6 +1299,7 @@ impl PreparedTransient {
          Rc::new(Self {
              dwrite: RefCell::new(None),
              lines: RefCell::new(Vec::new()),
@@ -7864,7 +7901,7 @@ index 6a2f9f8..64ba5a9 100644
              hot_seq: Cell::new(0),
          })
      }
-@@ -1282,6 +1304,7 @@ impl PreparedTransient {
+@@ -1282,6 +1309,7 @@ impl PreparedTransient {
          let mut lines = self.lines.borrow_mut();
          lines.clear();
          lines.shrink_to_fit();
@@ -7872,7 +7909,7 @@ index 6a2f9f8..64ba5a9 100644
          self.hot_seq.set(0);
      }
  }
-@@ -1389,7 +1412,7 @@ fn width_bits(w: f32) -> u32 {
+@@ -1389,7 +1417,7 @@ fn width_bits(w: f32) -> u32 {
  }
  
  /// What [`DWriteTextEngine::prepare`] makes.
@@ -7881,16 +7918,40 @@ index 6a2f9f8..64ba5a9 100644
      text: Vec<u16>,
      /// The text a layout is made of: the block's own, with a leading margin
      /// in front of every non-empty paragraph when it has a `textIndent`.
-@@ -1428,7 +1451,7 @@ pub struct Prepared {
+@@ -1428,7 +1456,31 @@ pub struct Prepared {
      base_size: f32,
  }
  
 -impl Prepared {
 +impl NativePrepared {
++    fn placeholders(&self) -> Vec<IDWriteInlineObject> {
++        use windows::Win32::Graphics::DirectWrite::DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
++
++        self.attachments
++            .iter()
++            .map(|a| {
++                let mut object = Placeholder {
++                    width: a.width,
++                    height: a.height,
++                    before: DWRITE_BREAK_CONDITION_NEUTRAL,
++                    after: DWRITE_BREAK_CONDITION_NEUTRAL,
++                };
++                if a.padding {
++                    let previous = self.text[..a.index as usize].last();
++                    if !is_break(previous) && !matches!(previous, None | Some(0x09 | 0x20 | 0x200B)) {
++                        object.before = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
++                    }
++                    object.after = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
++                }
++                object.into()
++            })
++            .collect()
++    }
++
      /// The text its layout is made of.
      fn laid(&self) -> &[u16] {
          self.indented.laid(&self.text)
-@@ -1884,7 +1907,7 @@ impl DWriteTextEngine {
+@@ -1884,7 +1936,7 @@ impl DWriteTextEngine {
  
      /// Builds `p`'s DirectWrite layout and format on demand if not currently
      /// resident; false when DirectWrite cannot create them.
@@ -7899,7 +7960,26 @@ index 6a2f9f8..64ba5a9 100644
          if p.transient.dwrite.borrow().is_some() {
              return true;
          }
-@@ -1922,6 +1945,7 @@ impl DWriteTextEngine {
+@@ -1892,17 +1944,7 @@ impl DWriteTextEngine {
+         let Some(format) = self.format(t, p.rtl) else {
+             return false;
+         };
+-        let placeholders: Vec<IDWriteInlineObject> = t
+-            .attachments
+-            .iter()
+-            .map(|a| {
+-                Placeholder {
+-                    width: a.width.0,
+-                    height: a.height.0,
+-                }
+-                .into()
+-            })
+-            .collect();
++        let placeholders = p.placeholders();
+         let indents = p.indented.inline_objects();
+         let Some(layout) = self.build(
+             t,
+@@ -1922,6 +1964,7 @@ impl DWriteTextEngine {
          } else {
              0.0
          };
@@ -7907,7 +7987,7 @@ index 6a2f9f8..64ba5a9 100644
          *p.transient.dwrite.borrow_mut() = Some(DWriteState {
              layout,
              format,
-@@ -1936,20 +1960,24 @@ impl DWriteTextEngine {
+@@ -1936,20 +1979,24 @@ impl DWriteTextEngine {
      /// how many of its lines show; their metrics are in `p.transient.lines`.
      fn configure_layout(
          &self,
@@ -7941,7 +8021,7 @@ index 6a2f9f8..64ba5a9 100644
          match p.max_lines {
              0 => lines.len(),
              n => lines.len().min(n as usize),
-@@ -1957,7 +1985,7 @@ impl DWriteTextEngine {
+@@ -1957,7 +2004,7 @@ impl DWriteTextEngine {
      }
  
      #[cfg(test)]
@@ -7950,7 +8030,7 @@ index 6a2f9f8..64ba5a9 100644
          if !self.ensure_dwrite(p) {
              return 0;
          }
-@@ -1987,7 +2015,7 @@ impl DWriteTextEngine {
+@@ -1987,7 +2034,7 @@ impl DWriteTextEngine {
      /// True when the last of `shown` configured lines of `p` ends a
      /// paragraph that lines after it continue: it gets an ellipsis of its
      /// own ([`DWriteTextEngine::paragraph_cut`]).
@@ -7959,7 +8039,7 @@ index 6a2f9f8..64ba5a9 100644
          let lines = p.transient.lines.borrow();
          ellipsis_width > 0.0
              && lines.len() > shown
-@@ -1999,7 +2027,7 @@ impl DWriteTextEngine {
+@@ -1999,7 +2046,7 @@ impl DWriteTextEngine {
      /// The extents above and below the baseline of the line of `p` from
      /// `start` to `end` (UTF-16): those of the spans in it (spans that only
      /// hold attachments there aside) and of its attachments.
@@ -7968,7 +8048,7 @@ index 6a2f9f8..64ba5a9 100644
          let (mut ascent, mut descent) = p.strut.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
          let placeholders = |a: u32, b: u32| {
              p.attachments
-@@ -2045,7 +2073,7 @@ impl DWriteTextEngine {
+@@ -2045,7 +2092,7 @@ impl DWriteTextEngine {
  
      /// The width of the first `shown` lines of `p`'s configured layout,
      /// the last one `extra` wider.
@@ -7977,7 +8057,7 @@ index 6a2f9f8..64ba5a9 100644
          let lines = p.transient.lines.borrow();
          let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 16];
          let mut width = 0.0f32;
-@@ -2219,7 +2247,7 @@ impl DWriteTextEngine {
+@@ -2219,7 +2266,7 @@ impl DWriteTextEngine {
      /// last shown line ends) with an ellipsis, `shown` lines high.
      fn paragraph_cut(
          &self,
@@ -7986,7 +8066,26 @@ index 6a2f9f8..64ba5a9 100644
          dw: &DWriteState,
          end: u32,
          width: f32,
-@@ -2290,7 +2318,7 @@ impl DWriteTextEngine {
+@@ -2252,17 +2299,7 @@ impl DWriteTextEngine {
+             .spans
+             .get(span_at(&t.spans, end.saturating_sub(1)))
+             .map_or_else(ResolvedTextStyle::default, |s| s.style);
+-        let placeholders: Vec<IDWriteInlineObject> = t
+-            .attachments
+-            .iter()
+-            .map(|a| {
+-                Placeholder {
+-                    width: a.width.0,
+-                    height: a.height.0,
+-                }
+-                .into()
+-            })
+-            .collect();
++        let placeholders = p.placeholders();
+         let layout = self.build(
+             t,
+             format,
+@@ -2290,7 +2327,7 @@ impl DWriteTextEngine {
  
      /// A layout of `p`'s single line with its middle or head cut out for
      /// an ellipsis, as wide as fits in `width`; the pieces it is made of.
@@ -7995,7 +8094,26 @@ index 6a2f9f8..64ba5a9 100644
          let t = &p.attributed;
          let format = &dw.format;
          let head = t.ellipsize == EllipsizeMode::Head;
-@@ -2402,23 +2430,28 @@ impl DWriteTextEngine {
+@@ -2341,17 +2378,7 @@ impl DWriteTextEngine {
+                 1 => vec![(0, dw.indents[0].1.clone())],
+                 _ => Vec::new(),
+             };
+-            let placeholders: Vec<IDWriteInlineObject> = t
+-                .attachments
+-                .iter()
+-                .map(|a| {
+-                    Placeholder {
+-                        width: a.width.0,
+-                        height: a.height.0,
+-                    }
+-                    .into()
+-                })
+-                .collect();
++            let placeholders = p.placeholders();
+             let layout = self.build(
+                 t,
+                 format,
+@@ -2402,23 +2429,28 @@ impl DWriteTextEngine {
          make(lo).map(|(cut, _)| cut)
      }
  
@@ -8028,7 +8146,7 @@ index 6a2f9f8..64ba5a9 100644
                      .flatten()
              } else if Self::ends_paragraph(p, dw.ellipsis_width, shown) {
                  // DirectWrite (as Pango) only trims a line its paragraph goes
-@@ -2426,7 +2459,7 @@ impl DWriteTextEngine {
+@@ -2426,7 +2458,7 @@ impl DWriteTextEngine {
                  // of the line break.
                  let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
                      - metrics.last().map_or(0, |l| l.newlineLength);
@@ -8037,7 +8155,7 @@ index 6a2f9f8..64ba5a9 100644
              } else {
                  None
              };
-@@ -2453,8 +2486,13 @@ impl DWriteTextEngine {
+@@ -2453,8 +2485,13 @@ impl DWriteTextEngine {
              let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
              // Where each line's trailing whitespace and line break start, in
              // the drawn layout's text (a cut one has its own).
@@ -8053,7 +8171,7 @@ index 6a2f9f8..64ba5a9 100644
              let mut at = 0;
              let ends: Vec<(u32, u32)> = ends
                  .iter()
-@@ -2678,16 +2716,21 @@ impl DWriteTextEngine {
+@@ -2678,16 +2715,21 @@ impl DWriteTextEngine {
                  let mut right = f32::NEG_INFINITY;
                  let mut em = 0.0f32;
                  let mut cap_x = None;
@@ -8076,7 +8194,7 @@ index 6a2f9f8..64ba5a9 100644
                  }
                  for (i, o) in objects.iter().enumerate() {
                      if let Some((line, x)) = o
-@@ -2724,6 +2767,7 @@ impl DWriteTextEngine {
+@@ -2724,6 +2766,7 @@ impl DWriteTextEngine {
                          x_height: Points(x_height),
                      },
                      runs: first..out.runs.len(),
@@ -8084,7 +8202,7 @@ index 6a2f9f8..64ba5a9 100644
                  });
              }
              out
-@@ -2731,7 +2775,7 @@ impl DWriteTextEngine {
+@@ -2731,7 +2774,7 @@ impl DWriteTextEngine {
          match policy {
              ReleasePolicy::Keep => {}
              ReleasePolicy::Adaptive => {
@@ -8093,7 +8211,7 @@ index 6a2f9f8..64ba5a9 100644
                  let prev = p.last_layout_key.replace(Some(key));
                  if prev.is_some_and(|old| old != key) {
                      // Either the laid-out width or the container's measure
-@@ -2752,7 +2796,7 @@ impl DWriteTextEngine {
+@@ -2752,7 +2795,7 @@ impl DWriteTextEngine {
                  }
              }
          }
@@ -8102,7 +8220,7 @@ index 6a2f9f8..64ba5a9 100644
      }
  }
  
-@@ -2772,7 +2816,7 @@ impl DWriteTextEngine {
+@@ -2772,7 +2815,7 @@ impl DWriteTextEngine {
          t: &AttributedText,
          alignments: &nsh_core::AttachmentAlignments,
          indent: Option<Points>,
@@ -8111,7 +8229,7 @@ index 6a2f9f8..64ba5a9 100644
          let text: Vec<u16> = t.text.encode_utf16().collect();
          let rtl = t
              .writing_direction
-@@ -2822,7 +2866,7 @@ impl DWriteTextEngine {
+@@ -2822,7 +2865,7 @@ impl DWriteTextEngine {
              && (t.max_lines == 1 || t.no_wrap)
              && !paragraphs;
          self.sweep_hot_reflow();
@@ -8120,6 +8238,14 @@ index 6a2f9f8..64ba5a9 100644
              text,
              indented,
              rtl,
+@@ -2857,6 +2900,7 @@ impl DWriteTextEngine {
+                         index: a.index,
+                         width: a.width.0,
+                         height: a.height.0,
++                        padding: alignments.span_padding().binary_search(&a.index).is_ok(),
+                         top: alignments.ascent(a, font).0,
+                         up: up.0,
+                         down: down.0,
 @@ -2872,41 +2916,13 @@ impl DWriteTextEngine {
      }
  }
