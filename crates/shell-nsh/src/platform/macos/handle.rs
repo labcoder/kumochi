@@ -212,9 +212,10 @@ mod tests {
             assert!(grip(Some((HOST, sat(x)))));
             assert_eq!(ORDERED.take(), ordered);
             assert_eq!(up(), (true, Some(sat(x).body), Some(HANDLE)));
+            // As the system's list can have it right after a move.
+            STANDING.set(None);
         }
         let seat = Some((HOST, sat(340.0)));
-        STANDING.set(None);
         assert!(stand(KUMO, HOST), "the host came forward");
         assert_eq!((ORDERED.take(), BODY.get()), (Some(pair), None));
         assert!(grip(seat));
