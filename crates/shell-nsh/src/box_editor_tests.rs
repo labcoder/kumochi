@@ -675,8 +675,19 @@ fn a_clear_keeps_words_written_after_the_sent_ones_were_typed_over() {
         write: clear,
         sent: "a".into(),
     };
+    desk.posted.borrow_mut().clear();
     assert_eq!(desk.editors.told(told), None);
     assert_eq!(field.draft.get_untracked(), "apple");
+    assert!(
+        matches!(
+            desk.posted.borrow().as_slice(),
+            [BoxInput::Answered {
+                answer: Answer::Applied(_),
+                ..
+            }]
+        ),
+        "the clear is answered as applied: the sent words are gone"
+    );
 }
 
 /// A range that isn't the edit between the two texts says nothing, so the clear declines as it
@@ -740,14 +751,16 @@ fn a_clear_declines_for_a_press_the_box_no_longer_follows() {
 /// though it spells the same. Where one of them says no range and another does, they don't
 /// join: the draft takes what came before as an edit of its own, there, so what each range showed
 /// is kept, and words typed over themselves stay new though the composition ends on the same
-/// text. After an edit that says nothing the clear declines, unless an edit before it showed
-/// the sent words replaced. Mutations: keep only the last marked edit's range, or drop the
-/// ranges an edit that says nothing can't join.
+/// text. After an edit that says nothing the clear declines, unless an edit showed the sent
+/// words replaced, before it or after. Mutations: keep only the last marked edit's range, or
+/// drop the ranges an edit that says nothing can't join.
 #[test]
 fn a_composition_says_what_all_its_edits_replaced() {
     const AT_END: [bool; 3] = [false, false, true];
     const SPLIT: [bool; 3] = [false, true, true];
-    for (sent, marks, told, left) in [
+    // Whether each row's clear is answered as applied: all but the three that decline.
+    const APPLIED: [bool; 8] = [true, true, true, true, false, false, false, true];
+    let rows = [
         (
             "sent",
             [
@@ -790,7 +803,8 @@ fn a_composition_says_what_all_its_edits_replaced() {
             [false, true, false],
             "a",
         ),
-    ] {
+    ];
+    for (row, (sent, marks, told, left)) in rows.into_iter().enumerate() {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let mut desk = Desk::new();
@@ -817,12 +831,21 @@ fn a_composition_says_what_all_its_edits_replaced() {
         });
         let changed = [edits[0], edits[1], field.end_composition()];
         let write = desk.custody.sent(permit, 1, sent.into()).clear;
+        desk.posted.borrow_mut().clear();
         desk.editors.told(BoxTold::Clear {
             write: write.expect("the field is cleared"),
             sent: sent.into(),
         });
         assert_eq!(field.draft.get_untracked(), left, "{sent}: {marks:?}");
         assert_eq!(changed, told, "{sent}: {marks:?}");
+        let applied = matches!(
+            desk.posted.borrow().as_slice(),
+            [BoxInput::Answered {
+                answer: Answer::Applied(_),
+                ..
+            }]
+        );
+        assert_eq!(applied, APPLIED[row], "{sent}: {marks:?}");
     }
 }
 
