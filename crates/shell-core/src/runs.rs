@@ -145,15 +145,6 @@ const UNKEPT: [ErrorKey; 3] = [
     ErrorKey::LocalUnsent,
 ];
 
-/// A turn the brain never kept, or a hold it refused: its words exist only in the shell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Unkept {
-    /// Its run's thread, or the one a refused hold was for; none for New.
-    pub thread: Option<ThreadId>,
-    /// The brain's own, if it gave one.
-    pub reason: Option<ErrorKey>,
-}
-
 /// The words an unanswered clear or erase covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unconfirmed {
@@ -343,8 +334,6 @@ pub struct Applied {
     /// The text of a turn that failed before answering, given back once for an empty
     /// composer.
     pub restore: Option<Content>,
-    /// The brain said it never kept the turn of this failed run, whose feedback may show.
-    pub unkept: Option<Unkept>,
 }
 
 impl fmt::Debug for Applied {
@@ -357,7 +346,6 @@ impl fmt::Debug for Applied {
             .field("hold", &self.hold)
             .field("visible", &self.visible)
             .field("restore_len", &self.restore.as_ref().map(|text| text.len()))
-            .field("unkept", &self.unkept)
             .finish()
     }
 }
@@ -949,7 +937,7 @@ impl Runs {
     }
 
     /// The target that addresses `thread`.
-    pub fn addressed(&self, thread: ThreadId) -> Target {
+    fn addressed(&self, thread: ThreadId) -> Target {
         if Some(thread) == self.main {
             Target::Kumo
         } else {
@@ -1445,8 +1433,8 @@ impl Runs {
         self.pending_stops.clear();
         self.forget_texts(|_| true);
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
-        // shortcut: a new thread stopped or failed before answering loses its target here even
-        // when its turn was stored; a stored-turn ack in RunState would keep it.
+        // shortcut: the GPUI shell doesn't read `TurnKept`, so there a new thread stopped or failed
+        // before answering loses its target here even when its turn was stored; it goes at cut-over.
         if !self.durable {
             self.back_to_kumo();
         }
@@ -1682,6 +1670,11 @@ impl Runs {
         self.unkept = Some(run);
     }
 
+    /// The brain kept `run`'s turn, so the thread it named for New is made, however the run ends.
+    pub fn turn_kept(&mut self, run: RunId) {
+        self.durable |= self.selected_admission == Some(run);
+    }
+
     /// A `RunState`. A run newer than any before answers only its matching typed turn once,
     /// fenced or not, and is fenced before any of its output is applied if Esc cancelled that
     /// turn. Only a pending turn at the current revision can adopt a New target's thread.
@@ -1909,10 +1902,6 @@ impl Runs {
             }
         }
         applied.visible = run > self.fence && !stopped;
-        applied.unkept = (unkept && applied.visible).then(|| Unkept {
-            thread: Some(thread),
-            reason: error.map(UserError::key),
-        });
         applied
     }
 

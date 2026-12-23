@@ -2,9 +2,11 @@
 //! themselves: the window under a point, one window again, a watch on it, and the order that
 //! puts a window of ours directly above it. The system's side is in `host.rs` and `above.rs`
 //! under `platform/windows/` and `platform/macos/`; the caption rules that use the facts live in
-//! `presence/perch/`. Every call is the UI thread's.
+//! `presence/perch/`. Every call is the UI thread's, except [`app_name`], which is never made there.
 
 use std::fmt;
+
+use kumochi_protocol::message::AppName;
 
 /// A rectangle in physical screen pixels, half-open: `[left, right) × [top, bottom)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,9 +152,9 @@ pub struct WatchError;
 pub struct AboveError;
 
 #[cfg(target_os = "macos")]
-use super::macos::{above, host as native};
+use super::macos::{above, host as native, host::app_name as native_name};
 #[cfg(windows)]
-use super::windows::{above, host as native};
+use super::windows::{above, app_name::app_name as native_name, host as native};
 #[cfg(any(windows, target_os = "macos"))]
 pub use native::HostWatch;
 
@@ -180,6 +182,20 @@ pub fn host_at(point: [i32; 2]) -> Option<HostFacts> {
 pub fn read(id: HostId) -> Option<Reading> {
     #[cfg(any(windows, target_os = "macos"))]
     return native::read(id);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _: HostId = id;
+        None
+    }
+}
+
+/// The name of the app window `id` belongs to, as its system shows it, for a task to be linked to.
+/// Never the window's title: none when the window is gone, or its app has no name or one
+/// [`AppName`] refuses. It can wait on a file, so it's never the UI thread's to call.
+#[must_use]
+pub fn app_name(id: HostId) -> Option<AppName> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return AppName::new(&native_name(id)?).ok();
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _: HostId = id;

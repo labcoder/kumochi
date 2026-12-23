@@ -1708,6 +1708,176 @@ fn the_plate_alone_can_pick_a_standalone_diagram() {
     );
 }
 
+/// Mutation: pick by the card of the whole fit.
+#[test]
+fn a_press_on_a_canvas_s_empty_part_dismisses_nothing() {
+    use crate::presenter::DismissTarget;
+
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw_diagram(&mut presenter, LIVE, Others::Clear, now);
+    shown_cards(&mut presenter);
+    let plate = presenter
+        .frames
+        .borrow()
+        .backing(LIVE)
+        .expect("a plate")
+        .card
+        .0;
+    assert!(
+        plate.max().y < 390.0,
+        "the 520 by 320 canvas, fitted, fills the stage's height: {plate:?}"
+    );
+    let x = plate.center().x;
+    let pick = |y| presenter.pick_dismissal(Vec2::new(x, y));
+    assert_eq!(
+        pick(plate.max().y - 1.0),
+        Some(DismissTarget::Card(LIVE)),
+        "on the plate"
+    );
+    assert_eq!(pick(plate.max().y + 1.0), None, "just below the plate");
+    assert_eq!(pick(390.0), None, "at the foot of the canvas");
+}
+
+/// Mutation: give a frozen picture the whole fit's card.
+#[test]
+fn a_replaced_drawing_keeps_its_fitted_card_until_its_successor_draws() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw_diagram(&mut presenter, LIVE, Others::Clear, now);
+    let shown = shown_cards(&mut presenter);
+    let replaced = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: SceneId(LIVE.0 + 1),
+    };
+    data(&mut presenter, replaced, now).expect("replaced");
+    let mut frozen = [None; MAX_VISIBLE_SCENES];
+    presenter.cards(&mut frozen);
+    assert_eq!(frozen, shown);
+    assert_eq!(presenter.frames.borrow().card(LIVE), shown[0]);
+}
+
+/// Mutations: give the plate the whole fit's card; look for room with the plate.
+#[test]
+fn two_kept_diagrams_each_get_a_plate_round_their_own_boxes_and_title() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1600.0, 1000.0));
+    let next = SceneId(LIVE.0 + 1);
+    for (id, others, title) in [
+        (LIVE, Others::Clear, ""),
+        (next, Others::Keep, r#","title":"Later""#),
+    ] {
+        let mut header = header();
+        header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+        header.begin.others = others;
+        header.begin.size = Some([240.0, 200.0].map(|axis| axis.try_into().expect("canvas axis")));
+        data(
+            &mut presenter,
+            DataToShell::SceneBegin { scene: id, header },
+            now,
+        )
+        .expect("begin");
+        let picture = step(&format!(
+            r#"{{"step":{{"id":"d","put":[
+                {{"diagram":{{"id":"d"{title}}}}},
+                {{"node":{{"id":"a","in":"d","label":"A"}}}},
+                {{"node":{{"id":"b","in":"d","label":"B"}}}}
+            ]}}}}"#
+        ));
+        activate_step(&mut presenter, id, 0, picture, now);
+    }
+    let cards = shown_cards(&mut presenter);
+    // The second centres in the 540 left of the first canvas and its pad.
+    let canvases = [
+        at(560.0, 300.0, 480.0, 400.0),
+        at(30.0, 300.0, 480.0, 400.0),
+    ];
+    for ((id, card), canvas) in [LIVE, next].into_iter().zip(cards).zip(canvases) {
+        let layout = presenter.scenes[&id].view.layout();
+        let whole = layout
+            .bounds(&WireId::try_from("d".to_owned()).expect("id"))
+            .expect("bounds")
+            .expect("the diagram, with its title");
+        let ink = Affine::pose(2.0, 0.0, canvas.origin).bounds(whole);
+        let pad = Vec2::new(20.0, 20.0);
+        let plate = CardRect(Rect {
+            origin: ink.origin - pad,
+            size: ink.size + pad * 2.0,
+        });
+        assert!(
+            plate.0.size.y < canvas.size.y,
+            "the canvas has room to spare"
+        );
+        assert_eq!(card, Some(plate), "{id:?}");
+        let frames = presenter.frames.borrow();
+        assert_eq!(frames.backing(id).map(|backing| backing.card), card);
+    }
+}
+
+/// Mutations: trim the card to a stroke's points or without its halo, or to where moving ink rests.
+#[test]
+fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
+    use crate::presenter::DismissTarget;
+
+    let next = SceneId(LIVE.0 + 1);
+    let resting = r##"{"shape":{"id":"a","kind":"rect","box":[460,60,80,4],"fill":"#d5dde9","enter":"none"}}"##;
+    let moving = r##"{"shape":{"id":"a","kind":"rect","box":[260,60,80,4],"fill":"#d5dde9","enter":"none"}},
+        {"anim":{"target":"a","track":"x","ease":"linear","keys":[[0,0],[2000,0],[3000,200]]}}"##;
+    let stroke = r#"{"line":{"id":"a","from":[100,78],"to":[500,78],"width":40,"enter":"none"}}"#;
+    for (older, y, picked) in [
+        (resting, 16_u8, Some(next)),
+        (moving, 16, Some(LIVE)),
+        (stroke, 16, Some(LIVE)),
+        // Only the halo is under this plate.
+        (stroke, 7, None),
+    ] {
+        let (mut presenter, now) = live();
+        presenter.set_stage(at(0.0, 0.0, 1240.0, 760.0));
+        let newer = format!(
+            r#"{{"diagram":{{"id":"d","enter":"none"}}}},
+            {{"shape":{{"id":"s","in":"d","kind":"rect","box":[260,{y},80,40],"enter":"none"}}}}"#
+        );
+        for (id, others, put) in [(LIVE, Others::Clear, older), (next, Others::Keep, &newer)] {
+            let mut header = header();
+            header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+            header.begin.others = others;
+            header.begin.size =
+                Some([600.0, 360.0].map(|axis| axis.try_into().expect("canvas axis")));
+            data(
+                &mut presenter,
+                DataToShell::SceneBegin { scene: id, header },
+                now,
+            )
+            .expect("begin");
+            let picture = step(&format!(r#"{{"step":{{"id":"d","put":[{put}]}}}}"#));
+            activate_step(&mut presenter, id, 0, picture, now);
+        }
+        presenter.sample(1_000);
+        presenter.frames.borrow_mut().shown = true;
+        let plate = CardRect(at(520.0, f32::from(y) * 2.0, 200.0, 120.0));
+        let covers = |presenter: &Presenter| {
+            let frames = presenter.frames.borrow();
+            assert_eq!(
+                frames.backing(next).map(|backing| backing.card),
+                Some(plate)
+            );
+            frames.card(LIVE).expect("a card").0.intersects(plate.0)
+        };
+        assert_eq!(covers(&presenter), picked != Some(next), "{older}");
+        assert_eq!(
+            presenter.pick_dismissal(Vec2::new(620.0, plate.0.max().y - 10.0)),
+            picked.map(DismissTarget::Card),
+            "{older}"
+        );
+        let replaced = DataToShell::ScenesReplaced {
+            scenes: vec![LIVE, next],
+            successor: SceneId(LIVE.0 + 2),
+        };
+        data(&mut presenter, replaced, now).expect("replaced");
+        assert_eq!(covers(&presenter), picked != Some(next), "frozen: {older}");
+    }
+}
+
 #[test]
 fn a_dashed_foreground_card_does_not_win_through_a_gap() {
     use crate::presenter::DismissTarget;

@@ -2010,9 +2010,11 @@ Today's date comes from the same conversion on the engine's clock. A list re-rea
 when it mounts and on each quarter hour, where every zone's midnight falls, so the labels turn
 over at midnight. Timers don't count sleep, so after resume or a clock or zone change a label
 can lag by up to a quarter hour.
-Local day keys and the live-to-stored handoff keep row identity stable. The view publishes
-streamed text and its caret together on the next display frame. Arrow keys move the message
-cursor without adding a Tab stop per row.
+Local day keys and the live-to-stored handoff keep row identity stable. Each stored row
+keeps its original list key while it stays in this conversation's loaded window. Otherwise
+finishing another answer discards the older row's measured height and can shrink the list
+past the passage being read. The view publishes streamed text and its caret together on the
+next display frame. Arrow keys move the message cursor without adding a Tab stop per row.
 
 Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
 none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
@@ -2516,6 +2518,37 @@ sequenceDiagram
         Box->>Pump: Resume(source, ticket, words)
     end
 ```
+
+#### The box's image
+
+`attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "An attached image"): the
+picture button left of the model chip, and a row above the words with the image's chip, or why there's
+none and **Choose an image…** and **Continue without it**. The row is always the field's sibling, so an
+image never makes the field again. Nothing shows while the pump offers no image.
+
+- **Off always says why.** One decision per control (`pick_off`, `send_off`) turns it off, names it and is
+  its note: an open file window or question counts as much as the image. With an image held and no
+  words, the empty box ends in Send rather than the talk keys, and its hint asks for words.
+- **The file window opens over the host that asked.** The press leaves its window in
+  `Presses::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
+  double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
+  the focus.
+- **The file's name** is one line that loses its middle at the width there is, so its extension shows; a
+  screen reader hears all of it. It hears who the image goes to only while it could go.
+- **Room.** The model's name gives way to row two's right end, losing its middle, which keeps its level.
+  The card's least height grows by the image's row (`BoxState::composer_min`), and so does the room a
+  dock needs before the chat's recovery card scrolls apart from the box.
+- **A press carries what it was made on** ([custody.md](custody.md), "An attached image"), so Enter is
+  refused for the reason Send shows. A held Return submits nothing: × and **Continue without it** hand the
+  focus to the field, and only a fresh press sends.
+
+| Change | Motion | Reduced motion |
+|---|---|---|
+| The button and × under the pointer or pressed | the shared control states | the press lands at once |
+| The row arrives | fades in over `LIGHT_MS`; its height changes at once, so the words never drift | at once |
+| The row leaves, or an image is refused or removed | at once | the same |
+| Preparing to ready | the spinner and the picture cross-fade in place, `LIGHT_MS` | at once |
+| The spinner | turns only while an image is prepared | still |
 
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
@@ -3846,18 +3879,15 @@ applies each call's steps at once.
   pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), or a cut
   hold's at its recognition, so a newer hold refused at recognition leaves an older hold's tail to
   cross.
-- **Held words after a lost brain.** `HoldWords` and `HoldStored` go to shell-core's
-  `voice::State` (`Shell::hold_data`), which keeps an accepted hold's words until its turn is
-  stored (voice.md, "Held words after a lost brain"). A lost link runs `hold_lost` before
-  `Runs::disconnected` forgets the pair's main chat, so `lose` can still match the hold's target
-  with the box's; a pair the shell ends itself (`end_session`, the drawing owner's seal) does the
-  same through `Shell::pair_lost`. The closed pair alone ends nothing: the wake that comes before the
-  link's loss leaves the hold as it is (custody.md, "The pump"). Words it gives back go through custody (`Custody::spoken_home`,
-  custody.md, "The spoken path"): into the box's empty field, its idle draft, or otherwise its
+- **Held words after a lost brain.** `HoldWords` and `HoldStored` go to custody (`Shell::hold_data`), which
+  keeps a hold's words until its turn is stored, also once the hold was stopped or left
+  (custody.md, "The spoken path"). A lost link runs `hold_lost` after `forget_unconfirmed` and before
+  `Runs::disconnected`, so the peek says what becomes of them without what a clear or erase may cover; a pair
+  the shell ends itself (`end_session`, the drawing owner's seal) does the same through `Shell::pair_lost`. The closed pair alone ends nothing: the wake that comes before the
+  link's loss leaves the hold as it is (custody.md, "The pump"). The words go into their box's empty field, its idle draft, or otherwise its
   unsent item with Restore, never over a draft. The peek shows `lost` before the status, so a
-  loss with no live copy (the turn was stored, revoked or dropped) shows no `HoldLost`. The
-  refresh that shows `lost` takes it, so a failed reconnect attempt or a new pair's connect
-  doesn't show it again. "Your words are in the box" also stands when the box held words and
+  loss with no pending hold and no words for the shown box shows no `HoldLost`. Each is said once, so a failed
+  reconnect attempt or a new pair's connect doesn't show it again. "Your words are in the box" also stands when the box held words and
   they wait behind Restore instead. A scene control refused because the link had already closed the
   pair makes the drawing owner drop the session; `Shell::drive` sees it gone and runs `pair_lost`
   there too.
@@ -4502,7 +4532,8 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
-starts; macOS registers none, so it refuses there. Nothing in the shell asks yet.
+starts; macOS registers none, so it refuses there. The
+shell asks only for an attached image ("The box's image"), so not while `ATTACH_IMAGES` is off.
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
@@ -4973,6 +5004,11 @@ when it is turned on, so a row growing in that commit is followed; upstream anch
 end and stays a line short. And a reported offset at either end of the range is taken as it is:
 within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
 last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
+
+When a row returns in its own spare cell, the list needs no new render. The core checks that
+cell's current size against its last measurement. If it changed while out of view, the normal
+measurement and anchoring pass runs again in the same batch. Otherwise Latest can stop at
+the end of a partial answer even though the full answer is already drawn (OSC-1932).
 
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects

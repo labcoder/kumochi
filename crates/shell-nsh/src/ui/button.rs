@@ -19,7 +19,7 @@ use nsh_core::element::{
     canvas, color, dark, px, reduce_motion, stored, text, view, when,
 };
 use nsh_core::geometry::{auto, relative};
-use nsh_core::{EventKind, EventPayload, PointerEvents};
+use nsh_core::{EllipsizeMode, EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
 use super::setting::large_text;
@@ -98,12 +98,13 @@ pub(crate) fn compact_named(
         .children(detail.map(|detail| button_label(detail, kind, || false).flex_shrink(0.0)))
 }
 
-/// A button of `size` reading a name, cut with "…" where its row is short of room. A screen reader
+/// A button of `size` reading a name, `cut` with "…" where its row is short of room. A screen reader
 /// hears the whole name.
 pub(crate) fn cut_to_fit(
     name: impl Fn() -> SharedString + Clone + 'static,
     kind: Kind,
     size: Size,
+    cut: EllipsizeMode,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
     let said = name.clone();
@@ -117,7 +118,8 @@ pub(crate) fn cut_to_fit(
             button_label(name, kind, disabled)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .truncate(),
+                .truncate()
+                .text_overflow(cut),
         )
 }
 

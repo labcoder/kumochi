@@ -494,7 +494,7 @@ async fn mcp_draft_ack_is_durable_but_only_reviewed_consent_can_file() {
         &ack,
         Input::CallCommitted {
             outcome: Committed::Done,
-            then: Some(Then::IssueDrafted),
+            then: Some(Then::IssueDrafted(_)),
             ..
         }
     ));
