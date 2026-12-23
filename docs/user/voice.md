@@ -139,8 +139,9 @@ Point at the icon to read that. When no screenshot was included, a line under th
 why instead. The screenshot goes to the model service you connected, for the model you chose,
 and nowhere else. With Claude Code it goes through Claude Code's own process first, which may keep
 a copy for a while ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). Kumochi keeps no copy: it holds the screenshot in memory until the reply ends
-and never saves it to a file. Every request Kumochi makes for that reply carries the
-screenshot; later messages never do. The icon can appear only after history refreshes, so while
+and never saves it to a file. The screenshot stays with the whole reply: if Kumo uses tools, each
+follow-up request for that reply sends it again, and Claude Code keeps it in the session it runs for
+that reply. Later messages never carry it. The icon can appear only after history refreshes, so while
 a reply is running, or just after you stop it, a missing icon doesn't prove no screenshot was
 sent. In rare cases it can show on a message whose screenshot never left your computer: when
 the request failed just as it started, before its upload began, or when Kumochi closed before it

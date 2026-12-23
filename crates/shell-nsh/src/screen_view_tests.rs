@@ -31,8 +31,24 @@ fn mounted(composer: Composer) -> Mounted {
     Mounted::sized(composer, "look", [520.0, 600.0], 1.0)
 }
 
+/// How opaque the latest styles draw `node`, with everything it is in.
+fn opacity(mounted: &Mounted, node: NodeId) -> f32 {
+    let mut path = Vec::new();
+    mounted.core.key_path(node, &mut path);
+    path.push(node);
+    (path.iter())
+        .filter_map(|at| {
+            (mounted.items.iter().rev()).find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if id == at => Some(style.opacity),
+                _ => None,
+            })
+        })
+        .product()
+}
+
 /// Mutations: leave the reason out of the name; let an off button be pressed; turn it off while
-/// the screen is included; leave the model out of what the chip says; drop the line.
+/// the screen is included; leave the model out of what the chip says; drop the line;
+/// leave the row clear.
 #[test]
 fn the_screen_button_says_what_it_does_or_why_not_and_its_row_what_goes() {
     let strings = catalog();
@@ -86,6 +102,14 @@ fn the_screen_button_says_what_it_does_or_why_not_and_its_row_what_goes() {
         assert_eq!(mounted.off(&strings.get(name)), off, "{state}");
         assert_eq!(mounted.named(goes).is_some(), included.is_some(), "{state}");
         assert_eq!(mounted.reads(&removed), gone.is_some(), "{state}");
+        for words in [strings.get(Text::TypedScreenChip), removed.clone()] {
+            if let Some(shown) = mounted.text_of(&words) {
+                assert!(
+                    (opacity(&mounted, shown) - 1.0).abs() < f32::EPSILON,
+                    "{state}"
+                );
+            }
+        }
         mounted.press(&strings.get(name));
         let asked = match (included, offer) {
             (Some(_), _) => vec![ScreenInput::Remove],
