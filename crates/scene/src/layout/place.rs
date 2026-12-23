@@ -242,7 +242,7 @@ impl LayoutState {
                     _ => f32::INFINITY,
                 });
             let mut size = words.fold(f32::INFINITY, f32::min);
-            let mut next = Some(object).filter(|_| size.is_finite());
+            let mut next = size.is_finite().then_some(object);
             while let Some(object) = next {
                 let [a, b, ..] = object.item.transform.0;
                 let motion = object.motion.as_ref().and_then(|all| all.get("scale"));
