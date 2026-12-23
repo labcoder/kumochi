@@ -686,7 +686,7 @@ either closes the other, so neither ticks a model the other replaced. Drawing's 
 its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
-two packaged files (`constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
+two packaged files (the first two of `constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
 in the system's viewer. A press names a `Document`, never a path. The package puts those files
 beside the executable on Windows and under `Contents/Resources` in the Mac shell bundle.
 When the backend's `DOCUMENTS` says the package carries them, the root looks for both once at
@@ -2418,8 +2418,8 @@ flowchart LR
   Larger only once its picture lands. The list then scrolls just far enough to show the button and
   its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
   when they already show, after another press, when the reader or the rows have moved since, or while
-  it follows its end. Known limit: Show picture on code more than about two list heights taller than
-  its picture unmounts the card before it can be measured, so the reader has to scroll back up.
+  it follows its end. Show picture on code lists taller than its picture takes the card off
+  screen before it has a layout, so its row is scrolled to first.
 
 #### Issue cards
 
@@ -3227,7 +3227,7 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   and the header's note are polite live regions, and the card's accessible name carries them.
 - **Focus.** The confirm takes away the control that asked (the header, or Try again), so the
   focus moves to the Tasks tab on the next frame.
-- **Focus when a part goes.** `ui::focus::keep_focus` is the one place that hands the focus on
+- **Focus when a part goes.** `ui::focus::keep_focus` hands the focus on
   when a part is removed with it inside, and only then: a Needs you card's reply (sent, or its
   card leaving), the list or the board, the sidebar and the head's All tasks bar as the window
   crosses 720 points (to the Tasks tab, `focus::Home`, which each host provides where it mounts
@@ -3241,7 +3241,9 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   when the part goes, such as Search or the message box, never moves. The reply's part belongs to the
   overview, not its card: a page that drops the card drops the card's watch with it, so the
   overview watches the one open reply, and `TasksState::show` closes a reply whose card left
-  Needs you, so it doesn't reopen and take the focus if the card comes back.
+  Needs you, so it doesn't reopen and take the focus if the card comes back. The message box's
+  screen button and chip use `hand_on_focus` instead: the field is always mounted, so it takes the
+  focus in the same update, through `if_focus_unclaimed`, and never from a control that took it first.
 - **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
   Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
@@ -4405,11 +4407,11 @@ flowchart LR
   (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
   `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
   `ClipPath`'s `Debug` leaves the path out.
-- **A model's words in the person's turn.** One stored user turn isn't the person's own: an
-  [ask about a drawing's part](runs.md#asking-about-a-part) quotes the part's label, its description
-  and the drawing's text, all written by the model. A path in one of those would get a card. This
-  shell doesn't send that ask, and the card is off. Before it is switched on, a stored turn has to say
-  whether the person wrote it.
+- **A model's words in the person's turn.** An
+  [ask about a drawing's part](runs.md#asking-about-a-part) is stored as a user turn but quotes the
+  part's label, its description and the drawing's text, all written by the model. So only a turn the
+  store marks as typed or spoken (`PageEvent::written`) shows a card. A turn stored before that mark
+  existed shows none.
 - **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
 - **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
   down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
@@ -5099,9 +5101,14 @@ the words back reports nothing. So do undo, redo, a drop, any other change no ed
 and edits that didn't follow one another before the field looked. Each look at the notes and each
 app write drops what was noted, so nothing carries to the next edit. The app's own write is no
 edit and reports nothing; one that matches the text already there drops an edit the field hadn't
-reported before it takes the new stamp. The macOS backend reports none yet. The core's tests, `stamp` in its library tests, run in
-the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
-input step.
+reported before it takes the new stamp. The macOS backend keeps the same rule with the range its
+editor is asked to replace (`shouldChangeTextInRange`): one edit of plain text since its last
+report says it, a letter typed over itself included. A composition, committed or cancelled, an
+undo, a redo, a second edit before a report, an edit the backend makes itself (one cut to
+`maxLength`, `insert_text`) and a change that reached the text another way say `None`; the app's
+own write is no edit, reports nothing and drops a range no edit followed. The core's tests, `stamp` in its library tests, run in
+the pinned source tree with the patches applied, as above; the Windows backend's run in CI's
+Windows text input step, the macOS one's in its `ime` target on a Mac.
 
 For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
 If the input is offscreen and has no native view yet, its first mount carries the pending

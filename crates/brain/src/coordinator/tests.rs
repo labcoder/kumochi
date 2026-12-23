@@ -384,8 +384,10 @@ fn spoken() -> Coordinator {
         generation: kumochi_protocol::message::OutputGeneration(1),
     })
     .expect("never stale");
-    core.handle(Input::SpokenReplies { loaded: true })
-        .expect("never stale");
+    core.handle(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    })
+    .expect("never stale");
     core.handle(Input::Turn {
         turn: 1,
         thread: None,
@@ -415,6 +417,7 @@ fn a_turn_is_stored_before_the_engine_starts() {
                 app: None,
                 run: R,
                 text: "  \n  Draw a cat\nplease".into(),
+                written: true,
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
@@ -672,6 +675,7 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
                 app: None,
                 run: RunId(11),
                 text: "again".into(),
+                written: true,
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
@@ -890,6 +894,7 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
                 app: None,
                 run: RunId(11),
                 text: "again".into(),
+                written: true,
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
@@ -1342,8 +1347,10 @@ fn a_stopped_runs_refusal_still_carries_its_reason() {
                 generation: kumochi_protocol::message::OutputGeneration(1),
             })
             .expect("never stale");
-            core.handle(Input::SpokenReplies { loaded: true })
-                .expect("never stale");
+            core.handle(Input::SpokenReplies {
+                language: Some(kumochi_protocol::message::SpokenLanguage::English),
+            })
+            .expect("never stale");
         }
         let effects = core
             .handle(Input::Turn {
@@ -1404,6 +1411,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
             app: None,
             run,
             text: text.into(),
+            written: true,
             screen: None,
             local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),

@@ -261,6 +261,7 @@ fn cancelling_a_loading_speech_model_ends_the_waiting_hold_and_keeps_settings_fo
             view: VoiceView {
                 speech_input: PartState::Loading,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             },
         }],
         cx,
@@ -997,6 +998,7 @@ fn rejected_speech_input_keeps_the_settings_panel_open(cx: &mut TestAppContext) 
                 kumochi_protocol::message::VoiceView {
                     speech_input: PartState::NotInstalled,
                     spoken_replies: PartState::Ready,
+                    multilingual: None,
                 },
             );
         });
@@ -1041,6 +1043,7 @@ fn a_stale_or_output_only_setup_cancel_does_not_revoke_the_current_hold(cx: &mut
         let view = |spoken_replies| VoiceView {
             speech_input: PartState::Ready,
             spoken_replies,
+            multilingual: None,
         };
         let downloading = view(PartState::Downloading { done: 1, total: 2 });
         let cancel = owner.settings.update(cx, |settings, _| {

@@ -61,7 +61,14 @@ impl World {
             Err(_) => (ThreadId(threads.0 + 1), Some("Clouds deck")),
         };
         self.store
-            .begin_linked_turn((thread, title, app.as_ref()), run, text, None, None, claim)
+            .begin_linked_turn(
+                (thread, title, app.as_ref()),
+                run,
+                (text, true),
+                None,
+                None,
+                claim,
+            )
             .expect("turn");
         self.store
             .end_run(thread, run, &[], RunEnd::Done)
@@ -178,7 +185,7 @@ fn only_a_model_that_may_read_the_first_message_is_told_the_app() {
         .begin_linked_turn(
             (task, Some("t"), Some(&app)),
             first,
-            "private ask",
+            ("private ask", true),
             None,
             None,
             Claim::SentOn(&to),

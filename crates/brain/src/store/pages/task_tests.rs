@@ -451,7 +451,7 @@ fn a_listed_task_carries_the_app_it_was_started_from_and_the_notice_does_not() {
             .begin_linked_turn(
                 (task, Some("task"), app),
                 RunId(run),
-                "ask",
+                ("ask", true),
                 None,
                 None,
                 crate::store::Claim::Cloud,
