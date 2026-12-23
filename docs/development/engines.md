@@ -933,7 +933,11 @@ history call or result, a recall, or a stored round from another kind or server 
 back as its own `Body::Quoted`, so the refusal sees it before it becomes ordinary output; a
 cloud build replays it as its references' JSON, as before. Each run then goes through the shared
 render, so a run whose own rounds pair up replays them natively (`Replay::Calls`, as the key's
-do) and any other run replays as its text. The current run's turn ends with the usual `Drawings
+do) and any other run replays as its text. An older run that ends without the model's words, stopped or
+failed before any or after its last result, gets one assistant line, `[No final reply was recorded.]`:
+some models' templates, Ministral's among them, refuse a user's message anywhere but after the
+assistant's words. The line is in the request alone, counted in its size, never stored and never in
+a cloud request. The current run's turn ends with the usual `Drawings
 on screen` line: the thread's drawings this server may read, with a screen scene listed only when the run's own route
 and model are its picture's recipient and may be sent the screen now. The request is the app's
 instructions, those runs, and at most `draw` as the offer, keeping the newest whole runs that fit
