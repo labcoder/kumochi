@@ -3670,13 +3670,16 @@ pending change from another source. Ordinary Esc and other watch boundaries do n
 `shell/chat/screen_send.rs` covers a typed send that asks for the screen, as a hold's release is
 covered ([screen.md](screen.md#a-typed-sends-cover)). The pump owns the box's check, a `ScreenCheck`,
 and the box draws `ScreenShown` from it: what a press of the button would tick or why it is off
-(`ScreenWhy`), the check a message now includes, and why the last one was dropped. `ScreenInput::Include`
+(`ScreenWhy`), the check a message now includes, and why the last one was dropped. With the
+show-screen switch off the reason is still the model's (`ScreenHolds::TypedOff`); it's the setting's
+only while the switch isn't known to be saved off. `ScreenInput::Include`
 hands back the offer the button was drawn for, and the pump ticks it only while that is still the
 offer. A message carries at most one picture, so no screen is offered beside an image or while one is
 being chosen; nor is it while Chat is open as a window, which no capture covers yet.
 
 A settle drops the check once the offer goes or its target, pair or choice moves, and keeps the line
-that says so until the next tick or send. A press carries the check its box showed (`Seen`), so one
+that says so until the next tick or send. A committed clear of Kumo's chat drops it the same way while
+that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). A press carries the check its box showed (`Seen`), so one
 made as the check came or went is refused (`TypedScreenOther`), and the next one sends what the box
 then shows. A send that would go now or later, decided in a moved context, is refused rather than
 sent plain; so is one whose context moved while it was covered. `ScreenInput::Remove` takes back the

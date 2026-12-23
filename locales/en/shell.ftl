@@ -234,6 +234,7 @@ typed-screen-failed = Your screen couldn't be included. Nothing was sent.
 typed-screen-working = Stop the task first to include your screen.
 typed-screen-model = Your screen can't go to this model right now.
 typed-screen-not-ready = Your screen isn't ready to include yet.
+typed-screen-setting = Your screen can't be included until your screen setting is saved.
 typed-screen-window = Your screen can't be included while Chat is open as a window.
 typed-screen-image = Remove the image first to include your screen.
 typed-screen-other = Your screen was added or removed as you sent. Check it, then send again. Nothing was sent.

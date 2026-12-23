@@ -1031,7 +1031,8 @@ same deadline. Reconnecting clears both the outstanding request and the answer.
 
 Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
 the user's switch stays authoritative. A `TypedOnly` state is an offer for its own model, read
-through `typed_screen_notice`, and that switch for every other target and every hold. An anonymous
+through `typed_screen_notice`, and a `TypedOff` one is a refusal for its own model. Both are the
+user's switch for every hold, and `NotReady` for a typed message on any other target. An anonymous
 `ScreenHolds` can't settle a request.
 Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
 target or the offer ends the current hold's screen release immediately, even if the same

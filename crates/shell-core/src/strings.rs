@@ -244,6 +244,7 @@ texts! {
     TypedScreenFailed => "typed-screen-failed",
     TypedScreenWorking => "typed-screen-working",
     TypedScreenModel => "typed-screen-model",
+    TypedScreenSetting => "typed-screen-setting",
     TypedScreenNotReady => "typed-screen-not-ready",
     TypedScreenWindow => "typed-screen-window",
     TypedScreenImage => "typed-screen-image",

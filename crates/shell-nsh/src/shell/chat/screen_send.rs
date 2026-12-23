@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::ReleasePointer;
-use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin};
+use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
 use kumochi_shell_core::custody::Source;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
@@ -41,6 +41,8 @@ pub(crate) enum ScreenWhy {
     /// The target's model takes no screenshot, or no offer covers it.
     Model,
     NotReady,
+    /// The show-screen switch reads as off without being known to be saved off.
+    Setting,
     /// Chat is open as a window, which no capture covers yet.
     Window,
     /// The message has an image, or one is being chosen, and carries at most one picture.
@@ -52,6 +54,7 @@ impl ScreenWhy {
         match self {
             Self::Model => Text::TypedScreenModel,
             Self::NotReady => Text::TypedScreenNotReady,
+            Self::Setting => Text::TypedScreenSetting,
             Self::Window => Text::TypedScreenWindow,
             Self::Image => Text::TypedScreenImage,
         }
@@ -166,9 +169,8 @@ impl Shell {
             None => ScreenWhy::NotReady,
             Some(runs) => match runs.typed_screen_notice(runs.screen_target(&self.prefs)) {
                 ScreenNotice::Hidden => return None,
-                ScreenNotice::ModelCantSee(_)
-                | ScreenNotice::TurnedOff
-                | ScreenNotice::OwnModel => ScreenWhy::Model,
+                ScreenNotice::ModelCantSee(_) | ScreenNotice::OwnModel => ScreenWhy::Model,
+                ScreenNotice::TurnedOff => ScreenWhy::Setting,
                 ScreenNotice::On(_) | ScreenNotice::NotReady => ScreenWhy::NotReady,
             },
         };
@@ -370,6 +372,19 @@ impl Shell {
         m.compose.screen = Some(send.check);
         m.unsent(send.owed, send.source.editor, None);
         true
+    }
+
+    /// The brain cleared `thread`: the message being written for it drops its screen and says so, and
+    /// a send being covered for it is taken back.
+    pub(in crate::platform::shell) fn screen_cleared(&mut self, thread: ThreadId) {
+        if self.chat.runs().thread() != Some(thread) {
+            return;
+        }
+        self.cancel_cover();
+        let mut m = self.chat.0.borrow_mut();
+        if m.compose.screen.take().is_some() {
+            m.compose.screen_gone = Some(Text::TypedScreenRemovedChanged);
+        }
     }
 
     /// The check stands only under a current offer in the context it was ticked in, and a covering

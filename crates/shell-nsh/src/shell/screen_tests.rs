@@ -4041,6 +4041,104 @@ fn the_screen_button_ticks_only_the_offer_it_was_drawn_for() {
     assert_eq!(off.screen(now), None);
 }
 
+/// With "Kumo can see what you see" off, the button says what stops this message, never that the
+/// switch is off, and a switch not known to be saved off says so. Mutations: give the model as the
+/// reason for the switch; give the switch as the reason for the model.
+#[test]
+fn a_switched_off_screens_button_says_what_stops_this_message() {
+    use chat::screen_send::ScreenWhy;
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    for (state, why) in [
+        (
+            ScreenHolds::TypedOff(ScreenOff::ModelCantSee),
+            ScreenWhy::Model,
+        ),
+        (
+            ScreenHolds::TypedOff(ScreenOff::NotReady),
+            ScreenWhy::NotReady,
+        ),
+        (ScreenHolds::Off(ScreenOff::TurnedOff), ScreenWhy::Setting),
+    ] {
+        typed.shell.apply(LinkEvent::ScreenHolds {
+            generation: 1,
+            state,
+        });
+        let offer = typed.screen(now).map(|shown| shown.offer);
+        assert_eq!(offer, Some(Err(why)));
+        assert!(typed.shell.current_offer().is_none(), "{why:?}");
+    }
+}
+
+/// Clearing Kumo's chat drops the check on the message being written there, says so, and takes
+/// back a send being covered: nothing is written and the words stay. A Clear that failed leaves
+/// both. Mutations: leave the check; leave the cover; drop them on any answer.
+#[test]
+fn clearing_the_chat_drops_the_screen_from_the_message_being_written() {
+    use kumochi_protocol::message::ClearChatOutcome;
+
+    let now = Instant::now();
+    for covering in [false, true] {
+        let mut typed = typed_ready(now);
+        let _ = typed.field(now);
+        typed.tick(now);
+        if covering {
+            typed.press(WORDS, now);
+        }
+        assert_eq!(typed.shell.covering(), covering);
+        for (request, outcome, kept) in [
+            (1, ClearChatOutcome::Failed, true),
+            (
+                2,
+                ClearChatOutcome::CleanupPending { last_run: None },
+                false,
+            ),
+        ] {
+            let sent = typed
+                .shell
+                .chat
+                .runs_mut()
+                .confirm_clear_main_chat(|_| true);
+            assert_eq!(sent, Ok(()));
+            typed.shell.apply(LinkEvent::MainChatCleared {
+                generation: 1,
+                request,
+                thread: ThreadId(1),
+                outcome,
+            });
+            assert_eq!(typed.shell.covering(), covering && kept);
+            let shown = typed.screen(now).expect("a button");
+            let gone = (!kept).then_some(Text::TypedScreenRemovedChanged);
+            assert_eq!((shown.included.is_some(), shown.gone), (kept, gone));
+        }
+        assert_eq!(typed.turns(), []);
+        typed.press(WORDS, now);
+        assert!(matches!(
+            &typed.turns()[..],
+            [DataToBrain::TextSubmit {
+                screen: ScreenChoice::None,
+                ..
+            }]
+        ));
+    }
+}
+
+/// Clearing Kumo's chat leaves the check on a message for another chat. Mutation: drop it wherever
+/// it was ticked.
+#[test]
+fn clearing_the_chat_keeps_the_screen_on_a_message_for_another() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    assert!(typed.shell.chat.runs_mut().select_thread(None));
+    typed.tick(now);
+    assert!(typed.checked(), "the other chat has an offer");
+    typed.shell.screen_cleared(ThreadId(1));
+    assert!(typed.checked());
+}
+
 /// A dropped check says why until the box sends, and that send goes as words alone. Mutations:
 /// drop it silently; keep the line after a send; blame a change for a lost connection.
 #[test]

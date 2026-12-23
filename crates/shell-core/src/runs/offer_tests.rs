@@ -172,7 +172,7 @@ fn a_typed_only_offer_is_for_its_own_model_and_never_for_a_hold() {
     };
     assert_eq!(ask(&mut runs, target, now), Some(luna_ask()));
     runs.set_screen_holds(typed_only.clone());
-    assert_eq!(runs.typed_screen_notice(target), ScreenNotice::TurnedOff);
+    assert_eq!(runs.typed_screen_notice(target), ScreenNotice::NotReady);
     assert!(runs.screen_answered(1, target, typed_only.clone(), now));
     assert_eq!(runs.typed_screen_notice(target), ScreenNotice::On(&brain));
     runs.set_screen_holds(typed_only);
@@ -189,8 +189,33 @@ fn a_typed_only_offer_is_for_its_own_model_and_never_for_a_hold() {
     );
     let default = on_sol(&name);
     runs.observe_screen_target(default);
-    assert_eq!(runs.typed_screen_notice(default), ScreenNotice::TurnedOff);
+    assert_eq!(runs.typed_screen_notice(default), ScreenNotice::NotReady);
     assert!(runs.holds_turned_off());
+}
+
+/// With the switch off, a typed message hears its own model's reason while a hold hears the
+/// switch, and a switch that isn't known to be off is the reason for both. Mutations: tell a typed
+/// message the switch for a model's reason; keep one model's reason for another target.
+#[test]
+fn a_typed_message_hears_why_its_own_model_cant_take_the_screen() {
+    let now = Instant::now();
+    let mut runs = ready();
+    let name = ModelName::new("Catalog name").unwrap();
+    let target = own(&name);
+    assert_eq!(ask(&mut runs, target, now), Some(luna_ask()));
+    let blind = ScreenHolds::TypedOff(ScreenOff::ModelCantSee);
+    assert!(runs.screen_answered(1, target, blind, now));
+    assert_eq!(
+        runs.typed_screen_notice(target),
+        ScreenNotice::ModelCantSee(&name)
+    );
+    assert_eq!(runs.screen_notice(target), ScreenNotice::TurnedOff);
+    let default = on_sol(&name);
+    runs.observe_screen_target(default);
+    assert_eq!(runs.typed_screen_notice(default), ScreenNotice::NotReady);
+    assert_eq!(runs.screen_notice(default), ScreenNotice::TurnedOff);
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::TurnedOff));
+    assert_eq!(runs.typed_screen_notice(default), ScreenNotice::TurnedOff);
 }
 
 #[test]

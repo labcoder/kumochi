@@ -206,8 +206,8 @@ fn the_claude_gate_checks_capture_then_the_setting_then_the_route_then_the_model
 }
 
 /// With the switch off, a model that takes pictures is offered to typed messages only, and a hold
-/// reads that as turned off; with no such model the reason stays the switch. Mutation: offer it to
-/// holds, or give the model's own reason.
+/// reads that as turned off; with no such model a typed message gets the model's reason and a hold
+/// still the switch. Mutations: offer it to holds; give typed messages the switch as the reason.
 #[test]
 fn a_switched_off_screen_is_offered_to_typed_messages_only() {
     let model = choice(ConnectionKind::ChatGpt);
@@ -230,7 +230,12 @@ fn a_switched_off_screen_is_offered_to_typed_messages_only() {
         }
     );
     assert_eq!(offered.for_hold(), Err(ScreenOff::TurnedOff));
-    assert_eq!(typed(&[], true), ScreenHolds::Off(ScreenOff::TurnedOff));
+    let blind = typed(&[], true);
+    assert_eq!(blind, ScreenHolds::TypedOff(ScreenOff::ModelCantSee));
+    assert_eq!(blind.for_hold(), Err(ScreenOff::TurnedOff));
+    let consent = (true, Consent::Typed);
+    let unread = gate(Availability::Finding, route(&model), BOTH, consent);
+    assert_eq!(unread, ScreenHolds::TypedOff(ScreenOff::NotReady));
     assert_eq!(
         typed(&["seen"], false),
         ScreenHolds::Off(ScreenOff::Unsupported)
