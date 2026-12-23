@@ -853,13 +853,14 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
     // allocated before measurement. One slot in A, C and E; control refusal adds four in B and D.
     // When each of those Slots was first presented adds 24 bytes (no allocation): the time (16) and
     // the epoch that tells its receipts from an earlier drawing's of the same id (8).
+    // The scale limit in each of a placed view's three bands adds 24 bytes (no allocation).
     #[cfg(windows)]
     let bound = match case {
         // No case opens a host: a closed one is replaced only by the next show.
-        Case::A => [150, 46_516, 21, 8_680],
-        Case::B => [159, 46_932, 30, 9_104],
-        Case::C | Case::E => [149, 46_484, 65, 19_642],
-        Case::D => [162, 47_996, 33, 10_168],
+        Case::A => [150, 46_540, 21, 8_704],
+        Case::B => [159, 46_956, 30, 9_128],
+        Case::C | Case::E => [149, 46_508, 65, 19_666],
+        Case::D => [162, 48_020, 33, 10_192],
     };
     #[cfg(windows)]
     assert!(
