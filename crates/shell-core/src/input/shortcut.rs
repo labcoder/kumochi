@@ -365,8 +365,8 @@ pub struct Live {
     /// When each held key's press was queued, in keyboard ticks, in `shortcut.held`'s order.
     queued: [Option<u64>; 4],
     first_press: Option<u64>,
-    /// While holding: when its keys are proved next, and whether one was found up.
-    recheck: Option<(Instant, bool)>,
+    /// While holding: when its keys are proved next, and those the last proof found up.
+    recheck: Option<(Instant, TalkHeld)>,
 }
 
 // Shows no key or press time, which would tell what was typed and when.
@@ -424,12 +424,16 @@ impl Live {
         self.first_press
     }
 
-    /// What `event` counts as when it's read at `read`. Once a key was found up, only a release read
-    /// before the next proof is due ends the hold as one, however late the timer runs.
+    /// What `event` counts as when it's read at `read`. Once a key was found up, only that key's
+    /// release, read before the next proof is due, ends the hold as one, however late the timer
+    /// runs.
     #[must_use]
     pub fn admit(&self, event: Event, read: Instant) -> Event {
         match (event, self.recheck) {
-            (Event::Key { edge, .. }, Some((due, true))) if edge == Edge::Down || read >= due => {
+            (Event::Key { id, edge, .. }, Some((due, up)))
+                if up != TalkHeld::default()
+                    && (edge == Edge::Down || read >= due || !up.0.contains(&Some(id))) =>
+            {
                 Event::Uncertain
             }
             _ => event,
@@ -446,18 +450,16 @@ impl Live {
     /// other key down cancels at once.
     pub fn observe(&mut self, mut event: Event, now: Instant, queued: Option<u64>) -> Reduction {
         if let Event::Deadline { due, held } = event
-            && let Some((next, doubted)) = self.recheck
+            && let Some((next, doubt)) = self.recheck
             && due == next
         {
             let expected = self.shortcut.held;
-            let proved = same_keys(expected, held);
-            let missing = held
-                .0
-                .iter()
-                .flatten()
-                .all(|id| expected.0.contains(&Some(*id)));
-            if !doubted && (proved || missing) {
-                self.recheck = Some((now.max(due) + RECHECK, !proved));
+            let alone = (held.0.iter().flatten()).all(|id| expected.0.contains(&Some(*id)));
+            if doubt == TalkHeld::default() && alone {
+                let up = expected
+                    .0
+                    .map(|key| key.filter(|id| !held.0.contains(&Some(*id))));
+                self.recheck = Some((now.max(due) + RECHECK, TalkHeld(up)));
                 return Reduction::default();
             }
             event = Event::Uncertain;
@@ -487,7 +489,8 @@ impl Live {
             self.shortcut.timing.phase,
             Phase::Active { holding: true, .. }
         );
-        self.recheck = holding.then(|| self.recheck.unwrap_or((now + RECHECK, false)));
+        self.recheck =
+            holding.then(|| self.recheck.unwrap_or((now + RECHECK, TalkHeld::default())));
         reduced
     }
 }

@@ -86,7 +86,8 @@ pub(super) struct Focused {
     origin: Cell<(u64, Instant)>,
     state: Cell<State>,
     wants: Cell<Wants>,
-    /// The keys down when the saved chord was last told of one, so a repeat tells nothing.
+    /// The keys the saved chord was last told are down. A press of one is a repeat and tells
+    /// nothing; a press of one the last proof found up is new.
     down: Cell<TalkHeld>,
     deadline: Cell<Option<Instant>>,
     tell: Box<dyn Fn(Event, EventTime) -> Wants>,
@@ -356,13 +357,11 @@ impl Focused {
             if queued <= after {
                 return None;
             }
-            let held = physical.borrow().shortcut_held()?;
-            let held = TalkHeld(held.map(|key| key.map(|(id, _)| id)));
-            if edge == Edge::Down && self.down.get() == held {
+            let id = physical.borrow().shortcut_key(device, slot)?;
+            if edge == Edge::Down && self.down.get().0.contains(&Some(id)) {
                 return Some(None);
             }
             let event = self.edge((device, slot), (vk, raw.VKey), edge, physical)?;
-            self.down.set(held);
             let occurred = origin.checked_add(Duration::from_millis(queued - after))?;
             let mut at = EventTime::new(occurred.min(now));
             at.queued_press = Some(queued);
@@ -466,6 +465,9 @@ impl Focused {
     }
 
     fn observed(&self, event: Event, at: EventTime) {
+        if let Event::Key { held, .. } | Event::Deadline { held, .. } = event {
+            self.down.set(held);
+        }
         let wants = (self.tell)(event, at);
         self.wants.set(wants);
         let next = match wants {
@@ -620,6 +622,79 @@ fn queued_shortcut_keeps_occurrence_time_or_refuses_stale_input() {
     let made = occurrence((100, now), 150, 182).unwrap();
     let broke = occurrence((100, now), 430, 430).unwrap();
     assert_eq!(broke.duration_since(made), Duration::from_millis(280));
+}
+
+/// A press of a key the last proof still found down is a repeat. One of a key it found up is told,
+/// though the records never saw the release, so a lost release can't hide a new press. No key is
+/// really down here, so that press can't be borne out. Mutations: compare with the records; forget
+/// what the proof found; tell a repeat.
+#[cfg(test)]
+#[test]
+fn a_press_of_a_key_the_last_proof_found_up_is_not_a_repeat() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::{
+        Input::{KeyboardAndMouse::GetKeyboardLayout, RAWKEYBOARD},
+        WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, PostMessageW, WM_APP},
+    };
+
+    let window = super::tests::TestWindow::new();
+    let mut message = MSG::default();
+    // SAFETY: posts to the test's own live window.
+    unsafe { PostMessageW(Some(window.0), WM_APP, WPARAM(0), LPARAM(0)) }.expect("posted");
+    // SAFETY: reads that message back, which gives this thread a message time.
+    let read = unsafe { PeekMessageW(&raw mut message, Some(window.0), WM_APP, WM_APP, PM_REMOVE) };
+    assert!(read.as_bool());
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&told);
+    let now = Instant::now();
+    let focused = Focused {
+        owner: None,
+        chord: Some(ShortcutChord::new(1, Some(6)).unwrap()),
+        proxy: window.0,
+        // SAFETY: reads this thread's own layout.
+        layout: Cell::new(unsafe { GetKeyboardLayout(0) }),
+        origin: Cell::new((0, now)),
+        state: Cell::new(State::Reading),
+        wants: Cell::new(Wants::Keys(None)),
+        down: Cell::default(),
+        deadline: Cell::new(None),
+        tell: Box::new(move |event, _| {
+            log.borrow_mut().push(event);
+            Wants::Keys(None)
+        }),
+    };
+    let keyboard = HANDLE(std::ptr::without_provenance_mut(1));
+    let physical = RefCell::new(Physical::default());
+    let [ctrl, f6] = [0x1D, 0x40].map(|slot| {
+        let key = crate::input::Key::Other(PhysicalKey::new(slot).unwrap());
+        let edge = Edge::Down;
+        let mut physical = physical.borrow_mut();
+        physical.key(keyboard, slot, Legacy::Key { key, edge }, None, None);
+        physical.shortcut_key(keyboard, slot)
+    });
+    let proof = |keys| Event::Deadline {
+        due: now,
+        held: TalkHeld(keys),
+    };
+    let press = |slot, vk: u16| {
+        let raw = RAWKEYBOARD {
+            MakeCode: slot,
+            VKey: vk,
+            ..Default::default()
+        };
+        focused.hear(Ok(Some((keyboard, raw))), &physical, now);
+        told.take()
+    };
+    let f6_vk = VK_F1.0 + 5;
+
+    focused.observed(proof([ctrl, f6, None, None]), EventTime::new(now));
+    told.take();
+    assert_eq!(press(0x40, f6_vk), [], "a repeat");
+
+    focused.observed(proof([ctrl, None, None, None]), EventTime::new(now));
+    told.take();
+    assert_eq!(press(0x1D, VK_CONTROL.0), [], "still a repeat");
+    assert_eq!(press(0x40, f6_vk), [Event::Uncertain], "a new press");
 }
 
 fn owned_foreground(owner: HWND) -> bool {
