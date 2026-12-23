@@ -187,6 +187,31 @@ impl Desk {
         (failed, self.brain.admits_turn(&link))
     }
 
+    /// Claude Code signed in with `sol`'s model, which takes pictures there, and `choice` as the
+    /// default.
+    fn on_claude_code(&mut self, choice: &ModelChoice) {
+        use crate::context::ConnectionTag;
+        use crate::coordinator::{Availability, PictureRoutes, Ready};
+        use kumochi_protocol::message::{ModelInfo, ModelName};
+
+        (self.brain.coordinator).set_pictures(PictureRoutes::new(false, true));
+        let ready = Input::Engines(
+            ConnectionKind::ClaudeCode,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(5),
+                models: vec![ModelInfo {
+                    slug: sol().model,
+                    display_name: ModelName::new("Fixture model").unwrap(),
+                    supported_efforts: None,
+                }],
+                images: Some(vec![sol().model]),
+                trusted_draw: false,
+            }),
+        );
+        self.brain.coordinator.handle(ready).unwrap();
+        set(&mut self.brain, SettingsOp::SetDefaultModel(choice.clone()));
+    }
+
     /// Takes turn `turn`'s read on the offered model, which starts its capture.
     fn capturing(&mut self, turn: u32) {
         assert_eq!(self.turn(self.typed(turn, "words", turn, FRESH)), None);
@@ -399,6 +424,182 @@ async fn a_typed_screen_turn_takes_stamps_up_to_latest_start() {
     desk.brain.close().await;
 }
 
+/// With the user's switch off, a typed screen turn still hands over its picture and a hold under
+/// the same offer arms nothing. A check ticked before the switch went off is refused. Mutations:
+/// gate typed turns by the switch; let a hold use a typed-only offer; keep the revision.
+#[tokio::test]
+async fn a_switched_off_screen_still_goes_with_a_typed_turn_and_never_with_a_hold() {
+    let scratch = Scratch::new("typed-screen-switched-off");
+    let mut desk = Desk::new(&scratch);
+    let ticked_before = desk.typed(1, "words", 1, FRESH);
+    set(&mut desk.brain, SettingsOp::SetShowScreen(false));
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    let notice = desk.brain.holds.notice;
+    assert!(matches!(
+        gates(&mut desk.output).last(),
+        Some(ScreenHolds::TypedOnly { slug, revision, .. })
+            if *slug == sol().model && Some(*revision) == notice
+    ));
+    assert_eq!(desk.turn(ticked_before), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Unoffered)));
+    assert_eq!(
+        desk.brain.hold_arm(KEY, notice),
+        Err(NoScreen::Unoffered),
+        "a hold reads the switch"
+    );
+    desk.capturing(2);
+    assert_eq!(desk.answer(2, HELD, Outcome::Held), None);
+    let Some(Input::TypedPicture(picture)) = desk.answer(2, HELD, sealed()) else {
+        panic!("no picture");
+    };
+    assert_eq!(picture.recipient, desk.recipient(&sol()));
+    desk.brain.close().await;
+}
+
+/// The switch going off withdraws pictures as it's taken and again as its save commits, so typed
+/// messages are offered the screen only after the commit, and what they then capture stays.
+/// Mutation: offer it while the save is out.
+#[tokio::test]
+async fn a_switch_still_going_off_offers_typed_messages_nothing_until_it_is_saved() {
+    use crate::runtime::settings::{Gate, written};
+    use kumochi_protocol::message::ScreenOff;
+
+    let scratch = Scratch::new("typed-screen-going-off");
+    let mut desk = Desk::new(&scratch);
+    controls(&mut desk.output);
+    let save = desk.brain.hold_config_write();
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    screen_hold::taken(&mut desk.brain, &mut link, SettingsOp::SetShowScreen(false));
+    drop(link);
+    assert_eq!(
+        gates(&mut desk.output),
+        [ScreenHolds::Off(ScreenOff::TurnedOff)]
+    );
+    assert_eq!(
+        desk.turn(desk.typed(1, "words", 1, FRESH)),
+        Some(refused(1))
+    );
+    save.send(Gate::Write).unwrap();
+    let done = written(&mut desk.brain.config_write).await;
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.settings_done(done, Some(&mut link)).unwrap();
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    assert!(matches!(
+        gates(&mut desk.output)[..],
+        [ScreenHolds::TypedOnly { .. }]
+    ));
+    desk.capturing(2);
+    assert_eq!(desk.answer(2, HELD, Outcome::Held), None);
+    assert!(matches!(
+        desk.answer(2, HELD, sealed()),
+        Some(Input::TypedPicture(_))
+    ));
+    desk.brain.close().await;
+}
+
+/// A saved Off with an On and another Off waiting behind it offers typed messages nothing: that
+/// last Off's commit withdraws every picture, one captured meanwhile too. Mutation: go by the
+/// saved Off alone.
+#[tokio::test]
+async fn a_switch_turned_on_and_off_again_offers_typed_messages_nothing_until_both_are_saved() {
+    use crate::runtime::settings::{Gate, written};
+    use kumochi_protocol::message::ScreenOff;
+
+    let scratch = Scratch::new("typed-screen-on-and-off");
+    let mut desk = Desk::new(&scratch);
+    set(&mut desk.brain, SettingsOp::SetShowScreen(false));
+    let on = desk.brain.hold_config_write();
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    assert!(matches!(
+        gates(&mut desk.output).last(),
+        Some(ScreenHolds::TypedOnly { .. })
+    ));
+    screen_hold::taken(&mut desk.brain, &mut link, SettingsOp::SetShowScreen(true));
+    screen_hold::taken(&mut desk.brain, &mut link, SettingsOp::SetShowScreen(false));
+    assert_eq!(
+        gates(&mut desk.output),
+        [ScreenHolds::Off(ScreenOff::TurnedOff)]
+    );
+    on.send(Gate::Write).unwrap();
+    for offered in [false, true] {
+        let done = written(&mut desk.brain.config_write).await;
+        desk.brain.settings_done(done, Some(&mut link)).unwrap();
+        desk.brain.screen_holds_changed(&mut link).unwrap();
+        let sent = gates(&mut desk.output);
+        assert_eq!(
+            matches!(sent[..], [ScreenHolds::TypedOnly { .. }]),
+            offered,
+            "{sent:?}"
+        );
+    }
+    drop(link);
+    desk.brain.close().await;
+}
+
+/// A settings file that can't be read shows the switch off without anyone turning it off, so typed
+/// messages are offered nothing, by a task's own model too. Mutation: offer it on any switch off.
+#[tokio::test]
+async fn a_switch_off_because_the_file_cant_be_read_offers_typed_messages_nothing() {
+    use kumochi_protocol::message::ScreenOff;
+
+    let scratch = Scratch::new("typed-screen-unreadable");
+    let mut desk = Desk::new(&scratch);
+    let model = sol();
+    let gate = |desk: &Desk| {
+        desk.brain
+            .display_gate(Some((model.connection, &model.model)))
+    };
+    set(&mut desk.brain, SettingsOp::SetShowScreen(false));
+    assert!(matches!(gate(&desk), ScreenHolds::TypedOnly { .. }));
+    let file = (scratch.dir()).join(kumochi_protocol::constants::CONFIG_FILE);
+    std::fs::write(file, "[voice]\nshow_screen = false\nnot toml [").unwrap();
+    desk.brain.config = scratch.config();
+    assert!(!desk.brain.config.view().show_screen);
+    assert_eq!(gate(&desk), ScreenHolds::Off(ScreenOff::TurnedOff));
+    desk.brain.close().await;
+}
+
+/// Any save whose outcome isn't known leaves the switch unknown too, so it withdraws an offer for
+/// typed messages only, and the capture under way for one. Mutations: offer it on any switch off;
+/// withdraw only when the switch was on.
+#[tokio::test]
+async fn a_save_that_isnt_confirmed_withdraws_an_offer_for_typed_messages_only() {
+    use crate::runtime::settings::{Gate, written};
+    use kumochi_protocol::message::ScreenOff;
+
+    let scratch = Scratch::new("typed-screen-unconfirmed");
+    let mut desk = Desk::new(&scratch);
+    set(&mut desk.brain, SettingsOp::SetShowScreen(false));
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    assert!(matches!(
+        gates(&mut desk.output).last(),
+        Some(ScreenHolds::TypedOnly { .. })
+    ));
+    desk.capturing(1);
+    let save = desk.brain.hold_config_write();
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    screen_hold::taken(&mut desk.brain, &mut link, SettingsOp::SetTaskbar(true));
+    save.send(Gate::Unconfirmed).unwrap();
+    let done = written(&mut desk.brain.config_write).await;
+    desk.brain.settings_done(done, Some(&mut link)).unwrap();
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    assert_eq!(
+        gates(&mut desk.output),
+        [ScreenHolds::Off(ScreenOff::TurnedOff)]
+    );
+    assert!(!desk.brain.holds.typed.capturing());
+    desk.retired(1).await;
+    assert_eq!(desk.due(), Some(refused(1)));
+    desk.brain.close().await;
+}
+
 /// Later turns wait while a typed turn's read and then its capture are out, and go on once its
 /// refusal is decided. Mutation: drop the wait from the turns' admission, or the capture's from
 /// the wait.
@@ -604,20 +805,48 @@ async fn each_closer_retires_a_typed_capture_and_refuses_it_once() {
     }
 }
 
+/// Claude Code's sign-in moving withdraws an offer for its model with the user's switch off too, so
+/// a check ticked before the move is refused. Mutation: withdraw only an offer holds may use.
+#[tokio::test]
+async fn a_claude_code_sign_in_moving_withdraws_an_offer_for_typed_messages_only() {
+    let scratch = Scratch::new("typed-screen-claude-offer");
+    let mut desk = Desk::new(&scratch);
+    desk.on_claude_code(&ModelChoice {
+        connection: ConnectionKind::ClaudeCode,
+        ..sol()
+    });
+    set(&mut desk.brain, SettingsOp::SetShowScreen(false));
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    assert!(matches!(
+        gates(&mut desk.output).last(),
+        Some(ScreenHolds::TypedOnly {
+            connection: ConnectionKind::ClaudeCode,
+            ..
+        })
+    ));
+    let ticked_before = desk.typed(1, "words", 1, FRESH);
+    desk.brain.claude.lose_pictures_for_tests();
+    desk.brain.claude_generation_moved();
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    assert_eq!(desk.turn(ticked_before), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Unoffered)));
+    desk.brain.close().await;
+}
+
 /// Claude Code's sign-in moving during a capture for its model closes that capture at once, and
 /// leaves one for a `ChatGPT` model open. Its catalog still says the model takes pictures, so no
 /// other closer ends it. Mutation: leave typed captures out of the move.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_claude_code_sign_in_moving_closes_only_a_typed_capture_for_claude_code() {
-    use crate::context::ConnectionTag;
-    use crate::coordinator::{Availability, PictureRoutes, Ready};
     use crate::engines::claude_code::lane::Lane;
     use crate::engines::claude_code::lane::tests::{Base, host, soon};
     use crate::runtime::claude::{Claude, SignInStore};
-    use kumochi_protocol::message::{
-        ClaudeCodeView, ConnectionOp, ModelInfo, ModelName, ScreenOff,
-    };
+    use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp, ScreenOff};
 
     let claude = ModelChoice {
         connection: ConnectionKind::ClaudeCode,
@@ -634,24 +863,7 @@ async fn a_claude_code_sign_in_moving_closes_only_a_typed_capture_for_claude_cod
             SignInStore::FileWithDacl,
             ClaudeCodeView::NotFound,
         ));
-        desk.brain
-            .coordinator
-            .set_pictures(PictureRoutes::new(false, true));
-        let ready = Input::Engines(
-            ConnectionKind::ClaudeCode,
-            Availability::Ready(Ready {
-                connection: ConnectionTag(5),
-                models: vec![ModelInfo {
-                    slug: sol().model,
-                    display_name: ModelName::new("Fixture model").unwrap(),
-                    supported_efforts: None,
-                }],
-                images: Some(vec![sol().model]),
-                trusted_draw: false,
-            }),
-        );
-        desk.brain.coordinator.handle(ready).unwrap();
-        set(&mut desk.brain, SettingsOp::SetDefaultModel(choice.clone()));
+        desk.on_claude_code(&choice);
         let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
         desk.brain.screen_holds_changed(&mut link).unwrap();
         drop(link);

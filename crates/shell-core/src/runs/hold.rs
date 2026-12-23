@@ -2,7 +2,7 @@ use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer, Vis
 use kumochi_protocol::message::{
     ConnectionKind, ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelChoice, ModelName,
     ModelSlug, NoticeRevision, Phase, RunId, RunOrigin, SavedChoice, ScreenClass, ScreenHolds,
-    ScreenOff, ThreadId, WorkingTask,
+    ScreenOff, ScreenOffer, ThreadId, WorkingTask,
 };
 
 use super::offer::Offer;
@@ -150,6 +150,12 @@ impl Runs {
         self.screen_holds.as_ref()
     }
 
+    /// Whether the user's switch refuses holds the screen.
+    pub fn holds_turned_off(&self) -> bool {
+        self.screen_holds()
+            .is_some_and(|state| state.for_hold() == Err(ScreenOff::TurnedOff))
+    }
+
     /// What the target runs on for a hold's screen, from the brain's committed answer about the
     /// target's choice and the newest default in `settings`. The same model at another effort is
     /// the same recipient.
@@ -213,25 +219,34 @@ impl Runs {
     /// The default has a standing offer until the first ask. Thereafter only a current
     /// answer can name a model, even when an old offer has the same route and slug.
     pub fn screen_notice<'a>(&'a self, target: ScreenTarget<'a>) -> ScreenNotice<'a> {
-        match (&self.screen_holds, target) {
-            (Some(ScreenHolds::Off(ScreenOff::Unsupported)), _) => ScreenNotice::Hidden,
-            (Some(ScreenHolds::Off(ScreenOff::TurnedOff)), _) => ScreenNotice::TurnedOff,
+        self.notice(target, self.screen_holds().map(ScreenHolds::for_hold))
+    }
+
+    /// [`Self::screen_notice`] for a typed message that asks for the screen, which the user's
+    /// switch doesn't refuse.
+    pub fn typed_screen_notice<'a>(&'a self, target: ScreenTarget<'a>) -> ScreenNotice<'a> {
+        self.notice(target, self.screen_holds().map(ScreenHolds::for_typed))
+    }
+
+    fn notice<'a>(
+        &self,
+        target: ScreenTarget<'a>,
+        offer: Option<Result<ScreenOffer<'a>, ScreenOff>>,
+    ) -> ScreenNotice<'a> {
+        match (offer, target) {
+            (Some(Err(ScreenOff::Unsupported)), _) => ScreenNotice::Hidden,
+            (Some(Err(ScreenOff::TurnedOff)), _) => ScreenNotice::TurnedOff,
             (_, ScreenTarget::OwnModel) => ScreenNotice::OwnModel,
             _ if !self.screen_offer.answers(target) => ScreenNotice::NotReady,
             (
-                Some(ScreenHolds::On {
-                    model,
-                    connection,
-                    slug,
-                    ..
-                }),
+                Some(Ok(offer)),
                 ScreenTarget::Model {
-                    connection: route,
-                    slug: target,
-                    ..
+                    connection, slug, ..
                 },
-            ) if route == *connection && target == slug => ScreenNotice::On(model),
-            (Some(ScreenHolds::Off(ScreenOff::ModelCantSee)), ScreenTarget::Model { name, .. }) => {
+            ) if connection == offer.connection && slug == offer.slug => {
+                ScreenNotice::On(offer.model)
+            }
+            (Some(Err(ScreenOff::ModelCantSee)), ScreenTarget::Model { name, .. }) => {
                 name.map_or(ScreenNotice::NotReady, ScreenNotice::ModelCantSee)
             }
             (_, ScreenTarget::Unsettled | ScreenTarget::Model { .. }) => ScreenNotice::NotReady,

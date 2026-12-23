@@ -171,7 +171,9 @@ impl Session {
         self.settle(end, point, |look, receipt| {
             receipt.count != 0 && look.foreign.is_none() && look.capture.is_none()
         })?;
-        // Activation hands the front over asynchronously, so the root may arrive a little later.
+        // Activation hands the front over asynchronously, so the root may arrive a little later. The
+        // button-up may too: the look above can predate the button-down its receipt counts. SETTLE
+        // bounds the polling, not the click: the last look decides, even a few milliseconds late.
         let waited = Instant::now();
         let until = (waited + SETTLE).min(end);
         let (look, receipt, foreground) = loop {

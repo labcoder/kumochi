@@ -9,11 +9,13 @@ use kumochi_protocol::message::{
 
 use super::{MODEL_READ_RETRY, MODEL_READ_TIME, Runs, ScreenLine, ScreenTarget};
 
-fn global(state: &ScreenHolds) -> bool {
-    matches!(
-        state,
-        ScreenHolds::Off(ScreenOff::TurnedOff | ScreenOff::Unsupported)
-    )
+/// What `state` says of every target: a refusal no model changes. A typed-only offer is the
+/// user's switch for any other target than its own.
+fn global(state: &ScreenHolds) -> Option<ScreenHolds> {
+    match state.for_hold() {
+        Err(off @ (ScreenOff::TurnedOff | ScreenOff::Unsupported)) => Some(ScreenHolds::Off(off)),
+        _ => None,
+    }
 }
 
 pub(super) struct Asked {
@@ -33,12 +35,9 @@ impl Asked {
     }
 
     fn permits(&self, state: &ScreenHolds) -> bool {
-        match state {
-            ScreenHolds::On {
-                connection, slug, ..
-            } => *connection == self.model.connection && *slug == self.model.slug,
-            ScreenHolds::Off(_) => true,
-        }
+        state.for_typed().is_ok_and(|offer| {
+            offer.connection == self.model.connection && *offer.slug == self.model.slug
+        }) || matches!(state, ScreenHolds::Off(_))
     }
 }
 
@@ -236,10 +235,10 @@ impl Runs {
     pub fn set_screen_holds(&mut self, state: ScreenHolds) {
         self.screen_moved();
         if let Offer::Answered(asked) = &self.screen_offer {
+            let old = self.screen_holds.as_ref();
             let same = matches!(
-                (&self.screen_holds, &state),
-                (Some(ScreenHolds::On { revision: old, .. }), ScreenHolds::On { revision, .. })
-                    if old == revision && asked.permits(&state)
+                (old.map(ScreenHolds::for_typed), state.for_typed()),
+                (Some(Ok(old)), Ok(new)) if old.revision == new.revision && asked.permits(&state)
             );
             if same {
                 self.screen_holds = Some(state);
@@ -248,19 +247,20 @@ impl Runs {
             self.screen_offer = Offer::Owed;
             self.lose_screen_offer(Some(&state));
         }
-        let usable = matches!(self.screen_offer, Offer::Standing) || global(&state);
-        self.screen_holds = usable.then_some(state);
+        self.screen_holds = if matches!(self.screen_offer, Offer::Standing) {
+            Some(state)
+        } else {
+            global(&state)
+        };
     }
 
     fn lose_screen_offer(&mut self, update: Option<&ScreenHolds>) {
-        if !self.screen_holds.as_ref().is_some_and(global) {
-            self.screen_holds = None;
-        }
+        self.screen_holds = self.screen_holds.as_ref().and_then(global);
         if let Some(hold) = self.hold.as_mut().filter(|hold| hold.release_due) {
             hold.release_due = false;
-            hold.screen = match update {
-                Some(ScreenHolds::Off(ScreenOff::TurnedOff)) => Some(ScreenLine::TurnedOff),
-                Some(ScreenHolds::Off(ScreenOff::Unsupported)) => None,
+            hold.screen = match update.map(ScreenHolds::for_hold) {
+                Some(Err(ScreenOff::TurnedOff)) => Some(ScreenLine::TurnedOff),
+                Some(Err(ScreenOff::Unsupported)) => None,
                 _ => Some(ScreenLine::NotIncluded(ScreenClass::NotReady)),
             };
         }
