@@ -11,6 +11,7 @@ use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
 use kumochi_shell_core::custody::Source;
+use kumochi_shell_core::link::Outgoing;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
 use kumochi_shell_core::strings::Text;
@@ -328,6 +329,7 @@ impl Shell {
             let mut m = self.chat.0.borrow_mut();
             let to = self.reader(&m, Route::Box);
             let audience = m.compose.boxes.custody.goes(owed.permit(), &to);
+            let app = m.compose.boxes.app_with(owed.permit());
             audience.is_some_and(|audience| {
                 m.runs.pictured_turn(&words) == Ok(turn)
                     && (m.runs)
@@ -336,7 +338,9 @@ impl Shell {
                             audio,
                             Claimed::Pictured(release),
                             &audience,
-                            |message| self.link.send_data(&session, message),
+                            |message| {
+                                (self.link).send_data(&session, Outgoing::linked(message, app))
+                            },
                         )
                         .is_ok()
             })
