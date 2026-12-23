@@ -1736,7 +1736,9 @@ fn a_failed_primary_read_is_retried_on_the_next_drawing_sample_not_an_idle_turn(
 
     let jobs = Jobs::default();
     let (mut shell, _heard, stage) = dismissal_panel(&jobs);
-    dismissible_drawing(&mut shell);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(FILLED)), 20));
     prepare(&mut shell, &jobs);
     shell.drawn();
     let [(host, request)] = opens(&stage)[..] else {
@@ -1774,9 +1776,18 @@ fn a_failed_primary_read_is_retried_on_the_next_drawing_sample_not_an_idle_turn(
     assert_eq!(dismissal_updates(&mut shell), [true]);
     assert_eq!(READS.get(), 2);
 
-    shell.apply(scene(1, DataToShell::ScenesRemoved { scenes: vec![A] }, 10));
+    let mut next = rect("next");
+    next.start = kumochi_scene::record::Start::Now;
+    shell.apply(scene(1, commit_frame(A, 1, next), 20));
+    prepare(&mut shell, &jobs);
     shell.drawn();
-    assert_eq!(dismissal_updates(&mut shell), [false]);
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the next paint on the same host"),
+    );
+    shell.drawn();
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
     assert_eq!(READS.get(), 2, "the same display and host already matched");
 }
 

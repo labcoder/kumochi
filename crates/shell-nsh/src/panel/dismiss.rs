@@ -1117,24 +1117,29 @@ mod tests {
     }
 
     #[test]
-    fn a_press_already_in_flight_cannot_open_a_picker_with_no_drawing() {
-        let words = catalog();
-        let mut panel = Opened::new([520, 600], 1.0, false);
-        let changes = DRAWINGS.take().expect("the drawing's updates");
-        let reports = REPORTS.take().expect("mounted panel reports");
-        let [(_, opener)] = panel
-            .buttons(&[&words.get(Text::DismissOne)])
-            .try_into()
-            .expect("the opener");
+    fn a_picker_cannot_open_when_no_drawing_is_available() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        panel.begin(1, Instant::now());
+        panel.window_life.set(Some(1));
 
-        changes.try_send(false).expect("mounted");
-        panel.core.run_component_tasks();
-        panel.press(opener);
-        assert!(
-            !std::iter::from_fn(|| reports.try_recv().ok())
-                .any(|event| matches!(event, NativeEvent::ArmDismissal { .. }))
-        );
-        assert_eq!(panel.buttons(&[&words.get(Text::DismissCancel)]), []);
+        panel.dismiss_available.set(true);
+        panel.dismiss_available.set(false);
+        panel.arm_dismissal(1);
+        assert!(reports.is_empty(), "a stale press must not ask the pump");
+        assert!(panel.dismissal.with_untracked(Option::is_none));
+
+        panel.dismiss_available.set(true);
+        panel.arm_dismissal(1);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::ArmDismissal { opening: 1, serial })
+                if panel.dismissal.with_untracked(|picker| picker.as_ref().map(|p| p.serial))
+                    == Some(serial)
+        ));
+        panel.close_dismissal();
     }
 
     #[test]
