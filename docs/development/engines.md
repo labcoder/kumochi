@@ -793,6 +793,27 @@ before-and-after on the reference machine. The workload is the ignored test
 through a fresh reader 20,000 times, printing nanoseconds per stream. Its `#[ignore]` names the
 optimized command.
 
+## The local tiers
+
+Kumochi suggests three chat models for this computer. `fitting` in
+`crates/protocol/src/local_tier.rs` is the one place that decides which of them to offer: every tier
+up to the heaviest its memory holds, and none above. The heaviest that fits is the default. Nothing
+calls it yet.
+
+| Tier | Model | Offered from, graphics card | Offered from, unified memory |
+|---|---|---|---|
+| Light | LFM3-VL-2B `Q4_K_M`, on the processor | always | always |
+| Balanced | Gemma 4 12B `Q4_K_M` | 10,025 MiB | 24 GiB |
+| Strong | Inkling 2 Mini `UD-Q2_K_XL` | 15,637 MiB | 32 GiB |
+
+- **The card sizes** are what each model used at a 32K context on the reference machine (8,468 and
+  14,080 MiB) plus the 1,557 MiB its desktop used [measured]. That machine has a 24 GiB card: neither
+  model has run on a smaller one.
+- **The unified sizes** are guesses. No tier has run on a Mac.
+- **Installed memory counts, not free memory**, so the offer doesn't change while another app uses
+  some. With several cards the largest counts, never their sum. Memory that can't be read offers
+  Light alone.
+
 ## The local Chat Completions transport
 
 `connections/local/` sends one streamed request of the [Chat Completions
