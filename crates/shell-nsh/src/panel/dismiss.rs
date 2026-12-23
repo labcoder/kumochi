@@ -1088,31 +1088,30 @@ mod tests {
     #[test]
     fn a_dismiss_button_rebuilt_before_the_next_frame_keeps_keyboard_focus() {
         let one = catalog().get(Text::DismissOne);
-        let mut panel = Opened::new([520, 600], 1.0, false);
-        let changes = DRAWINGS.take().expect("the drawing's updates");
-        let [(_, old)] = panel.buttons(&[&one]).try_into().expect("the opener");
-        panel
-            .core
-            .set_states(old, nsh_core::tailwind::state::FOCUSED);
-        panel.settle();
+        for commit_between in [false, true] {
+            let mut panel = Opened::new([520, 600], 1.0, false);
+            let changes = DRAWINGS.take().expect("the drawing's updates");
+            let [(_, old)] = panel.buttons(&[&one]).try_into().expect("the opener");
+            panel
+                .core
+                .set_states(old, nsh_core::tailwind::state::FOCUSED);
+            panel.settle();
 
-        changes.try_send(false).expect("mounted");
-        changes.try_send(true).expect("mounted");
-        assert_eq!(focused(&panel.settle()), []);
-        assert_eq!(panel.buttons(&[&one]), [(one.to_string(), old)]);
+            changes.try_send(false).expect("mounted");
+            if commit_between {
+                panel.core.run_component_tasks();
+                panel
+                    .items
+                    .extend(panel.core.commit().expect("the opener went").items);
+                assert_eq!(panel.buttons(&[&one]), []);
+            }
 
-        changes.try_send(false).expect("mounted");
-        panel.core.run_component_tasks();
-        panel
-            .items
-            .extend(panel.core.commit().expect("the opener went").items);
-        assert_eq!(panel.buttons(&[&one]), []);
-
-        changes.try_send(true).expect("mounted");
-        let focused = focused(&panel.settle());
-        let [(_, new)] = panel.buttons(&[&one]).try_into().expect("the new opener");
-        assert_ne!(old, new);
-        assert_eq!(focused, [new]);
+            changes.try_send(true).expect("mounted");
+            let focused = focused(&panel.settle());
+            let [(_, new)] = panel.buttons(&[&one]).try_into().expect("the new opener");
+            assert_ne!(old, new);
+            assert_eq!(focused, [new], "commit between changes: {commit_between}");
+        }
     }
 
     #[test]
