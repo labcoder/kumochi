@@ -1,5 +1,5 @@
 use super::*;
-use crate::context::ConnectionTag;
+use crate::{context::ConnectionTag, drawing::RedrawPolicy};
 
 const LOCAL: ConnectionTag = ConnectionTag(7);
 const PARK: &str =
@@ -37,6 +37,51 @@ fn build(run: u64) -> crate::coordinator::BuildKey {
         round: 1,
         attempt: run,
     }
+}
+
+#[test]
+fn a_compact_write_cannot_release_an_unpainted_cloud_redraw() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    store.run(
+        &mut drawing,
+        call(1, "old", args("old", &[text("old", "Old")])),
+    );
+    let begin = r#"{"begin":{"v":1,"scene":"new","surface":"overlay","alt":""}}"#;
+    let step =
+        r#"{"step":{"id":"new","put":[{"shape":{"id":"new","kind":"rect","box":[0,0,9,9]}}]}}"#;
+    for (index, record) in [(0, begin), (1, step), (2, r#"{"end":{}}"#)] {
+        let out = drawing
+            .handle_with(streamed("new", index, record), RedrawPolicy::AfterPaint)
+            .expect("cloud redraw record");
+        store.settle(&mut drawing, out);
+    }
+    store.run(&mut drawing, closed(1));
+    let visible = |store: &Store| {
+        store
+            .visible()
+            .into_iter()
+            .map(|scene| scene.scene)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(visible(&store), [SceneId(1), SceneId(2)]);
+
+    drawing.local_author(RunId(2), LOCAL);
+    let draw = store.run(&mut drawing, local(2, "compact", vec![], TEA));
+    assert_eq!(draw.calls[0].drawn, [wire("small-4")]);
+    assert_eq!(visible(&store), [SceneId(1), SceneId(2), SceneId(3)]);
+    assert_eq!(store.cleared, []);
+
+    store.run(
+        &mut drawing,
+        Input::StepShown {
+            run: RunId(1),
+            scene: SceneId(2),
+            index: 0,
+        },
+    );
+    assert_eq!(visible(&store), [SceneId(2), SceneId(3)]);
+    assert_eq!(store.cleared, [SceneId(1)]);
 }
 
 #[test]

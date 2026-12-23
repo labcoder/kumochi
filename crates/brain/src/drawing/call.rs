@@ -996,7 +996,8 @@ impl Drawing {
         if let Some(rest) = state.and_then(|state| state.without_lone_anims(&step)) {
             step = rest;
         }
-        if self.make_room_for_write(existing, out) {
+        let small = self.calls[at].small.is_some();
+        if !small && self.make_room_for_write(existing, out) {
             let call = &mut self.calls[at];
             call.redraw = Some(RedrawPolicy::Legacy);
             self.queue.push_front(Job::Record {
@@ -1035,7 +1036,6 @@ impl Drawing {
         {
             return Err(in_step(&step, ErrorCode::SceneCleared));
         }
-        let small = self.calls[at].small.is_some();
         if !small && self.crowded_out(at, &step, &author)? {
             let job = Job::Record {
                 run,
