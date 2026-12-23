@@ -1558,7 +1558,9 @@ impl Threads {
                 self.replace_events(events, next);
             }
             Read::Repair | Read::Refresh => {
-                self.drop_removed(None, &events, next);
+                if read == Read::Refresh {
+                    self.drop_removed(None, &events, next);
+                }
                 let mut fresh = Vec::new();
                 for event in events {
                     if newest.is_none_or(|id| event.id > id) {

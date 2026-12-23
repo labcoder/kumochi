@@ -2355,18 +2355,17 @@ fn an_open_chat_drops_a_line_the_store_took_away_as_a_reopened_one_does() {
         update(&mut chat, &reopened);
         assert_eq!(keys(&chat), expected, "reopened, kept: {kept}");
 
-        for changed in [Threads::events_changed, Threads::run_state] {
-            let mut threads = open();
-            let (id, _) = request(&mut threads);
-            page(&mut threads, id, was.clone(), None);
-            let mut chat = ChatRows::default();
-            update(&mut chat, &threads);
-            changed(&mut threads, MAIN);
-            let (id, _) = request(&mut threads);
-            page(&mut threads, id, stored.clone(), None);
-            update(&mut chat, &threads);
-            assert_eq!(keys(&chat), expected, "open, kept: {kept}");
-        }
+        let mut threads = open();
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, was, None);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &threads);
+        threads.run_state(MAIN);
+        threads.events_changed(MAIN);
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, stored, None);
+        update(&mut chat, &threads);
+        assert_eq!(keys(&chat), expected, "open, kept: {kept}");
     }
 }
 
