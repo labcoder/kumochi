@@ -972,12 +972,22 @@ pub(super) mod tests {
         }
 
         pub(in crate::platform::windows) fn shown() -> Self {
+            Self::top_level().show()
+        }
+
+        /// As the dock stands, above every ordinary window.
+        pub(in crate::platform::windows) fn shown_topmost() -> Self {
+            use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+
+            Self::extended(WS_EX_TOPMOST, WS_POPUP, None).show()
+        }
+
+        fn show(self) -> Self {
             use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
 
-            let window = Self::top_level();
             // SAFETY: shows this thread's own zero-area fixture without activating it.
-            let _was_visible = unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
-            window
+            let _was_visible = unsafe { ShowWindow(self.0, SW_SHOWNOACTIVATE) };
+            self
         }
 
         /// One shown over all of `frame`, for a press to land on.
