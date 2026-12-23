@@ -239,21 +239,22 @@ pub(super) fn restore_popout(current: impl Fn() -> bool) -> bool {
     !unsafe { IsIconic(window) }.as_bool()
 }
 
-/// Moves Kumo's own window to `frame`. Reaching a display of another scale resizes it inside the
-/// first move, so that one is made again.
-pub(super) fn place_kumo(frame: [i32; 4]) {
+/// Moves Kumo's own window to `frame`, and says whether it is there. Reaching a display of another
+/// scale resizes it inside the first move, so that one is made again.
+pub(super) fn place_kumo(frame: [i32; 4]) -> bool {
     let Some(window) = panel_like(Kind::Kumo) else {
-        return;
+        return false;
     };
     let [x, y, width, height] = frame;
     for _ in 0..2 {
         if bounds(window) == Some(frame) {
-            return;
+            return true;
         }
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;
         // SAFETY: the marker names this thread's own live top-level window.
         unsafe { SetWindowPos(window, None, x, y, width, height, flags) }.ok();
     }
+    bounds(window) == Some(frame)
 }
 
 /// Shows Kumo's own window directly above `host`'s, or above every window; whether it's there.
@@ -844,11 +845,11 @@ pub(super) mod tests {
         let still = bounds(panel.0);
         let marker = adopted_as(Kind::Kumo, window.0);
         for frame in [[10, 20, 120, 90], [-40, 35, 120, 90], [300, 200, 150, 110]] {
-            place_kumo(frame);
+            assert!(place_kumo(frame));
             assert_eq!(bounds(window.0), Some(frame));
         }
         drop(marker);
-        place_kumo([0, 0, 50, 50]);
+        assert!(!place_kumo([0, 0, 50, 50]), "nothing to move");
         assert_eq!(bounds(window.0), Some([300, 200, 150, 110]));
         assert_eq!(bounds(panel.0), still);
     }

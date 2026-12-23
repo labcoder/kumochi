@@ -59,6 +59,7 @@ impl Rig {
             scale: 1.0,
             body,
             seat,
+            told: async_channel::unbounded().0,
         }));
         self.windows.own.take()
     }

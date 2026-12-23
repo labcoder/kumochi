@@ -24,8 +24,9 @@ pub(crate) trait Hosts: Clone {
     /// Watches `id` under `w`, each change going to `heard`; none when it can't.
     fn watch(&self, id: HostId, w: WatchGen, heard: &Notices) -> Option<Self::Watch>;
 
-    /// Moves his window to `frame`, where `scale` pixels make a point of the dock's display.
-    fn place(&self, frame: [i32; 4], scale: f32);
+    /// Moves his window to `frame`, where `scale` pixels make a point of the dock's display; whether
+    /// it's there.
+    fn place(&self, frame: [i32; 4], scale: f32) -> bool;
 
     /// Shows his window directly above `host`'s, or above everything; whether it's there.
     fn stand(&self, host: Option<HostId>) -> bool;

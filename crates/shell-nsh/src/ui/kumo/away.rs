@@ -128,6 +128,10 @@ pub(super) fn off_the_peek(
 ) -> Memo<bool> {
     let shown = signal(Off::default());
     let live = signal(false);
+    // The one answer to which window shows him, so a commit never has him in both or in neither.
+    let away = computed(move || live.get() && lifted.with(Option::is_some));
+    // A window that couldn't open isn't asked for again before he is home.
+    let tried = Cell::new(false);
     let open: Rc<RefCell<Option<WindowRef>>> = Rc::default();
     let close = {
         let open = Rc::clone(&open);
@@ -142,6 +146,7 @@ pub(super) fn off_the_peek(
     cleanup(close.clone());
     effect(move || {
         let Some(at) = lifted.get() else {
+            tried.set(false);
             if open.borrow().is_some() {
                 let close = close.clone();
                 // He is on the peek again, and this one goes once that has shown. Another pull
@@ -155,7 +160,7 @@ pub(super) fn off_the_peek(
             return;
         };
         shown.set(at);
-        if open.borrow().is_some() {
+        if tried.get() || open.borrow().is_some() {
             return;
         }
         let Some(g) = geometry.get_untracked() else {
@@ -166,18 +171,19 @@ pub(super) fn off_the_peek(
             return;
         };
         live.set(false);
+        tried.set(true);
         let sheet = Sheet::new(home, g.scale);
-        let opened = untracked(|| open_at(sheet, g.scale, shown, live, picture.clone()));
+        let opened = untracked(|| open_at(sheet, g.scale, shown, (live, away), picture.clone()));
         if opened.is_some() {
             pulls.window_opened();
         }
         open.replace(opened);
     });
-    computed(move || live.get() && lifted.with(Option::is_some))
+    away
 }
 
-/// The window around him as `off` has him; `live` once he shows in it. None if it can't open: the peek goes on
-/// drawing him.
+/// The window around him as `off` has him, which shows him while he is `away`; `live` once it can.
+/// None if it can't open: the peek goes on drawing him.
 #[expect(
     clippy::cast_precision_loss,
     clippy::as_conversions,
@@ -187,7 +193,7 @@ fn open_at(
     sheet: Sheet,
     scale: f32,
     off: Signal<Off>,
-    live: Signal<bool>,
+    (live, away): (Signal<bool>, Memo<bool>),
     picture: Picture,
 ) -> Option<WindowRef> {
     let [x, y, width, height] = sheet
@@ -200,7 +206,7 @@ fn open_at(
             .attributes(dock_window_attributes())
             .default_size(size(width, height))
             .default_position(WindowPosition::At(point(x, y)))
-            .content(move || content(sheet, scale, off, live, &picture)),
+            .content(move || content(sheet, scale, off, (live, away), &picture)),
     )
 }
 
@@ -208,7 +214,7 @@ fn content(
     sheet: Sheet,
     scale: f32,
     off: Signal<Off>,
-    live: Signal<bool>,
+    (live, away): (Signal<bool>, Memo<bool>),
     picture: &Picture,
 ) -> impl IntoElement + use<> {
     let own = current_window();
@@ -216,25 +222,49 @@ fn content(
         let own = own.clone();
         computed(move || own.state().is_some())
     };
+    // The system reports the window before it shows it.
+    let on_screen = {
+        let own = own.clone();
+        computed(move || {
+            own.state()
+                .is_some_and(|state| state.visible && !state.minimized)
+        })
+    };
     let ready = signal(false);
-    // It opens where he was, so nothing shows until it is moved to where he is.
-    effect(move || live.set(adopted.get() && ready.get()));
-    let placed = Cell::new(None);
+    // It opens where he was, so nothing shows until a move has taken it to where he is.
+    let placed = signal(false);
+    // Seated, he hides with the window he sits on, and the peek doesn't take him for that.
+    let seated = computed(move || off.with(|off| off.seat.is_some()));
+    effect(move || live.set((on_screen.get() || seated.get()) && ready.get() && placed.get()));
+    // This opening's own answers: one for a window since closed is told to nobody.
+    let (told, answers) = async_channel::unbounded();
+    spawn(async move {
+        while let Ok(there) = answers.recv().await {
+            if there {
+                placed.set(true);
+                return;
+            }
+        }
+    });
+    let sent = Cell::new(None);
     effect(move || {
         let Off { body, seat, .. } = off.get();
         let seat = seat.map(|seat| seat.revision);
         let next = Some((sheet.frame(body), seat));
         // Moved after this commit's views are mounted, the marker's pin among them.
-        if adopted.get() && placed.replace(next) != next {
-            #[cfg(test)]
-            tests::PLACED.with_borrow_mut(|placed| placed.push(sheet.frame(body)));
+        if adopted.get() && sent.replace(next) != next {
             let pose = Pose {
                 sheet,
                 scale,
                 body,
                 seat,
+                told: told.clone(),
             };
-            drop(run_on_main_thread(move || seat::pose(pose)));
+            drop(run_on_main_thread(move || {
+                #[cfg(test)]
+                pose.told.try_send(tests::placed(sheet.frame(body))).ok();
+                seat::pose(pose);
+            }));
         }
     });
     let (perch, drawn) = (picture.perch, picture.drawn);
@@ -257,7 +287,7 @@ fn content(
             }),
         };
         let place = sheet.place(body, surface, scale);
-        Some(if live.get() { place } else { place.vacated() })
+        Some(if away.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
     let cloud = cloud(
@@ -288,7 +318,7 @@ fn content(
                 .h(px(0.0)),
         )
         .child(cloud)
-        .child(label(off, live, move || {
+        .child(label(off, away, move || {
             place.with(|place| {
                 let place = place.unwrap_or_default();
                 [place.frame[0] + place.k[0], place.k[1]]
@@ -311,10 +341,10 @@ fn fall(body: Body, seat: Body) -> f32 {
 /// in points. Once it has shown, that window can take him.
 fn label(
     off: Signal<Off>,
-    live: Signal<bool>,
+    away: Memo<bool>,
     foot: impl Fn() -> [f32; 2] + Copy + 'static,
 ) -> impl IntoElement {
-    let offer = computed(move || off.with(|off| off.offer).filter(|_| live.get()));
+    let offer = computed(move || off.with(|off| off.offer).filter(|_| away.get()));
     effect(move || {
         let Some(offer) = offer.get() else {
             return;

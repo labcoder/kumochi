@@ -177,28 +177,34 @@ impl Drawings {
             && self.scales_agree()
     }
 
-    pub(crate) fn dismissal_display(&self, connection: u64) -> bool {
-        self.dismiss_place(connection).is_some()
+    pub(crate) fn dismissal_display(&self) -> Option<bool> {
+        let (display, scale) = (self.primary)()?;
+        Some(self.dismiss_host(display, scale).is_some())
     }
 
-    fn dismiss_place(&self, connection: u64) -> Option<Place> {
-        self.dismissal_ready().then_some(())?;
+    fn dismiss_host(&self, display: PhysicalRect, scale: f32) -> Option<HostId> {
         let (host, opened) = self.host_display?;
-        let (display, scale) = (self.primary)()?;
         (self.host.tracked() == Some(host)
             && opened.origin == display.origin
             && opened.size == display.size
             && opened.scale.to_bits() == scale.to_bits()
             && scale.is_finite()
             && scale > 0.0)
-            .then_some(Place {
-                connection,
-                host,
-                display_generation: self.display_generation,
-                display,
-                scale: scale.to_bits(),
-                stage: self.placed,
-            })
+            .then_some(host)
+    }
+
+    fn dismiss_place(&self, connection: u64) -> Option<Place> {
+        self.dismissal_ready().then_some(())?;
+        let (display, scale) = (self.primary)()?;
+        let host = self.dismiss_host(display, scale)?;
+        Some(Place {
+            connection,
+            host,
+            display_generation: self.display_generation,
+            display,
+            scale: scale.to_bits(),
+            stage: self.placed,
+        })
     }
 
     pub(crate) fn offer_dismissal(&self, connection: u64) -> Option<Offer> {
