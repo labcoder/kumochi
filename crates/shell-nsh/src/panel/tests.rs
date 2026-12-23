@@ -2447,27 +2447,37 @@ fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
 
 #[test]
 fn back_to_short_chat_reveals_its_focused_composer() {
-    assert_focused_redock(None, OpeningPath::Back(Tab::Chat), 184.0, 1.0);
+    assert_focused_redock(None, OpeningPath::Back(Tab::Chat), short_chat(1.0));
 }
 
 #[test]
 fn back_to_short_task_detail_reveals_its_focused_composer() {
+    let [_, _, width, height] = Placement::from(panel_at(1, [0, 0, 1920, 538], 1.0)).points();
     assert_focused_redock(
         Some("Focus check task"),
         OpeningPath::Back(Tab::Tasks),
-        490.0,
-        2.25,
+        Environment {
+            font_scale: 2.25,
+            ..shown_at(Os::Windows, size(px(width), px(height)), 1.0)
+        },
     );
 }
 
 #[test]
 fn reopening_short_chat_reveals_its_focused_composer() {
-    assert_focused_redock(None, OpeningPath::Reopen, 184.0, 2.25);
+    assert_focused_redock(None, OpeningPath::Reopen, short_chat(2.25));
 }
 
 #[test]
 fn first_open_of_short_chat_reveals_its_focused_composer() {
-    assert_focused_redock(None, OpeningPath::First, 184.0, 1.0);
+    assert_focused_redock(None, OpeningPath::First, short_chat(1.0));
+}
+
+fn short_chat(font_scale: f32) -> Environment {
+    Environment {
+        font_scale,
+        ..shown_at(Os::MacOs, size(px(403.0), px(184.0)), 2.0)
+    }
 }
 
 #[test]
@@ -2528,14 +2538,8 @@ enum OpeningPath {
 fn assert_focused_redock(
     task: Option<&'static str>,
     opening: OpeningPath,
-    height: f32,
-    scale: f32,
+    environment: Environment,
 ) {
-    let extent = size(px(403.0), px(height));
-    let environment = Environment {
-        font_scale: scale,
-        ..shown_at(Os::MacOs, extent, 2.0)
-    };
     let (mut core, mut items) = mount_recovery_panel::<false, true>(&environment, task);
     let redock = REDOCK.take().expect("mounted dock");
     let label = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));
@@ -2586,6 +2590,13 @@ fn assert_focused_redock(
             )),
             "Tasks takes the header focus on admission"
         );
+        core.set_states(task_tab, nsh_core::tailwind::state::FOCUSED);
+        items.extend(settle_recovery_panel(&mut core));
+        assert_eq!(labelled(&items, &label), input, "the same task editor");
+        assert!(
+            core.measure(input).is_some(),
+            "the task editor is visible to layout"
+        );
         core.set_states(input, nsh_core::tailwind::state::FOCUSED);
         items.extend(settle_recovery_panel(&mut core));
     }
@@ -2621,7 +2632,10 @@ fn assert_focused_redock(
     core.set_scroll_offset(footer, point(px(0.0), end), 0);
     let clip = visible_frame(&core, footer);
     let box_frame = visible_frame(&core, composer);
-    assert!(box_frame.top() >= clip.top() && box_frame.bottom() <= clip.bottom());
+    assert!(
+        box_frame.top() >= clip.top() && box_frame.bottom() <= clip.bottom(),
+        "the revealed composer {box_frame:?} must fit the viewport {clip:?}"
+    );
 }
 
 #[test]
@@ -2648,6 +2662,15 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
     let take_box = || recovery_box_input(&reports);
     let input = labelled(&items, "Message Kumo");
+    let (_, _, chain) = recovery_action(&items);
+    let &[_, (footer, _)] = chain.as_slice() else {
+        panic!("the short panel has a shared footer");
+    };
+    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+    items.extend(settle_recovery_panel(&mut core));
+    core.set_scroll_offset(footer, point(px(0.0), px(0.0)), u32::MAX);
+    items.extend(settle_recovery_panel(&mut core));
+    let before_warning = items.len();
     let (source, line) = show_local_reminder(&mut core, &mut items, input, &receipt, take_box);
     let stamp = core.input_stamp(input);
     let submit = EventPayload::Text {
@@ -2659,6 +2682,7 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
         &items,
         "You wrote this for the model on this computer. Press Send again to send it to Luna.",
     );
+    assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
     let send = labelled(&items, "Send");
     let (action, label, chain) = recovery_action(&items);
     let &[_, (footer, end)] = chain.as_slice() else {
@@ -2726,6 +2750,32 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
         matches!(take_box(), Some(BoxInput::PressAgain { source: again, words, line: under, .. })
             if again == source && words == RECOVERY_DRAFT && under == line),
         "the answer carries the same draft, source and line"
+    );
+}
+
+fn assert_visible_warning_start(
+    core: &mut Core<TextEngine>,
+    shown: &[MountItem],
+    footer: NodeId,
+    reminder: NodeId,
+) {
+    let position = shown
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::ScrollTo { y, .. },
+            } if *id == footer => Some(*y),
+            _ => None,
+        })
+        .unwrap_or(px(0.0));
+    core.set_scroll_offset(footer, point(px(0.0), position), u32::MAX);
+    let viewport = visible_frame(core, footer);
+    let start = visible_frame(core, reminder).top();
+    assert!(
+        start >= viewport.top() && start < viewport.bottom(),
+        "the warning must start in view after the first press; warning {start:?}, viewport {viewport:?}"
     );
 }
 

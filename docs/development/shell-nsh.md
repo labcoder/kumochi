@@ -2071,7 +2071,8 @@ returns the viewport to the box. The footer also reveals an already focused edit
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
 the same box. The header and virtual history stay outside that viewport, and the editor's top
-focus-ring clearance is inside the shared scroll clip. The local-draft reminder is a reading stop in
+focus-ring clearance is inside the shared scroll clip. A new local-draft reminder reveals its start
+even if the composer was scrolled away when Enter asked to send. It is a reading stop in
 that footer, with arrow keys to scroll through wrapped copy. Send and a fresh Enter on the same
 editor still answer it, but held Enter does not. The Latest slot still keeps its height while
 its control comes and goes.

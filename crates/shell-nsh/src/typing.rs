@@ -35,7 +35,9 @@ use nsh_core::element::{
 use nsh_core::geometry::{Length, Points};
 use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
-use nsh_core::{KeyCapture, KeyEvent, LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
+use nsh_core::{
+    KeyCapture, KeyEvent, LiveRegion, PressEvent, RevealOptions, StampedEdit, SubmitBehavior,
+};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -592,7 +594,7 @@ impl FooterScroll {
         let scroll = Self {
             element: element_ref(),
             focused,
-            following: computed(move || state.admitted.get() && shared.get() && focused.get()),
+            following: computed(move || state.admitted.get() && focused.get()),
             reminder,
             reading: computed(move || shared.get() && reminder.with(Option::is_some)),
             position: stored((px(0.0), px(0.0))),
@@ -612,7 +614,7 @@ impl FooterScroll {
             },
         );
         effect(move || {
-            if scroll.following.get() {
+            if scroll.following.get() && (shared.get() || scroll.position.get().1 > px(0.0)) {
                 scroll.reveal();
             }
         });
@@ -896,6 +898,12 @@ fn notice_rows(
     } = state;
     let reminder = footer.reminder;
     let reading = move || footer.reading.get();
+    let warning = element_ref();
+    effect(move || {
+        if reading() {
+            warning.reveal(RevealOptions::default().animated(false));
+        }
+    });
     // "Press Send again" answers a press and says what to do next, so it stands over what became of
     // the words before it.
     let given_back = computed(move || {
@@ -946,6 +954,7 @@ fn notice_rows(
                     .map_or_default(|t| strings.get(t))
             })
         })
+        .element_ref(&warning)
         .accessibility_live_region(move || live.get())
         .focusable(reading)
         .focus_visible(focus_ring)
