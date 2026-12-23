@@ -1,0 +1,63 @@
+name: Windows 11
+
+# CI's runner is Windows Server, and Windows' own rules for who may read the clipboard differ between the two.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-11.yml
+      - crates/process/**
+      - crates/shell-core/src/platform/windows/contained.rs
+      - crates/brain/src/platform/windows/container.rs
+      - crates/brain/src/platform/windows/container/**
+      - crates/brain/src/seal_worker.rs
+      - crates/brain/src/svg_worker.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-11-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  # GitHub's one Windows 11 runner is ARM. It runs the x64 build we ship under emulation.
+  CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  clipboard:
+    # The runner is free only while the repository is public.
+    if: ${{ !github.event.repository.private }}
+    name: test (a contained worker can't read the clipboard)
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install && rustup target add $env:CARGO_BUILD_TARGET
+      - name: Build
+        run: cargo test -p kumochi-brain --locked --lib --no-run
+      # The image has a setup page in front, a shell that takes over once that closes, and a setting
+      # that never lets another app forward. The runner is thrown away, so nothing is put back.
+      - name: Free the front
+        run: |
+          $user = Add-Type -PassThru -Name User -Namespace Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, uint a, System.IntPtr b, uint c);'
+          $SPI_SETFOREGROUNDLOCKTIMEOUT = 0x2001
+          if (-not $user::SystemParametersInfoW($SPI_SETFOREGROUNDLOCKTIMEOUT, 0, [IntPtr]::Zero, 0)) { throw "Windows kept its foreground lock" }
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' AutoRestartShell 0
+          Stop-Process -Name explorer, WWAHost, SearchHost, StartMenuExperienceHost -Force -ErrorAction SilentlyContinue
+      # The test passes without reaching the front, so all four capped readings must say they did.
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p kumochi-brain --locked --lib -- --ignored --nocapture a_capped_job_keeps_the_clipboard 2>&1 \
+            | tee "$RUNNER_TEMP/clipboard.log"
+          front=$(grep -c 'front=true refused: ' "$RUNNER_TEMP/clipboard.log" || true)
+          [[ "$front" == 4 ]] || { echo "::error::$front of 4 capped children were refused with a window in front"; exit 1; }
