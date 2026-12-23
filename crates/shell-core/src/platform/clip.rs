@@ -1,6 +1,7 @@
 //! Opening a video file a message names: one read-only handle on a regular file of this device, whose
 //! content is here, reached through no link. Each system adds what makes a place local there.
 
+use std::fs::Metadata;
 use std::io;
 use std::path::Path;
 
@@ -30,7 +31,7 @@ pub(crate) const ROOT: Root = if cfg!(windows) {
 };
 
 /// Checks each folder on the way to `file`, from the root down, so none is looked into before the
-/// one that holds it passed `also`. A linked folder is refused, a junction too. A synced folder's
+/// one that holds it passed `also`, which is told what it was listed as. A linked folder is refused, a junction too. A synced folder's
 /// own mark isn't a link.
 #[cfg_attr(
     not(any(test, windows, target_os = "macos")),
@@ -38,7 +39,7 @@ pub(crate) const ROOT: Root = if cfg!(windows) {
 )]
 pub(super) fn real_folders(
     file: &Path,
-    also: impl Fn(&Path) -> Result<(), Unread>,
+    mut also: impl FnMut(&Path, &Metadata) -> Result<(), Unread>,
 ) -> Result<(), Unread> {
     let folders: Vec<_> = file.ancestors().skip(1).collect();
     for folder in folders.into_iter().rev() {
@@ -46,7 +47,7 @@ pub(super) fn real_folders(
         if !listed.is_dir() {
             return Err(Unread::NotAFile);
         }
-        also(folder)?;
+        also(folder, &listed)?;
     }
     Ok(())
 }

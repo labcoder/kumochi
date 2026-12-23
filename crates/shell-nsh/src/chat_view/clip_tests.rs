@@ -151,15 +151,40 @@ fn a_press_plays_the_named_file_with_our_controls_and_pauses_it() {
 }
 
 #[test]
-fn a_video_at_its_end_starts_over_on_a_press() {
+fn a_video_at_its_end_closes_its_file_and_a_press_opens_it_again() {
     let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
     play(&mut m, &asked);
     loaded(&mut m);
     happens(&mut m, EventKind::End, &[]);
-    assert!(m.says("1:05 / 1:05"));
-    assert_eq!(paused(&m), [true]);
-    m.press("Play video");
-    assert_eq!((paused(&m), m.seeks.as_slice()), (vec![false], &[0.0][..]));
+    assert!(m.videos.is_empty() && !m.says("/ 1:05"));
+    assert!(asked.try_recv().is_err(), "it doesn't start over by itself");
+    play(&mut m, &asked);
+    assert_eq!(paused(&m), [false]);
+}
+
+/// Mutations: a range of at least a second; steps of a second.
+#[test]
+fn the_seek_bar_stays_within_a_video_shorter_than_a_second() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    let facts = [("duration", 0.5), ("width", 640.0), ("height", 360.0)];
+    happens(&mut m, EventKind::Load, &facts);
+    let bar = m
+        .named(AccessibilityRole::Adjustable, "Position in the video")
+        .expect("the seek bar");
+    let step = |m: &mut Mounted, name: &str| {
+        let action = PayloadValue::Str(name.into());
+        let payload = EventPayload::Map(vec![("actionName", action)]);
+        let kind = EventKind::AccessibilityAction;
+        assert!(m.core.component_event(bar, kind, &payload));
+        m.settle();
+    };
+    step(&mut m, "increment");
+    assert_eq!(m.seeks, [0.005]);
+    happens(&mut m, EventKind::Progress, &[("currentTime", 0.499)]);
+    step(&mut m, "increment");
+    step(&mut m, "increment");
+    assert_eq!(m.seeks, [0.005, 0.5], "it stops at the end");
 }
 
 #[test]
@@ -228,8 +253,9 @@ fn leaving_the_thread_ends_the_video_for_good() {
     play(&mut m, &asked);
     m.tell(|conversation, _| {
         let here = conversation.chat.with(|chat| chat.stretch());
-        conversation.clips.follow((here.0, Some(ThreadId(9))));
-        conversation.clips.follow(here);
+        let clips = conversation.clips.get().expect("videos are on");
+        clips.follow((here.0, Some(ThreadId(9))));
+        clips.follow(here);
     });
     assert!(m.videos.is_empty());
     m.look();

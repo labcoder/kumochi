@@ -53,14 +53,13 @@ fn opened(clip: &ClipPath) -> Result<VideoFile, NoPlay> {
 pub(super) struct Clips(Stored<Store>);
 
 struct Store {
-    /// None while videos are off: no message is read for a path.
-    open: Option<Open>,
+    open: Open,
     player: Signal<Player<VideoFile>>,
     stretch: Stretch,
 }
 
 impl Clips {
-    pub(super) fn new(open: Option<Open>, stretch: Stretch) -> Self {
+    pub(super) fn new(open: Open, stretch: Stretch) -> Self {
         Self(stored(Store {
             open,
             player: signal(Player::default()),
@@ -87,9 +86,7 @@ impl Clips {
     }
 
     fn play(self, row: RowKey, clip: ClipPath) {
-        let Some(open) = self.0.with(|store| store.open.clone()) else {
-            return;
-        };
+        let open = self.0.with(|store| Rc::clone(&store.open));
         let player = self.player();
         let mut turn = None;
         player.update(|player| turn = Some(player.play(row)));
@@ -123,8 +120,6 @@ struct Controls {
     /// Seconds played, and in all once known.
     time: Signal<f64>,
     length: Signal<f64>,
-    /// Where the person is dragging to.
-    dragged: Signal<Option<f64>>,
 }
 
 /// The card of the video `words` names, if it names one.
@@ -133,15 +128,14 @@ pub(super) fn under(
     key: RowKey,
     words: impl Fn() -> Option<ClipPath> + 'static,
 ) -> Option<impl IntoElement> {
-    let clips = list.conversation.clips;
-    clips.0.with(|store| store.open.is_some()).then(|| {
-        let clip = computed(words);
-        dynamic(move || clip.get().map(|clip| card(list, key, clip)))
-    })
+    let clips = list.conversation.clips.get()?;
+    let clip = computed(words);
+    Some(dynamic(move || {
+        clip.get().map(|clip| card(list, clips, key, clip))
+    }))
 }
 
-fn card(list: List, key: RowKey, clip: ClipPath) -> View {
-    let clips = list.conversation.clips;
+fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let strings = list.conversation.strings.get();
     let (frame, name) = (element_ref(), clip.name().to_owned());
     let state = move || {
@@ -180,12 +174,7 @@ fn card(list: List, key: RowKey, clip: ClipPath) -> View {
     let button = compact(label, Kind::Secondary, move || !list.active.get()).on_press(move || {
         match untracked(state).filter(|_| refused.get_untracked().is_none()) {
             Some((turn, false)) => clips.player().update(|player| player.pause(turn)),
-            Some((turn, true)) => {
-                if let Some(controls) = controls.get_untracked() {
-                    controls.replay();
-                }
-                clips.player().update(|player| player.resume(turn));
-            }
+            Some((turn, true)) => clips.player().update(|player| player.resume(turn)),
             None => clips.play(key, clip.clone()),
         }
     });
@@ -268,10 +257,7 @@ fn picture(
         .on_progress(move |at: &VideoProgress| {
             controls.time.set(f64::from(at.current_time));
         })
-        .on_end(move || {
-            controls.time.set(controls.length.get_untracked());
-            clips.player().update(|player| player.pause(turn));
-        })
+        .on_end(move || clips.player().update(|player| player.ended(turn)))
         .on_error(move |_: &str| clips.player().update(|player| player.refused(turn)))
 }
 
@@ -291,7 +277,6 @@ impl Controls {
             video: element_ref(),
             time: signal(0.0),
             length: signal(0.0),
-            dragged: signal(None),
         }
     }
 
@@ -301,17 +286,8 @@ impl Controls {
         self.time.set(to);
     }
 
-    /// Starts over when the video is at its end.
-    fn replay(self) {
-        let length = self.length.get_untracked();
-        if length > 0.0 && self.time.get_untracked() >= length {
-            self.seek(0.0);
-        }
-    }
-
     /// The seek bar and the time.
     fn row(self, position: String) -> View {
-        let shown = move || self.dragged.get().unwrap_or_else(|| self.time.get());
         view()
             .flex_1()
             .min_w(px(0.0))
@@ -320,8 +296,10 @@ impl Controls {
             .gap(px(8.0))
             .child(
                 slider()
-                    .value(move || Some(SliderValue::Single(shown())))
-                    .max(move || self.length.get().max(1.0))
+                    .value(move || Some(SliderValue::Single(self.time.get())))
+                    .max(self.length)
+                    // Anywhere by pointer, and a hundredth of the video by key.
+                    .step(0.0)
                     .disabled(move || self.length.get() <= 0.0)
                     .accessibility_label(Some(position.into()))
                     .app_class("flex-1 min-w-0")
@@ -332,14 +310,10 @@ impl Controls {
                         "size-3 rounded-full bg-primary focus-visible:ring-2 focus-visible:ring-ring"
                             .into(),
                     ))
-                    .on_change(move |to: &SliderValue| self.dragged.set(Some(to.end())))
-                    .on_change_end(move |to: &SliderValue| {
-                        self.dragged.set(None);
-                        self.seek(to.end());
-                    }),
+                    .on_change_end(move |to: &SliderValue| self.seek(to.end())),
             )
             .child(caption(move || {
-                format!("{} / {}", clock(shown()), clock(self.length.get()))
+                format!("{} / {}", clock(self.time.get()), clock(self.length.get()))
             }))
     }
 }

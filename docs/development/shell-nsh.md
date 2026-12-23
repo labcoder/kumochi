@@ -4340,26 +4340,36 @@ flowchart LR
 
 - **Which messages.** The first full path to an `.mp4` in the person's own message, in quotes or bare
   (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
-  `..` show no card. Neither does a path in an answer, so a model can't have a file opened. The model
-  gets the same text as before, and `ClipPath`'s `Debug` leaves the path out.
+  `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
+  `ClipPath`'s `Debug` leaves the path out.
+- **A model's words in the person's turn.** One stored user turn isn't the person's own: an
+  [ask about a drawing's part](runs.md#asking-about-a-part) quotes the part's label, its description
+  and the drawing's text, all written by the model. A path in one of those would get a card. This
+  shell doesn't send that ask, and the card is off. Before it is switched on, a stored turn has to say
+  whether the person wrote it.
 - **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
 - **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
-  down, and a linked one, a junction too, is refused before anything in it is looked at. OneDrive's
+  down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
+  keeps each one open until the file is, so it can't be renamed to put a link in its place. OneDrive's
   mark on a synced folder isn't a link, so a synced file plays when its content is on the device. An
   online-only one is refused, not fetched. Windows is asked what the drive letter stands for before
   the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
   disk volume passes. The open file must then still be where its path says. On the Mac each folder's
-  volume must be local, and the open itself refuses a link anywhere on the path.
+  volume must be local and its listing here, and the open itself refuses a link anywhere on the path
+  (`O_NOFOLLOW_ANY`, from macOS 11).
 - **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
   file or an event that comes late for an ended play is dropped. The view mounts the video only while
-  its play lasts, so ending the play closes the file.
-- **What ends it.** Its card scrolled fully out of sight (looked at 150 ms after a scroll, as a
-  diagram's is), its host hiding, another thread, Clear chat, Delete everything, and sending a
-  message, which lays the list out anew. Coming back shows the card, and playing takes a new press.
+  its play lasts, so ending the play closes the file. Until then
+  Windows won't let the file be deleted, renamed or saved over.
+- **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
+  scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
+  isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
+  list out anew. Coming back shows the card, and playing takes a new press.
 - **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
 - **Controls.** One button through every state, so a press never takes the focus from under the
-  keyboard, then a seek bar and the time. They are ours on both systems: the backends' own bars can't
-  be reached by keyboard on Windows and tell the shell of no pause.
+  keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
+  are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
+  the shell of no pause.
 
 ### The risk
 

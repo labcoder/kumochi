@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use super::{LOCAL, VERBATIM, in_place, open, stands_for};
+use super::{LOCAL, VERBATIM, hold_folders, in_place, open, stands_for};
 use crate::attach::Unread;
 use crate::platform::windows::picked::tests::Synced;
 use crate::scratch;
@@ -75,14 +75,40 @@ fn a_junction_on_the_way_is_refused_before_the_file() {
     std::fs::remove_dir(&link).expect("the junction goes, not what it names");
 }
 
+/// Mutations: share deleting too; let the folders go before the file opens.
+#[test]
+fn a_checked_folder_cannot_be_swapped_for_a_junction() {
+    let dir = scratch::dir("clip-swap");
+    let root = root(&dir);
+    let (folder, moved, other) = (root.join("a"), root.join("moved"), root.join("other"));
+    let path = folder.join("b").join("a.mp4");
+    for place in [&folder, &other] {
+        std::fs::create_dir_all(place.join("b")).expect("made");
+        std::fs::write(place.join("b").join("a.mp4"), b"abc").expect("written");
+    }
+    let held = hold_folders(&path).expect("checked");
+    // The file isn't open yet, so only the folders' own handles can refuse these.
+    for held in [&folder, &folder.join("b")] {
+        assert!(std::fs::rename(held, &moved).is_err(), "it stays in place");
+    }
+    assert_eq!(in_place(&path, plain(&path)).map(drop), Ok(()));
+    drop(held);
+    std::fs::rename(&folder, &moved).expect("no longer held");
+    std::fs::create_dir(&folder).expect("made");
+    kumochi_storage::set_junction(&folder, Path::new(plain(&other))).expect("a junction");
+    assert!(path.exists(), "the junction leads to a file");
+    refused(&path, Unread::NotAFile, "swapped before the check");
+    std::fs::remove_dir(&folder).expect("the junction goes, not what it names");
+}
+
 /// `OneDrive` marks its folders and files as reparse points too, and those aren't links.
 #[test]
 fn a_synced_file_opens_when_its_content_is_here() {
     let synced = Synced::new(scratch::dir("clip-synced"));
     let content = vec![7_u8; 64 * 1024];
-    let here = root(&synced.here("here.mp4", &content));
-    let away = here.with_file_name("away.mp4");
-    synced.away("away.mp4", 64 * 1024);
+    synced.folder("Videos");
+    let here = root(&synced.here(r"Videos\here.mp4", &content));
+    let away = root(&synced.away("away.mp4", 64 * 1024));
     let mut read = Vec::new();
     open(&here)
         .expect("a file on the device opens")

@@ -1,9 +1,14 @@
 //! The named video's open on Windows.
 
 use std::fs::File;
+use std::io;
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::Path;
 
-use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TRAVERSE, QueryDosDeviceW,
+};
 use windows::core::HSTRING;
 
 use super::picked;
@@ -26,23 +31,49 @@ pub(crate) fn open(path: &Path) -> Result<File, Unread> {
     if !stands_for(plain.get(..2).ok_or(Unread::Failed)?)?.starts_with(LOCAL) {
         return Err(Unread::NotHere);
     }
-    real_folders(path, |_| Ok(()))?;
+    let _held = hold_folders(path)?;
     in_place(path, plain)
 }
 
-/// Opens `path`, and refuses a file that isn't where `plain` says: a folder swapped for a link since
-/// it was checked leads somewhere else.
-fn in_place(path: &Path, plain: &str) -> Result<File, Unread> {
-    let (file, _) = picked::open(path).map_err(|error| match error {
-        SealError::Unreadable(why) => why,
-        _ => Unread::Failed,
+/// Checks each folder on the way to `file` and keeps it open, so no one can rename or remove it to
+/// put a link in its place before the file is open.
+fn hold_folders(file: &Path) -> Result<Vec<File>, Unread> {
+    let mut held = Vec::new();
+    real_folders(file, |folder, _| {
+        let failed = |error: io::Error| unread(picked::unread(&error));
+        // The right to pass through is what makes the open count when someone asks to rename it.
+        let open = File::options()
+            .access_mode(FILE_TRAVERSE.0)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .open(folder)
+            .map_err(failed)?;
+        // It can have become a link since it was listed.
+        if !open.metadata().map_err(failed)?.is_dir() {
+            return Err(Unread::NotAFile);
+        }
+        held.push(open);
+        Ok(())
     })?;
+    Ok(held)
+}
+
+/// Opens `path`, and refuses a file that isn't where `plain` says.
+fn in_place(path: &Path, plain: &str) -> Result<File, Unread> {
+    let (file, _) = picked::open(path).map_err(unread)?;
     // shortcut: a short name such as `PROGRA~1` never matches, so it is refused; compare long names
     // if people paste those.
     match kumochi_storage::checked::same_final_path(&file, Path::new(plain)) {
         Ok(true) => Ok(file),
         Ok(false) => Err(Unread::NotAFile),
         Err(_) => Err(Unread::Failed),
+    }
+}
+
+fn unread(error: SealError) -> Unread {
+    match error {
+        SealError::Unreadable(why) => why,
+        _ => Unread::Failed,
     }
 }
 

@@ -96,6 +96,11 @@ impl<F> Player<F> {
         }
     }
 
+    /// `turn`'s video came to its end, so its file closes.
+    pub fn ended(&mut self, turn: Turn) {
+        self.now.take_if(|now| now.turn == turn);
+    }
+
     pub fn pause(&mut self, turn: Turn) {
         if let Some(now) = self.current(turn) {
             now.paused = true;
@@ -173,9 +178,12 @@ mod tests {
         player.opened(first, Ok(1));
         player.refused(first);
         player.pause(first);
+        player.ended(first);
         assert_eq!(at(&player, TWO), Some(Ok((false, None))));
         player.opened(second, Ok(2));
         assert_eq!(at(&player, TWO), Some(Ok((false, Some(2)))));
+        player.ended(second);
+        assert_eq!(at(&player, TWO), None);
         // The same row again is another play too.
         let again = player.play(TWO);
         player.refused(second);

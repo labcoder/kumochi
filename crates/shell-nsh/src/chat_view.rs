@@ -173,7 +173,8 @@ pub(crate) struct Conversation {
     strings: Stored<Rc<Strings>>,
     today: Signal<Day>,
     pictures: Pictures,
-    clips: clip::Clips,
+    /// None while videos are off: no message is read for a path.
+    clips: Stored<Option<clip::Clips>>,
 }
 
 impl Conversation {
@@ -186,7 +187,7 @@ impl Conversation {
     fn with_media(chat: Chat, pictures: Pictures, open: Option<clip::Open>) -> Self {
         let page = signal(Self::page(&chat));
         pictures.follow(chat.stretch());
-        let clips = clip::Clips::new(open, chat.stretch());
+        let clips = stored(open.map(|open| clip::Clips::new(open, chat.stretch())));
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -210,7 +211,9 @@ impl Conversation {
     /// The talk keys went down, so a video's sound stays out of what the person says. It doesn't
     /// start again by itself.
     pub(crate) fn hush(self) {
-        self.clips.hush();
+        if let Some(clips) = self.clips.get() {
+            clips.hush();
+        }
     }
 
     /// The previews `key`'s answer shows, by URL: read again when the chat's version moves.
@@ -262,7 +265,9 @@ impl Conversation {
     pub(crate) fn changed(self) {
         let stretch = self.chat.with(|chat| chat.stretch());
         let left = self.pictures.follow(stretch);
-        self.clips.follow(stretch);
+        if let Some(clips) = self.clips.get() {
+            clips.follow(stretch);
+        }
         let (life, writing, sent) = self
             .chat
             .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));

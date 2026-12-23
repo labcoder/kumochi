@@ -208,11 +208,24 @@ impl Synced {
     pub(in crate::platform::windows) fn here(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, bytes).expect("written");
+        Self::sync(&path);
+        path
+    }
+
+    /// A synced folder.
+    pub(in crate::platform::windows) fn folder(&self, name: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir(&path).expect("made");
+        Self::sync(&path);
+    }
+
+    fn sync(path: &Path) {
         let file = File::options()
             .read(true)
             .write(true)
             .share_mode(0)
-            .open(&path)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
             .expect("opened alone");
         // SAFETY: the handle is the open file's, borrowed for the call, which waits.
         unsafe {
@@ -225,8 +238,7 @@ impl Synced {
                 None,
             )
         }
-        .expect("a synced file");
-        path
+        .expect("it syncs");
     }
 
     /// An online-only file of `len` bytes: its name and size are here, its content is not.

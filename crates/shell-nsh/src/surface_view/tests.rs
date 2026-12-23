@@ -1222,3 +1222,72 @@ fn pick_another_model_waits_for_a_chip_that_takes_a_press() {
     });
     root.dispose();
 }
+
+thread_local! {
+    static SHOWN: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A window whose host is admitted to Kumo's chat.
+struct Conversing;
+
+impl nsh_core::element::Component for Conversing {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        let (natives, _) = async_channel::unbounded();
+        let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(true),
+            row: signal(None),
+            targets: None,
+        };
+        let stamp = state.claim();
+        let mount = header.chat_mount(
+            state.chat.expect("a chat"),
+            state.tasks(),
+            move || state.owns(stamp).then_some(chat::Host::Panel(1)),
+            natives,
+            state.presses(),
+        );
+        let showing = mount.showing(header);
+        effect(move || SHOWN.with_borrow_mut(|shown| shown.push(showing.get())));
+        view()
+    }
+}
+
+/// The Mac's Hide leaves a window's host admitted and the window not minimized. Mutations: leave
+/// the window out; ask for the focus.
+#[test]
+fn a_conversation_shows_only_while_its_window_does() {
+    use nsh_core::desktop::{WindowMode, WindowPlacement, WindowState};
+    use nsh_core::element::{Environment, Root};
+    use nsh_core::geometry::{Bounds, Point, size};
+
+    let mut core = nsh_core::Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(520.0), px(600.0)),
+    );
+    let bounds = Bounds::new(Point::default(), size(px(520.0), px(600.0)));
+    let placement = WindowPlacement::new(WindowMode::Normal, bounds);
+    let mut state = WindowState::new(bounds, placement);
+    let mut report = |core: &mut nsh_core::Core<_>, visible, focused| {
+        (state.visible, state.focused) = (visible, focused);
+        core.set_environment(Environment {
+            window_state: Some(state),
+            ..Environment::default()
+        });
+        core.run_component_tasks();
+    };
+    report(&mut core, true, true);
+    core.mount_root(&Root::of::<Conversing>());
+    core.commit();
+    assert_eq!(SHOWN.take(), [true]);
+    report(&mut core, true, false);
+    assert_eq!(SHOWN.take(), [true; 0], "without the focus it still shows");
+    report(&mut core, false, false);
+    assert_eq!(SHOWN.take(), [false]);
+    report(&mut core, true, false);
+    assert_eq!(SHOWN.take(), [true]);
+}

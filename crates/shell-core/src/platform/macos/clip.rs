@@ -1,7 +1,7 @@
 //! The named video's open on the Mac.
 
 use std::ffi::CString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::mem::MaybeUninit;
 use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -11,16 +11,19 @@ use std::path::Path;
 use crate::attach::Unread;
 use crate::platform::clip::{real_folders, why};
 
-/// The SDK's `SF_DATALESS`, which libc doesn't declare: a cloud file whose content isn't here, and
-/// which reading would fetch.
+/// The SDK's `SF_DATALESS`, which libc doesn't declare: a cloud file or folder whose content isn't
+/// here, and which reading or looking into would fetch.
 const DATALESS: u32 = 0x4000_0000;
 
 /// Opens `path` for reading.
 pub(crate) fn open(path: &Path) -> Result<File, Unread> {
-    real_folders(path, on_this_device)?;
+    real_folders(path, |folder, listed| {
+        here(listed)?;
+        on_this_device(folder)
+    })?;
     let listed = std::fs::symlink_metadata(path).map_err(|error| why(&error))?;
     playable(&listed)?;
-    // `O_NOFOLLOW_ANY` fails on a link anywhere on the path, so a folder swapped for one after the
+    // `O_NOFOLLOW_ANY` (macOS 11) fails on a link anywhere on the path, so a folder swapped for one after the
     // check above isn't followed. `O_NONBLOCK` keeps a pipe swapped in from blocking the open.
     let file = OpenOptions::new()
         .read(true)
@@ -34,11 +37,15 @@ pub(crate) fn open(path: &Path) -> Result<File, Unread> {
     Ok(file)
 }
 
-fn playable(file: &std::fs::Metadata) -> Result<(), Unread> {
+fn playable(file: &Metadata) -> Result<(), Unread> {
     if !file.is_file() {
         return Err(Unread::NotAFile);
     }
-    if file.st_flags() & DATALESS != 0 {
+    here(file)
+}
+
+fn here(listed: &Metadata) -> Result<(), Unread> {
+    if listed.st_flags() & DATALESS != 0 {
         return Err(Unread::NotHere);
     }
     Ok(())
