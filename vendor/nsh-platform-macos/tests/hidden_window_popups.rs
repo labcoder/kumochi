@@ -427,12 +427,24 @@ mod macos {
             .iter()
             .find(|w| w.title().to_string() == "own")
             .expect("the window");
+        let covered =
+            || !own.occlusionState().contains(NSWindowOcclusionState::Visible);
+        dispatching(&app, "the window to be seen", || !covered());
         let (cover, _) = window(mtm);
-        cover.setFrame_display(own.frame(), true);
+        // It stays, as another app's window would, and leaves no corner to see.
+        cover.setCanHide(false);
+        let under = own.frame();
+        cover.setFrame_display(
+            NSRect::new(
+                NSPoint::new(under.origin.x - 40.0, under.origin.y - 40.0),
+                NSSize::new(under.size.width + 80.0, under.size.height + 80.0),
+            ),
+            true,
+        );
         cover.makeKeyAndOrderFront(None);
         cover.orderFrontRegardless();
         dispatching(&app, "the window to be covered and not key", || {
-            !own.isKeyWindow() && !own.occlusionState().contains(NSWindowOcclusionState::Visible)
+            !own.isKeyWindow() && covered()
         });
         assert_eq!(shows(), Some(true), "a covered window shows");
         app.hide(None);
