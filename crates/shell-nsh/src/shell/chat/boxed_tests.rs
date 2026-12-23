@@ -685,12 +685,13 @@ fn an_unanswered_clear_or_erase_keeps_typed_words_gone_when_the_brain_is_lost() 
                 }
             });
         }
+        let mut told = Vec::new();
         if ended_here {
             let _ = chat.shell.end_session();
-            drop(chat.step());
+            told = chat.box_told();
         }
         let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
-        let told = chat.box_told();
+        told.extend(chat.box_told());
         let back = told
             .iter()
             .any(|told| matches!(told, BoxTold::Write(write) if write.words.as_str() == MARK));
