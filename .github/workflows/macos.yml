@@ -243,6 +243,13 @@ jobs:
           cargo test --locked --offline -p nsh-platform-macos --lib native::open_file 2>&1 \
             | tee "$RUNNER_TEMP/open-file.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/open-file.log"
+      - name: NativeShell macOS backend live region announcements
+        run: |
+          set -o pipefail
+          cargo test --locked --offline -p nsh-platform-macos --lib -- --exact \
+            access::tests::a_changed_text_in_a_live_region_is_announced_once 2>&1 \
+            | tee "$RUNNER_TEMP/live-region.log"
+          grep -q 'running 1 test' "$RUNNER_TEMP/live-region.log"
       - name: NativeShell macOS backend shrinking text layers
         run: |
           set -o pipefail

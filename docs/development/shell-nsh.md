@@ -4647,6 +4647,12 @@ use, so Cargo runs its unit tests from the workspace. The tray tests run only on
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
+The macOS backend announces a text that changes in a live region. Upstream compared labels, but
+VoiceOver reads a plain text's value, so its label is never set and no change was announced
+(OSC-1949). `access::update` now compares what VoiceOver reads. A text that becomes empty, or that is
+hidden with a view around it, isn't announced, nor is a text as it first mounts. The test needs a Mac:
+`cargo test -p nsh-platform-macos --lib a_changed_text_in_a_live_region_is_announced_once`.
+
 On macOS `NshView::set_content_frame` clips a retained text picture when its layer shrinks.
 An old line can still reach the next paragraph from above the viewport or the next column
 from the left. A frame change alone need not mark the text stale, and clearing the stale mark

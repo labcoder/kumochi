@@ -86,6 +86,204 @@ index 3f3357e..484d6b5 100644
  version = "0.9.0"
  features = ["agent"]
  optional = true
+diff --git a/src/access.rs b/src/access.rs
+index 36769b8..437f16f 100644
+--- a/src/access.rs
++++ b/src/access.rs
+@@ -1,3 +1,5 @@
++// Modified for Kumochi: a changed text in a live region is announced
++// (docs/development/shell-nsh.md).
+ //! Accessibility: roles, labels, values and states of views for VoiceOver
+ //! (`NSAccessibility`), from the views' `ViewProps` and text.
+ //!
+@@ -609,6 +611,17 @@ struct Spec {
+     grouped: bool,
+ }
+ 
++impl Spec {
++    /// What VoiceOver reads of it: its label, which is its value where the
++    /// role reads that ([`Ax::reads_value`]).
++    fn read(&self) -> Option<&str> {
++        match &self.value {
++            Value::Text(text) if self.role.reads_value() => Some(text),
++            _ => self.label.as_deref(),
++        }
++    }
++}
++
+ /// The alerts to read once the batch being applied is in, what was
+ /// announced while it was applied, and what the alerts it deleted read.
+ #[derive(Default)]
+@@ -698,9 +711,11 @@ fn worth_reading(text: &str, said: &[String], gone: &[String]) -> bool {
+ /// Whether `view` is in a window with nothing around it hidden from
+ /// VoiceOver.
+ fn is_shown(view: &NshView) -> bool {
+-    if view.ns().window().is_none() {
+-        return false;
+-    }
++    view.ns().window().is_some() && !is_hidden(view)
++}
++
++/// Whether `view` or a view around it is hidden from VoiceOver.
++fn is_hidden(view: &NshView) -> bool {
+     let mut at = Some(view.clone());
+     while let Some(v) = at {
+         if v.try_state().is_some_and(|s| {
+@@ -708,11 +723,11 @@ fn is_shown(view: &NshView) -> bool {
+                 .and_then(|a| a.spec.as_deref())
+                 .is_some_and(|spec| spec.hidden)
+         }) {
+-            return false;
++            return true;
+         }
+         at = v.parent_view();
+     }
+-    true
++    false
+ }
+ 
+ /// `view` or the nearest view around it that is an alert.
+@@ -1005,6 +1020,10 @@ pub(crate) fn focus(view: &NshView) {
+ /// regions).
+ pub(crate) fn announce(element: &NSView, text: &str, priority: NSAccessibilityPriorityLevel) {
+     PENDING.with_borrow_mut(|p| p.said.push(text.to_owned()));
++    // The unit tests' detached views have no application to announce from.
++    if cfg!(test) {
++        return;
++    }
+     let text = NSString::from_str(text);
+     let priority = NSNumber::new_isize(priority.0);
+     // SAFETY: immutable AppKit constants with values of their documented
+@@ -1027,8 +1046,8 @@ pub(crate) fn announce(element: &NSView, text: &str, priority: NSAccessibilityPr
+     }
+ }
+ 
+-/// Brings what AppKit knows of the view up to date; true if its label
+-/// changed.
++/// Brings what AppKit knows of the view up to date; true if what VoiceOver
++/// reads of it changed.
+ fn update(view: &NshView) -> bool {
+     let (spec, old, live) = {
+         let mut s = view.state_mut();
+@@ -1066,23 +1085,23 @@ fn update(view: &NshView) -> bool {
+     if spec.role == Ax::Alert {
+         ANY_ALERT.set(true);
+     }
+-    let label_changed = old.is_some_and(|o| o.label != spec.label);
++    let read_changed = old.is_some_and(|o| o.read() != spec.read());
+     let is_text = view.state().text.is_some();
+-    let label = spec.label.clone();
++    let read = spec.read().map(str::to_owned);
+     view.state_mut().access_mut().spec = Some(Box::new(spec));
+     if appeared {
+         read_when_applied(view.clone());
+-    } else if label_changed && !is_text {
++    } else if read_changed && !is_text {
+         // A label changed in an alert: the alert is read whole.
+         if let Some(alert) = alert_around(view) {
+             read_when_applied(alert);
+         } else if live != LiveRegion::None
+-            && let Some(label) = &label
++            && let Some(read) = &read
+         {
+-            announce(view.ns(), label, priority(live));
++            announce(view.ns(), read, priority(live));
+         }
+     }
+-    label_changed
++    read_changed
+ }
+ 
+ /// Views with press handlers are buttons.
+@@ -1690,7 +1709,9 @@ fn announce_live(view: &NshView) {
+                 .text
+                 .as_ref()
+                 .map(|t| spoken(&t.text).into_owned());
+-            if let Some(text) = text {
++            if let Some(text) = text.filter(|text| !text.trim().is_empty())
++                && !is_hidden(view)
++            {
+                 announce(view.ns(), &text, priority(live));
+             }
+             return;
+@@ -1755,6 +1776,77 @@ mod tests {
+         assert!(worth_reading("Could not save", &[], &gone));
+     }
+ 
++    /// A text that changes in a live region is announced once each time it
++    /// says something new; not as it is mounted, nor empty, nor while it
++    /// or a view around it is hidden.
++    #[test]
++    fn a_changed_text_in_a_live_region_is_announced_once() {
++        use nsh_core::{
++            AttributedText, Bounds, MountItem, Point, Points, ROOT_ID, ResolvedTextStyle, Size,
++            TextEngine as _, ViewProps,
++        };
++        const REGION: u32 = 7_000;
++        const TEXT: u32 = 7_001;
++        let _guard = crate::text::detached_views_lock();
++        let surface = crate::text::mounted_surface();
++        let engine = crate::text::CoreTextEngine::default();
++        // What applying `items` announces.
++        let said = |items: Vec<MountItem>| {
++            PENDING.take();
++            for item in &items {
++                surface.mounter.borrow_mut().apply(&surface, item);
++            }
++            PENDING.take().said
++        };
++        let text = |words: &str| {
++            let mut text = AttributedText::default();
++            text.push(words, ResolvedTextStyle::default());
++            let text = Arc::new(text);
++            let prepared = engine.prepare(&text);
++            let size = engine.measure(&prepared, Some(Points(200.0)));
++            let layout = engine.layout(&prepared, size);
++            let content = Bounds::new(Point::default(), Size::new(Points(200.0), Points(20.0)));
++            MountItem::Text {
++                id: TEXT,
++                text,
++                layout,
++                content,
++            }
++        };
++        let region = |hidden| {
++            let mut props = Box::<ViewProps>::default();
++            props.accessibility.live_region = LiveRegion::Polite;
++            props.accessibility.hidden = hidden;
++            MountItem::ViewProps { id: REGION, props }
++        };
++        let put = |parent, child| MountItem::Insert {
++            parent,
++            child,
++            before: None,
++        };
++        let mounted = said(vec![
++            MountItem::Create {
++                id: REGION,
++                kind: ViewKind::View,
++            },
++            region(false),
++            MountItem::Create {
++                id: TEXT,
++                kind: ViewKind::Text,
++            },
++            put(ROOT_ID, REGION),
++            put(REGION, TEXT),
++            text("Saved"),
++        ]);
++        assert_eq!(mounted, [""; 0]);
++        assert_eq!(said(vec![text("Saving…")]), ["Saving…"]);
++        assert_eq!(said(vec![text("Saving…")]), [""; 0]);
++        assert_eq!(said(vec![text("")]), [""; 0]);
++        assert_eq!(said(vec![text("Not saved")]), ["Not saved"]);
++        assert_eq!(said(vec![region(true), text("Saved")]), [""; 0]);
++        assert_eq!(said(vec![region(false), text("Saving…")]), ["Saving…"]);
++    }
++
+     #[test]
+     fn roles() {
+         let none = Accessibility::default();
 diff --git a/src/chrome.rs b/src/chrome.rs
 index 33d8e4a..c16c234 100644
 --- a/src/chrome.rs
