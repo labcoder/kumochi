@@ -196,7 +196,8 @@ brain sends a picture's only on the hold's own connection, after queuing the wri
 that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
 tied task's once the turn is stored. The shell gives it to both the panel and the chat; each rereads
 its newest page only if that thread is open, replacing
-its cached rows so older ones reload through pagination, and the frame's credit comes back once.
+its cached rows so older ones reload through pagination, or, where a window holds rows already read,
+updating them page by page and dropping any the store took away, and the frame's credit comes back once.
 
 The appended data frames `HoldWords { gesture, words }` (tag 22) and
 `HoldStored { gesture }` (tag 23) carry a held recognition's words, at most
@@ -216,7 +217,14 @@ name, the route and model a hold's picture goes to and the offer's
 [revision](#notice-revision), or `Off` with `ModelCantSee`,
 `NotReady` (the catalog isn't read, or no model is chosen), `Unsupported` (no display capture on
 this platform, or the worker found at the session's first screen hold that this system can't
-capture) or the appended `TurnedOff` (the user's switch, `show_screen`). It's for the standing
+capture) or the appended `TurnedOff` (the user's switch, `show_screen`). The appended
+`TypedOnly { model, connection, slug, revision }` is that switch off while the model could take a
+picture: a hold reads it as `TurnedOff` (`ScreenHolds::for_hold`), and a typed message that asks for
+the screen reads it as `On` (`for_typed`), for that message only. The brain sends it only once
+typed screen is switched on (`TYPED_SCREEN`, OSC-1105) and the switch is known to be saved off, and
+`Off(TurnedOff)` otherwise. A switch that only reads as off, because the file can't be read, its
+value isn't a boolean or a save wasn't confirmed, offers nothing, and neither does one whose save is
+still out: that save withdraws every picture as it commits. `ScreenHolds` is for the standing
 notice and for which hold message the shell sends: `ScreenHoldRecognized` only while it's `On`,
 otherwise `VoiceHoldRecognized`. It spoke for `screen_holds` and the window under the pointer
 until the shell began sending screen holds. Both changed in one commit, so the notice never spoke
@@ -337,8 +345,8 @@ out-of-date `On` costs at most the lease.
 
 ## Notice revision
 
-`NoticeRevision` names one `On`. The brain counts it up on each connection, from 1, whenever what
-the gate authorizes changes: a different route or model, the gate closing, a new sign-in on the
+`NoticeRevision` names one `On` or `TypedOnly`. The brain counts it up on each connection, from 1, whenever what
+the gate authorizes changes: a different route or model, the gate closing, the user's switch, a new sign-in on the
 route, or, for a Claude Code offer only, a move of Claude Code's generation. A new display name
 alone keeps it, and a new connection starts again from 1. A 0 doesn't decode.
 
@@ -1005,7 +1013,8 @@ as a centred caption.
 `FellBack { why, from, model }` (tag 18) is the line between a turn its cloud model couldn't take and
 the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
 `FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
-A failed turn that fell back reads as `FailedLocal`. The shells read the line and don't draw it yet.
+A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line under its turn
+([shell-nsh.md](shell-nsh.md#chat)); the GPUI shell reads it and shows nothing.
 
 ### Reply speech hints
 
@@ -1062,6 +1071,24 @@ appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that i
 recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
 another model would, is refused with `LocalUnsent` and changes nothing. Hello
 requires the same build on both sides, so no older peer meets either.
+
+### The app a task is linked to
+
+`DataToBrain::TaskApp { turn, app }` appends data-to-brain tag 19. It names the app that turn `turn`'s
+new task was started from. `AppName` is 1 to 64 characters on one line, with no control, direction or
+invisible character except the joiners U+200C and U+200D, checked on both sides; its `Debug` prints only a length.
+
+- The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
+  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). Any other turn drops it, and
+  so does a refused one or the pair's end.
+- The shell writes it directly before the turn's submit frame, after any upload, in one step. An
+  upload can be cancelled and its turn's number used again, so a name sent before the upload could
+  reach a later turn that has no link.
+- A second name before that turn replaces the first. It's never answered, and takes no place in the
+  turn queue.
+- It permits nothing: no capture, control or microphone.
+
+No shell sends it yet.
 
 ### Repeating a message
 

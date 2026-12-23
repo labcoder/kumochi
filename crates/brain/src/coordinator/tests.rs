@@ -58,6 +58,8 @@ mod scenes;
 mod send_fence;
 #[path = "speech_tests.rs"]
 pub(super) mod speech;
+#[path = "task_app_tests.rs"]
+mod task_app;
 #[path = "thread_op_tests.rs"]
 mod thread_ops;
 #[path = "tools_tests.rs"]
@@ -410,6 +412,7 @@ fn a_turn_is_stored_before_the_engine_starts() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: Some("Draw a cat".into()),
+                app: None,
                 run: R,
                 text: "  \n  Draw a cat\nplease".into(),
                 screen: None,
@@ -666,6 +669,7 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,
@@ -883,6 +887,7 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,
@@ -1396,6 +1401,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
         Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: None,
+            app: None,
             run,
             text: text.into(),
             screen: None,

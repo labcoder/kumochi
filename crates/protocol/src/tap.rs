@@ -286,6 +286,7 @@ impl Tapped for DataToBrain {
             Self::ImageAbort { .. } => "ImageAbort",
             Self::LocalText { .. } => "LocalText",
             Self::RepeatSentOn { .. } => "RepeatSentOn",
+            Self::TaskApp { .. } => "TaskApp",
         }
     }
 

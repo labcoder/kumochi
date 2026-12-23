@@ -4,7 +4,7 @@ use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
     AccountView, AssistantName, DockEdge, DockPosition, Effort, ErrorKey, MAX_SLUG_BYTES,
     MaxFrameRate, ModelChoice, ModelSlug, OnboardingStep, Permille, PlanState, RepoName, RunId,
-    SettingsOp, ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
+    SettingsOp, ShortcutChord, ShortcutView, SpokenLanguage, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -588,6 +588,35 @@ fn show_screen_starts_on_unless_the_window_choice_was_refused_persists_and_a_bad
                 .show_screen
         );
     }
+}
+
+#[test]
+fn show_screen_is_saved_off_only_by_a_stored_false() {
+    let scratch = Scratch::new("config-show-screen-saved-off");
+    let dir = dir(&scratch);
+    for (file, saved) in [
+        ("", false),
+        ("[voice]\nshow_screen = false\n", true),
+        ("[voice]\nshow_screen = true\nscreen_holds = false\n", false),
+        ("[voice]\nscreen_holds = false\n", true),
+        (
+            "[voice]\nshow_screen = \"false\"\nscreen_holds = false\n",
+            false,
+        ),
+        ("[voice]\nscreen_holds = \"false\"\n", false),
+        ("voice = false\n", false),
+        ("[voice]\nshow_screen = false\nnot toml [", false),
+    ] {
+        std::fs::write(dir.join(CONFIG_FILE), file).unwrap();
+        let config = Config::load(Some(dir.clone()), ThreadId(1));
+        assert_eq!(config.show_screen_saved_off(), saved, "{file}");
+    }
+    assert!(!Config::load(None, ThreadId(1)).show_screen_saved_off());
+    std::fs::write(dir.join(CONFIG_FILE), "[voice]\nshow_screen = false\n").unwrap();
+    let mut config = Config::load(Some(dir), ThreadId(1));
+    let pending = config.stage(SettingsOp::SetTaskbar(true)).unwrap();
+    config.unconfirmed(pending);
+    assert!(!config.show_screen_saved_off(), "an unconfirmed write");
 }
 
 #[test]
@@ -1912,4 +1941,26 @@ fn a_local_default_model_reads_as_local() {
             effort: Some(Effort::Low),
         }
     );
+}
+
+#[test]
+fn the_spoken_language_reads_its_tag_and_falls_back_to_english() {
+    let scratch = Scratch::new("config-spoken-language");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    for (value, expected) in [
+        ("\"en\"", SpokenLanguage::English),
+        ("\"es\"", SpokenLanguage::Spanish),
+        ("\"fr\"", SpokenLanguage::French),
+        ("\"pt-BR\"", SpokenLanguage::BrazilianPortuguese),
+        ("\"pt\"", SpokenLanguage::English),
+        ("1", SpokenLanguage::English),
+    ] {
+        std::fs::write(&path, format!("[voice]\nspoken_language = {value}\n")).expect("seeded");
+        let config = Config::load(Some(dir.clone()), ThreadId(1));
+        assert_eq!(config.spoken_language(), expected, "{value}");
+    }
+    std::fs::write(&path, "[voice]\n").expect("seeded");
+    let config = Config::load(Some(dir), ThreadId(1));
+    assert_eq!(config.spoken_language(), SpokenLanguage::English);
 }

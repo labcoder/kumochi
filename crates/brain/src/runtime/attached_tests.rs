@@ -178,6 +178,53 @@ fn attached_turn(image: &[u8]) -> Vec<DataToBrain> {
     frames
 }
 
+/// Reads until the next run ends.
+async fn run_ends<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(shell: &mut Shell<S>) {
+    let ends = async {
+        let (run, _) = shell.state().await;
+        loop {
+            match shell.data().await {
+                DataToShell::RunEnd { run: ended } if ended == run => break,
+                DataToShell::AssistantText { delta, .. } => {
+                    shell.credit(delta.len() + 64).await;
+                }
+                _ => {}
+            }
+        }
+    };
+    timeout(Duration::from_secs(30), ends)
+        .await
+        .expect("the run ends");
+}
+
+/// The app named before an attached turn's submit, after its upload, waits out the image's read and
+/// is stored with the task. Mutation: drop the name of a turn that waits for its picture.
+#[tokio::test]
+async fn an_attached_turn_keeps_the_app_named_for_its_task() {
+    let scratch = Scratch::new("attached-app");
+    let (seen, _requests) = tokio::sync::mpsc::unbounded_channel();
+    let mut brain = seeing(&scratch, super::holds::Requested(seen));
+    let mut frames = attached_turn(&test_support::sealed_jpeg(40, 30));
+    let named = DataToBrain::TaskApp {
+        turn: 1,
+        app: kumochi_protocol::message::AppName::new("Notes").expect("a name"),
+    };
+    frames.insert(frames.len() - 1, named);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        assert_eq!(shell.scenes().await, []);
+        send(&mut shell, frames).await;
+        run_ends(&mut shell).await;
+        let task = shell.thread.expect("the new task").0;
+        assert_eq!(super::linked_app(&scratch, task).as_deref(), Some("Notes"));
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
 /// An attached turn through a served pair reaches its model: the request goes to the model the
 /// shell showed, with the one uploaded image and the image's own line, never the screenshot's.
 /// Mutation: the loop stops taking the attached read's answer.
@@ -193,21 +240,7 @@ async fn an_attached_turn_reaches_its_model_with_its_image() {
     let client = async {
         assert_eq!(shell.scenes().await, []);
         send(&mut shell, attached_turn(&image)).await;
-        let ends = async {
-            let (run, _) = shell.state().await;
-            loop {
-                match shell.data().await {
-                    DataToShell::RunEnd { run: ended } if ended == run => break,
-                    DataToShell::AssistantText { delta, .. } => {
-                        shell.credit(delta.len() + 64).await;
-                    }
-                    _ => {}
-                }
-            }
-        };
-        timeout(Duration::from_secs(30), ends)
-            .await
-            .expect("the run ends");
+        run_ends(&mut shell).await;
         drop(shell);
     };
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);

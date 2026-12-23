@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::geometry::VisibleTrail;
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
-    RunOrigin, ScreenHolds,
+    RunOrigin,
 };
 use kumochi_shell_core::custody::{Enqueued, Follow, Reader, Retirement};
 use kumochi_shell_core::input::TalkHeld;
@@ -26,7 +26,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
 use kumochi_shell_core::presenter::owner::{Port, scene_effects};
-use kumochi_shell_core::runs::{Applied, HoldState, RunTail, ScreenNotice, ScreenTarget};
+use kumochi_shell_core::runs::{Applied, HoldState, RunTail, Runs, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::Barge;
 use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
@@ -323,6 +323,20 @@ impl Shell {
     /// answer says the target runs on it, and only while this shell can cover, watch and stamp a
     /// release: drawings, a display, the watch and keys, and the input counter.
     pub(super) fn current_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::screen_notice)
+            .filter(|_| self.prefs.show_screen_choice() == Some(true))
+    }
+
+    /// [`Self::current_offer`] for a typed message that asks for the screen, whatever the
+    /// show-screen choice: that switch is for holds.
+    pub(super) fn typed_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::typed_screen_notice)
+    }
+
+    fn offer_noticed(
+        &self,
+        notice: for<'a> fn(&'a Runs, ScreenTarget<'a>) -> ScreenNotice<'a>,
+    ) -> Option<Offer> {
         let ready = matches!(self.scenes, Scenes::Drawn(_))
             && self.display.is_some()
             && !self.watch_failed
@@ -333,18 +347,15 @@ impl Shell {
             .as_ref()
             .filter(|session| ready && session.open())?;
         let runs = self.chat.screen_runs()?;
-        let Some(ScreenHolds::On { revision, .. }) = runs.screen_holds() else {
-            return None;
-        };
-        let notice = runs.screen_notice(runs.screen_target(&self.prefs));
-        (self.prefs.show_screen_choice() == Some(true) && matches!(notice, ScreenNotice::On(_)))
-            .then(|| Offer {
-                session: session.generation(),
-                choice: self.link.choice_revision(),
-                target: (runs.thread(), runs.revision()),
-                revision: *revision,
-                epoch: 0,
-            })
+        let revision = runs.screen_holds()?.for_typed().ok()?.revision;
+        let notice = notice(&runs, runs.screen_target(&self.prefs));
+        matches!(notice, ScreenNotice::On(_)).then(|| Offer {
+            session: session.generation(),
+            choice: self.link.choice_revision(),
+            target: (runs.thread(), runs.revision()),
+            revision,
+            epoch: 0,
+        })
     }
 
     /// A step of the dock's held talk chord.

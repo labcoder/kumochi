@@ -569,9 +569,11 @@ impl Chat {
     ) -> Option<(String, ScreenRecipient)> {
         let m = self.0.borrow();
         let asked = (m.compose.repeat_line.as_ref()).filter(|asked| asked.event == event)?;
-        let line = match asked.how {
-            RepeatHow::TryAgain => Text::ChatTryAgainWrittenForLocal,
-            RepeatHow::AskAgain => Text::ChatAskAgainWrittenForLocal,
+        let line = match (asked.how, m.member().0.fell_back(event)) {
+            (RepeatHow::TryAgain, false) => Text::ChatTryAgainWrittenForLocal,
+            (RepeatHow::AskAgain, false) => Text::ChatAskAgainWrittenForLocal,
+            (RepeatHow::TryAgain, true) => Text::ChatTryAgainFellBack,
+            (RepeatHow::AskAgain, true) => Text::ChatAskAgainFellBack,
         };
         Some((strings.with_model(line, &asked.model), asked.to.clone()))
     }

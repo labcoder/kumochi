@@ -72,6 +72,7 @@ async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_th
     assert!(brain.store.as_ref().unwrap().send(StoreOp::BeginTurn {
         thread: request.thread,
         title: None,
+        app: None,
         run: key.run,
         text: "words".into(),
         screen: Some(HeldScreen::Attached),

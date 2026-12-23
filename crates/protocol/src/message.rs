@@ -77,10 +77,11 @@ pub use settings::{
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
-    ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError, LISTED_MODELS_CALL_TOOLS,
-    LocalModelError, LocalModelId, MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS,
-    MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
-    SlugError, ThreadKind, ThreadOp, ThreadTitle, effective_effort,
+    AppName, AppNameError, ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError,
+    LISTED_MODELS_CALL_TOOLS, LocalModelError, LocalModelId, MAX_APP_NAME_CHARS,
+    MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp,
+    ThreadTitle, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{
@@ -88,8 +89,8 @@ pub use voice::{
     MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN, MAX_SPEECH_SAMPLES,
     MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration, OutputGeneration,
     PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
-    SpeechPcm, SpeechPromise, SpeechRetirement, StepRef, Transcript, VoiceBound, VoiceView,
-    check_rate,
+    SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef, Transcript, VoiceBound,
+    VoiceView, check_rate,
 };
 pub use work::{CallOutcome, Tool, Work};
 
@@ -156,7 +157,7 @@ impl std::fmt::Debug for ScreenRecipient {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GestureId(pub u32);
 
-/// Names one `ScreenHolds::On` offer: the brain counts it up on each connection, from
+/// Names one `ScreenHolds::On` or `TypedOnly` offer: the brain counts it up on each connection, from
 /// [`Self::FIRST`], whenever what the offer authorizes changes. 0 never decodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeRevision(pub std::num::NonZeroU64);
@@ -1227,6 +1228,71 @@ pub enum ScreenHolds {
     },
     /// Holds are voice only.
     Off(ScreenOff),
+    /// The user turned screen holds off, so holds are voice only, but a typed message that asks for
+    /// it may still show `model` the screen. Appended.
+    TypedOnly {
+        /// The chosen model's display name.
+        model: ModelName,
+        /// The route the message's picture goes on.
+        connection: ConnectionKind,
+        /// The model the message's picture goes to.
+        slug: ModelSlug,
+        /// This offer's revision.
+        revision: NoticeRevision,
+    },
+}
+
+/// The model a [`ScreenHolds`] offers the screen to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenOffer<'a> {
+    /// The model's display name.
+    pub model: &'a ModelName,
+    /// The route its picture goes on.
+    pub connection: ConnectionKind,
+    /// The model its picture goes to.
+    pub slug: &'a ModelSlug,
+    /// The offer's revision.
+    pub revision: NoticeRevision,
+}
+
+impl ScreenHolds {
+    /// The offer as a hold may use it, or why it has none.
+    ///
+    /// # Errors
+    /// Says why holds are voice only; [`Self::TypedOnly`] reads as turned off.
+    pub const fn for_hold(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
+        match self {
+            Self::TypedOnly { .. } => Err(ScreenOff::TurnedOff),
+            Self::On { .. } | Self::Off(_) => self.for_typed(),
+        }
+    }
+
+    /// The offer as a typed message that asks for the screen may use it, or why it has none.
+    ///
+    /// # Errors
+    /// Says why no typed message can show the screen.
+    pub const fn for_typed(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
+        match self {
+            Self::On {
+                model,
+                connection,
+                slug,
+                revision,
+            }
+            | Self::TypedOnly {
+                model,
+                connection,
+                slug,
+                revision,
+            } => Ok(ScreenOffer {
+                model,
+                connection: *connection,
+                slug,
+                revision: *revision,
+            }),
+            Self::Off(off) => Err(*off),
+        }
+    }
 }
 
 /// Why holds are voice only.
@@ -1405,6 +1471,16 @@ pub enum DataToBrain {
         working: Option<WorkingTask>,
         /// The cloud model they sent it on to.
         sent_on: ScreenRecipient,
+    },
+    /// The app that turn `turn`'s new task is linked to, sent directly before that turn's submit
+    /// frame, after any upload, in one step. It's only a name and permits nothing. The brain drops
+    /// it unless the next typed turn is `turn` and starts a task; a second one replaces the first.
+    /// Never answered. Appended.
+    TaskApp {
+        /// The turn that starts the task.
+        turn: u32,
+        /// The app's own name.
+        app: AppName,
     },
 }
 

@@ -2053,7 +2053,8 @@ delivery, or no recorded delivery), labelled Ask again without the image when it
 move mends it. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
-it to that model only. If the model has changed since, the line changes and nothing goes.
+it to that model only. If the model has changed since, the line changes and nothing goes. A turn that
+fell back wasn't written for that model, so its line starts "I moved this one to the model on this computer."
 The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -2744,6 +2745,11 @@ sequenceDiagram
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
+- **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
+  is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
+  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
+  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3588,7 +3594,8 @@ gesture or a typed send's turn, whose release the watch was told of. The pump te
   that limit, as GPUI's `marks_limit` does. The pump's due timer ticks the presenter at the
   timer's own `now` (`owner::watchdog_fired_at`), so the marks go at the limit and not a tick
   before;
-- `marks_off` when the current pair's `ScreenHolds` says the setting was turned off: marks that
+- `marks_off` when the current pair's `ScreenHolds` first says the setting was turned off
+  (`Runs::holds_turned_off`), so a typed message's marks outlive later states: marks that
   are up go, and none shows for a hold already released;
 - `source_woke` on `ScreenWoke`.
 
@@ -4482,9 +4489,12 @@ have fixed messages on both desktops. Windows reports thread-start failure with 
 and logs only the HRESULT for open/save dialog failures.
 This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
 
-`nsh-core` also has a dormant, single-file `element::pick_path_for` request. It requires
-the render-captured window and a separate, per-engine backend. Neither desktop registers
-one. Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
+`nsh-core` also has a dormant, single-file `element::pick_path_for` request, with a title and
+file types of its own. It requires
+the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
+platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
+starts; macOS registers none, so it refuses there. Nothing in the shell asks yet.
+Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
 owner can acknowledge cleanup. Losing that owner leaves the request unretired.
@@ -4503,6 +4513,17 @@ closed to new requests even if it is attached again. Window records drop before 
 reactive graph, so shutdown requests closure outside graph teardown. A caller must keep the same
 control through cleanup and result disposal or transfer: retirement alone does not prove
 disposal. No file is read and no attachment is authorized by this request.
+
+On Windows (`file_requests::pick_owned`) the dialog runs on a thread of its own, over the exact
+window that asked. Just before it shows, the thread checks that the window is still its thread's and
+that the choice wasn't revoked, as closing the window does, and answers as cancelled otherwise. A
+window that closes in the instant after that check is an accepted limit. The dialog is modal and
+Kumochi never closes it from outside: the close step a ticket registers does nothing here, and a
+choice revoked while the dialog is up is dropped when it returns. So a caller keeps the window alive
+while it waits. Quitting doesn't wait for the thread. The picked file isn't added to Windows' recent files. A failed dialog logs its HRESULT
+only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
+COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
+only after the dialog is released.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
@@ -4569,6 +4590,15 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
+
+On macOS `NshView::set_content_frame` clips a retained text picture when its layer shrinks.
+An old line can still reach the next paragraph from above the viewport or the next column
+from the left. A frame change alone need not mark the text stale, and clearing the stale mark
+only requests a redraw. Installing a matching raster or finishing a synchronous draw removes
+the clip. If the same lines fit a narrower box, the mounter can remove it without repainting:
+it checks after all changes in the batch have marked the text stale, requested a draw or
+installed the new picture. During a window drag the frame can arrive after that check, so the
+mounter checks again when it places the waiting view. Ordinary text scrolls without a clip.
 
 The macOS patch also turns AppKit's own window animation off for each of the app's windows the
 backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,
@@ -4862,8 +4892,12 @@ to the draft after any composition ends. A one-line draft then fits again when t
 After reflow, the field restores the scroll offset. If the insertion point was in view, the
 field scrolls just enough to reveal its line. This uses the character's position because
 RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The field then limits the offset to where the last line meets the bottom of the box, because
+RichEdit itself accepts any offset up to the text's height. It does both again when the layout
+changes the box's size, which comes after the new text size.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
-switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
+switch, the typing position in a scrolled draft, a box filled to its last line after text or the
+box changes size, and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
