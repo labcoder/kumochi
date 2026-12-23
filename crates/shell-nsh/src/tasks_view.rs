@@ -15,7 +15,7 @@ use nsh_core::element::{
     cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
     scroll, signal, stored, text, untracked, use_context, view, when,
 };
-use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
+use nsh_core::{EllipsizeMode, LiveRegion, StampedEdit, SubmitBehavior};
 
 use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
 use crate::platform::shell::chat::TasksInput;
@@ -338,8 +338,8 @@ pub(crate) fn content(
 }
 
 /// A task open's head: All tasks, and Next to the following task that needs you, over the task's
-/// name with Rename and Delete…, and its state. A new task shows All tasks alone. Wide, the
-/// sidebar does what All tasks and Next do, so their bar goes.
+/// name with Rename and Delete…, its state, and the app it was started from. A new task shows All
+/// tasks alone. Wide, the sidebar does what All tasks and Next do, so their bar goes.
 #[expect(
     clippy::too_many_lines,
     reason = "the bar, the name row and the state, mounted together"
@@ -358,6 +358,12 @@ pub(crate) fn task_header(
             Opened::Task {
                 id, title, group, ..
             } => Some((*id, title.clone(), *group)),
+            Opened::Overview | Opened::New => None,
+        })
+    };
+    let linked = move || {
+        cards.with(|c| match &c.open {
+            Opened::Task { app, .. } => app.clone(),
             Opened::Overview | Opened::New => None,
         })
     };
@@ -419,6 +425,7 @@ pub(crate) fn task_header(
                                             },
                                             Kind::Link,
                                             ButtonSize::Default,
+                                            EllipsizeMode::Tail,
                                             || false,
                                         ),
                                         ButtonSize::Default,
@@ -437,7 +444,7 @@ pub(crate) fn task_header(
             move || open().is_some_and(|(_, title, _)| !title.is_empty()),
             move || {
                 let group = move || open().and_then(|(_, _, group)| group);
-                let strings = Rc::clone(&strings);
+                let (strings, words) = (Rc::clone(&strings), Rc::clone(&strings));
                 view()
                     .flex_col()
                     .gap(px(4.0))
@@ -467,6 +474,17 @@ pub(crate) fn task_header(
                                         group().map_or_else(|| theme().muted_foreground, ink)
                                     }),
                                 )
+                        },
+                    ))
+                    .child(when(
+                        move || linked().is_some(),
+                        move || {
+                            let words = Rc::clone(&words);
+                            muted(move || {
+                                SharedString::from(
+                                    linked().map_or_default(|app| words.linked_app(app.as_str())),
+                                )
+                            })
                         },
                     ))
             },

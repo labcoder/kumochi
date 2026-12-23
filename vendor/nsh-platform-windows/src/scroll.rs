@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
 //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
 //! their offsets, wheel / touchpad / touch / keyboard scrolling with
 //! momentum, snapping, the core's scroll requests and scroll events.
@@ -402,6 +402,11 @@ pub(crate) fn config(
 /// `ScrollContent`.
 pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>) {
     shared::content(&Host::new(surface, view), size);
+}
+
+/// `Frame` gave the view another size.
+pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
+    shared::resized(&Host::new(surface, view));
 }
 
 /// `ScrollBy`.
@@ -874,7 +879,7 @@ fn pick(view: &NshView, x: f32, y: f32) -> Option<NshView> {
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::{Bounds, Point, Points, Size, scroll::KEY_LINE};
+    use nsh_core::{Bounds, MountItem, Point, Points, Size, scroll::KEY_LINE};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_SPACE,
     };
@@ -1119,6 +1124,90 @@ mod tests {
             ..key(VK_DOWN.0, none)
         };
         assert_eq!(key_move(&up), None);
+    }
+
+    /// Mounts a scroll view 100 points tall over 279 points of content and
+    /// scrolls it to `y`, as the core's batches would.
+    fn mounted_scroll(surface: &Rc<Surface>, y: f32) -> NshView {
+        apply(
+            surface,
+            &[
+                MountItem::Create {
+                    id: 30,
+                    kind: ViewKind::Scroll,
+                },
+                MountItem::Insert {
+                    parent: nsh_core::ROOT_ID,
+                    child: 30,
+                    before: None,
+                },
+                tall(100.0),
+                MountItem::ScrollContent {
+                    id: 30,
+                    size: nsh_core::geometry::size(Points(100.0), Points(279.0)),
+                },
+                scroll_to(y),
+            ],
+        );
+        surface.view(30).expect("the scroll view")
+    }
+
+    fn tall(height: f32) -> MountItem {
+        MountItem::Frame {
+            id: 30,
+            frame: crate::geom::rect(0.0, 0.0, 100.0, height),
+        }
+    }
+
+    fn scroll_to(y: f32) -> MountItem {
+        MountItem::Command {
+            id: 30,
+            command: Command::ScrollTo {
+                x: Points(0.0),
+                y: Points(y),
+                animated: false,
+            },
+        }
+    }
+
+    /// Applies one batch, then draws a frame.
+    fn apply(surface: &Rc<Surface>, items: &[MountItem]) {
+        {
+            let mut mounter = surface.mounter.borrow_mut();
+            for item in items {
+                mounter.apply(surface, item);
+            }
+            mounter.end_batch(surface);
+        }
+        surface.step_frame_clients_at(surface.clock() + 0.016);
+    }
+
+    fn offset(view: &NshView) -> f32 {
+        view.state().scroll.as_ref().unwrap().y.0
+    }
+
+    #[test]
+    fn a_viewport_that_grows_over_the_same_content_ends_at_its_end() {
+        let surface = Surface::new(Default::default());
+        let view = mounted_scroll(&surface, 179.0);
+        assert_eq!(offset(&view), 179.0);
+        apply(&surface, &[tall(0.0)]);
+        apply(&surface, &[scroll_to(279.0)]);
+        assert_eq!(offset(&view), 279.0, "hidden, all of it is range");
+        apply(&surface, &[tall(100.0)]);
+        assert_eq!(offset(&view), 179.0, "shown again");
+        apply(&surface, &[tall(150.0)]);
+        assert_eq!(offset(&view), 129.0, "taller");
+    }
+
+    #[test]
+    fn a_reader_stays_in_place_while_the_viewport_hides_and_returns() {
+        let surface = Surface::new(Default::default());
+        let view = mounted_scroll(&surface, 60.0);
+        for height in [0.0, 100.0, 150.0, 100.0] {
+            apply(&surface, &[tall(height)]);
+            assert_eq!(offset(&view), 60.0, "{height} points tall");
+        }
     }
 
     #[test]

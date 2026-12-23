@@ -37,6 +37,7 @@ fn request(threads: &mut Threads) -> (u32, PageOf) {
                     choice: None,
                     task: None,
                     last_line: String::new(),
+                    app: None,
                 }],
                 next: None,
             });

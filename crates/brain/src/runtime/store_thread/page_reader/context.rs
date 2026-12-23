@@ -261,7 +261,7 @@ pub(super) fn read(
                                     key.run,
                                     picture.as_ref(),
                                     &drawings,
-                                    window.limits(snapshot.origin),
+                                    window.limits(),
                                 ))
                             })
                             .map_err(StoreError::from);

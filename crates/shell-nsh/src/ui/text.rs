@@ -56,6 +56,21 @@ pub(crate) fn before_buttons(sentence: nsh_core::element::Text) -> nsh_core::ele
 /// What a control's tooltip shows; a screen reader reads the control's own name.
 // shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
 pub(crate) fn tooltip(words: impl Into<SharedString>) -> AnyElement {
+    let words = words.into();
+    note(move || words.clone())
+}
+
+/// A Settings description, status or note: muted, at Paper's caption size.
+pub(crate) fn caption(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
+    text(content)
+        .text_size(|| px(length(Size::TextCaption, 12.0)))
+        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+        .text_color(|| theme().muted_foreground)
+}
+
+/// [`tooltip`] with words that change; with no words there is none.
+pub(crate) fn note(words: impl Fn() -> SharedString + Clone + 'static) -> AnyElement {
+    let shown = words.clone();
     view()
         .accessibility_elements_hidden(true)
         .max_w(px(260.0))
@@ -65,19 +80,12 @@ pub(crate) fn tooltip(words: impl Into<SharedString>) -> AnyElement {
         .border_1()
         .border_color(|| theme().border)
         .bg(|| theme().popover)
+        .style_with(move |s| if shown().is_empty() { s.hidden() } else { s })
         .child(
-            text(words.into())
+            text(words)
                 .text_size(|| px(length(Size::TextCaption, 12.0)))
                 .line_height(|| px(length(Size::LeadingCaption, 16.0)))
                 .text_color(|| theme().popover_foreground),
         )
         .into_element()
-}
-
-/// A Settings description, status or note: muted, at Paper's caption size.
-pub(crate) fn caption(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
-    text(content)
-        .text_size(|| px(length(Size::TextCaption, 12.0)))
-        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
-        .text_color(|| theme().muted_foreground)
 }

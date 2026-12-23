@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
@@ -13,17 +14,18 @@ use crate::ui::{
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
-    text::{before_buttons, body, muted_on_card},
+    text::{before_buttons, body, muted_on_card, note},
     theme::{Size, Tone, text_input},
 };
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
+use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
-use nsh_core::element::desktop::current_window;
+use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Stored, Styled, View, after_render,
@@ -521,6 +523,29 @@ pub(crate) struct BoxState {
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
+    pub(crate) presses: Stored<Presses>,
+    /// What the image's row takes of the box, which keeps room for it above the words.
+    pub(crate) image_height: Signal<Points>,
+}
+
+impl BoxState {
+    /// The box's least height: its image's row, a line of words and row two.
+    fn composer_min(&self) -> Points {
+        self.image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+    }
+
+    pub(crate) fn minimum_room(&self) -> Points {
+        self.composer_min() + px(2.0 * RING_REACH)
+    }
+}
+
+/// What a box's presses use on their way to the pump.
+#[derive(Default)]
+pub(crate) struct Presses {
+    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
+    pub(crate) fence: Option<InputFence>,
+    /// The window the picture button was last pressed in, until its file window opens over it.
+    pub(crate) over: Option<WindowRef>,
 }
 
 #[cfg(test)]
@@ -551,6 +576,8 @@ impl BoxState {
             refusal: nsh_core::element::signal(None),
             seat: computed(|| 0),
             hint: computed(|| catalog().get(Text::MessageHint)),
+            presses: stored(Presses::default()),
+            image_height: signal(px(0.0)),
         }
     }
 }
@@ -605,6 +632,10 @@ impl FooterScroll {
                     .flatten()
             },
             move |sample| {
+                // A hidden page's footer has no height, so its end isn't one to go to or keep.
+                if sample.size.height <= px(0.0) {
+                    return;
+                }
                 let end = (sample.content_size.height - sample.size.height).max(px(0.0));
                 let (_, previous_end) = scroll.position.replace((sample.offset.y, end));
                 if end != previous_end && scroll.reminder.with(Option::is_none) {
@@ -767,15 +798,17 @@ fn composer_plate(
     >,
 ) -> View {
     let compose = events.compose.clone();
+    let shown = *state;
     let BoxState {
         editor,
         admitted,
         composer,
         ..
-    } = *state;
+    } = shown;
+    let attaching = Attaching::new(state, field, compose.clone());
     view()
         .mx(inset)
-        .min_h(composer_min)
+        .min_h(move || shown.composer_min())
         .flex_shrink(1.0)
         .flex_col()
         .rounded(px(16.0))
@@ -788,13 +821,14 @@ fn composer_plate(
                 .outline_offset(px(2.0))
                 .outline_color(|| theme().primary)
         })
+        .child(image_row(&attaching))
         .child(field_input(field, state, seat, had_focus, events))
         .child(answers(editor, field, move || {
             if admitted.get_untracked() {
                 editor.press(composer.with_untracked(Composer::seen));
             }
         }))
-        .child(send_row(state, field, compose))
+        .child(send_row(state, field, attaching, compose))
         .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
 
@@ -804,14 +838,6 @@ fn leading() -> nsh_core::Points {
 
 fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
-}
-
-fn composer_min() -> nsh_core::Points {
-    field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
-}
-
-pub(crate) fn minimum_room() -> nsh_core::Points {
-    composer_min() + px(2.0 * RING_REACH)
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
@@ -856,7 +882,13 @@ fn field_input(
             .auto_focus(had_focus.get_untracked())
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
-            .placeholder(move || hint.get())
+            .placeholder(move || {
+                if composer.with(Composer::awaits_words) {
+                    catalog().get(Text::AttachHint)
+                } else {
+                    hint.get()
+                }
+            })
             // Read-only only while a key would reach no draft (`BoxEditor::hears`).
             .readonly(move || !editor.hears())
             .multiline(true)
@@ -1045,6 +1077,7 @@ fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
 fn send_row(
     state: &BoxState,
     field: ElementRef,
+    attaching: Attaching,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -1056,27 +1089,14 @@ fn send_row(
     let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
-    let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
+    let off = move || composer.with(|c| editor.draft.with(|d| send_off(c, d)));
+    let sendable = move || admitted.get() && off().is_none();
     let pick = compose.clone();
     let stop_with = compose;
-    let (named, offline) = (
-        strings.get(Text::MessageSend),
-        strings.get(Text::MessageSendOffline),
-    );
     let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
         !(shows(Trailing::Send)() && sendable())
     })
-    .accessibility_label(move || {
-        Some(
-            if composer.with(|c| c.online) {
-                &named
-            } else {
-                &offline
-            }
-            .clone()
-            .into(),
-        )
-    })
+    .accessibility_label(move || Some(catalog().get(off().unwrap_or(Text::MessageSend)).into()))
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
             editor.press(composer.with_untracked(Composer::seen));
@@ -1132,6 +1152,8 @@ fn send_row(
                 .h_full()
                 .flex_row()
                 .items_center()
+                .gap(px(4.0))
+                .child(picture_button(attaching))
                 .child(picker::model_chip(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),
@@ -1141,7 +1163,14 @@ fn send_row(
                 )),
         )
         .child(keys)
-        .child(end(shows(Trailing::Send), send))
+        .child(end(
+            shows(Trailing::Send),
+            view()
+                .tooltip(note(move || {
+                    off().map_or_default(|off| catalog().get(off).into())
+                }))
+                .child(send),
+        ))
         .child(end(shows(Trailing::Stop), stop))
 }
 
