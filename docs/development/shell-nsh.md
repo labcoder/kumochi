@@ -2347,8 +2347,9 @@ anything reads the focus.
 
 #### Diagram pictures
 
-Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
-Mermaid alike, show as pictures; everything else stays code. They count as written, across all the
+While `DIAGRAM_PICTURES` is on, a settled answer's first two finished diagrams, SVG and Mermaid
+alike, show as pictures on Windows; everything else stays code. macOS has no contained worker yet,
+so every diagram stays code there. They count as written, across all the
 rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
 nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
