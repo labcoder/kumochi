@@ -38,6 +38,7 @@ fn marker(scene: SceneId) -> PageEvent {
         kind: PageEventKind::NoVisual { scene },
         text: String::new(),
         cut: false,
+        written: false,
     }
 }
 

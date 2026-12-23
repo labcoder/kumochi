@@ -1793,6 +1793,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
                 kind: kumochi_protocol::message::PageEventKind::User,
                 text: "Make the deck".into(),
                 cut: false,
+                written: false,
             }],
             next: None,
         },
@@ -3073,6 +3074,7 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
             kind: PageEventKind::Issue { draft: DraftId(7) },
             text: "Saved title".into(),
             cut: false,
+            written: false,
         }],
         next: None,
     }));
