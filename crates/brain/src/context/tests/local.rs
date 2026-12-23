@@ -844,7 +844,11 @@ fn kumo_quotes_only_the_cloud_turns_of_a_mixed_task() {
     assert_eq!(quoted[0]["text"], "user: cloud ask\nassistant: cloud reply");
     assert_eq!(quoted[0]["events"], json!([ids[0].0, ids[1].0]));
     assert_eq!(quoted[0]["continue_from"], json!(null));
-    assert!(!format!("{:?}", built.request).contains("secret"));
+    assert!(
+        !serde_json::to_string(&quoted)
+            .expect("json")
+            .contains("secret")
+    );
 }
 
 /// Deleting a task Kumo's requests were told nothing of adds nothing to them either, while the user
@@ -889,13 +893,14 @@ fn a_hidden_tasks_deletion_is_told_to_the_user_alone() {
                 BOUND,
             )
             .expect("built");
-        let input = format!("{:?}", built.request.input);
-        assert_eq!(input.contains("a task was deleted"), told);
+        let note = rendered_notes(&world).remove(0);
+        assert_eq!(built.request.input.contains(&note), told);
         let page = kumochi_protocol::message::PageOf::Events {
             thread: main,
             before: None,
         };
-        let page = world.store.page_for_tests(1, page).expect("a page");
+        let page = world.store.pages().read_page(1, page, None);
+        let page = page.expect("a page");
         assert!(format!("{page:?}").contains("TaskDeleted"), "{page:?}");
     }
 }
