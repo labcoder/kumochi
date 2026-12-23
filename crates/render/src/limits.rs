@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 pub use kumochi_scene::display::{LABEL_HALO, Shelf, label_cell, rounded_point, tessellate_fill};
-pub(crate) use kumochi_scene::theme::text_halo_rgb;
+pub(crate) use kumochi_scene::theme::{label_inks, text_halo_rgb};
 use kumochi_scene::{
     display,
     limits::{

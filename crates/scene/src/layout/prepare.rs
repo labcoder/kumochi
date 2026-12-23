@@ -262,6 +262,7 @@ pub fn prepare(
                 transform: Affine::default(),
                 opacity: opacity.map_or(1.0, crate::Finite::get),
                 halo: false,
+                grounded: false,
             },
             Arc::clone(source),
             previous.as_ref(),
@@ -1105,6 +1106,7 @@ mod tests {
                 Prim::Fill { points, color },
             ]),
             halo: false,
+            grounded: false,
         };
         assert_eq!(
             residency(
