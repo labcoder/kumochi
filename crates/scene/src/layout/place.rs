@@ -310,7 +310,8 @@ fn swept(ink: Rect, object: &Object) -> Rect {
     // Sampled at least every 15 degrees, with a bulge that keeps each arc inside its samples.
     let turn = (to - from).min(360.0) / 24.0;
     let bulge = (turn * 0.5).to_radians().cos().recip();
-    let posed = (0..=24_u8).fold(None, |posed: Option<Rect>, sample| {
+    let samples = if turn > 0.0 { 24_u8 } else { 0 };
+    let posed = (0..=samples).fold(None, |posed: Option<Rect>, sample| {
         let angle = (from + turn * f32::from(sample)).to_radians();
         let [least, most] = [scales[0], scales[1] * bulge]
             .map(|scale| Affine::pose(scale, angle, Vec2::default()).bounds(ink));
