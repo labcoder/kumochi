@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use kumochi_protocol::message::{TaskCounts, ThreadId};
 use kumochi_shell_core::custody::{
-    Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
+    Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, Shown, Source,
 };
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::presence::wanted::Landing;
@@ -559,6 +559,7 @@ fn card_facts() -> Facts<'static> {
         turn: 1,
         working: None,
         needs_you: &[ThreadId(2)],
+        to: Reader::Unknown { local: false },
     }
 }
 
