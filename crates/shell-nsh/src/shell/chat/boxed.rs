@@ -18,7 +18,9 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
-use kumochi_shell_core::runs::{Choice, Claimed, Refused, RunTail, Target, TaskReplacement};
+use kumochi_shell_core::runs::{
+    Choice, Claimed, Refused, RunTail, Target, TaskReplacement, Unconfirmed,
+};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
@@ -413,6 +415,18 @@ impl super::Chat {
             m.tell(BoxTold::Fill(fill));
         }
         m.refresh();
+    }
+
+    /// The pair is ending: words a clear or erase still unanswered may have removed don't come home.
+    /// Asked while `Runs` still know of the request.
+    pub(in crate::platform::shell) fn forget_unconfirmed(&self) {
+        let mut m = self.0.borrow_mut();
+        let slot = match m.runs.unconfirmed() {
+            Some(Unconfirmed::Everything) => None,
+            Some(Unconfirmed::MainChat(_)) => Some(SlotKey::Kumo),
+            None => return,
+        };
+        m.compose.boxes.custody.forget_sent(slot);
     }
 
     /// Custody follows the box before a hold is admitted for it.
