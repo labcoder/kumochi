@@ -11,13 +11,17 @@ use super::bound::{fixed_bytes, item_bytes};
 use super::build::{append_app, append_drawings, local_instructions, render, runs};
 use super::{
     Body, BuildError, Built, ConnectionTag, InputItem, ModelRequest, Origin, PictureRecipient,
-    RunSnapshot,
+    Role, RunSnapshot,
 };
 use crate::context::window::Limits;
 use crate::drawing::Digest;
 use crate::store::choice::StoredChoice;
 use crate::store::context::Snapshot;
 use crate::store::{Reader, StoreError};
+
+/// Stands in the request for the words of an older turn that ended without any. Some models' own
+/// templates refuse a user's message that doesn't follow the assistant's words.
+const NO_REPLY: &str = "[No final reply was recorded.]";
 
 /// Builds the next request of local `run` in `thread` within `limits`, keeping the newest whole
 /// runs that fit, then ends `snapshot`. It reads the runs stored for this server, and what was said
@@ -97,6 +101,16 @@ fn assemble(
     let segments = runs(snapshot, items, current)?;
     for (at, segment) in segments.iter().rev().enumerate() {
         let mut input = render(snapshot, run, segment, None, picture, &[], &mut reached)?;
+        let role = input.last().map(|last| match last {
+            InputItem::Message { role, .. } => Some(*role),
+            _ => None,
+        });
+        if at > 0 && role.is_some_and(|role| role != Some(Role::Assistant)) {
+            input.push(InputItem::Message {
+                role: Role::Assistant,
+                text: NO_REPLY.to_owned(),
+            });
+        }
         if at == 0 && !tools.is_empty() {
             let unseen = drawings.line_on(run.connection);
             append_drawings(&mut input, drawings, picture, unseen);
