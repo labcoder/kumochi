@@ -4,11 +4,11 @@ use kumochi_protocol::message::{RepoName, VERIFICATION_URI};
 use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::connections::{Action, ActionKind, Line, Provider, RepoChoices, Row};
 use kumochi_shell_core::strings::Text;
-use nsh_base::{dialog, theme};
+use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, IntoElement, ParentElement, Signal, Styled, cleanup,
-    computed, dynamic, effect, element_ref, open_url, px, signal, spawn, view, when,
+    Accessible, IntoElement, ParentElement, Signal, Styled, cleanup, computed, dynamic, effect,
+    open_url, px, signal, spawn, view, when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
@@ -17,8 +17,9 @@ use crate::ui::theme::Size;
 use super::Settings;
 use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{action_strip, large_text, title};
-use crate::ui::text::{body, heading, muted};
+use crate::ui::question::question;
+use crate::ui::setting::{action_strip, title};
+use crate::ui::text::{body, muted};
 use crate::ui::theme::length;
 use crate::words::catalog;
 
@@ -352,58 +353,20 @@ fn confirm(
     disconnect: impl Fn() + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    let title = strings.get(Text::ConnectionDisconnectTitle);
-    let cancel_name = strings.get(Text::AccountDialogCancel);
-    let disconnect_name = strings.get(Text::ConnectionDisconnect);
-    let first = element_ref();
-    dialog()
-        .role(AccessibilityRole::AlertDialog)
-        .label(title.clone())
-        .close_on_escape(true)
-        .close_on_backdrop_press(false)
-        .on_cancel(cancel.clone())
-        .on_open(move || first.focus())
-        .child(
-            view()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .bg(|| theme().background.opacity(0.6))
-                .child(
-                    view()
-                        .max_w(px(380.0))
-                        .p(|| px(length(Size::PadPanel, 20.0)))
-                        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                        .rounded(|| px(length(Size::RadiusPopover, 14.0)))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().popover)
-                        .child(heading(title, Size::TextTitle, Size::LeadingTitle))
-                        .child(body(strings.get(provider.title())))
-                        .child(muted(strings.get(Text::ConnectionDisconnectHelp)))
-                        .child(
-                            view()
-                                .flex_row()
-                                .style_when(large_text, Styled::flex_wrap)
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    action(cancel_name.clone(), Kind::Secondary, || false, cancel)
-                                        .accessibility_label(cancel_name)
-                                        .element_ref(&first),
-                                )
-                                .child(
-                                    action(
-                                        disconnect_name.clone(),
-                                        Kind::Destructive,
-                                        || false,
-                                        disconnect,
-                                    )
-                                    .accessibility_label(disconnect_name),
-                                ),
-                        ),
-                ),
-        )
+    question(
+        strings.get(Text::ConnectionDisconnectTitle),
+        view()
+            .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+            .child(body(strings.get(provider.title())))
+            .child(muted(strings.get(Text::ConnectionDisconnectHelp))),
+        (
+            strings.get(Text::AccountDialogCancel),
+            strings.get(Text::ConnectionDisconnect),
+        ),
+        || false,
+        cancel,
+        disconnect,
+    )
 }
 
 #[cfg(test)]

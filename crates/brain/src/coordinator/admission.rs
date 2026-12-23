@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, ErrorKey, ModelSlug, RunId, ThreadId, UserError};
 
 use super::inline::Inline;
 use super::{Coordinator, Effect, SendKey, Stale, StoreOp};
@@ -80,6 +80,7 @@ impl ContextBuilt {
             key: build.key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: crate::context::ModelRequest {
                     choice: None,
                     instructions: String::new(),
@@ -101,6 +102,8 @@ pub enum Unbuilt {
         /// Bytes left for a summary; `None` when the current turn alone doesn't fit.
         room: Option<usize>,
     },
+    /// A local server's context size isn't known yet, so nothing was built to fit it.
+    Unsized,
     /// The read failed, or the stored thread couldn't be built.
     Failed,
 }
@@ -414,8 +417,22 @@ impl Coordinator {
             Ok(made) => Ok(made),
             Err(Unbuilt::TooLarge { room: Some(room) }) => Err(room),
             Err(Unbuilt::TooLarge { room: None }) => {
-                return self.fail(key.run, Failure::Budget, effects);
+                let local = current.snapshot.as_ref().is_some_and(|snapshot| {
+                    let choice = snapshot.choice.as_ref();
+                    choice.is_some_and(|choice| choice.connection == ConnectionKind::LocalChat)
+                });
+                // Only the first round's words never left; a later one ends an answer under way.
+                let reason = match key.round {
+                    1 => ErrorKey::LocalTooLong,
+                    _ => ErrorKey::LocalIncomplete,
+                };
+                return if local {
+                    self.fail_with(key.run, Failure::Engine, reason.into(), effects)
+                } else {
+                    self.fail(key.run, Failure::Budget, effects)
+                };
             }
+            Err(Unbuilt::Unsized) => return self.ask_size(key, effects),
             Err(Unbuilt::Failed) => return self.fail(key.run, Failure::Store, effects),
         };
         let choice = current
@@ -482,6 +499,45 @@ impl Coordinator {
         self.admit_built(key, made, effects)
     }
 
+    /// Asks the local server the run arrived under how large its context is, before anything is
+    /// built to fit it. The run's deadline allows for a server busy with another answer.
+    fn ask_size(&mut self, key: BuildKey, effects: &mut Vec<Effect>) -> Result<(), Stale> {
+        let current = self.current(key.run)?;
+        let local = current.arrived.local().ok_or(Stale)?;
+        let route = Route {
+            kind: ConnectionKind::LocalChat,
+            tag: ConnectionTag(local.tag),
+        };
+        if let Some(reason) = self.refusal(route) {
+            return self.fail_with(key.run, Failure::Engine, reason, effects);
+        }
+        self.rearm(key.run, crate::connections::local::FIRST_OUTPUT, effects);
+        effects.push(Effect::SizeLocal { key, local });
+        Ok(())
+    }
+
+    /// The local server answered [`Effect::SizeLocal`]: the run's request is built to fit, or to
+    /// fit what a server that gives no size is taken to have.
+    pub(super) fn local_sized(
+        &mut self,
+        key: BuildKey,
+        size: Result<Option<u32>, UserError>,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        let current = self.current(key.run)?;
+        if current.build.as_ref().is_none_or(|build| build.key != key) {
+            return Err(Stale);
+        }
+        match size {
+            Ok(size) => {
+                current.arrived.sized(size);
+                self.build(key.run, key.round, effects);
+                Ok(())
+            }
+            Err(reason) => self.fail_with(key.run, Failure::Engine, reason, effects),
+        }
+    }
+
     fn admit_built(
         &mut self,
         key: BuildKey,
@@ -494,6 +550,12 @@ impl Coordinator {
             made.request.tools.iter().any(|tool| tool.name == DRAW) || self.trusted_draw();
         let current = self.current(key.run)?;
         let thread = current.thread;
+        if made.left_out {
+            effects.push(Effect::Store(StoreOp::NoteOlderLeftOut {
+                thread,
+                run: key.run,
+            }));
+        }
         let mut request = made.request;
         if let (Some(choice), Some(effort)) = (&mut request.choice, current.effective_effort) {
             choice.effort = effort;

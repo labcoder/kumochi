@@ -32,6 +32,8 @@ pub(crate) struct LocalEngine {
     slug: ModelSlug,
     /// What the server lists the model as.
     model: LocalModelId,
+    /// The most tokens an answer may take.
+    answer: u32,
     budget: Budget,
     fence: Fence,
 }
@@ -41,6 +43,7 @@ impl LocalEngine {
         endpoint: LoopbackEndpoint,
         slug: ModelSlug,
         model: LocalModelId,
+        answer: u32,
         budget: Budget,
         fence: Fence,
     ) -> Self {
@@ -48,6 +51,7 @@ impl LocalEngine {
             endpoint,
             slug,
             model,
+            answer,
             budget,
             fence,
         }
@@ -95,7 +99,7 @@ async fn round(
     if !pinned {
         return failed(Failure::Request);
     }
-    let Ok(body) = encode(&engine.model, request) else {
+    let Ok(body) = encode(&engine.model, request, engine.answer) else {
         return failed(Failure::Request);
     };
     let ask = async {

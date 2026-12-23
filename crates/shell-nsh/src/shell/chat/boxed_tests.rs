@@ -1900,9 +1900,9 @@ fn a_box_says_its_words_came_back_unsent_until_they_are_edited_or_sent() {
             panic!("the words come home as one fill: {told:?}");
         };
         let field = chat.apply(write);
-        assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored), None));
+        assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored.into()), None));
         let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
-        assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored), None));
+        assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored.into()), None));
         (chat, field)
     };
     let leave = |chat: &mut Opened, source, words: &str| {
@@ -1919,7 +1919,7 @@ fn a_box_says_its_words_came_back_unsent_until_they_are_edited_or_sent() {
     go(&mut chat, task);
     let (field, words) = chat.mount(3);
     assert_eq!(words, MARK);
-    assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored), None));
+    assert_eq!(says(&mut chat), (Some(Text::HoldLostRestored.into()), None));
     leave(&mut chat, Source { edits: 1, ..field }, "edited");
     assert_eq!(says(&mut chat), (None, None), "edited");
 
@@ -1968,7 +1968,7 @@ fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
     let words = MARK.into();
     chat.shell.chat.hold_home(Target::Kumo, words, &to, says);
     drop(chat.step());
-    assert_eq!(chat.shell.box_says_for_tests(), (Some(says), None));
+    assert_eq!(chat.shell.box_says_for_tests(), (Some(says.into()), None));
 }
 
 /// A dead pair wakes the pump with a `Tick` before the link says it is lost, and the brain's last
