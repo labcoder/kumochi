@@ -124,6 +124,36 @@ fn only_the_newest_words_are_handed_on() {
     assert!(!shown.contains("text"), "a place, no text: {shown}");
 }
 
+/// A stretch with too few letters to fill the window, as blank lines or a long link have, is read
+/// past, to the last word and then to rest. Mutations: read no more than the window; stop asking to
+/// go on with text unread.
+#[test]
+fn a_stretch_without_letters_is_read_past() {
+    let link = format!("[Early.](https://example.com/{}) Late.", "a".repeat(5000));
+    let bare = |text: &str| match text.split_once("](") {
+        Some((name, rest)) => {
+            let after = rest.split_once(')').map_or("", |(_, after)| after);
+            format!("{}{after}", name.trim_start_matches('['))
+        }
+        None => text.to_owned(),
+    };
+    for text in [format!("Early.{}Late.", "\n".repeat(3000)), link] {
+        let reply = Reply {
+            text: &text,
+            part: 0,
+            whole: true,
+        };
+        let (mut writing, mut now) = (Writing::default(), Instant::now());
+        let mut last = writing.write(reply, now, bare);
+        while let Some(next) = writing.next() {
+            now = next;
+            last = writing.write(reply, now, bare);
+        }
+        assert!(last.0.ends_with("Late.") && last.1.whole, "{last:?}");
+        assert_eq!(writing.letters(), 11);
+    }
+}
+
 /// Words after a tool's work start the card over, with the ones before counted. Mutation: go on
 /// with the older words first.
 #[test]

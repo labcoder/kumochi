@@ -253,14 +253,17 @@ fn a_reply_that_did_not_come_says_so() {
     }
 }
 
-/// Opening Chat first takes the reply off the card and out of the screen reader's queue, for good.
-/// Mutations: keep the announcement once Chat shows; bring the card back when Chat closes.
+/// Opening Chat first takes the reply off the card and out of the screen reader's queue, for good,
+/// even before its first word. Mutations: keep the announcement once Chat shows; bring the card
+/// back when Chat closes; forget a Chat that closed before the first word.
 #[test]
 fn a_reply_leaves_for_good_once_chat_opens() {
-    for complete in [false, true] {
+    for (begun, complete) in [(false, false), (true, false), (true, true)] {
         let now = Instant::now();
         let (mut shell, _heard) = answering(now);
-        text(&mut shell, LONG);
+        if begun {
+            text(&mut shell, LONG);
+        }
         if complete {
             end(&mut shell);
         }
@@ -271,12 +274,18 @@ fn a_reply_leaves_for_good_once_chat_opens() {
         shell.native(NativeEvent::Typing(TypingEvent::Shown(id)), now);
         let opened = at(&mut shell, now);
         assert!(shown.said.iter().all(|said| !said.is_current(None)));
-        if !complete {
+        if begun && !complete {
             end(&mut shell);
         }
         shell.native(NativeEvent::Typing(TypingEvent::Hidden(id)), now);
-        let closed = at(&mut shell, now);
-        assert_eq!(opened.said().len() + closed.said().len(), 0, "{complete}");
+        let mut closed = at(&mut shell, now);
+        if !begun {
+            text(&mut shell, LONG);
+            end(&mut shell);
+            closed = at(&mut shell, now);
+        }
+        assert!(closed.copy.is_none_or(|copy| copy.reply.is_none()));
+        assert_eq!(opened.said.len() + closed.said.len(), 0, "{complete}");
         assert!(shell.hold.answered.is_none(), "{complete}");
     }
 }

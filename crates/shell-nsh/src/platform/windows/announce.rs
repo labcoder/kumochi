@@ -64,7 +64,7 @@ pub(super) fn deliver(
     said: &Announcement,
     link: Option<&LinkHandle>,
     due: Instant,
-    raise: impl FnOnce(HWND, &str) -> Result<()>,
+    raise: impl FnOnce(HWND, &Announcement) -> Result<()>,
 ) -> Option<bool> {
     if Instant::now() >= due || link.is_some_and(|link| link.is_quitting() || link.restarting()) {
         return Some(true);
@@ -77,15 +77,15 @@ pub(super) fn deliver(
     if !said.is_current(opening) {
         return Some(true);
     }
-    Some(binding::bound().is_none_or(|window| raise(window, said.text()).is_ok()))
+    Some(binding::bound().is_none_or(|window| raise(window, said).is_ok()))
 }
 
-fn say(window: HWND, text: &str) -> Result<()> {
+fn say(window: HWND, said: &Announcement) -> Result<()> {
     // SAFETY: a plain query with no arguments.
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return Ok(());
     }
-    let alert = Alert::provider(window, BSTR::from(text));
+    let alert = Alert::provider(window, said);
     // SAFETY: the provider outlives the call; UI Automation keeps its own reference.
     unsafe { UiaRaiseAutomationEvent(&alert, UIA_SystemAlertEventId) }
 }
@@ -96,11 +96,11 @@ fn say(window: HWND, text: &str) -> Result<()> {
 /// unsupported pattern with `S_OK` and leaves the out pointer unwritten. It isn't agile, so COM
 /// calls it on the UI thread that made it.
 #[repr(C)]
-struct Alert {
+pub(super) struct Alert {
     vtable: &'static IRawElementProviderSimple_Vtbl,
     refs: AtomicU32,
     window: HWND,
-    text: BSTR,
+    said: Announcement,
 }
 
 static VTABLE: IRawElementProviderSimple_Vtbl = IRawElementProviderSimple_Vtbl {
@@ -116,12 +116,12 @@ static VTABLE: IRawElementProviderSimple_Vtbl = IRawElementProviderSimple_Vtbl {
 };
 
 impl Alert {
-    fn provider(window: HWND, text: BSTR) -> IRawElementProviderSimple {
+    pub(super) fn provider(window: HWND, said: &Announcement) -> IRawElementProviderSimple {
         let alert = Box::into_raw(Box::new(Self {
             vtable: &VTABLE,
             refs: AtomicU32::new(1),
             window,
-            text,
+            said: said.clone(),
         }));
         // SAFETY: `alert` begins with the interface's vtable and carries the one reference counted.
         unsafe { IRawElementProviderSimple::from_raw(alert.cast()) }
@@ -136,10 +136,11 @@ impl Alert {
         unsafe { &*this.cast::<Self>() }
     }
 
-    /// The alert while the dock it was raised from is still bound: a window handle outlives its
-    /// window and can come to name another.
+    /// The alert while it may be read and the dock it was raised from is still bound: UI Automation
+    /// can keep it past both, and a window handle can come to name another window.
     fn live(&self) -> Option<HWND> {
-        (binding::bound() == Some(self.window)).then_some(self.window)
+        let live = self.said.live() && binding::bound() == Some(self.window);
+        live.then_some(self.window)
     }
 }
 
@@ -228,7 +229,7 @@ unsafe extern "system" fn property(
     let value = if alert.live().is_none() {
         None
     } else if property == UIA_NamePropertyId {
-        Some(VARIANT::from(alert.text.clone()))
+        Some(VARIANT::from(BSTR::from(alert.said.text())))
     } else if property == UIA_ControlTypePropertyId {
         Some(VARIANT::from(UIA_TextControlTypeId.0))
     } else {
@@ -290,7 +291,9 @@ mod tests {
 
     #[test]
     fn an_unsupported_pattern_is_answered_with_null() {
-        let alert = Alert::provider(HWND::default(), BSTR::from("Ready"));
+        let live = Arc::new(());
+        let said = Announcement::reply("Ready".to_owned(), &live);
+        let alert = Alert::provider(HWND::default(), &said);
         let mut out = ptr::NonNull::<c_void>::dangling().as_ptr();
         // SAFETY: the alert is live and `out` is a slot for one pointer.
         let code = unsafe {
@@ -301,7 +304,9 @@ mod tests {
 
     #[test]
     fn an_alert_whose_dock_is_no_longer_bound_names_nothing() {
-        let alert = Alert::provider(HWND::default(), BSTR::from("Ready"));
+        let live = Arc::new(());
+        let said = Announcement::reply("Ready".to_owned(), &live);
+        let alert = Alert::provider(HWND::default(), &said);
         // An integer, which owns nothing the write over it could leak.
         let mut value = VARIANT::from(7);
         // SAFETY: the alert is live and `value` is a slot for one VARIANT.

@@ -20,7 +20,7 @@ const CATCH_UP: Duration = Duration::from_secs(10);
 /// How long the pace takes to change, so it never jumps.
 const EASE: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(50);
-/// The Markdown read at once.
+/// The Markdown read at once, and more only where it holds too few letters to write on.
 const READ: usize = 2048;
 /// Written letters kept for the card, more than its lines hold.
 const KEPT: usize = 200;
@@ -30,7 +30,8 @@ const WORD: usize = 16;
 /// How far a reply has been written. It holds a place in the reply's text and no text.
 #[derive(Clone, Debug, Default)]
 pub struct Writing {
-    /// The first byte still read.
+    /// The first byte still read. It stays inside the reply because `Runs::for_chat_history` only
+    /// ever adds to one, unlike the default's kept tail.
     from: usize,
     /// The letters before it.
     before: usize,
@@ -73,7 +74,9 @@ fn letters(text: &str) -> usize {
 fn next_block(rest: &str) -> Option<usize> {
     let half = &rest[..rest.floor_char_boundary(READ / 2)];
     let cut = |at: &str| half.rfind(at).map(|start| start + at.len());
-    half.find("\n\n").map(|start| start + 2).or_else(|| {
+    let blank = half.find("\n\n");
+    let next = blank.map(|at| rest.len() - rest[at..].trim_start_matches('\n').len());
+    next.or_else(|| {
         (rest.len() > READ).then(|| cut("\n").or_else(|| cut(" ")).unwrap_or(half.len()))
     })
 }
@@ -112,8 +115,12 @@ impl Writing {
             self.before = gone;
         }
         let rest = &text[self.from..];
-        let read = rest.floor_char_boundary(READ);
-        let words = plain(&rest[..read]);
+        let mut read = rest.floor_char_boundary(READ);
+        let mut words = plain(&rest[..read]);
+        while read < rest.len() && self.before + letters(&words) <= self.letters() {
+            read = rest.floor_char_boundary(read * 2);
+            words = plain(&rest[..read]);
+        }
         let lines = words.lines().map(str::trim).filter(|line| !line.is_empty());
         let words = lines.collect::<Vec<_>>().join("\n");
         let here = self.before + letters(&words);
@@ -124,7 +131,7 @@ impl Writing {
         self.step(here, rest.len() - read, due, now);
         let written = Written {
             before: self.before,
-            whole: whole && self.stepped.is_none() && read == rest.len(),
+            whole: whole && self.stepped.is_none(),
         };
         (revealed(words, self.letters() - self.before), written)
     }
@@ -137,7 +144,7 @@ impl Writing {
         let pace = self.pace.max(PACE) * (ease - eased) + (behind / left).max(PACE) * eased;
         self.pace = pace.div_ceil(ease);
         self.thousandths = (self.thousandths + self.pace * past).min(here * 1000);
-        self.stepped = (self.thousandths < here * 1000).then_some(now);
+        self.stepped = (self.thousandths < here * 1000 || unread > 0).then_some(now);
     }
 
     /// The letters written, from the reply's start.

@@ -13,6 +13,7 @@ use super::{DockGeometry, copy};
 /// The status, never the task or connection detail, or a hold's reply. The weak witness is revoked
 /// as soon as the pump stops serving this opening or reply, including on quit before native
 /// teardown catches up.
+#[derive(Clone)]
 pub(crate) struct Announcement {
     text: String,
     /// The opening a status is of; a reply is said even once the peek has closed.
@@ -30,7 +31,7 @@ impl Announcement {
         }
     }
 
-    pub(super) fn reply(text: String, live: &Arc<()>) -> Self {
+    pub(crate) fn reply(text: String, live: &Arc<()>) -> Self {
         Self {
             text,
             opening: None,
@@ -42,8 +43,13 @@ impl Announcement {
         &self.text
     }
 
+    /// Whether it may still be said, or read by a reader that kept it.
+    pub(crate) fn live(&self) -> bool {
+        self.live.strong_count() > 0
+    }
+
     pub(crate) fn is_current(&self, native: Option<NonZeroU64>) -> bool {
-        (self.opening.is_none() || native == self.opening) && self.live.upgrade().is_some()
+        (self.opening.is_none() || native == self.opening) && self.live()
     }
 }
 
