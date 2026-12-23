@@ -116,23 +116,17 @@ fn the_example_call_is_accepted_with_its_two_highlights() {
 }
 
 #[test]
-fn the_grader_refuses_authored_style_after_ordinary_admission() {
-    for (style, code, path) in [
-        (r#","opacity":0"#, "Unsupported", "put[0].opacity"),
-        (r#","pad":2"#, "Unsupported", "put[0].pad"),
-        (
-            r#","opacity":1.5"#,
-            "OutOfRange",
-            "put[0].highlight.opacity",
-        ),
-        (r#","pad":0"#, "OutOfRange", "put[0].highlight.pad"),
+fn the_grader_ignores_a_written_pad_or_opacity_as_the_product_does() {
+    let plain = check(EXAMPLE, [1280, 720]);
+    for style in [
+        r#","opacity":0"#,
+        r#","pad":2"#,
+        r#","opacity":1.5"#,
+        r#","pad":0"#,
     ] {
         let arguments =
             EXAMPLE.replacen(r#""style":"box""#, &format!(r#""style":"box"{style}"#), 1);
-        assert!(
-            check(&arguments, [1280, 720]) == Verdict::Refused(code.into(), path.into()),
-            "{style} should be refused as {code} at {path}"
-        );
+        assert!(check(&arguments, [1280, 720]) == plain, "{style}");
     }
 }
 
