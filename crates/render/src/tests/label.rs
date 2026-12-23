@@ -316,6 +316,10 @@ fn a_chart_s_words_keep_an_ink_apart_from_a_colour_track_on_its_frame_and_its_sl
         words("pie", bounds, "pie", &["[3,1]", "[1]"]),
         on(&["pie", "name 0", "name 1", "a 60%", "b 20%", "a 20%"])
     );
+    assert_eq!(
+        words("pie", "[0,0,400,172]", "pie", &["[40,30,30]"]),
+        on(&["pie", "a 40%", "b 30%", "c 30%"])
+    );
     let small = words(
         "bar",
         "[0,0,60,30]",
