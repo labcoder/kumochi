@@ -2013,9 +2013,8 @@ async fn narrated_class_survives_scene_revocation_on_the_shared_fifo() {
         let scratch = Scratch::new("narration-owner");
         let mut brain = brain(&scratch);
         let generation = OutputGeneration(17);
-        brain.offline(Input::SpokenReplies {
-            language: Some(kumochi_protocol::message::SpokenLanguage::English),
-        });
+        let language = Some(kumochi_protocol::message::SpokenLanguage::English);
+        brain.offline(Input::SpokenReplies { language });
         brain.offline(Input::AudioOutput {
             rate: 24_000,
             generation,
