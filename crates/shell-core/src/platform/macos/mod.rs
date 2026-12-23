@@ -27,6 +27,11 @@ pub mod escape;
     reason = "reads AppKit's frontmost-application notice and constant"
 )]
 pub mod foreground;
+#[expect(
+    unsafe_code,
+    reason = "reads Quartz's window list and polls it on a run-loop timer"
+)]
+pub(super) mod host;
 #[cfg_attr(
     not(any(test, feature = "key-paste-acceptance")),
     expect(

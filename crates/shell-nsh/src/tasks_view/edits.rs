@@ -16,6 +16,7 @@ use nsh_core::{LiveRegion, SubmitBehavior};
 use super::{Face, TasksState, caption};
 use crate::platform::shell::chat::TasksInput;
 use crate::ui::button::{Kind, compact};
+use crate::ui::control::focus_ring;
 use crate::ui::focus;
 use crate::ui::question::question;
 use crate::ui::text::{body, heading, muted_on_card};
@@ -178,6 +179,7 @@ fn editor(
                         .px(px(12.0))
                         .rounded(px(10.0))
                         .bg(|| theme().secondary)
+                        .focus_visible(focus_ring)
                         .text_size(|| px(length(Size::TextBody, 14.0)))
                         .line_height(|| px(length(Size::LeadingBody, 20.0))),
                 )
