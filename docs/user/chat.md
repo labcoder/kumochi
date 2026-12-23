@@ -127,8 +127,8 @@ On Windows, the picture button beside the model's name attaches one image to you
 message. It's off until the chat has a model that can take images, and hovering over it says why.
 Choose a PNG, JPEG, GIF or WebP of up to 25 MB, 16 megapixels and 8,192 pixels a side. An animated
 image sends one still: its first frame, or for a PNG the still it shows where animation isn't
-supported. The file has to be on this computer: one that OneDrive keeps online only is refused, and
-Kumochi doesn't download it.
+supported. Picking an image that's only in OneDrive downloads it to this computer first. Chat stays
+open meanwhile, unless you switch to another app.
 
 The image's name shows above your words, with **×** to remove it. Write a message to go with it,
 then send as usual. Closing the panel or pressing Esc keeps the image; quitting Kumochi doesn't.
