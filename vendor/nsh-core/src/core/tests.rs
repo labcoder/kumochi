@@ -70723,7 +70723,7 @@ fn a_focus_ring_below_the_fold_of_a_clipping_panel_stays_outside() {
                 &mut c,
                 vec![
                     Op::Create { id, tag: Tag::View },
-                    class_op(id, "w-full h-40 focus:outline-2"),
+                    class_op(id, "w-full h-20 focus:outline-2"),
                     Op::Insert {
                         parent: 3,
                         child: id,
@@ -70733,9 +70733,12 @@ fn a_focus_ring_below_the_fold_of_a_clipping_panel_stays_outside() {
             );
         }
         c.commit().unwrap();
-        c.set_states(5, FOCUSED);
-        let style = view_style_of(&c.commit().unwrap(), 5).unwrap();
-        assert_eq!(style.outline.offset, px(offset), "padding {padding}");
+        // The first is in view, the second below the fold.
+        for id in [4, 5] {
+            c.set_states(id, FOCUSED);
+            let style = view_style_of(&c.commit().unwrap(), id).unwrap();
+            assert_eq!(style.outline.offset, px(offset), "{id}, padding {padding}");
+        }
     }
 }
 
