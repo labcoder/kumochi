@@ -1793,6 +1793,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `HoldRecognized` | `gesture`, optional `thread`, `selection`, `pointer`, `lease`, `t_qpc`, optional `notice` |
 | Shell to brain | `KeyDown` | `gesture`, `t_qpc`; it only warms speech input, never starts a run |
 | Shell to brain | `KeyUp` | `gesture`, `t_qpc`, `chunks`: the `MicPcm` chunks the hold sent |
+| Shell to brain | `HoldApp` | `gesture`, `app`: the app its new task is linked to, sent before `KeyUp` ([the app a task is linked to](#the-app-a-task-is-linked-to)) |
 | Shell to brain | `GestureCancel` | `gesture` |
 | Shell to brain | `FocusHint` | `gesture`, `hint`: `Region(PhysicalRect)` or `Window(WindowRef)` |
 | Shell to brain | `ExclusionLapsed` | `lease` |

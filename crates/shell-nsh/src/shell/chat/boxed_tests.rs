@@ -2936,7 +2936,7 @@ fn hold_named(chat: &mut Opened) {
 
 /// A held new task's app is told before the release that sends its words, and the box shows no link
 /// from then on, nor does the next new one. Mutations: tell it after the release, or not at all; keep
-/// showing it once released; leave it on New once the task is named.
+/// showing it once released.
 #[test]
 fn a_link_goes_with_its_drafts_hold() {
     let mut chat = chat_open();
@@ -2955,6 +2955,24 @@ fn a_link_goes_with_its_drafts_hold() {
     });
     assert!(chat.shell.chat.runs_mut().select_thread(None));
     let (field, _) = chat.mount(2);
+    assert_eq!(chat.linked(), None);
+    let _ = chat.sent(field, "another");
+    assert_eq!(chat.linked_turns(), turns([(1, "another")]));
+}
+
+/// A released hold stopped before its run is named gives the link back to the box, until the brain
+/// names a task for it after all: the link went there. Mutation: leave it on the draft.
+#[test]
+fn a_stopped_holds_link_goes_if_its_task_is_named_late() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    hold_tests::sent(&mut chat.shell);
+    let panel = kumochi_shell_core::escape::Panel::Open;
+    let _ = chat.shell.escape(panel, Instant::now());
+    assert_eq!(chat.linked().as_deref(), Some("Notes"));
+    hold_named(&mut chat);
+    held_words(&mut chat, MARK);
+    held_stored(&mut chat);
     assert_eq!(chat.linked(), None);
     let _ = chat.sent(field, "another");
     assert_eq!(chat.linked_turns(), turns([(1, "another")]));
