@@ -6,8 +6,8 @@
 //! Nothing is sent without a grant a person wrote beforehand for this machine, Dev profile and
 //! tool file.
 //! It prints fixed words, counts and error codes only, never the model's text or arguments. The
-//! run's folder keeps the finished drawings as `drawings.html`; every question and screen in it
-//! is made up.
+//! run's folder keeps the finished drawings and any refused call as `drawings.html`; every question
+//! and screen in it is made up.
 
 mod cases;
 mod ledger;
@@ -665,6 +665,8 @@ struct Tally {
 struct Judged {
     /// The expected contents it lacks or the refusal that stopped it, in fixed words.
     lacks: Option<String>,
+    /// The arguments of the call the product refused.
+    refused: Option<String>,
     stage: Stage,
     painted: Vec<Painted>,
 }
@@ -684,22 +686,29 @@ impl Judged {
             pair.route.name(),
             ARMS[arm]
         );
-        page::figure(&caption, &drawn, screen(pair.case.given).as_deref())
+        page::figure(
+            &caption,
+            &drawn,
+            screen(pair.case.given).as_deref(),
+            self.refused.as_deref(),
+        )
     }
 }
 
 /// Plays an answer's calls from the question's starting state and checks what they leave.
 fn judge(case: &Case, answer: &Answer) -> Judged {
     let mut stage = starting(case.given);
-    let played = answer
-        .draws
-        .iter()
-        .try_for_each(|args| stage.play(args, case.given));
+    let refused = answer.draws.iter().find_map(|args| {
+        let refusal = stage.play(args, case.given).err()?;
+        Some((refusal, args.clone()))
+    });
     let painted: Option<Vec<Painted>> = stage.scenes.iter().map(Painted::of).collect();
-    let lacks = match (&played, &painted) {
-        (Err(refusal), _) => Some(format!("refused={} field={}", refusal.code, refusal.field)),
-        (Ok(()), None) => Some("refused=paint field=-".to_owned()),
-        (Ok(()), Some(painted)) => {
+    let lacks = match (&refused, &painted) {
+        (Some((refusal, _)), _) => {
+            Some(format!("refused={} field={}", refusal.code, refusal.field))
+        }
+        (None, None) => Some("refused=paint field=-".to_owned()),
+        (None, Some(painted)) => {
             let missing = match &case.want {
                 Want::Drawing(_) if answer.draws.is_empty() => vec!["drawing"],
                 Want::Drawing(want) => Seen::of(&stage.scenes, painted).missing(want),
@@ -718,6 +727,7 @@ fn judge(case: &Case, answer: &Answer) -> Judged {
     };
     Judged {
         lacks,
+        refused: refused.map(|(_, args)| args),
         painted: painted.unwrap_or_default(),
         stage,
     }

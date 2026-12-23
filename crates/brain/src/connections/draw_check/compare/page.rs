@@ -17,8 +17,14 @@ pub(super) const HEAD: &str = "<!doctype html><meta charset=\"utf-8\"><title>Dra
 font:14px 'Segoe UI',sans-serif}figure{margin:0}svg{width:100%;background:#1d1b26}\
 foreignObject{overflow:visible}</style>\n";
 
-/// One answer's figure: its caption and its drawings, over the picture it was asked about.
-pub(super) fn figure(caption: &str, drawn: &[(&Begin, &Painted)], under: Option<&[u8]>) -> String {
+/// One answer's figure: its caption, its drawings over the picture it was asked about, and the
+/// arguments of a call that was refused.
+pub(super) fn figure(
+    caption: &str,
+    drawn: &[(&Begin, &Painted)],
+    under: Option<&[u8]>,
+    refused: Option<&str>,
+) -> String {
     let mut out = format!("<figure><figcaption>{}</figcaption>", escaped(caption));
     for (header, painted) in drawn {
         let [width, height] = header
@@ -53,6 +59,9 @@ pub(super) fn figure(caption: &str, drawn: &[(&Begin, &Painted)], under: Option<
             out.push_str("</g>");
         }
         out.push_str("</svg>");
+    }
+    if let Some(args) = refused {
+        let _ = write!(out, "<pre>{}</pre>", escaped(args));
     }
     out.push_str("</figure>\n");
     out

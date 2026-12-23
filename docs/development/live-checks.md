@@ -729,7 +729,8 @@ an answer whose counterpart never finished shows in `starts` alone. `input` is u
 `cached` and `written` are cache reads and writes, and a count the provider didn't report is
 `unknown`. The lines hold fixed words, counts, error codes, digests and schema paths only. The run
 folder keeps the finished drawings as `drawings.html`, over the generated screen where there
-was one, for a person to look at. A dry run prints:
+was one, and the arguments of any call the product refused, for a person to look at. A dry run
+prints:
 
 ```text
 summary planned=32 built-in-bytes=41288 file-bytes=12000 result=dry

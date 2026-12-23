@@ -106,10 +106,10 @@ impl Stage {
                 Bound::Held(at) => self.scenes[*at].header(),
             };
             guard.accept(&record, header)?;
-            if let Record::Step(step) = record {
+            if let Record::Step(mut step) = record {
                 refuse_three_dimensional(&step)?;
                 if header.surface == Surface::Screen {
-                    screen::check_authored_style(&step)?;
+                    screen::drop_authored_style(&mut step);
                 }
                 bound = Bound::Held(self.step(bound, &step)?);
             }

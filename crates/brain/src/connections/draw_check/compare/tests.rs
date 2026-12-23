@@ -909,7 +909,15 @@ async fn a_line_never_holds_what_the_model_wrote() {
     assert!(lines[0].contains(" result=fail refused="), "{}", lines[0]);
     assert!(lines[1].contains(" result=fail missing="), "{}", lines[1]);
     crate::test_support::assert_no_preview(&lines.join("\n"), MARKER);
-    assert!(page.contains(MARKER), "the drawing itself is kept");
+    assert!(
+        page.contains(&format!("<pre>{refused}</pre>")),
+        "the refused call is kept whole"
+    );
+    let (_, drawn) = page.rsplit_once("<figure>").expect("two figures");
+    assert!(
+        drawn.contains(MARKER) && !drawn.contains("<pre>"),
+        "the drawing itself is kept"
+    );
 }
 
 #[test]
