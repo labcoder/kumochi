@@ -26,6 +26,8 @@ pub enum Back {
     Hold,
     /// The brain turned the turn down, for this reason if it gave one.
     Turn(Option<ErrorKey>),
+    /// A Restore, of a lost hold's words whose picture didn't come back.
+    Restored,
 }
 
 /// How a named run ended, as the pump classifies its terminal state.
@@ -348,7 +350,7 @@ impl Slot {
     pub(super) fn held_for(&self) -> Option<ErrorKey> {
         match self.unsent.as_ref()?.back? {
             Back::Turn(reason) => reason,
-            Back::Hold => None,
+            Back::Hold | Back::Restored => None,
         }
     }
 
@@ -860,7 +862,7 @@ impl Slot {
                 return Some(item);
             };
             let pictured = out.pictures > 0;
-            self.given_back = (item.back.or(pictured.then_some(Back::Hold)))
+            self.given_back = (item.back.or(pictured.then_some(Back::Restored)))
                 .map(|back| (out.generation, back, pictured));
             let rest = rest.strip_prefix("\n\n").unwrap_or(rest);
             (!rest.is_empty()).then(|| Unsent {

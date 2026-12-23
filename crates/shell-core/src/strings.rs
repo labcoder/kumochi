@@ -230,6 +230,7 @@ texts! {
     ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
     TurnNotSent => "turn-not-sent",
+    TurnNotSentPictured => "turn-not-sent-pictured",
     TurnUnsentKept => "turn-unsent-kept",
     TurnDeliveryUnknown => "turn-delivery-unknown",
     TurnUnsentRestore => "turn-unsent-restore",

@@ -301,8 +301,10 @@ impl Boxes {
         let pictured = self.custody.given_back_pictured(slot);
         Some(match self.custody.given_back(slot)? {
             Back::Hold => spoken_says(pictured).into(),
+            Back::Restored => Text::PictureNotKept.into(),
             Back::Turn(Some(reason)) if pictured => Said::ErrorPictured(reason),
             Back::Turn(Some(reason)) => Said::Error(reason),
+            Back::Turn(None) if pictured => Text::TurnNotSentPictured.into(),
             Back::Turn(None) => Text::TurnNotSent.into(),
         })
     }

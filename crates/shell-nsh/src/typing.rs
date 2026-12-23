@@ -2881,7 +2881,7 @@ pub(super) mod tests {
         &'static str,
     );
 
-    const UNSENT: [Unsent; 6] = [
+    const UNSENT: [Unsent; 8] = [
         (
             Some(Said::Text(Text::HoldLostRestored)),
             None,
@@ -2901,6 +2901,16 @@ pub(super) mod tests {
             None,
             Some((Why::NotSent, None, true)),
             "Not sent. Your message is kept. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::PictureNotKept)),
+            None,
+            "The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::TurnNotSentPictured)),
+            None,
+            "Not sent. Try again. The picture wasn't kept.",
         ),
         (
             Some(Said::ErrorPictured(ErrorKey::LocalUnsent)),

@@ -223,6 +223,7 @@ work-error = ended in an error
 work-call-stopped = stopped
 turn-busy = Still answering earlier messages. Try again in a moment.
 turn-not-sent = Not sent. Try again.
+turn-not-sent-pictured = { turn-not-sent } { picture-not-kept }
 turn-unsent-kept = Not sent. Your message is kept.
 turn-delivery-unknown = Delivery unknown; check history.
 turn-unsent-restore = Restore

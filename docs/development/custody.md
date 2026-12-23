@@ -564,7 +564,7 @@ the first edit.
 
 A hold's picture never comes home, and the box says so wherever the hold's words are: `given_back_pictured`
 for the draft, `held_pictured` for the item, whose line says it until Restore, and then for the draft the
-words joined. Each slot has its own record, so a loss elsewhere changes nothing. The item counts its lost
+words joined. There it is all that's said (`Back::Restored`), unless the brain turned the words down. Each slot has its own record, so a loss elsewhere changes nothing. The item counts its lost
 pictures, so a carry spends only those of the words it took.
 
 A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while

@@ -3150,9 +3150,13 @@ fn a_lost_picture_is_told_of_with_its_words_wherever_they_went() {
         let restore = c.restore(newer, "typed").expect("restores");
         let mut joined = c.clone();
         let mut cleared = c.clone();
+        let mut refused = c.clone();
         let _ = apply(&mut c, &restore);
-        let restored = (pictured.then_some(Back::Hold), pictured);
+        let restored = (pictured.then_some(Back::Restored), pictured);
         assert_eq!((draft(&c, KUMO), item(&c)), (restored, (false, false)));
+        refused.turned_down(KUMO, None);
+        let _ = apply(&mut refused, &restore);
+        assert_eq!(draft(&refused, KUMO), (Some(Back::Turn(None)), pictured));
         assert_eq!(lose(&mut joined, 2, !pictured), None);
         let _ = apply(&mut joined, &restore);
         assert_eq!(draft(&joined, KUMO), restored, "only what it carried");
