@@ -1012,13 +1012,22 @@ on the same credited FIFO, after the text it covers. `text_end` is an exclusive 
 the delivered `AssistantText`, including paragraph breaks and text released after a drawing.
 Speech for a drawing that is not in the reply has no range hint.
 
+If a committed drawing line is added to the reply without a speech segment, the brain sends
+`ReplyUnsegmented { run, text_start, text_end }` immediately after the line's `AssistantText`,
+before releasing held output. The offsets enclose the delivered line, including its leading
+paragraph break. This is run-owned credited data, not a scene or audio frame. NativeShell accepts
+it only in order for the same paced run, after the last announced segment and silent line, with
+the end equal to the bytes received so far. The next segment end must be past it. The shell checks
+UTF-8 boundaries within the retained prefix and opens pacing on a malformed hint or more than
+64 lines. The appended variant carries no text; the tap stores no payload. Older data readers
+cannot decode the new variant, so the unchanged bootstrap still requires a matched pair.
+
 `ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
 speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
 run data, including the off hint; a pacing consumer must handle Stop or revoke without waiting
-for it. Audio ingress does not read these display hints. The current shell credits and ignores
-them. A pacing consumer must drop pacing for that run if the segment or byte offset does not
-advance or the end is past the text received. The two frames append tags 26 and 27; the audio and
-control bootstrap are unchanged.
+for it. Audio ingress does not read these display hints. The GPUI shell credits and ignores them.
+NativeShell drops pacing for that run if a segment is out of order or its end is past the text
+received. The original speech hints remain tags 26 and 27; audio tags are unchanged.
 
 ### Reply expression
 

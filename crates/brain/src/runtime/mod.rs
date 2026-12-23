@@ -3112,6 +3112,7 @@ impl<'a, 't> Link<'a, 't> {
             | DataToShell::Work { run, .. }
             | DataToShell::ReplySpeech { run, .. }
             | DataToShell::ReplySegment { run, .. }
+            | DataToShell::ReplyUnsegmented { run, .. }
             | DataToShell::ReplyMood { run, .. }
             | DataToShell::StepCommit { run, .. }
             | DataToShell::RunEnd { run }

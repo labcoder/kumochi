@@ -632,7 +632,8 @@ impl Presence {
                 }
                 DataToShell::Work { .. }
                 | DataToShell::ReplySpeech { .. }
-                | DataToShell::ReplySegment { .. } => bytes,
+                | DataToShell::ReplySegment { .. }
+                | DataToShell::ReplyUnsegmented { .. } => bytes,
                 DataToShell::Models {
                     connection, models, ..
                 } => {
