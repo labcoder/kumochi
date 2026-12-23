@@ -231,42 +231,10 @@ fn content(
         })
     };
     let ready = signal(false);
-    // It opens where he was, so nothing shows until a move has taken it to where he is.
-    let placed = signal(false);
+    let placed = follow(sheet, scale, off, adopted);
     // Seated, he hides with the window he sits on, and the peek doesn't take him for that.
     let seated = computed(move || off.with(|off| off.seat.is_some()));
     effect(move || live.set((on_screen.get() || seated.get()) && ready.get() && placed.get()));
-    // This opening's own answers: one for a window since closed is told to nobody.
-    let (told, answers) = async_channel::unbounded();
-    spawn(async move {
-        while let Ok(there) = answers.recv().await {
-            if there {
-                placed.set(true);
-                return;
-            }
-        }
-    });
-    let last = Cell::new(None);
-    effect(move || {
-        let Off { body, seat, .. } = off.get();
-        let seat = seat.map(|seat| seat.revision);
-        let next = Some((sheet.frame(body), seat));
-        // Moved after this commit's views are mounted, the marker's pin among them.
-        if adopted.get() && last.replace(next) != next {
-            let pose = Pose {
-                sheet,
-                scale,
-                body,
-                seat,
-                told: told.clone(),
-            };
-            drop(run_on_main_thread(move || {
-                #[cfg(test)]
-                pose.told.try_send(tests::placed(sheet.frame(body))).ok();
-                seat::pose(pose);
-            }));
-        }
-    });
     let (perch, drawn) = (picture.perch, picture.drawn);
     let here = computed(move || {
         // shortcut: a window on a display of another scale reports it once the move settles, so
@@ -330,6 +298,44 @@ fn content(
         .child(label(off, (away, zoom), move || {
             place.with(|place| hung(place.unwrap_or_default(), zoom.get()))
         }))
+}
+
+/// Takes the window to each pose `off` has him in, once it is `adopted`. It opens where he was, so
+/// nothing shows until one of those moves has worked, which is what this answers.
+fn follow(sheet: Sheet, scale: f32, off: Signal<Off>, adopted: Memo<bool>) -> Signal<bool> {
+    let placed = signal(false);
+    // This opening's own answers: one for a window since closed is told to nobody.
+    let (told, answers) = async_channel::unbounded();
+    spawn(async move {
+        while let Ok(there) = answers.recv().await {
+            if there {
+                placed.set(true);
+                return;
+            }
+        }
+    });
+    let last = Cell::new(None);
+    effect(move || {
+        let Off { body, seat, .. } = off.get();
+        let seat = seat.map(|seat| seat.revision);
+        let next = Some((sheet.frame(body), seat));
+        // Moved after this commit's views are mounted, the marker's pin among them.
+        if adopted.get() && last.replace(next) != next {
+            let pose = Pose {
+                sheet,
+                scale,
+                body,
+                seat,
+                told: told.clone(),
+            };
+            drop(run_on_main_thread(move || {
+                #[cfg(test)]
+                pose.told.try_send(tests::placed(sheet.frame(body))).ok();
+                seat::pose(pose);
+            }));
+        }
+    });
+    placed
 }
 
 /// How far `body` is from `seat`, in his own body units.
