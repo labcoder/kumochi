@@ -1663,7 +1663,7 @@ index 6c63e63..c44ed7f 100644
      /// ([`Core::attachment_baselines`]).
      baselines: &'a [(Key, Points)],
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..dbc3a87 100644
+index f7b1e56..35de1e9 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1866,7 +1866,7 @@ index f7b1e56..dbc3a87 100644
              }
          ));
          assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
-@@ -21504,6 +21627,397 @@ mod components {
+@@ -21504,6 +21627,422 @@ mod components {
          );
      }
  
@@ -2067,7 +2067,8 @@ index f7b1e56..dbc3a87 100644
 +        assert_eq!(ValueFate::of(2, 1, false), ValueFate::Apply);
 +    }
 +
-+    /// A stamped value's Debug and a stamped edit's show no text, and a sensitive input keeps none.
++    /// A stamped value's Debug, a stamped edit's and that of the event that carries an edit show
++    /// no text, and a sensitive input keeps none.
 +    #[test]
 +    fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
 +        let value = crate::StampedValue {
@@ -2094,6 +2095,28 @@ index f7b1e56..dbc3a87 100644
 +             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) }]"
 +        );
 +        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
++        // The event that carries the edit from the input, and the queue entry that carries it on.
++        let event = crate::element::JsEvent::Event(
++            2,
++            EventKind::ChangeText,
++            EventPayload::Text {
++                text: "SENTINEL-9".into(),
++                count: 1,
++                stamp: 4,
++                splice: Some(crate::InputSplice {
++                    start: 0,
++                    end: 2,
++                    inserted: 10,
++                }),
++            },
++        );
++        let shown = format!("{event:?}");
++        assert_eq!(
++            shown,
++            "Event(2, ChangeText, Text { len: 10, count: 1, stamp: 4, \
++             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) })"
++        );
++        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-9"));
 +        let mut c = input_core();
 +        apply(
 +            &mut c,
@@ -2153,6 +2176,8 @@ index f7b1e56..dbc3a87 100644
 +        // The later edit after it: the text between counts as replaced by itself.
 +        assert_eq!(edit(0, 1, 2).then(edit(4, 5, 0)), Some(edit(0, 4, 4)));
 +        assert_eq!(edit(0, 0, u32::MAX).then(edit(1, 1, 1)), None);
++        let last = edit(u32::MAX, u32::MAX, 0);
++        assert_eq!(last.then(edit(u32::MAX, u32::MAX, 1)), None);
 +        assert_eq!(edit(3, 2, 0).then(edit(0, 0, 1)), None);
 +    }
 +
@@ -2264,7 +2289,7 @@ index f7b1e56..dbc3a87 100644
      /// Measures its box when pressed (and a ref no element carries).
      #[component]
      fn Ruler() -> impl IntoElement {
-@@ -25598,6 +26112,804 @@ mod components {
+@@ -25598,6 +26137,804 @@ mod components {
              .collect()
      }
  
@@ -3069,7 +3094,7 @@ index f7b1e56..dbc3a87 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -35533,6 +36845,222 @@ mod rust_windows {
+@@ -35533,6 +36870,222 @@ mod rust_windows {
          ));
      }
  
@@ -3292,7 +3317,7 @@ index f7b1e56..dbc3a87 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +45031,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +45056,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -3308,7 +3333,7 @@ index f7b1e56..dbc3a87 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +45050,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +45075,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -3357,7 +3382,7 @@ index f7b1e56..dbc3a87 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -48674,6 +50239,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
+@@ -48674,6 +50264,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
      assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
  }
  
@@ -3488,7 +3513,7 @@ index f7b1e56..dbc3a87 100644
  /// A scroll view of height 100 holding `rows` rows of `height` points in a
  /// wrapper (id 4), the rows' ids `10 + 2 * i`, committed (and what waits
  /// made) at the top.
-@@ -59104,6 +60793,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
+@@ -59104,6 +60818,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
      assert_eq!(scrolled(&batch), 0.0);
  }
  
@@ -3552,7 +3577,7 @@ index f7b1e56..dbc3a87 100644
  /// A text whose lines change just ahead of its width stops being measured
  /// ahead: it would be typeset twice per width.
  #[test]
-@@ -69215,6 +70961,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
+@@ -69215,6 +70986,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
      assert_eq!(style.outline.offset, px(-2.0));
  }
  
@@ -3661,7 +3686,7 @@ index f7b1e56..dbc3a87 100644
  /// A bubble sized by its content in a 200pt column, holding wrapping text
  /// above a horizontal scroll (or a plain view) of `wide` points: the frames
  /// of the bubble and of the text (#4182).
-@@ -76545,3 +78393,315 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +78418,319 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -3757,7 +3782,11 @@ index f7b1e56..dbc3a87 100644
 +        text: "sk-secret".into(),
 +        count: 3,
 +        stamp: 0,
-+        splice: None,
++        splice: Some(crate::InputSplice {
++            start: 0,
++            end: 0,
++            inserted: 9,
++        }),
 +    };
 +    assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
 +    assert_eq!(
@@ -5267,7 +5296,7 @@ index d7eb1a0..c6c704f 100644
      /// Where the text of an input goes (inside padding and border).
      InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..34a4133 100644
+index c1d8952..fe2033a 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
@@ -5307,7 +5336,7 @@ index c1d8952..34a4133 100644
      },
      /// Touches (`onTouch`).
      Touch(Box<TouchEvent>),
-@@ -1487,6 +1497,37 @@ pub enum EventPayload {
+@@ -1487,6 +1497,45 @@ pub enum EventPayload {
      Json(crate::JsonValue),
  }
  
@@ -5323,6 +5352,14 @@ index c1d8952..34a4133 100644
 +                        .field("path_count", &paths.len())
 +                        .field("failed", &error.is_some())
 +                        .finish(),
++                    // An input's text is the user's: its length (Modified for Kumochi).
++                    Self::Text { text, count, stamp, splice } => f
++                        .debug_struct("Text")
++                        .field("len", &text.len())
++                        .field("count", count)
++                        .field("stamp", stamp)
++                        .field("splice", splice)
++                        .finish(),
 +                    $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
 +                    $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
 +                        $(.field(stringify!($field), $field))+.finish(),)+
@@ -5335,7 +5372,7 @@ index c1d8952..34a4133 100644
 +            Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
 +            Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
 +            PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
-+            Error { message }, Text { text, count, stamp, splice }, FileDropAt { uris, page_position },
++            Error { message }, FileDropAt { uris, page_position },
 +            Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
 +            Native { name, data },
 +        )
@@ -5345,7 +5382,7 @@ index c1d8952..34a4133 100644
  impl EventPayload {
      /// An input's `onCaretMove`: the caret's `bounds` in the input's
      /// coordinates (its border box, the input's own scrolling applied), as
-@@ -1841,6 +1882,9 @@ pub enum PasteBehavior {
+@@ -1841,6 +1890,9 @@ pub enum PasteBehavior {
      /// Inserts nothing: the app does what it wants with `onPaste`'s text,
      /// images and files.
      Report,
@@ -5355,7 +5392,7 @@ index c1d8952..34a4133 100644
  }
  
  /// A bar button UIKit draws itself, with the system's look, symbol or
-@@ -2127,9 +2171,18 @@ pub enum ImageProp {
+@@ -2127,9 +2179,18 @@ pub enum ImageProp {
  /// A behavior property of a scroll view or list.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum ScrollProp {
@@ -5374,7 +5411,7 @@ index c1d8952..34a4133 100644
      /// `snapToInterval`: stops at multiples of this length (0: off).
      #[prop(js = "snapToInterval", on = SCROLLING)]
      SnapInterval(Points),
-@@ -3653,6 +3706,198 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
+@@ -3653,6 +3714,200 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
          .rposition(|b| b.style == DialogButtonStyle::Default)
  }
  
@@ -5427,10 +5464,12 @@ index c1d8952..34a4133 100644
 +            Some(i64::from(edit.inserted) - i64::from(edit.end.checked_sub(edit.start)?))
 +        };
 +        let inserted = i64::from(end.checked_sub(start)?) + grown(self)? + grown(next)?;
++        let inserted = u32::try_from(inserted).ok()?;
++        start.checked_add(inserted)?;
 +        Some(Self {
 +            start,
 +            end,
-+            inserted: u32::try_from(inserted).ok()?,
++            inserted,
 +        })
 +    }
 +}
@@ -5573,7 +5612,7 @@ index c1d8952..34a4133 100644
  /// A non-style property of a host node.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum Prop {
-@@ -3876,6 +4121,8 @@ pub enum Prop {
+@@ -3876,6 +4131,8 @@ pub enum Prop {
      /// `value`: the text, controlled by JS.
      #[prop(js = "value", on = INPUT, shared)]
      Value(String),
@@ -5582,7 +5621,7 @@ index c1d8952..34a4133 100644
      /// `defaultValue`: the initial text.
      #[prop(js = "defaultValue", once, on = INPUT)]
      DefaultValue(String),
-@@ -3888,6 +4135,10 @@ pub enum Prop {
+@@ -3888,6 +4145,10 @@ pub enum Prop {
      /// `masked`: the text is hidden (passwords).
      #[prop(js = "masked", on = INPUT)]
      Secure(bool),
@@ -5593,7 +5632,7 @@ index c1d8952..34a4133 100644
      /// `keyboardType`: the keyboard layout.
      #[prop(js = "keyboardType", on = INPUT)]
      KeyboardType(KeyboardType),
-@@ -4315,6 +4566,8 @@ pub enum NativeProp {
+@@ -4315,6 +4576,8 @@ pub enum NativeProp {
      /// What a web view or video loads, as Rust sets it (TS sets `src`,
      /// `html` and `baseUrl`).
      Source(WebSource),
@@ -5602,7 +5641,7 @@ index c1d8952..34a4133 100644
      /// `src` of a web view or video: the URL it loads.
      #[prop(js = "src", on = WEBVIEW | VIDEO, shared)]
      Src(Option<Arc<str>>),
-@@ -4645,7 +4898,16 @@ mod tests {
+@@ -4645,7 +4908,16 @@ mod tests {
                  Some((name, value.parse().ok()?))
              })
              .collect();
@@ -5619,7 +5658,7 @@ index c1d8952..34a4133 100644
              let prop = kind.prop_name().trim_start_matches("on");
              let mut name = String::new();
              for (i, c) in prop.chars().enumerate() {
-@@ -4662,7 +4924,7 @@ mod tests {
+@@ -4662,7 +4934,7 @@ mod tests {
          }
          assert_eq!(
              codes.len(),

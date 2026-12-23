@@ -4902,7 +4902,8 @@ Windows no longer makes the field report its text again. So the message box can 
 its newest write from one made on older text, and merge the older one (custody.md, "The write
 handshake"). Plain values,
 JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
-both types prints only the length and stamp. `EventPayload::Text` and `StampedEdit` also carry
+both types prints the length, the stamp and an edit's range, never the text, as does that of
+`EventPayload::Text`, the event that carries an edit. `EventPayload::Text` and `StampedEdit` also carry
 `splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
 (custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
 input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
