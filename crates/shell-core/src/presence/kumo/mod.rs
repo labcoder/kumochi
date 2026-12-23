@@ -27,7 +27,7 @@ mod presenter_tests;
 pub use coverage::{Placement as Quad, Span, device_spans, row_hulls};
 pub use expression::{Animator, Mood, Motion};
 pub use frame::{Eye, FrameState};
-pub use lift::{Body, HELD_WIDTH, Lift, PEEK_WIDTH, PERCH_WIDTH};
+pub use lift::{Body, HELD_WIDTH, Lift, PEEK_WIDTH, PERCH_WIDTH, SWING};
 pub use look::Look;
 pub use math::{Vec2, v2};
 pub use neck::{GooMismatch, GooShader, MAX_SCALE, Piece, Rect, SNAP_LEN};
