@@ -102,7 +102,7 @@ fn root(path: &str, system: Root) -> Option<usize> {
         (Root::Slash, [b'/', ..]) => 1,
         _ => return None,
     };
-    (!path[start..].starts_with(['/', '\\'])).then_some(start)
+    Some(start)
 }
 
 /// The end of the first `.mp4` in `path` that starts at `from` or later.
