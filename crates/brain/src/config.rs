@@ -327,7 +327,12 @@ impl Config {
         &self.view
     }
 
-    pub(crate) fn implicit_talk_back(&self) -> bool {
+    /// Whether installing `part` turns talk-back on now, which only a user who never chose gets.
+    pub(crate) fn turns_on_talk_back(&self, part: VoicePart) -> bool {
+        part.turns_on_talk_back() && self.implicit_talk_back()
+    }
+
+    fn implicit_talk_back(&self) -> bool {
         self.table.as_ref().is_ok_and(|table| {
             table
                 .get(VOICE)
@@ -597,8 +602,8 @@ impl Config {
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
-            // Taken before it's staged: a check writes nothing.
-            SettingsOp::CheckLocalServer => {}
+            // Taken before they're staged: neither writes anything.
+            SettingsOp::CheckLocalServer | SettingsOp::ListLocalModels(_) => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })
@@ -653,14 +658,14 @@ impl Config {
     }
 
     /// Stages `part`'s install: it joins `installed`, and every other name stays. The first
-    /// spoken replies install also turns talk-back on, unless the user already chose.
+    /// install of a CPU voice also turns talk-back on, unless the user already chose.
     ///
     /// # Errors
     /// As [`Config::stage`].
     pub(crate) fn stage_activate(&self, part: VoicePart) -> Result<Pending, ConfigError> {
         let (path, mut table) = self.editable()?;
         let voice = voice_mut(&mut table);
-        if part == VoicePart::SpokenReplies && self.implicit_talk_back() {
+        if self.turns_on_talk_back(part) {
             voice.insert(TALK_BACK.to_owned(), Value::Boolean(true));
         }
         listed_add(voice, INSTALLED, part);

@@ -218,6 +218,14 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 - **Phonon 31M English** and the **Juniper** voice by Gradium, licensed under Apache-2.0, from
   [gradium/phonon-31m-en](https://huggingface.co/gradium/phonon-31m-en) and
   [gradium/phonon-voices](https://huggingface.co/gradium/phonon-voices).
+- **Supertonic 3** by Supertone, licensed under the BigScience Open RAIL-M License
+  ([full text](assets/licenses/BigScience-Open-RAIL-M.txt)), from
+  [Supertone/supertonic-3](https://huggingface.co/Supertone/supertonic-3). Kumochi uses the int8
+  ONNX export by the sherpa-onnx project
+  (`csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11`), which quantizes and converts the
+  weights. Paragraph 5 and Attachment A of the license restrict what anyone may use the model for,
+  including giving medical advice, impersonating someone without their consent, and spreading
+  machine-made content without saying it is machine-made. Nothing offers this part yet.
 - **LFM3-Audio 2B** by Liquid AI (`Q4_K_M` weights and the `Q8_0` audio projector), licensed under
   the LFM Open License v1.0, from
   [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). Section 5
