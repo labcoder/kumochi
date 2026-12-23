@@ -498,12 +498,14 @@ enum Viewport {
 struct ListViewport {
     measured: Option<(u64, Viewport)>,
     page_attempt: Option<PageAttempt>,
-    edge_wake: Option<u64>,
+    toward_newer: Option<(u64, bool)>,
 }
 
 struct PageAttempt {
     visit: u64,
     mapping: Mapping,
+    fitting: bool,
+    refused: bool,
     receipt: Option<async_channel::Receiver<bool>>,
 }
 

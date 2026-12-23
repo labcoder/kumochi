@@ -1,7 +1,7 @@
 //! Reader position, list measurement and keyboard navigation for one mounted conversation.
 
 use kumochi_shell_core::threads::{
-    HistoryEdge,
+    HistoryAnchor, HistoryEdge,
     chat::{Mapping, Reading, Row, RowKey, Tail},
 };
 use nsh_core::element::{ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn};
@@ -31,6 +31,16 @@ enum ScrollIntent {
 struct Edges {
     start: bool,
     end: bool,
+}
+
+impl Edges {
+    fn at_start(pos: Option<ListScrollPosition>) -> bool {
+        pos.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP)
+    }
+
+    fn fitting(self) -> bool {
+        self.start && self.end
+    }
 }
 
 impl ScrollIntent {
@@ -178,18 +188,16 @@ impl List {
     }
 
     pub(super) fn scrolled(self, event: &ReaderScrollEvent) {
-        if !self.active.get_untracked() || event.delta.y.0 == 0.0 {
+        if !self.accepts(Some(event.scope)) || event.delta.y.0 == 0.0 {
             return;
         }
         let c = self.conversation;
-        if self.visit.get_untracked() != Some(event.scope) {
-            return;
-        }
         let Some(current) = self.current_mapping() else {
             return;
         };
         let basis = self.delta_basis.replace(None);
         self.invalidate();
+        self.toward(event.scope, event.delta.y.0);
         let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
         if !event.offset_installed {
             self.pause(current);
@@ -199,8 +207,12 @@ impl List {
         }
         let same_layout =
             current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
-        if same_layout {
-            self.rearm_edge(mapping);
+        if same_layout
+            && self
+                .attempted_page(Some(event.scope))
+                .is_some_and(|(previous, fitting)| fitting && previous != mapping)
+        {
+            self.viewport.with(|state| state.page_attempt = None);
         }
         let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
         if !event.geometry_available || !same_layout || event.size != size {
@@ -224,26 +236,17 @@ impl List {
             self.follow_measured_end(mapping);
             return;
         }
-        let edge = self.page_edge(
-            Edges {
-                start: event.offset.y.0 <= 0.0,
-                end,
-            },
-            ScrollIntent::after_motion(event.delta.y).preferred(),
-        );
+        let edges = Edges {
+            start: event.offset.y.0 <= 0.0,
+            end,
+        };
         let index = event.row.as_deref().and_then(|tag| {
             let (host, index) = tag.rsplit_once(':')?;
             (host == event.host)
                 .then(|| index.parse::<usize>().ok())
                 .flatten()
         });
-        let anchor = index.and_then(|i| {
-            c.chat.with(|chat| {
-                chat.read(|threads, rows, _| {
-                    rows.measured_anchor(threads, mapping, i, event.inset.0.max(0.0))
-                })
-            })
-        });
+        let anchor = index.and_then(|i| self.measured_anchor(mapping, i, event.inset));
         let reading = anchor.map_or(Reading::Paused, Reading::At);
         if let Some(a) = anchor {
             self.track_viewport(Viewport::Measured);
@@ -273,9 +276,14 @@ impl List {
                 c.known_end.replace(Some(place));
             }
         }
-        self.report_reading(mapping, reading, edge);
         if anchor.is_none() {
+            if !edges.start && !edges.end {
+                self.report_reading(mapping, reading, HistoryEdge::Inside, edges);
+            }
             self.remeasure();
+        } else {
+            let edge = self.page_edge(mapping, edges, HistoryEdge::Inside);
+            self.report_reading(mapping, reading, edge, edges);
         }
     }
 
@@ -323,7 +331,7 @@ impl List {
         self.read_after(ScrollIntent::Read(HistoryEdge::Inside));
     }
 
-    fn attempted_page(self, visit: Option<u64>) -> Option<Mapping> {
+    fn attempted_page(self, visit: Option<u64>) -> Option<(Mapping, bool)> {
         self.viewport.with(|state| {
             let attempt = state.page_attempt.as_mut()?;
             if Some(attempt.visit) != visit {
@@ -334,90 +342,92 @@ impl List {
                     Ok(true) => attempt.receipt = None,
                     Err(async_channel::TryRecvError::Empty) => {}
                     Ok(false) | Err(async_channel::TryRecvError::Closed) => {
-                        state.page_attempt = None;
-                        state.edge_wake = visit;
-                        return None;
+                        attempt.receipt = None;
+                        attempt.refused = true;
                     }
                 }
             }
-            Some(attempt.mapping)
+            (!attempt.refused).then_some((attempt.mapping, attempt.fitting))
         })
     }
 
-    fn rearm_edge(self, mapping: Mapping) -> bool {
-        if self
-            .attempted_page(self.visit.get_untracked())
-            .is_some_and(|attempted| attempted != mapping)
-        {
-            self.viewport.with(|state| state.page_attempt = None);
-            true
-        } else {
-            false
-        }
+    fn toward(self, visit: u64, dy: f32) {
+        self.viewport
+            .with(|state| state.toward_newer = Some((visit, dy > 0.0)));
     }
 
     pub(super) fn wheel(self, visit: Option<u64>, event: &WheelEvent) {
         let (x, y) = event.delta.xy();
-        if self.accepts(visit)
+        if let Some(scope) = visit
+            && self.accepts(visit)
             && !event.modifiers.ctrl
             && !event.modifiers.shift
             && y.abs() > x.abs()
-            && let Some(mapping) = self.current_mapping()
-            && (self.rearm_edge(mapping) || self.viewport.with(|state| state.edge_wake == visit))
         {
-            self.check_edge(visit);
+            self.toward(scope, y);
+            let replaced = self.attempted_page(visit).is_some_and(|(previous, _)| {
+                self.current_mapping()
+                    .is_some_and(|current| current != previous)
+            });
+            if replaced {
+                self.viewport.with(|state| state.page_attempt = None);
+            }
+            if replaced || self.viewport.with(|state| {
+                state.page_attempt.as_ref().is_some_and(|p| p.visit == scope && p.refused)
+                    || matches!(state.measured, Some((v, Viewport::OffsetNotInstalled | Viewport::NeedsMeasurement)) if v == scope)
+            }) {
+                self.check_edge(visit);
+            }
         }
     }
 
     pub(super) fn check_edge(self, visit: Option<u64>) {
-        if !self.accepts(visit) || self.attempted_page(visit).is_some() {
-            return;
-        }
-        self.viewport.with(|state| state.edge_wake = visit);
-        if !self
-            .conversation
-            .page
-            .with_untracked(|p| p.older || p.newer)
+        if self.accepts(visit)
+            && self
+                .conversation
+                .page
+                .with_untracked(|p| p.older || p.newer)
         {
-            return;
+            let serial = self.serial.get();
+            request_animation_frame(move |_| {
+                if self.accepts(visit) && self.serial.get() == serial {
+                    self.read_after(ScrollIntent::CheckEdge);
+                }
+            });
         }
-        let serial = self.serial.get();
-        request_animation_frame(move |_| {
-            if self.accepts(visit) && self.serial.get() == serial {
-                self.read_after(ScrollIntent::CheckEdge);
-            }
-        });
     }
 
-    fn page_edge(self, edges: Edges, preferred: HistoryEdge) -> HistoryEdge {
+    fn page_edge(self, mapping: Mapping, edges: Edges, preferred: HistoryEdge) -> HistoryEdge {
         let visit = self.visit.get_untracked();
-        if (!edges.start && !edges.end) || self.attempted_page(visit).is_some() {
-            self.viewport.with(|state| state.edge_wake = None);
-            return HistoryEdge::Inside;
-        }
         let c = self.conversation;
-        if c.chat
-            .with(|chat| chat.read(|threads, _, _| threads.reading()))
+        if (!edges.start && !edges.end)
+            || self
+                .attempted_page(visit)
+                .is_some_and(|(attempted, fitting)| attempted == mapping || fitting)
+            || c.chat
+                .with(|chat| chat.read(|threads, _, _| threads.reading()))
         {
-            self.viewport.with(|state| state.edge_wake = visit);
             return HistoryEdge::Inside;
         }
-        let edge = c.page.with_untracked(|p| {
+        let toward_newer = preferred == HistoryEdge::Newer
+            || preferred == HistoryEdge::Inside
+                && self
+                    .viewport
+                    .with(|state| state.toward_newer == visit.map(|v| (v, true)));
+        c.page.with_untracked(|p| {
             let older = edges.start && p.older;
             let newer = edges.end && p.newer;
-            if older && (!newer || preferred != HistoryEdge::Newer) {
+            if older && (!newer || !toward_newer) {
                 HistoryEdge::Older
             } else if newer {
                 HistoryEdge::Newer
             } else {
                 HistoryEdge::Inside
             }
-        });
-        self.viewport.with(|state| state.edge_wake = None);
-        edge
+        })
     }
 
-    fn report_reading(self, mapping: Mapping, reading: Reading, edge: HistoryEdge) {
+    fn report_reading(self, mapping: Mapping, reading: Reading, edge: HistoryEdge, edges: Edges) {
         let receipt = self
             .visit
             .get_untracked()
@@ -428,6 +438,8 @@ impl List {
                     state.page_attempt = Some(PageAttempt {
                         visit,
                         mapping,
+                        fitting: edges.fitting(),
+                        refused: false,
                         receipt: Some(receipt),
                     });
                 });
@@ -436,9 +448,25 @@ impl List {
         self.send(Input::Scrolled(mapping, reading, edge, receipt));
     }
 
+    fn measured_anchor(
+        self,
+        mapping: Mapping,
+        index: usize,
+        offset: Points,
+    ) -> Option<HistoryAnchor> {
+        self.conversation.chat.with(|chat| {
+            chat.read(|threads, rows, _| {
+                rows.measured_anchor(threads, mapping, index, offset.0.max(0.0))
+            })
+        })
+    }
+
     fn read_after(self, intent: ScrollIntent) {
         let extent = if !matches!(intent, ScrollIntent::Read(_))
-            || self.conversation.page.with_untracked(|p| p.newer)
+            || self
+                .conversation
+                .page
+                .with_untracked(|p| p.older || p.newer)
         {
             HistoryEdge::Newer
         } else {
@@ -453,34 +481,29 @@ impl List {
                 self.follow_measured_end(mapping);
                 return;
             }
-            let start = pos.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP);
-            if intent == ScrollIntent::CheckEdge && !start && !end {
-                self.viewport.with(|state| state.edge_wake = None);
+            let edges = Edges {
+                start: Edges::at_start(pos),
+                end,
+            };
+            if intent == ScrollIntent::CheckEdge && !edges.start && !edges.end {
+                if pos.is_none() {
+                    self.track_viewport(Viewport::NeedsMeasurement);
+                }
                 return;
             }
             let anchor = pos.and_then(|pos| {
-                c.chat.with(|chat| {
-                    chat.read(|threads, rows, _| {
-                        rows.measured_anchor(
-                            threads,
-                            mapping,
-                            usize::try_from(pos.index).ok()?,
-                            pos.offset.0.max(0.0),
-                        )
-                    })
-                })
+                self.measured_anchor(mapping, usize::try_from(pos.index).ok()?, pos.offset)
             });
             if intent == ScrollIntent::CheckEdge && anchor.is_none() {
-                self.viewport.with(|state| state.edge_wake = None);
                 return;
             }
-            let edge = self.page_edge(Edges { start, end }, intent.preferred());
+            let edge = self.page_edge(mapping, edges, intent.preferred());
             if intent == ScrollIntent::CheckEdge {
                 if edge == HistoryEdge::Inside {
                     return;
                 }
-                if start && end {
-                    self.report_reading(mapping, c.reading.get_untracked(), edge);
+                if edges.fitting() {
+                    self.report_reading(mapping, c.reading.get_untracked(), edge, edges);
                     return;
                 }
             }
@@ -496,9 +519,9 @@ impl List {
                     })
                 }));
                 c.reading.set(Reading::At(a));
-                self.report_reading(mapping, Reading::At(a), edge);
-            } else if edge != HistoryEdge::Inside {
-                self.report_reading(mapping, Reading::Paused, edge);
+                self.report_reading(mapping, Reading::At(a), edge, edges);
+            } else if pos.is_some() && edge != HistoryEdge::Inside {
+                self.report_reading(mapping, Reading::Paused, edge, edges);
             }
             if let Some(pos) = pos
                 && let Some(key) = c
@@ -570,7 +593,6 @@ impl List {
 
     fn follow_measured_end(self, mapping: Mapping) {
         self.delta_basis.replace(None);
-        self.viewport.with(|state| state.edge_wake = None);
         self.track_viewport(self.followed_viewport());
         self.confirm_depth(self.height.get_untracked());
         self.conversation.passage.replace(None);
@@ -661,22 +683,13 @@ impl List {
     }
 
     pub(super) fn older(self) {
-        self.at_viewport(HistoryEdge::Inside, move |mapping, position, _, _| {
+        self.at_viewport(HistoryEdge::Newer, move |mapping, position, _, end| {
             let c = self.conversation;
             if !c.page.with_untracked(|p| p.older) {
                 return;
             }
-            let anchor = position.and_then(|position| {
-                c.chat.with(|chat| {
-                    chat.read(|threads, rows, _| {
-                        rows.measured_anchor(
-                            threads,
-                            mapping,
-                            usize::try_from(position.index).ok()?,
-                            position.offset.0.max(0.0),
-                        )
-                    })
-                })
+            let anchor = position.and_then(|pos| {
+                self.measured_anchor(mapping, usize::try_from(pos.index).ok()?, pos.offset)
             });
             let reading = anchor.map_or(Reading::Paused, Reading::At);
             if anchor.is_some() {
@@ -685,7 +698,15 @@ impl List {
             } else {
                 self.keep_place();
             }
-            self.report_reading(mapping, reading, HistoryEdge::Older);
+            self.report_reading(
+                mapping,
+                reading,
+                HistoryEdge::Older,
+                Edges {
+                    start: Edges::at_start(position),
+                    end,
+                },
+            );
         });
     }
 

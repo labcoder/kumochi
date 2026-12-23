@@ -3128,6 +3128,108 @@ fn apply_reader_inputs(m: &mut Mounted) {
     }
 }
 
+fn keep_paging_when_a_replacement_leaves_the_view_clamped(toward: HistoryEdge) {
+    let newer = toward == HistoryEdge::Newer;
+    let mut m = Mounted::ending_at(4, 300);
+    if newer {
+        m.chat.fixture_update(|threads, _| {
+            for before in [101, 51] {
+                threads.older_events();
+                let next = (before > 51).then_some(before - 50);
+                reply(
+                    threads,
+                    &older(Some(before)),
+                    before - 50..=before - 1,
+                    next,
+                );
+            }
+        });
+        m.change(Change::Publish);
+    }
+    let (first, last) = m.window();
+    let before = if newer { m.end() } else { 0.0 };
+    m.move_to(if newer { before - 120.0 } else { 120.0 });
+    apply_reader_inputs(&mut m);
+    let mut sample = m.sample_to(before);
+    sample.row = None;
+    sample.row_size = Size::default();
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+    let more = |cursor| PageOf::EventsAfter {
+        thread: MAIN,
+        after: EventId(cursor),
+    };
+    m.chat.fixture_update(|threads, _| {
+        if newer {
+            reply(threads, &more(last), last + 1..=last + 50, Some(last + 50));
+        } else {
+            reply(
+                threads,
+                &older(Some(first)),
+                first - 50..=first - 1,
+                Some(first - 50),
+            );
+        }
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    let (first_after, last_after) = m.window();
+    assert_ne!(
+        (first, last),
+        (first_after, last_after),
+        "installed replacement"
+    );
+    for _ in 0..4 {
+        m.move_to(if newer { m.end() } else { 0.0 });
+        m.flush(Frames::ReaderSample);
+    }
+    let clamp = if newer { m.end() } else { 0.0 };
+    let installed = m.physical_sample();
+    assert_eq!(
+        installed.offset.y.0, clamp,
+        "the new mapping is at its clamp"
+    );
+    let wheel = scroll_host(&installed);
+    scroll::wheel(
+        &wheel,
+        point(px(0.0), px(if newer { 110.0 } else { -110.0 })),
+    );
+    assert_eq!(
+        wheel.reader.take(),
+        None,
+        "no changed reader offset reaches the app"
+    );
+    m.core.component_event(
+        m.list(),
+        if newer {
+            EventKind::LoadMore
+        } else {
+            EventKind::LoadMoreAtStart
+        },
+        &EventPayload::None,
+    );
+    apply_reader_inputs(&mut m);
+    let next = if newer {
+        more(last_after)
+    } else {
+        older(Some(first_after))
+    };
+    m.chat.fixture_update(|threads, _| {
+        assert!(threads.reading(), "the measured clamp owes the next page");
+        let _ = request(threads, &next);
+    });
+}
+
+#[test]
+fn a_long_older_clamp_outlives_the_previous_admission_receipt() {
+    keep_paging_when_a_replacement_leaves_the_view_clamped(HistoryEdge::Older);
+}
+
+#[test]
+fn a_long_newer_clamp_outlives_the_previous_admission_receipt() {
+    keep_paging_when_a_replacement_leaves_the_view_clamped(HistoryEdge::Newer);
+}
+
 #[test]
 fn the_measured_older_edge_requests_history_without_direction_from_the_receipt() {
     let mut m = Mounted::new(1);

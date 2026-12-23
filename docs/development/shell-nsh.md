@@ -4950,18 +4950,16 @@ row; it never consults a newer engine layout. Both backends find that row with t
 runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping or superseded command cannot supply the offset for
-a page request. Chat can use a complete installed sample for the current layout, or measure
-the active list after restoration, a list edge notification or a wheel action. The measured
-edge, available cursor and absence of a pending read authorize paging, not the last motion's
-direction. Direction still distinguishes a reader returning to follow the newest message from
-a layout clamp. A visit can request one page passively; new reader movement or a wheel action
-on a subsequent mapping can continue, as can explicit history navigation. A page reply by
-itself never re-arms the request, so opening or restoring a short view cannot cascade.
-An edge notification held up by an in-flight read can be checked again when that read
-finishes or on the next wheel action. The shell acknowledges paging only when the model
-admits the queued request; rejection or a discarded request doesn't spend the passive
-allowance. Page Down at the true newest end resumes following even when the whole page
-also fits at the older edge.
+a page request. Opening, restoration, and edge notifications can all wake a fresh measurement.
+The same rule handles both edges: a current viewport is at an edge, that side has more history,
+and no page is pending. Direction chooses between two eligible edges in a fitting list and
+distinguishes a reader returning to follow the newest message from a layout clamp. A page
+proposal without a mounted row waits to measure the reader's anchor instead of paging from a
+guess. The shell acknowledges only an admitted page. Its receipt suppresses another proposal
+for the same mapping, not a still-clamped scrollable view on a newer mapping. A scrollable
+view restores by anchor after the reply; a fitting view allows one passive page across page
+replacements and needs deliberate input before another. Page Down at the true newest end
+resumes following even when the whole page also fits at the older edge.
 The ordinary coalesced `on_scroll` is unchanged.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
