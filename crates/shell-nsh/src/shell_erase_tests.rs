@@ -2028,6 +2028,7 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     shell.check.start = Some(Box::new(|_, _| panic!("capture must not start")));
