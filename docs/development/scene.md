@@ -75,16 +75,30 @@ the scene-state validator, not the typed parser.
 `put` accepts `line`, `arrow`, `path`, `shape`, `text`, `callout`, `highlight`,
 `diagram`, `node`, `edge`, `table`, `row`, `chart`, `series`, `anim`, `mermaid`,
 `view3d` and `solid`.
-Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an
-omitted step or edge id gets a placeholder until the brain assigns it to the run and draw
-call, before admission. An authored id is never remapped. Mermaid compilation preserves
+Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an omitted
+step, edge, row, series or shape id gets a placeholder until the brain assigns it to the run and
+draw call, before admission. An authored id is never remapped. Mermaid compilation preserves
 source node and named-group ids and privately generates the root, anonymous-group and edge ids.
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
 
-At draw-tool intake, a node whose `shape` is a name the format doesn't have is a plain box, so
-a made-up name such as `cloud` doesn't cost another model call. A number there is still refused,
-and the stored record reader refuses an unknown name.
+At draw-tool intake, a record the strict reader refuses is read once more with its small slips
+taken as what they plainly mean (`parse/slips.rs`), then goes through the strict reader again. One
+table there says which fields each rule covers:
+
+- A colour ignores case and expands `#rgb`. An unknown colour or style word, such as a node shape
+  `cloud`, uses the field's default. A few synonyms are read, such as `above`, `LR` or `rectangle`.
+- `"2"`, `400.0`, `"300ms"` and `"true"` are read as the number or flag, a number where text belongs
+  as that text, and `{"x":1,"y":2}` or `"home"` as a point or a reference, only where one point
+  belongs: a bare one in place of a list, or of a key's time and value, is refused. A timing that
+  makes no sense is left out.
+- `null` counts as missing. A style or placement field on a kind that doesn't have it is left out,
+  but `x` and `y` only on a node, edge, diagram or table, which the layout places.
+- A row, series or shape without an id gets one as an edge does, and a missing `alt` uses `title`.
+
+What would change the meaning or lose content stays refused: an unknown shape or chart `kind`, any
+other extra field, an unknown colour in `set`, a malformed id, and everything past a limit. The
+stored record reader takes none of these slips.
 
 Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
@@ -96,6 +110,11 @@ so for two distinct points it is read as signed canvas pixels of bow instead.
 Intake then caps the fraction at ±1 (a quarter-span bow), also for references
 or coincident points where no length is available. Waypoints still take precedence.
 The stored record reader never reinterprets a bend.
+Draw-tool intake also reads an opacity above 1 but below 2 as 1, and leaves out a connector's or
+path's `width` of 0 and a highlight's `pad` of 0. From 2 up an opacity could be a percentage, so it
+stays refused. On an overlay, an `anim` whose target was never drawn is left out when the rest of
+its step is valid and still changes the drawing (`SceneState::without_lone_anims`). An `anim` on an
+object since removed, and any other reference to a missing object, is refused.
 When a `line` or `arrow` references a shape, it starts or stops at the shape's
 outline, not its label or bounding box. Preparation trims the ends of the authored
 waypoint or bend path and aims arrowheads along the remaining stroke, just as
@@ -108,7 +127,7 @@ moving a shape later doesn't move its connector.
 Screen/capture anchors are absent, not ignored; a `highlight` or `callout` may also target a
 `{"box":[x,y,w,h]}`, as used by the screen surface below.
 
-Line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
+In a stored record, line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
 2 by default; 0 draws the shape without an outline, and negative widths are refused. A
 rect's `radius` of 0 gives square corners, as when it is left out. The offered schema
 states these minimums and the positive bounds of circle `r`, path `scale`, text `size`,
@@ -768,6 +787,8 @@ remaining property rules. Admission expands bounded Mermaid sources before check
 the executable candidate; callers still submit and persist the original typed step.
 
 Ids, including dropped or removed ids, stay reserved for the scene's lifetime.
+`SceneState::reserved_ids` exposes both ID sets for callers allocating fresh IDs, including IDs
+created by Mermaid compilation even when its step was dropped.
 An identical typed step id is a no-op even after its step was dropped; a conflicting
 payload is an error. The 64-step cap counts all lifetime commits, not just kept
 steps. Rejecting admission consumes neither ids, revisions nor global generations.
@@ -1768,20 +1789,37 @@ An edge's `in` must be exactly that least common diagram, or admission returns
 Preparation indexes children once and caches group depths for bottom-up placement;
 content unions retain identifier order and ranked members retain handle order.
 
-An untitled, unboxed root still fits its own layout independently. Before routing
-cross-group edges, preparation checks its nodes and nested titled frames against
-ungrouped nodes at rest. Faded-out boxes and frames still reserve their space.
-Empty space inside an unframed group is free. On overlap the new ungrouped nodes
-move together, to the right on a wide overlay or below the occupied rows. If the
-ungrouped node was there first, the root's new members move instead, to the left
-when space permits. A new nested group moves with its contents. This placement
-does not move earlier nodes, but a later glide to keep a new box in view can.
-It clears the occupied span rather than finding the nearest gap, and does not
-avoid loose tables, text or shapes. Replay follows the same rule, even if a
-later removal hides the original overlap.
-On a very tall inline drawing, separating groups can push a later step past
-the 20,000-unit coordinate limit, so the step or a saved drawing containing
-it is refused rather than crashing on reopen.
+An untitled, unboxed root still fits its own layout independently, and a chart or table without a
+`box` starts at the canvas origin. Before arrows and labels attach, `compound::place_unplaced` moves
+each new thing without a position off everything else at rest:
+
+- What moves: an untitled diagram, a chart or a table on its own; the step's ungrouped nodes and
+  titled groups together, since they share one ranking; and the nodes and groups a step adds directly
+  to an untitled, boxless diagram drawn earlier, together.
+- What is in the way: nodes, titled frames, tables, charts, and hand-placed text, shapes and paths,
+  wherever they come in the step. Faded-out ones count. Lines, arrows, callouts and highlights don't,
+  and empty space inside an unframed group is free. Things still waiting for a place are not in the
+  way; they are placed in the order the model wrote them.
+- Where it goes: a thing that covers nothing keeps its place. Otherwise it goes right of what is in
+  the way if the overlay canvas has room, or below. New boxes of an earlier diagram try left, right
+  and below.
+
+Nothing drawn earlier moves, and nothing the model placed. The move is part of the object's own
+transform, so later steps keep it. `Fit::shift` holds it for a diagram too, which then grows as if it
+had not moved. A glide that brings a new box into view is left out when the diagram would slide over
+something it doesn't cover now. Screen marks are not touched.
+
+**Known limit:** a box added later to a titled group can still cover a neighbor, and so can the
+group's frame, which grows with it. The same goes for a thing with no free place, a chart or table
+inside a group, a table that gains rows, a box added to a group nested in another, and a callout that
+widens a titled group. A place is free only within
+10,000 units of the origin, counting the thing's own animations. That is half the coordinate limit,
+which leaves the step's arrows, marks and entrances the rest.
+
+A step that fails with its things moved is prepared again with them unmoved. Replay and a reopened
+drawing follow the same rules, even if a later removal hides the original overlap. When a saved
+drawing doesn't replay, all of it is replayed unmoved, so one saved before this rule still opens.
+`LayoutState::unplaced` remembers that, so the drawing's later steps leave their new things too.
 
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
@@ -2294,7 +2332,9 @@ Series draw in by default, without an explicit `enter`.
 Log ticks use whole decades. Automatic log domains round out to decades; an explicit
 window containing no whole decade has no tick labels.
 Stacks accumulate positive and negative bar values separately. Pie normalization
-includes every attached series, not only the first. Empty/zero-range/zero-total
+includes every attached series, not only the first. A slice's arc takes its share of a full
+circle's 120 pieces, at least one, so a pie with 40 slices stays within the paint limit; admission
+still reserves 120 for each slice. Empty/zero-range/zero-total
 data is valid; admission rejects nonpositive log values and negative pie values.
 Series and pie slices take theme colors in order and repeat after eight; an explicit
 pie series color affects its first slice. Grouped bars with numeric x coordinates
@@ -2848,9 +2888,10 @@ told: the sources' start, then `ScreenRelease`. An input before the start is old
 picture and isn't seen. What it set off can still reach the screen after the picture (a click
 whose page lands late), with no later event to see, and the order can't close that.
 
-### Durable cloud redraw with a spare slot
+### Durable redraw with a spare slot
 
-A cloud model's direct `draw` can replace its thread's overlays without deleting them first.
+A cloud model's direct `draw` or Claude Code's authorized MCP `draw` can replace its thread's
+overlays without deleting them first.
 When the successor has something to paint, there is a spare slot, and the painted, semantic
 and retained layout charges fit for both sets, the brain stores it with no clears. It pins the old
 scene IDs, revisions, cuts and authors. The first matching `StepShown` for any kept step of
@@ -2858,9 +2899,6 @@ the successor clears only originals that still match those pins; a changed or di
 original does not cancel the successor. `StepReady` does not authorize deletion. Before the
 clear is submitted, a shell refusal or Stop clears only the successor. Disconnect forgets
 the hold and deletes neither drawing, including when the first write is still in flight.
-Both drawings can overlap after reconnecting. The extra saved drawing occupies a stage slot,
-so adding a kept drawing can evict another task's drawing. PR 2 (OSC-1906) must prevent that
-extra eviction without deleting either saved drawing.
 Provider failure alone does not clear a saved drawing. A hidden host may not paint until it
 is visible again, so elapsed time alone leaves both drawings saved.
 
@@ -2872,19 +2910,27 @@ the stage. After the old clear is submitted, the redraw no longer rolls back the
 A refusal before paint then reports the loss through the existing replacement notice.
 If the process stops before the old clear commits, recovery may show both.
 
-Four occupied slots, a redraw that fits only when its prior drawings leave, a redraw with another
-step already queued (including from a companion call), and a replacement that must retire an
-unpainted speech-start step still use the same-write replacement below. A Stop cut can drop that
-step's objects while its promised speech frames still need the retirement marker, so that redraw
-also uses the same-write path.
-So do local draws, redraws replacing a local drawing, and Claude Code's MCP draws. That preserves
-the visual handoff, speech promise's ordering and full-stage redraws. On those paths, or after
-another write ends the hold, failure before paint can still lose the old drawing. The visual
-hold is not a durable backup.
+Limits that remain:
+
+- With four occupied slots, or whenever the replacement can't coexist with the old drawing, the
+  same-write path can durably clear the old drawing before first paint. If the replacement is
+  refused before that paint, the old drawing is lost. The visual hold is not a durable backup.
+- After Stop cuts an unpainted narrated step, its promised speech still needs the retirement
+  marker. That redraw also uses the same-write path and can lose the old drawing before first
+  paint.
+- A spare-slot disconnect before first paint keeps both drawings but loses the association.
+  They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
+  evict another task's oldest drawing.
+- For local-model redraws, even a free slot doesn't protect the old drawing.
+  They use the existing same-write path. After that write, Stop or a refusal before the first
+  paint can remove the replacement too, leaving neither drawing.
+
+A redraw with another step already queued (including a multi-step Claude Code call) or one
+replacing a local drawing also uses the same-write path. These paths preserve the visual handoff
+and speech ordering, not the old drawing on refusal.
 
 On the spare-slot path both drawings can overlap at the swap for as long as the successor's
 paint report and the old drawing's removal take. That interval has not been measured.
-The follow-up for full-stage redraws (OSC-1906) also removes this overlap.
 
 ### Bounded visual replacement
 

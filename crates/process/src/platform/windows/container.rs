@@ -182,6 +182,9 @@ impl Container {
     fn open_once(name: &[u16], file: &Path) -> Result<Self, (&'static str, io::Error)> {
         let used = open_use(file, FILE_GENERIC_READ, FILE_SHARE_READ, 0)
             .map_err(|error| ("use", error))?;
+        // Windows says a profile another process is still making already exists, and can give its
+        // folder too, but a worker can't start in it yet. So one process makes or finds it at a time.
+        used.try_lock().map_err(|error| ("use", error.into()))?;
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated, no capabilities are passed, and `sid` is writable.
         let created = unsafe {
@@ -203,6 +206,7 @@ impl Container {
         }
         let sid = copied_sid(&OwnedSid(sid)).map_err(|error| ("copy", error))?;
         let folder = folder(&sid).map_err(|error| ("folder", error))?;
+        used.unlock().map_err(|error| ("use", error))?;
         Ok(Self { sid, folder, used })
     }
 

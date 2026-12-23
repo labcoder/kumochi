@@ -84,6 +84,14 @@ pub struct PrepareInput {
     paint_cap: Option<crate::display::PaintWork>,
     report_cuts: bool,
 }
+/// What happens to new things without a position that cover something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unplaced {
+    /// They move off it.
+    Move,
+    /// They stay, as a drawing that only fits that way needs.
+    Leave,
+}
 impl PrepareInput {
     /// Joins commit-time sizing facts with the immediately preceding prepared state.
     /// # Errors
@@ -264,6 +272,19 @@ pub enum PrepareError {
     /// Semantic or measured geometry validation failed.
     #[error(transparent)]
     Layout(#[from] StepError),
+}
+impl PrepareError {
+    /// Whether moving new things can cause this, by its coordinates or the work it generates.
+    fn may_come_from_a_move(&self) -> bool {
+        match self {
+            Self::Layout(error) => matches!(
+                error.code,
+                crate::ErrorCode::OutOfRange | crate::ErrorCode::TransformOverflow
+            ),
+            Self::OverPaintWork | Self::OverResidency => true,
+            Self::Cancelled | Self::Stale | Self::TextMeasure | Self::OverLabelPage => false,
+        }
+    }
 }
 impl From<crate::ErrorCode> for PrepareError {
     fn from(code: crate::ErrorCode) -> Self {

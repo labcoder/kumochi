@@ -631,7 +631,8 @@ impl crate::runtime::Brain {
         &self,
         recipient: Option<(ConnectionKind, &ModelSlug)>,
     ) -> ScreenHolds {
-        let consent = Consent::new(self.show_screen_enabled(), self.holds.typed.on());
+        let typed = self.holds.typed.on() && self.show_screen_settled_off();
+        let consent = Consent::new(self.show_screen_enabled(), typed);
         picture_gate(
             &self.coordinator,
             recipient,

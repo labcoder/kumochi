@@ -3560,14 +3560,16 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
 #[test]
 fn a_switched_off_screen_goes_only_with_a_ticked_message() {
     let now = Instant::now();
-    let switched_off = || {
+    // The brain's offer and the saved choice each refuse a hold on their own.
+    let switched_off = |saved: bool| {
         let mut typed = typed_ready(now);
         let [mut off, _] = defaulted(1, &luna());
         let LinkEvent::Settings { view, .. } = &mut off else {
             unreachable!("a pair's settings");
         };
-        view.show_screen = false;
+        view.show_screen = !saved;
         typed.shell.apply(off);
+        assert_eq!(typed.shell.current_offer().is_none(), saved);
         let ScreenHolds::On {
             model,
             connection,
@@ -3588,7 +3590,8 @@ fn a_switched_off_screen_goes_only_with_a_ticked_message() {
         });
         typed
     };
-    let mut typed = switched_off();
+    assert!(switched_off(false).shell.current_offer().is_none());
+    let mut typed = switched_off(true);
     assert!(
         typed.shell.current_offer().is_none(),
         "a hold is voice only"
@@ -3598,7 +3601,7 @@ fn a_switched_off_screen_goes_only_with_a_ticked_message() {
         &typed.turns()[..],
         [DataToBrain::TextSubmit { screen: ScreenChoice::None, text, .. }] if text == "plain words"
     ));
-    let mut typed = switched_off();
+    let mut typed = switched_off(true);
     typed.send_pictured(WORDS, now);
     let lease = typed.covered(now);
     watch_started(&mut typed.shell, lease, now);

@@ -764,6 +764,13 @@ window inside its display's work area; it doesn't on macOS, where the text size 
 Where there is too little room, or the text grows while it is open, its body scrolls and its title
 and buttons stay in view.
 
+The question opens `AboveDock`, as the dock and its panel do, so an open dock stays open behind it.
+On Windows a topmost window goes over the others as it comes forward, so `binding::quit_on_top` puts
+Kumochi's back behind a shown question, without activating any: the panel and the dock that owns it
+after the panel moves or is clicked, the dock and its proxy after a confirmed dock pass, Kumo's own
+window as it is raised, and the puffs' sheet as it is placed. A hidden question is left alone. On macOS nothing puts them back: a
+click on the panel can still cover the question.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -797,6 +804,8 @@ states from `ui::control::Pressable`, set once there:
   even when a hotkey opened the window. Welcome's Esc doesn't need that focus: it listens on the
   app window's content root, where a key starts when nothing is focused, so it still works after
   the focused button disables. A text field still shows its focus, since it takes typing.
+  A question focuses Cancel as it mounts (`after_render`): any later and the dialog's first
+  control has the focus until then, and one in the question's text scrolls it down to itself.
   With Windows' Underline access keys on (`SPI_GETKEYBOARDCUES`, Settings > Accessibility >
   Keyboard), focus shows at all times, as Win32 then draws focus rectangles: at open, in a window
   a click opened, and after a press. Tooltips still wait for the keyboard. The Windows backend
@@ -1937,6 +1946,13 @@ of this changes a layout. `panel/large_text_tests.rs` mounts every section, the 
 both of Privacy's questions at each size, and fails on text or a control that is shortened,
 overlaps, or is cut by anything around it.
 
+Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
+its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
+in a chat row, when the sentence and its button don't fit on one line). A name is cut with "…" and
+keeps its whole self for a screen reader, and its buttons keep their size: Next and the message
+box's model chip take one line (`ui::button::cut_to_fit`), an open task's name two. The talk keys in
+an empty box are cut too, once they would leave the chip less than its smallest width (`CHIP_MIN`).
+
 **After a relaunch.** A window left open comes back where the system brings an app's windows
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open
 (`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
@@ -2089,11 +2105,12 @@ returns the viewport to the box. The footer also reveals an already focused edit
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
 the same box. The header and virtual history stay outside that viewport, and the editor's top
-focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
-automatically revealing the editor: its start comes into view on arrival and when the footers
-switch between shared and separate scrolling. The editor can sit partly out of view while that
-warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
-wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+focus-ring clearance is inside the composer's scroll clip in either layout. A local-draft reminder
+takes priority over automatically revealing the editor: its start comes into view on arrival
+and when the footers switch between shared and separate scrolling. The editor can sit partly out
+of view while that warning is up. In a shared footer the reminder is a reading stop, with arrow
+keys to scroll through wrapped copy. Send and a fresh Enter on the same editor still answer it,
+but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
@@ -2154,7 +2171,10 @@ reader's open and closed rows are kept per key until the reading life ends. The 
 without reprojecting the list. A stored row reads its entries when it opens and again only when
 the page changes.
 
-A native reader movement names the committed visit, viewport and row mapping. A layout clamp
+A native reader movement names the committed visit, viewport and row mapping. Chat opts into
+`reader_focus`: when revealing a focused control moves the list, the same reader samples as a
+wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
+off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
@@ -2166,7 +2186,11 @@ extent under the scrollbar's thumb, nor the scope that owns its pending measurem
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
-the end when needed (OSC-1747).
+the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
+the pump returns history to its newest page, keeping a first read already underway. The list
+starts a new reader visit even if the rows haven't changed yet, so a prior focus movement can't
+detach it. Typed, pictured and repeated messages count when queued, speech when the released
+hold gets its run. Background turns and incoming text have no such effect.
 The anchor reconciles to the measured end even if a row is shorter than estimated or the bounded
 history drops an old row as a new one arrives. A native overscroll remains under the platform's control.
 
@@ -2341,8 +2365,14 @@ flowchart LR
   and leaving the conversation cancels it.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
   by source, language, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still
-  to come, and drops the one unseen longest, never the one a mounted card shows, the old size included. With no
-  room, a card waits as it is until another goes.
+  to come, the old size included. Pictures no mounted card shows go first, unseen longest first. The
+  list keeps cards mounted past both its edges, so next come the cards at least the list's own height
+  off screen, farthest first. A position is a turn old when it is used, and that margin keeps an
+  ordinary scroll from reaching such a card in between. A longer jump can, and its picture is then
+  drawn again. The card keeps its buttons and an empty plate of the picture's size, so nothing being
+  read moves and the focus stays. It is drawn again once seen. If it can't be, for want of
+  room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
+  away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
   of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
@@ -2538,6 +2568,13 @@ sequenceDiagram
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
+  A redraw that lost the old drawing uses this same line and the peek's glance, only on
+  the connection and task that received the failure. When the presenter rejects saved stills
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
+  priority refusals, questions and Stop or Retry controls still take their places. Ordinary
+  reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -3400,7 +3437,8 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
+- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
+  [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
@@ -4484,7 +4522,7 @@ Kumochi's item, which has none, never heard it. The patch also gives Chat the ty
 backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
 offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
 rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
-trackpad and its glide, thumb, keys, selection autoscroll, release snaps) from commands, reveals,
+trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opted-in focus reveals) from commands,
 clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
@@ -4930,7 +4968,12 @@ runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
-no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
+no newer command superseded it. If the current list's offset was installed but row geometry
+was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
+Only that measurement can confirm an edge and ask for an older or newer page. A stale
+mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
+measured older edge; further motion at a native clamp need not produce another sample.
+The ordinary coalesced `on_scroll` is unchanged.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three

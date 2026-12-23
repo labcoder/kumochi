@@ -291,9 +291,8 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
     store.query_row(sql, [], |row| row.get(0)).expect("counted")
 }
 
-/// A server that reports no context size is taken to have a small one, so its model isn't offered
-/// drawing and is told to say so. Each turn asks first, so once one has loaded the model, the next
-/// is told how large its context really is and may draw.
+/// A server that reports no context size is offered compact drawing. Each turn asks first, so once
+/// the model has loaded and reports a large enough context, the next turn offers full drawing.
 #[tokio::test]
 async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
     let scratch = Scratch::new("local-turn-sized");
@@ -316,19 +315,28 @@ async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
         let (_, body) = turn.split_once("\r\n\r\n").expect("a body");
         let body: serde_json::Value = serde_json::from_str(body).expect("json");
         let told = body["messages"][0]["content"].as_str().expect("text");
+        let [tool] = body["tools"].as_array().expect("tools").as_slice() else {
+            panic!("the local request offers only draw");
+        };
+        assert_eq!(tool["function"]["name"], "draw");
+        let fields = tool["function"]["parameters"]["properties"]
+            .as_object()
+            .expect("draw properties");
         (
             body["max_tokens"].as_u64(),
-            body["tools"][0]["function"]["name"]
-                .as_str()
-                .map(str::to_owned),
+            fields.keys().cloned().collect::<Vec<_>>(),
             told.contains("You can't draw for the user in this conversation"),
         )
     });
     assert_eq!(
         sent.collect::<Vec<_>>(),
         [
-            (Some(1_024), None, true),
-            (Some(4_096), Some("draw".to_owned()), false)
+            (
+                Some(1_024),
+                ["alt", "links", "shapes"].map(str::to_owned).to_vec(),
+                false
+            ),
+            (Some(4_096), vec!["records".to_owned()], false)
         ]
     );
     brain.close().await;
@@ -351,7 +359,7 @@ async fn older_turns_that_no_longer_fit_are_left_out_and_said_once() {
         (3, "three", &["two", "three"], 1),
         (4, "four", &["three", "four"], 1),
     ] {
-        let text = format!("{name}: {}", "x".repeat(3_000));
+        let text = format!("{name}: {}", "x".repeat(2_400));
         answered(&mut brain, &scratch, turn, &text).await;
         let sent = turns(&asked).pop().expect("a turn");
         let found = ["one", "two", "three", "four"].map(|name| (name, format!("{name}: xxx")));

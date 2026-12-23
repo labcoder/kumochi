@@ -145,10 +145,14 @@ pub enum Effect {
     Prepare(PrepareJob),
     /// Run on a background executor, then pass the answer to [`Presenter::completed`].
     Recover(RecoveryJob),
+    RecoveryRejected,
     /// Run on a background executor, then pass the answer to [`Presenter::completed`].
     Admit(AdmitJob),
     /// A consumption refused as busy can be retried now, before this scene admits again.
-    ConsumptionReady { scene: SceneId, index: u32 },
+    ConsumptionReady {
+        scene: SceneId,
+        index: u32,
+    },
 }
 
 /// Every v1 scene the shell mirrors, and the work preparing them.
@@ -501,7 +505,7 @@ impl Presenter {
                     _ => None,
                 };
                 match late {
-                    Some(true) => self.abandon(now, &mut out)?,
+                    Some(true) => self.recovery_timed_out(now, &mut out)?,
                     Some(false) => {
                         if let Phase::Recovering(recovery) =
                             std::mem::replace(&mut self.phase, Phase::Assembling)
@@ -540,7 +544,7 @@ impl Presenter {
         }
         if matches!(&self.phase, Phase::Recovering(recovery) if now >= recovery.started + RECOVERY_DEADLINE)
         {
-            self.abandon(now, &mut out)?;
+            self.recovery_timed_out(now, &mut out)?;
         }
         self.pump_all(now, &mut out)?;
         Ok(out.finish())

@@ -30,6 +30,8 @@ mod draw_tool;
 mod drawing;
 #[path = "engine_tests.rs"]
 mod engines;
+#[path = "fallback_tests.rs"]
+mod fallback;
 #[path = "history_failure_tests.rs"]
 mod history_failure;
 #[path = "hold_tests.rs"]
@@ -55,7 +57,7 @@ mod scenes;
 #[path = "send_fence_tests.rs"]
 mod send_fence;
 #[path = "speech_tests.rs"]
-mod speech;
+pub(super) mod speech;
 #[path = "thread_op_tests.rs"]
 mod thread_ops;
 #[path = "tools_tests.rs"]

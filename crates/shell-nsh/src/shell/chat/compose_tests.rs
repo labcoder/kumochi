@@ -119,6 +119,186 @@ fn run_state(thread: u64, run: u64, phase: Phase) -> LinkEvent {
     }
 }
 
+fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(thread),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(origin),
+    }
+}
+
+#[test]
+fn a_late_drawing_failure_shows_in_the_mounted_box() {
+    const LINE: &str = "The replacement couldn't be drawn. Your previous drawings were removed.";
+    let mut opened = chat_open();
+    opened.shell.apply(run_state(1, 7, Phase::Thinking));
+    opened.step();
+    opened.shell.apply(run_state(1, 7, Phase::Done));
+    let before = opened.step().0;
+    let notice = |generation, thread, run| LinkEvent::DrawingNotice {
+        generation,
+        key: ErrorKey::DrawingReplacementFailed,
+        thread: ThreadId(thread),
+        run: RunId(run),
+    };
+    for (generation, thread, run) in [(0, 1, 7), (1, 8, 6)] {
+        opened.shell.apply(notice(generation, thread, run));
+        assert!(
+            !opened.shell.owed.iter().any(
+                |owed| matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == LINE)
+            )
+        );
+        assert_eq!(opened.step().0, None);
+    }
+    opened.shell.apply(notice(1, 1, 7));
+    let peek = opened
+        .shell
+        .owed
+        .iter()
+        .find_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy.clone()),
+            _ => None,
+        })
+        .expect("the notice updates the peek");
+    assert_eq!(peek.action, None);
+    let frame = crate::ui::card::tests::mounted_glance(peek, LINE);
+    assert_eq!(frame.size.height, nsh_core::Points(32.0));
+    assert!(frame.size.width <= nsh_core::Points(316.0));
+    let after = opened.step().0;
+    opened.shell.apply(notice(1, 1, 7));
+    assert_eq!(opened.step().0, None, "a duplicate does not update the box");
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(
+        words.iter().filter(|text| text.as_str() == LINE).count(),
+        1,
+        "{words:?}",
+    );
+    opened.shell.apply(accepted_turn(
+        8,
+        8,
+        RunOrigin::Hold {
+            gesture: GestureId(1),
+        },
+    ));
+    opened.shell.apply(run_state(8, 8, Phase::Done));
+    opened.step();
+    assert_eq!(
+        opened.shell.peek_drawing_notice(),
+        Some(Text::DrawingReplacementFailed),
+        "another conversation keeps this line"
+    );
+    assert_eq!(cleared(&opened.send("draw it again")), ["draw it again"]);
+    opened.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+        reason: None,
+    });
+    let told = opened.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the refused words return to the box: {told:?}");
+    };
+    opened.at = Some(opened.apply(write));
+    opened.step();
+    assert_eq!(
+        opened.shell.peek_drawing_notice(),
+        Some(Text::DrawingReplacementFailed),
+        "the refused turn leaves the line"
+    );
+    assert_eq!(
+        cleared(&opened.send("try another drawing")),
+        ["try another drawing"]
+    );
+    opened
+        .shell
+        .apply(accepted_turn(1, 9, RunOrigin::Typed { turn: 2 }));
+    let composer = opened.step().0.expect("the accepted turn updates the box");
+    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(opened.shell.peek_drawing_notice(), None);
+    opened.shell.apply(notice(1, 1, 7));
+    assert_eq!(opened.shell.peek_drawing_notice(), None, "no old duplicate");
+    opened.shell.apply(LinkEvent::Connected(session(2)));
+    opened.shell.apply(settings_at(2, DockPosition::Center));
+    opened.shell.apply(notice(1, 1, 7));
+    assert_eq!(opened.step().0.and_then(|shown| shown.drawing_notice), None);
+}
+
+#[test]
+fn rejected_saved_drawings_share_one_notice_in_the_mounted_box() {
+    use kumochi_shell_core::presenter::fixture::{snapshot, step};
+
+    const LINE: &str = "A saved drawing couldn't be shown.";
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (painter, _stage) = stage::painter();
+    let mut opened = chat_open_with(|link| {
+        Shell::drawing(
+            link,
+            Drawings::new(
+                staged(),
+                painter,
+                crate::drawing::tests::queued(&jobs),
+                system_dark,
+            ),
+        )
+    });
+    let ids = [SceneId(10), SceneId(11)];
+    let scenes = ids.map(|id| SceneDescriptorV1::new(id, 1, 1, 1).unwrap());
+    opened.shell.apply(LinkEvent::ScenesV1 {
+        generation: 1,
+        scenes: Bounded::new(scenes.to_vec()).unwrap(),
+    });
+    for id in ids {
+        let bad = step(
+            r#"{"step":{"id":"t","put":[{"text":{"id":"t","at":[10,10],"text":"unshapeable"}}]}}"#,
+        );
+        opened.shell.apply(scene(1, snapshot(id, bad), 64));
+    }
+    let before = opened.step().0;
+    assert_eq!(
+        super::super::drawing_tests::prepare(&mut opened.shell, &jobs),
+        1
+    );
+    assert_eq!(
+        controls(&opened.controls),
+        [ControlToBrain::ClearScenes {
+            scene_ids: ids.to_vec()
+        }],
+    );
+    assert_eq!(
+        opened
+            .shell
+            .owed
+            .iter()
+            .filter(|owed| {
+                matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == LINE)
+            })
+            .count(),
+        1,
+    );
+    let after = opened.step().0;
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(
+        words.iter().filter(|text| text.as_str() == LINE).count(),
+        1,
+        "{words:?}"
+    );
+    opened.shell.apply(accepted_turn(
+        8,
+        9,
+        RunOrigin::Hold {
+            gesture: GestureId(1),
+        },
+    ));
+    let composer = opened.step().0.expect("the accepted hold updates the box");
+    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(opened.shell.peek_drawing_notice(), None);
+}
+
 const TASK: WorkingTask = WorkingTask {
     thread: ThreadId(8),
     run: RunId(2),
@@ -165,6 +345,10 @@ impl Opened {
 
     /// Kumo's history reads `kind` as its one message, event 1.
     fn stored(&mut self, kind: PageEventKind) {
+        self.stored_words(kind, "my words".into());
+    }
+
+    fn stored_words(&mut self, kind: PageEventKind, text: String) {
         let _ = self.shell.apply(LinkEvent::Data {
             generation: 1,
             bytes: 40,
@@ -177,7 +361,7 @@ impl Opened {
                     created_ms: 0,
                     run: None,
                     kind,
-                    text: "my words".into(),
+                    text,
                     cut: false,
                 }],
             },
@@ -352,6 +536,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             held: None,
             held_for: None,
             given_back: None,
+            drawing_notice: None,
             image: None,
             screen: None,
         })
@@ -384,6 +569,26 @@ fn a_box_entered_before_the_pair_opens_goes_online_as_it_connects_with_no_input(
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     shell.chat_settle(Instant::now());
     assert_eq!(composers(&mut shell), [true], "the offline line clears");
+}
+
+#[cfg(windows)]
+#[test]
+fn sending_by_box_repeat_or_voice_returns_to_the_latest_message() {
+    for send in [
+        |chat: &mut Opened| assert_eq!(cleared(&chat.send("new")), ["new"]),
+        |chat: &mut Opened| {
+            chat.repeat();
+            assert_eq!(chat.repeats().len(), 1);
+        },
+        |chat: &mut Opened| hold_tests::thinking_in_chat(&mut chat.shell),
+    ] {
+        let mut chat = chat_open();
+        let _ = chat.field();
+        chat.stored_words(PageEventKind::FailedUser, "An earlier message. ".repeat(90));
+        crate::platform::chat_view::tests::assert_send_follows(chat.shell.chat.clone(), || {
+            send(&mut chat);
+        });
+    }
 }
 
 #[test]
@@ -792,6 +997,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             held: None,
             held_for: None,
             given_back: None,
+            drawing_notice: None,
             image: None,
             screen: None,
         }),
@@ -848,6 +1054,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         held: None,
         held_for: None,
         given_back: None,
+        drawing_notice: None,
         image: None,
         screen: None,
     }))];

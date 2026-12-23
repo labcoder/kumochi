@@ -4,7 +4,7 @@ use std::time::Duration;
 use kumochi_shell_core::platform::host::HostChange;
 use kumochi_shell_core::presence::perch::target_fixtures::{HOST, facts};
 
-use super::super::perch::tests::{AWAY, BAR, Fake, System as Windows};
+use super::super::perch::tests::{AWAY, BAR, Fake, Own, System as Windows};
 use super::*;
 
 /// What the pump hears, for comparing.
@@ -12,13 +12,102 @@ use super::*;
 enum Told {
     Pull(PullInput),
     Offer(Option<WatchGen>),
+    Seat(Option<Perched>),
+}
+
+struct Rig {
+    windows: Rc<Windows>,
+    desk: Desk<Fake>,
+    now: Instant,
+}
+
+fn sheet() -> Sheet {
+    let home = Body {
+        floor: [720.0, 70.0],
+        width: 64.0,
+    };
+    Sheet::new(home, 1.0)
+}
+
+fn body(x: f64) -> Body {
+    Body {
+        floor: [x, 200.0],
+        width: 32.0,
+    }
+}
+
+impl Rig {
+    fn new() -> Self {
+        let windows = Rc::new(Windows::default());
+        windows.windows.replace(vec![facts(HOST, 0)]);
+        windows.reading.set(Some(Reading::Seen(facts(HOST, 0))));
+        let desk = Desk::new(Fake(Rc::clone(&windows)), windows.notices.clone());
+        Self {
+            windows,
+            desk,
+            now: now(),
+        }
+    }
+
+    fn ask(&mut self, ask: Ask) -> Vec<Told> {
+        said(self.desk.answer(ask, self.now))
+    }
+
+    fn pose(&mut self, body: Body, seat: Option<u64>) -> Vec<Own> {
+        let (told, there) = async_channel::unbounded();
+        self.ask(Ask::Pose(Pose {
+            sheet: sheet(),
+            scale: 1.0,
+            body,
+            seat,
+            told,
+        }));
+        let own = self.windows.own.take();
+        let moved = own.iter().any(|own| matches!(own, Own::Place(_)));
+        assert_eq!(
+            there.try_recv().ok(),
+            moved.then_some(true),
+            "the view hears of a move that was made, and of no other"
+        );
+        own
+    }
+
+    /// Carries him over `HOST` in the pull 7, with its label on screen, and lets go.
+    fn let_go(&mut self) -> (WatchGen, Vec<Told>) {
+        assert_eq!(self.pose(body(300.0), None).len(), 1, "in the hand");
+        let told = self.ask(Ask::Step(7, PullInput::Move(BAR)));
+        let [Told::Pull(PullInput::Move(BAR)), Told::Offer(Some(watch))] = told[..] else {
+            panic!("the move, then its offer: {told:?}");
+        };
+        self.ask(Ask::Shown(watch));
+        (watch, self.ask(Ask::Step(7, PullInput::Up(BAR))))
+    }
+
+    /// Seats him on `HOST`.
+    fn seated(&mut self) -> (WatchGen, Perched) {
+        let (watch, told) = self.let_go();
+        let [Told::Pull(PullInput::Landed(seat))] = told[..] else {
+            panic!("he landed: {told:?}");
+        };
+        assert_eq!(seat.body, body(500.0));
+        assert_eq!(self.windows.own.take(), [Own::Stand(Some(HOST))]);
+        (watch, seat)
+    }
+
+    /// His host changes and reads as `reading`: what the pump hears.
+    fn changed(&mut self, watch: WatchGen, reading: Option<Reading>) -> Vec<Told> {
+        self.windows.reading.set(reading);
+        self.windows.notices.tell(watch, HostChange::Moved);
+        said(self.desk.look(self.now))
+    }
 }
 
 fn said(told: [Option<NativeEvent>; 2]) -> Vec<Told> {
     let told = told.into_iter().flatten().map(|event| match event {
         NativeEvent::Pull(7, input) => Told::Pull(input),
         NativeEvent::KumoOffer(7, offer) => Told::Offer(offer.map(|offer| offer.watch)),
-        _ => panic!("only this pull is told"),
+        NativeEvent::Perched(seat) => Told::Seat(seat),
+        _ => panic!("only the pull and the seat are told"),
     });
     told.collect()
 }
@@ -27,13 +116,14 @@ fn said(told: [Option<NativeEvent>; 2]) -> Vec<Told> {
 /// back what a still pointer finds.
 #[test]
 fn the_pump_hears_each_step_then_a_change_of_what_the_label_names() {
-    let windows = Rc::new(Windows::default());
-    windows.windows.replace(vec![facts(HOST, 0)]);
-    let mut perch = Perch::new(Fake(Rc::clone(&windows)), windows.notices.clone());
-    let mut at = now();
+    let Rig {
+        windows,
+        mut desk,
+        mut now,
+    } = Rig::new();
     let mut ask = |ask| {
-        at += Duration::from_millis(60);
-        said(answer(&mut perch, ask, at))
+        now += Duration::from_millis(60);
+        said(desk.answer(ask, now))
     };
     let told = ask(Ask::Step(7, PullInput::Move(BAR)));
     let [Told::Pull(PullInput::Move(BAR)), Told::Offer(Some(watch))] = told[..] else {
@@ -52,4 +142,184 @@ fn the_pump_hears_each_step_then_a_change_of_what_the_label_names() {
     assert_eq!(ask(Ask::Step(7, up)), [Told::Pull(up)]);
     assert_eq!(windows.watches.get(), 0);
     assert_eq!(ask(Ask::Still), []);
+}
+
+/// Mutations: tell the release beside the landing; keep a seat his window can't stand on.
+#[test]
+fn a_release_is_told_once_as_a_landing_only_where_his_window_can_stand() {
+    Rig::new().seated();
+
+    let mut rig = Rig::new();
+    rig.windows.stuck.set(true);
+    let (_, told) = rig.let_go();
+    assert_eq!(told, [Told::Pull(PullInput::Up(BAR))], "home");
+    assert_eq!(rig.windows.watches.get(), 0);
+}
+
+/// Mutations: leave his window to the pump; skip the stacking; follow a pose worked out before the
+/// host moved, even back to the same place.
+#[test]
+fn his_window_goes_with_his_host_and_no_late_pose_takes_it_back() {
+    let mut rig = Rig::new();
+    let (watch, first) = rig.seated();
+    assert_eq!(rig.pose(body(400.0), None), [], "from before he landed");
+    let settling = sheet().frame(body(480.0));
+    let pose = rig.pose(body(480.0), Some(first.revision));
+    assert_eq!(pose, [Own::Place(settling)]);
+
+    let mut last = first.revision;
+    for (shift, x) in [(50, 550.0), (0, 500.0)] {
+        let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, shift))));
+        let [Told::Seat(Some(seat))] = told[..] else {
+            panic!("the pump hears where he is: {told:?}");
+        };
+        assert_eq!(seat.body, body(x));
+        assert!(seat.revision > last);
+        let moved = [Own::Place(sheet().frame(body(x))), Own::Stand(Some(HOST))];
+        assert_eq!(rig.windows.own.take(), moved);
+        assert_eq!(rig.pose(body(480.0), Some(last)), [], "a late one");
+        last = seat.revision;
+    }
+
+    assert_eq!(rig.changed(watch, Some(Reading::Seen(facts(HOST, 0)))), []);
+    assert_eq!(rig.windows.own.take(), [Own::Stand(Some(HOST))], "raised");
+}
+
+/// Mutations: show him over whatever covers his host; leave him hidden, or low among other
+/// windows, on the way home.
+#[test]
+fn he_hides_with_his_host_and_flies_home_above_everything() {
+    let mut rig = Rig::new();
+    let (watch, seat) = rig.seated();
+    assert_eq!(rig.changed(watch, Some(Reading::Covered)), []);
+    assert_eq!(rig.windows.own.take(), [Own::Hide]);
+    assert_eq!(rig.pose(body(500.0), Some(seat.revision)), []);
+    let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, 0))));
+    assert!(matches!(told[..], [Told::Seat(Some(_))]), "{told:?}");
+    let shown = Own::Place(sheet().frame(body(500.0)));
+    assert_eq!(rig.windows.own.take(), [shown, Own::Stand(Some(HOST))]);
+
+    rig.changed(watch, Some(Reading::Covered));
+    rig.windows.own.take();
+    assert_eq!(rig.changed(watch, None), [Told::Seat(None)]);
+    let flying = Own::Place(sheet().frame(body(480.0)));
+    assert_eq!(rig.pose(body(480.0), None), [Own::Stand(None), flying]);
+    assert_eq!(rig.pose(body(480.0), None), [flying], "raised once");
+}
+
+/// Mutations: leave him hidden once a capture is over, seated or on the way home; show him while his
+/// host is covered.
+#[test]
+fn he_stands_where_he_belongs_once_a_capture_is_over() {
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert_eq!(rig.windows.own.take(), [Own::Stand(Some(HOST))]);
+
+    rig.changed(watch, Some(Reading::Covered));
+    rig.windows.own.take();
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert_eq!(rig.windows.own.take(), [], "hidden with his host");
+
+    assert_eq!(rig.changed(watch, None), [Told::Seat(None)]);
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert_eq!(rig.windows.own.take(), [Own::Stand(None)]);
+}
+
+/// Mutations: end the seat at the first refusal; leave him showing where the host was.
+#[test]
+fn a_host_that_slides_away_as_he_follows_keeps_his_seat() {
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.slides.set(true);
+    let moved = Some(Reading::Seen(facts(HOST, 50)));
+    assert_eq!(rig.changed(watch, moved), []);
+    assert_eq!(rig.windows.own.take().last(), Some(&Own::Hide));
+    assert_eq!(rig.windows.watches.get(), 1);
+    let back = rig.changed(watch, moved);
+    assert!(matches!(back[..], [Told::Seat(Some(seat))] if seat.body == body(550.0)));
+}
+
+/// Mutations: keep him on a host he can't be put above; send him home for the peek he left open;
+/// keep him when the dock opens.
+#[test]
+fn a_refused_place_and_an_opening_dock_send_him_home() {
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.stuck.set(true);
+    let raised = Some(Reading::Seen(facts(HOST, 0)));
+    assert_eq!(rig.changed(watch, raised), [Told::Seat(None)]);
+    assert_eq!(rig.windows.watches.get(), 0);
+
+    for opened in [[true, false], [false, true]] {
+        let mut rig = Rig::new();
+        assert_eq!(rig.ask(Ask::Dock([true, false])), []);
+        rig.seated();
+        assert_eq!(rig.ask(Ask::Dock([true, false])), [], "still open");
+        assert_eq!(rig.ask(Ask::Dock([false; 2])), []);
+        assert_eq!(rig.ask(Ask::Dock(opened)), [Told::Seat(None)]);
+        assert_eq!(rig.windows.watches.get(), 0);
+    }
+}
+
+/// Mutations: say he is where his window didn't go; end the seat at the first refused move; put him
+/// above his host where the host was.
+#[test]
+fn a_move_the_system_refuses_is_made_again_or_ends_the_seat() {
+    let there = Own::Place(sheet().frame(body(550.0)));
+    let moved = Some(Reading::Seen(facts(HOST, 50)));
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.unmoved.set(1);
+    let told = rig.changed(watch, moved);
+    assert!(matches!(told[..], [Told::Seat(Some(seat))] if seat.body == body(550.0)));
+    let own = rig.windows.own.take();
+    assert_eq!(own, [there, there, Own::Stand(Some(HOST))]);
+
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.unmoved.set(u32::MAX);
+    assert_eq!(rig.changed(watch, moved), [Told::Seat(None)]);
+    assert_eq!(rig.windows.own.take(), [there, there], "shown nowhere else");
+    assert_eq!(rig.windows.watches.get(), 0);
+}
+
+/// Mutation: leave him where the last pose that worked took him.
+#[test]
+fn a_refused_pose_on_the_way_to_his_seat_takes_him_there_or_home() {
+    for (refused, seated) in [(1, true), (u32::MAX, false)] {
+        for x in [480.0, 500.0] {
+            let mut rig = Rig::new();
+            let (_, seat) = rig.seated();
+            rig.windows.unmoved.set(refused);
+            let (told, there) = async_channel::unbounded();
+            let heard = rig.ask(Ask::Pose(Pose {
+                sheet: sheet(),
+                scale: 1.0,
+                body: body(x),
+                seat: Some(seat.revision),
+                told,
+            }));
+            assert_eq!(there.try_recv(), Ok(false));
+            assert_eq!(heard, [Told::Seat(seated.then_some(seat))]);
+            assert_eq!(rig.windows.watches.get(), usize::from(seated));
+            let last = if seated {
+                Own::Stand(Some(HOST))
+            } else {
+                Own::Place(sheet().frame(body(500.0)))
+            };
+            assert_eq!(rig.windows.own.take().last(), Some(&last));
+        }
+    }
+}
+
+/// Mutations: follow the host in units his window doesn't have; end the seat for the scale it has.
+#[test]
+fn a_dock_of_another_scale_ends_the_seat() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.ask(Ask::Scale(2.0)), [], "nobody sits");
+    rig.seated();
+    assert_eq!(rig.ask(Ask::Scale(1.0)), []);
+    assert_eq!(rig.ask(Ask::Scale(2.0)), [Told::Seat(None)]);
+    assert_eq!(rig.windows.watches.get(), 0);
 }

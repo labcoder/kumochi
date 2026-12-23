@@ -15,6 +15,7 @@ use crate::{
     limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
     record::Direction,
+    state::work::Motion,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -152,139 +153,282 @@ pub(super) fn member_rect(object: &Placed) -> Rect {
     }
 }
 
-fn plain_root(state: &LayoutState, mut parent: Handle) -> Option<Handle> {
-    for _ in 0..MAX_OBJECT_DEPTH {
-        let group = get(state, parent)?;
-        let Op::Diagram(diagram) = &*group.source else {
-            return None;
-        };
-        if diagram.bounds.is_some() {
-            return None;
-        }
-        let Some(next) = group.item.parent else {
-            return (diagram.title.is_none() && diagram.parent.is_none()).then_some(parent);
-        };
-        parent = next;
-    }
-    None
+/// New things with no position of their own that move together.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Batch {
+    /// One untitled diagram, chart or table.
+    Alone(Handle),
+    /// The step's ungrouped boxes and titled groups, which share one ranking.
+    Loose,
+    /// The boxes and groups a step adds directly to an untitled diagram drawn earlier.
+    Added(Handle),
 }
 
-fn clear_offset(
-    batch: Rect,
-    fixed: Rect,
-    parent: Option<Handle>,
-    surface: SurfaceGeometry,
+/// A resting rectangle nothing should cover: a box, a titled frame, a table, a chart, or
+/// hand-placed text, shape or path.
+struct Area {
+    rect: Rect,
+    root: Handle,
+    /// The object whose transform places it, when the step may still move it.
+    batch: Option<(Batch, Handle)>,
+    /// How far this step's animations take it from its resting place, at most.
+    reach: f32,
+}
+
+/// The step's explicit motion, by target and property.
+pub(super) type StepMotions = BTreeMap<(WireId, &'static str), Motion>;
+
+fn shifted(rect: Rect, by: Vec2) -> Rect {
+    Rect {
+        origin: rect.origin + by,
+        ..rect
+    }
+}
+
+fn areas(state: &LayoutState, motions: &StepMotions) -> Result<Vec<Area>, PrepareError> {
+    let mut reaches = BTreeMap::new();
+    for ((id, property), motion) in motions {
+        if matches!(*property, "x" | "y" | "pos") {
+            let far = motion.min.iter().chain(&motion.max);
+            *reaches.entry(id).or_insert(0.0) += far.fold(0.0_f32, |far, at| far.max(at.abs()));
+        }
+    }
+    let reach = |object: &Placed| {
+        let id = &state.handles[&object.item.handle];
+        reaches.get(id).copied().unwrap_or(0.0)
+    };
+    let fresh = |handle: Handle| handle.revision() > state.revision;
+    let mut areas = Vec::new();
+    for object in state.objects.values() {
+        let covers = match &*object.source {
+            Op::Node(_)
+            | Op::Table(_)
+            | Op::Chart(_)
+            | Op::Text(_)
+            | Op::Shape(_)
+            | Op::Path(_) => true,
+            Op::Row(_) | Op::Series(_) => object.item.parent.is_none(),
+            _ => object.title.is_some(),
+        };
+        if !covers {
+            continue;
+        }
+        let (mut root, mut member) = (object, object);
+        let mut far = reach(object);
+        for _ in 0..MAX_OBJECT_DEPTH {
+            let Some(parent) = root.item.parent.and_then(|parent| get(state, parent)) else {
+                break;
+            };
+            member = root;
+            root = parent;
+            far += reach(root);
+        }
+        let (top, member) = (root.item.handle, member.item.handle);
+        let batch = match &*root.source {
+            Op::Node(_) if fresh(top) => Some((Batch::Loose, top)),
+            Op::Diagram(diagram) if diagram.bounds.is_none() => {
+                if !fresh(top) {
+                    let ranked = get(state, member).is_some_and(|member| member.rank.is_some());
+                    // shortcut: a titled group's new boxes stay, since moving them grows its frame too; move both when one is seen covering a neighbor.
+                    (fresh(member) && ranked && root.title.is_none())
+                        .then_some((Batch::Added(top), member))
+                } else if is_cluster(state, root) {
+                    Some((Batch::Loose, top))
+                } else {
+                    Some((Batch::Alone(top), top))
+                }
+            }
+            Op::Chart(chart) if fresh(top) && chart.bounds.is_none() => {
+                Some((Batch::Alone(top), top))
+            }
+            Op::Table(table) if fresh(top) && table.bounds.is_none() => {
+                Some((Batch::Alone(top), top))
+            }
+            _ => None,
+        };
+        areas.push(Area {
+            rect: state
+                .resting_transform(object.item.handle)?
+                .bounds(object.item.bounds),
+            root: top,
+            batch,
+            reach: far,
+        });
+    }
+    Ok(areas)
+}
+
+/// Whether a drawn diagram can glide `by` without covering something it doesn't cover now.
+pub(super) fn can_glide(state: &LayoutState, root: Handle, by: Vec2) -> Result<bool, PrepareError> {
+    let areas = areas(state, &StepMotions::new())?;
+    let hits = |rect: Rect, by: Vec2| {
+        areas
+            .iter()
+            .any(|area| area.root == root && shifted(area.rect, by).intersects(rect))
+    };
+    Ok(!areas
+        .iter()
+        .filter(|area| {
+            area.root != root && !matches!(area.batch, Some((Batch::Alone(_) | Batch::Loose, _)))
+        })
+        .any(|area| hits(area.rect, by) && !hits(area.rect, Vec2::default())))
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+    Below,
+}
+
+/// The nearest move of `batch` toward `side` that leaves `gap` to every obstacle in its way.
+fn slide(batch: Rect, obstacles: &[Rect], side: Side, gap: f32) -> Vec2 {
+    let (from, to) = (batch.origin, batch.max());
+    let span = |rect: Rect| {
+        let (start, end) = (rect.origin, rect.max());
+        match side {
+            Side::Left => (-end.x, -start.x),
+            Side::Right => (start.x, end.x),
+            Side::Below => (start.y, end.y),
+        }
+    };
+    let mut in_the_way: Vec<_> = obstacles
+        .iter()
+        .filter(|rect| match side {
+            Side::Left | Side::Right => rect.origin.y < to.y && from.y < rect.max().y,
+            Side::Below => rect.origin.x < to.x && from.x < rect.max().x,
+        })
+        .map(|rect| span(*rect))
+        .collect();
+    in_the_way.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (start, end) = span(batch);
+    let mut at = start;
+    for (near, far) in in_the_way {
+        if near >= at + (end - start) + gap {
+            break;
+        }
+        at = at.max(far + gap);
+    }
+    match side {
+        Side::Left => Vec2::new(start - at, 0.0),
+        Side::Right => Vec2::new(at - start, 0.0),
+        Side::Below => Vec2::new(0.0, at - start),
+    }
+}
+
+/// The move that takes a batch's `rects` off every obstacle: none when they cover nothing, or when
+/// none of the `sides`, tried in order with their gaps, is free. `reach` is how far an animation
+/// takes the batch.
+fn free_move(
+    rects: &[Rect],
+    whole: Rect,
+    reach: f32,
+    obstacles: &[Rect],
     canvas: Rect,
+    sides: &[(Side, f32)],
 ) -> Vec2 {
+    let clear = |by: Vec2| {
+        !rects.iter().any(|&area| {
+            obstacles
+                .iter()
+                .any(|&rect| shifted(area, by).intersects(rect))
+        })
+    };
+    if clear(Vec2::default()) {
+        return Vec2::default();
+    }
+    let fits = |side, by: Vec2| {
+        let at = shifted(whole, by);
+        // Half the coordinate limit leaves the step's arrows, marks and entrances the rest.
+        let (from, to) = (at.origin, at.max());
+        [from.x, from.y, to.x, to.y]
+            .iter()
+            .all(|at| at.abs() + reach <= crate::limits::MAX_COORD * 0.5)
+            && match side {
+                Side::Left => at.origin.x >= canvas.origin.x,
+                Side::Right => at.max().x <= canvas.max().x,
+                Side::Below => true,
+            }
+    };
+    sides
+        .iter()
+        .map(|&(side, gap)| (side, slide(whole, obstacles, side, gap)))
+        .find(|&(side, by)| fits(side, by) && clear(by))
+        .map_or_else(Vec2::default, |(_, by)| by)
+}
+
+/// Moves each batch of new things that has no position off everything else at rest, before
+/// arrows and labels take their anchors, and returns whether any moved. Nothing drawn earlier, and
+/// nothing the model placed, moves; a batch with no free place stays where it is.
+pub(super) fn place_unplaced(
+    state: &mut LayoutState,
+    surface: SurfaceGeometry,
+    motions: &StepMotions,
+) -> Result<bool, PrepareError> {
+    let mut moved = BTreeSet::new();
+    let areas = areas(state, motions)?;
+    let mut batches: Vec<_> = areas.iter().filter_map(|area| area.batch).collect();
+    batches.sort_unstable_by_key(|&(batch, member)| (member, batch));
+    let mut seen = BTreeSet::new();
+    batches.retain(|&(batch, _)| seen.insert(batch));
+    let mut settled: Vec<Rect> = areas
+        .iter()
+        .filter(|area| area.batch.is_none())
+        .map(|area| area.rect)
+        .collect();
     let overlay = matches!(surface, SurfaceGeometry::Overlay { .. });
-    let gap = if overlay {
+    let across = if overlay {
         diagram::RANK_GAP
     } else {
         2.0 * PAD
     };
-    let left = fixed.origin.x - gap - batch.size.x;
-    let right = fixed.max().x + gap;
-    if parent.is_some() && left >= canvas.origin.x {
-        Vec2::new(left - batch.origin.x, 0.0)
-    } else if overlay && right + batch.size.x <= canvas.max().x {
-        Vec2::new(right - batch.origin.x, 0.0)
-    } else {
-        Vec2::new(0.0, fixed.max().y + diagram::RANK_GAP - batch.origin.y)
-    }
-}
-
-/// Independent root layouts can share empty space, but not a node or a titled frame.
-/// Keep a new batch together and clear of the earlier picture before edges take their anchors.
-pub(super) fn separate_roots(
-    state: &mut LayoutState,
-    surface: SurfaceGeometry,
-) -> Result<bool, PrepareError> {
-    if !state
-        .objects
-        .values()
-        .any(|object| object.item.parent.is_none() && matches!(&*object.source, Op::Node(_)))
-    {
-        return Ok(false);
-    }
-    let mut loose = Vec::new();
-    let mut grouped = Vec::new();
-    let mut occupied = Vec::new();
-    for object in state.objects.values() {
-        let item = &object.item;
-        let node = matches!(&*object.source, Op::Node(_));
-        if !node && object.title.is_none() {
-            continue;
-        }
-        let rect = state.resting_transform(item.handle)?.bounds(item.bounds);
-        let mut member = item.handle;
-        let root = item.parent.and_then(|parent| plain_root(state, parent));
-        let fresh = if let Some(root) = root {
-            let mut owner = item.parent;
-            while let Some(parent) = owner.filter(|&parent| parent != root) {
-                member = parent;
-                owner = get(state, parent).and_then(|group| group.item.parent);
-            }
-            let fresh = member.revision() > state.revision;
-            grouped.push((root, fresh, rect));
-            fresh
-        } else if node && item.parent.is_none() {
-            let fresh = item.handle.revision() > state.revision;
-            loose.push((fresh, rect));
-            fresh
-        } else {
-            false
-        };
-        occupied.push((member, root, fresh, rect));
-    }
-    let mut batches = BTreeSet::new();
-    for (root, new_member, rect) in grouped {
-        for &(fresh, bounds) in &loose {
-            if !rect.intersects(bounds) {
-                continue;
-            }
-            if fresh {
-                batches.insert(None);
-            } else if new_member {
-                batches.insert(Some(root));
-            }
-        }
-    }
-    let mut moved = BTreeSet::new();
-    for parent in batches {
-        let bounds = |moving| {
-            occupied
-                .iter()
-                .filter(|&&(_, owner, fresh, _)| (fresh && owner == parent) == moving)
-                .map(|&(_, _, _, rect)| rect)
-                .reduce(Rect::union)
-        };
-        let (Some(batch), Some(fixed)) = (bounds(true), bounds(false)) else {
+    let sides = [
+        (Side::Left, across),
+        (Side::Right, across),
+        (Side::Below, diagram::RANK_GAP),
+    ];
+    for (batch, _) in batches {
+        let own: Vec<_> = areas
+            .iter()
+            .filter(|area| area.batch.is_some_and(|(own, _)| own == batch))
+            .collect();
+        let rects: Vec<_> = own.iter().map(|area| area.rect).collect();
+        let Some(whole) = rects.iter().copied().reduce(Rect::union) else {
             continue;
         };
-        let delta = clear_offset(batch, fixed, parent, surface, state.canvas);
-        if !(batch.origin + delta).within_canvas() || !(batch.max() + delta).within_canvas() {
+        let group = match batch {
+            Batch::Added(group) => Some(group),
+            Batch::Alone(_) | Batch::Loose => None,
+        };
+        let sides = match (group, overlay) {
+            (Some(_), _) => &sides[..],
+            (None, true) => &sides[1..],
+            (None, false) => &sides[2..],
+        };
+        let reach = own.iter().map(|area| area.reach).fold(0.0, f32::max);
+        let by = free_move(&rects, whole, reach, &settled, state.canvas, sides);
+        settled.extend(rects.iter().map(|&rect| shifted(rect, by)));
+        if by == Vec2::default() {
             continue;
         }
-        let offset = if let Some(root) = parent {
-            let Some(inverse) = state.resting_transform(root)?.inverse() else {
-                continue;
-            };
-            inverse.point(delta) - inverse.point(Vec2::default())
-        } else {
-            delta
+        let offset = match group {
+            Some(group) => match state.resting_transform(group)?.inverse() {
+                Some(inverse) => inverse.point(by) - inverse.point(Vec2::default()),
+                None => continue,
+            },
+            None => by,
         };
-        for (handle, owner, fresh, rect) in &mut occupied {
-            if *fresh && *owner == parent {
-                rect.origin = rect.origin + delta;
-                if !moved.insert(*handle) {
-                    continue;
-                }
+        for (_, member) in own.iter().filter_map(|area| area.batch) {
+            if moved.insert(member) {
                 let object = state
                     .objects
-                    .get_mut(&state.handles[handle])
+                    .get_mut(&state.handles[&member])
                     .expect("placed member");
                 object.item.transform =
                     Affine::pose(1.0, 0.0, offset).compose(object.item.transform);
+                if group.is_none() && matches!(&*object.source, Op::Diagram(_)) {
+                    state.fits.entry(member).or_default().shift = offset;
+                }
             }
         }
     }

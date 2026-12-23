@@ -202,13 +202,19 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   commit, the peek leaves his body out and this window shows it. He lands on the pixels the peek
   draws him at and goes back the same way: one commit gives him to the peek and empties the window,
   which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
-  dock's edge, and only the next pull asks again. The label for the window under him hangs below his
-  floor in the same window.
-- **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
-  the peek or his window is still open (`KumoPull::away`), and refuses a pull while a capture may
-  still take a frame or its windows aren't restored.
-- shortcut: every ending sends him home, and he and his label keep the size in pixels that the dock's
-  display gave them. A drop, and a slot for a window that stays, come before the switch goes on.
+  dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
+  window outlives a peek that closes, and he then flies into the bar. The label for the window under
+  him hangs below his floor in the same window.
+- **Captures.** Sitting on another app's window he is left out of a capture: `Slot::Kumo` covers his
+  window, hidden or shown, and a capture that can't find or cover it is refused. Windows drops a
+  window's exclusion as it hides, so one hidden under a capture stays hidden until that is over
+  (`stand_kumo`), and then stands where he belongs by then (`seat::uncovered`). The pump also
+  refuses one while he is in the hand, settling or flying home, while the puffs' sheet is open, and
+  while his window is open with nobody seated or he sits with none (`KumoPull::blocks_capture`). It
+  refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
+  window opens under one.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, and he can't
+  be picked up from another app's window yet. Both are settled before the switch goes on.
 
 ## The label
 
@@ -225,18 +231,59 @@ sequenceDiagram
     P->>S: Move
     S->>S: read the window under it, at most every 50 ms, and watch it
     S->>K: Move, then the offer if it changed
-    P->>S: Up, or any other ending
-    S->>S: drop the watch
-    S->>K: the ending, and he goes home
+    K->>S: the label is on screen
 ```
 
 - **At rest.** The held button's own check reads again under a still pointer, for a move that came
   too soon after the last read. A watched window that moves or goes is read again at once.
 - **One watch.** The last window's watch ends before the next one's begins, and a window that can't
   be watched isn't offered.
+- **Always readable.** The label hangs under him, or goes over his head where the work area ends
+  too soon below, and it is cut to that work area at the sides (`hung` in `ui/kumo/away.rs`). So a
+  window whose label was drawn is one the person could read. A title bar that reaches onto another
+  display takes him only on the part on the window's own (`seat_target`).
 - **Asked from inside.** A native call can deliver a watch's notice or a pointer message from
   within itself. Both only join a queue, which the call further up serves in order.
 - The label is screen text: it is drawn, its `Debug` prints a length, and nothing logs it.
+
+## The seat
+
+Let go over the title bar the label names, Kumo sits on that window and stays with it. `Perch`
+decides it and `shell/seat.rs` does it, still on the UI thread, where his own window lives too.
+
+```mermaid
+sequenceDiagram
+    participant P as Pointer
+    participant S as Perch (UI thread)
+    participant K as KumoPull (pump) and view
+    P->>S: Up, with the pointer and Esc given back
+    S->>S: take only the window that label named
+    S->>K: Landed, or Up and he goes home
+    Note over S: that window moves
+    S->>S: move his window and put it above the host's
+    S->>K: Perched, with where he is
+```
+
+- **Only what was shown.** A release takes the one window whose label had been drawn. A window that
+  went, changed hands or was never named sends him home, and so does one his window can't be put
+  directly above as he lands.
+- **One owner of his place.** Every change of the seat has a higher `Perched::revision`. The view's
+  poses carry the revision they were worked out from, and one from an older revision is dropped, so
+  a late frame never takes him back, even to the same pixels.
+- **Covered.** `place_above` puts his window directly above the host's in the stacking order, so
+  what covers the host covers him. On the Mac it only keeps his window the nearest of ours: another
+  app's window that ends up between the two covers the host and not him, until the host is next
+  raised (`platform/macos/above.rs`). A host that is off screen for now hides him and keeps the
+  seat.
+- **Refused.** The system can refuse to move his window or to put it above the host's. Either is
+  looked at once more, since a host sliding off with its Space refuses too, and a second refusal
+  sends him home: he is never said to be where his window isn't.
+- **The end.** The host closing or being minimized, a title bar too small for him, and the dock
+  opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
+  is, above every window again.
+- **Another scale.** His window keeps the dock's scale it opened at, which on the Mac is also the
+  unit of every place on the desktop. When the dock's scale changes, the seat ends and he is on the
+  dock at once, with no flight.
 
 The following sections describe the GPUI adapter.
 
@@ -371,8 +418,8 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 
 `Trail`, in `crates/shell-core/src/presence/kumo/trail.rs`, is the puffs a pulled Kumo leaves
 behind him in NativeShell: at most three small clouds with no face, in place of a stretched
-line. It owns the travel that earns them and their expiry, and nothing of the drag. No view uses
-it yet.
+line. It owns the travel that earns them and their expiry, and nothing of the drag. NativeShell
+draws them behind a pulled Kumo (`ui/kumo/puffs.rs`), with the pull's switch off.
 
 - **Its owner** calls `accept` with where the pulled body shows, `end` when the pull ends, however
   it ends, and `sample` on each frame while `has_puffs`. Lengths are logical points in one space
@@ -391,6 +438,27 @@ it yet.
 
 The numbers are the approved study's. The tests compare against what its own motion code gave.
 `sample` returns a fixed array and allocates nothing.
+
+### The puffs' sheet
+
+His own window moves with him, so it can't hold what he leaves behind. The puffs show on a second
+transparent window, the size of the display he is on, which passes every click through, never takes
+focus and sits directly under his (`Dock::place_puffs`).
+
+- **When it is there.** It opens with the pull and stays while he is held, since a window takes
+  longer to show than a puff lives. Once he is let go it closes with the last puff, and at once as
+  he lands on another app's window, since his own drops to that app's level, or as the dock's scale
+  changes. While it is
+  open no capture runs, because nothing leaves it out of one.
+- **When it draws.** Nothing shows until the window is on screen and the system took the latest move, under his window once that shows.
+  Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
+  costs no shading. With nothing left to fade, no frame is asked for and nothing redraws.
+- **Another display.** The sheet moves there with a fresh trail, since what was out was left in the
+  other display's points. Once he is let go the sheet stays where it is, so what is out fades there
+  while he flies home.
+- With reduced motion, or with no shader, no sheet opens. If it can't open, he is pulled with no
+  trail.
+- shortcut: the Mac names only its primary display, so a pull onto another has no trail.
 
 ## Expressions
 

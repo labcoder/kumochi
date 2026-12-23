@@ -1,4 +1,4 @@
-use super::{PrepareError, heap, primitives};
+use super::{PrepareError, Unplaced, heap, primitives};
 use crate::{
     ErrorCode, Handle, Op, SceneState, WireId,
     deferred::Deferred,
@@ -129,6 +129,25 @@ impl Placed {
     }
 }
 
+/// What layout itself composed into a placed transform.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Fit {
+    /// Shrink-to-fit: a diagram's own, and the product a cut composed into an object it
+    /// re-rooted. Paint work divides it out.
+    pub scale: f32,
+    /// The move that took an untitled root diagram off its neighbors when it was new.
+    pub shift: Vec2,
+}
+
+impl Default for Fit {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            shift: Vec2::default(),
+        }
+    }
+}
+
 /// Placed objects from the prepared prefix, sharing immutable geometry.
 #[derive(Clone)]
 pub struct LayoutState {
@@ -146,15 +165,16 @@ pub struct LayoutState {
     pub(super) declared_canvas: bool,
     pub(super) surface: Surface,
     pub(super) builtin_overlay: bool,
+    /// What this drawing does with new things that cover something, for its later steps too.
+    pub(super) unplaced: Unplaced,
     pub(super) content: Option<Rect>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
     /// Removed or cut `set.behind` anchors that live links still reach, directly or through
     /// each other, with each one's own last link: unpainted places in the paint walk.
     pub(super) held: BTreeMap<Handle, Option<Handle>>,
-    /// Shrink-to-fit scales inside placed transforms: each fitted diagram's own, and the product
-    /// a cut composed into an object it re-rooted. Paint work divides them out.
-    pub(super) fits: BTreeMap<Handle, f32>,
+    /// The diagrams that have a [`Fit`], and objects a cut re-rooted out of one.
+    pub(super) fits: BTreeMap<Handle, Fit>,
     /// The halo under its haloed items, from the palette they were prepared in; none before
     /// its first preparation.
     pub(super) halo: Option<Paint>,
@@ -192,6 +212,7 @@ impl LayoutState {
             declared_canvas: scene.header().size.is_some(),
             surface: scene.header().surface,
             builtin_overlay: false,
+            unplaced: Unplaced::Move,
             content: None,
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
@@ -200,6 +221,10 @@ impl LayoutState {
     /// The halo under its haloed items' strokes; none before its first preparation.
     pub fn halo(&self) -> Option<Paint> {
         self.halo
+    }
+    /// What layout composed into this object's own transform.
+    pub(super) fn fit(&self, handle: Handle) -> Fit {
+        self.fits.get(&handle).copied().unwrap_or_default()
     }
     /// Prepared 3D views by view id.
     pub fn views(&self) -> &BTreeMap<WireId, Arc<ViewGeometry>> {
@@ -375,7 +400,7 @@ impl LayoutState {
             + heap::btree::<u32, Arc<BTreeMap<usize, Extra>>>(self.extras.len())
             + heap::btree::<WireId, Arc<ViewGeometry>>(self.views.len())
             + heap::btree::<Handle, Option<Handle>>(self.held.len())
-            + heap::btree::<Handle, f32>(self.fits.len())
+            + heap::btree::<Handle, Fit>(self.fits.len())
             + self.views.keys().map(|id| id.as_str().len()).sum::<usize>()
             + 2 * ids
             + heap::ARC_HEADER
@@ -530,7 +555,7 @@ impl LayoutState {
                 .filter(|object| object.item.handle == handle)
                 .cloned()
                 .ok_or(PrepareError::Stale)?;
-            let mut fit = self.fits.get(&handle).copied().unwrap_or(1.0);
+            let mut fit = self.fit(handle);
             if parent.is_none()
                 && let Some(old_parent) = object.item.parent
             {
@@ -546,11 +571,11 @@ impl LayoutState {
                         .ok_or_else(primitives::invariant)?;
                     object.inherited_opacity *= ancestor.inherited_opacity
                         * ancestor.rest.opacity.unwrap_or(ancestor.item.opacity);
-                    fit *= self.fits.get(&handle).copied().unwrap_or(1.0);
+                    fit.scale *= self.fit(handle).scale;
                     next = ancestor.item.parent;
                 }
             }
-            if fit < 1.0 {
+            if fit.scale < 1.0 || fit.shift != Vec2::default() {
                 fits.insert(object.item.handle, fit);
             }
             object.item.parent = parent;
@@ -579,6 +604,7 @@ impl LayoutState {
             declared_canvas: self.declared_canvas,
             surface: self.surface,
             builtin_overlay: self.builtin_overlay,
+            unplaced: self.unplaced,
             content: None,
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,

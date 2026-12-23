@@ -16,10 +16,10 @@ use nsh_base::{
 };
 use nsh_core::color::rgb;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner,
-    ParentElement, Signal, Styled, cleanup, computed, dark, dynamic, effect, element_ref, image,
-    pixel_ratio, px, relative, scroll, signal, spawn, stored, timer, untracked, use_context, view,
-    watch_scroll, when,
+    AccessibilityRole, Accessible, Element, ElementRef, ImageSrc, Interactive, IntoElement, Memo,
+    Owner, ParentElement, Signal, Styled, cleanup, computed, dark, dynamic, effect, element_ref,
+    image, pixel_ratio, px, relative, scroll, signal, spawn, stored, timer, untracked, use_context,
+    view, watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 
@@ -46,6 +46,32 @@ const LOOK: Duration = Duration::from_millis(150);
 pub(in super::super) struct Screen {
     pub(in super::super) list: ElementRef,
     pub(in super::super) active: Memo<bool>,
+}
+
+/// Where one card is.
+#[derive(Clone, Copy)]
+pub(in super::super) struct Spot {
+    frame: ElementRef,
+    screen: Screen,
+}
+
+impl Spot {
+    /// How far the card is off screen, in the list's heights, or below zero when it is on it. It is
+    /// measured with the next commit, and the list can have moved by the time the answer is read.
+    pub(in super::super) fn away(self) -> impl Future<Output = f32> {
+        let (block, list) = (self.frame.measure(), self.screen.list.measure());
+        async move {
+            let (block, list) = (block.await, list.await);
+            let active = untracked(|| self.screen.active.try_get()) == Some(true);
+            let (Some(block), Some(list), true) = (block, list, active) else {
+                return f32::INFINITY;
+            };
+            let height = list.frame.size.height;
+            let under = block.page.y - (list.page.y + height);
+            let over = list.page.y - (block.page.y + block.frame.size.height);
+            under.0.max(over.0) / height.0
+        }
+    }
 }
 
 /// The box a picture gets in a card `width` points wide, on a display of `ratio` pixels a point,
@@ -110,7 +136,7 @@ pub(super) fn card(
         let fit = if large.get().is_some() { larger } else { usual };
         Some(Form { fit, ink })
     });
-    ask_on_screen(frame, pictures, &source, form, large);
+    ask_on_screen(frame, pictures, &source, form, at);
 
     let of = source.clone();
     let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
@@ -227,14 +253,15 @@ fn ask_on_screen(
     pictures: Pictures,
     source: &Written,
     form: Memo<Option<Form>>,
-    large: Memo<Option<Place>>,
+    at: Memo<Option<Place>>,
 ) {
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
+    let spot = Spot { frame, screen };
     let of = source.clone();
     effect(move || {
-        let card = pictures.hold(&of, form.get());
+        let card = pictures.hold(&of, form.get(), spot);
         cleanup(move || pictures.release(card));
     });
     let (owner, looking) = (Owner::current(), stored(false));
@@ -248,14 +275,11 @@ fn ask_on_screen(
         owner.run(|| {
             drop(spawn(async move {
                 timer(LOOK).await;
-                let (block, list) = (frame.measure().await, screen.list.measure().await);
+                // A change from here on is looked at anew.
                 looking.replace(false);
-                if let (Some(block), Some(list), Some(form)) = (block, list, form.get_untracked())
-                    && screen.active.get_untracked()
-                    && block.page.y < list.page.y + list.frame.size.height
-                    && list.page.y < block.page.y + block.frame.size.height
-                {
-                    pictures.want(&of, form, large.get_untracked());
+                let turn = pictures.turns();
+                if spot.away().await < 0.0 {
+                    pictures.want(&of, form, at, turn).await;
                 }
             }));
         });
@@ -265,10 +289,10 @@ fn ask_on_screen(
     watch_scroll(move || screen.list.node(), move |_| moved());
 }
 
-/// The picture on the plate its [`Ink`] is read on. A `large` one is at its own size, and scrolls
-/// sideways when that is wider than the card, where Tab stops at it so the arrow keys can move it.
-/// Any other is within the card and [`TALLEST`], whatever box its pixels were drawn for. `across`
-/// is the card's width.
+/// The picture on the plate its [`Ink`] is read on, which stands empty at the same size once the
+/// picture gave up its room. A `large` one is at its own size, and scrolls sideways when that is
+/// wider than the card, where Tab stops at it so the arrow keys can move it. Any other is within
+/// the card and [`TALLEST`], whatever box its pixels were drawn for. `across` is the card's width.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -286,7 +310,8 @@ fn plate(
     } else {
         TALLEST * width / height
     };
-    let picture = image(shown.image)
+    let empty = || ImageSrc::rgba(1, 1, vec![0; 4]);
+    let picture = image(shown.image.unwrap_or_else(empty))
         .w(move || px((width / pixel_ratio()).min(widest)))
         .aspect_ratio(width / height);
     let plate = view()

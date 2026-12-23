@@ -220,7 +220,10 @@ capture) or the appended `TurnedOff` (the user's switch, `show_screen`). The app
 `TypedOnly { model, connection, slug, revision }` is that switch off while the model could take a
 picture: a hold reads it as `TurnedOff` (`ScreenHolds::for_hold`), and a typed message that asks for
 the screen reads it as `On` (`for_typed`), for that message only. The brain sends it only once
-typed screen is switched on (`TYPED_SCREEN`, OSC-1105), and `Off(TurnedOff)` until then. It's for the standing
+typed screen is switched on (`TYPED_SCREEN`, OSC-1105) and the switch is known to be saved off, and
+`Off(TurnedOff)` otherwise. A switch that only reads as off, because the file can't be read, its
+value isn't a boolean or a save wasn't confirmed, offers nothing, and neither does one whose save is
+still out: that save withdraws every picture as it commits. `ScreenHolds` is for the standing
 notice and for which hold message the shell sends: `ScreenHoldRecognized` only while it's `On`,
 otherwise `VoiceHoldRecognized`. It spoke for `screen_holds` and the window under the pointer
 until the shell began sending screen holds. Both changed in one commit, so the notice never spoke
@@ -1006,6 +1009,11 @@ which were for a model on this computer ([store.md](store.md#who-a-run-is-for)).
 this computer that answers it. Both tags are appended like the two above, and NativeShell draws each
 as a centred caption.
 
+`FellBack { why, from, model }` (tag 18) is the line between a turn its cloud model couldn't take and
+the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `why` is a
+`FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
+A failed turn that fell back reads as `FailedLocal`. The shells read the line and don't draw it yet.
+
 ### Reply speech hints
 
 On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken
@@ -1057,7 +1065,7 @@ with `LocalUnsent` if another would answer.
 
 `DataToBrain::RepeatSentOn { turn, thread, event, how, working, sent_on }` appends tag 18: a `Repeat` of
 such words, sent on to the model `sent_on` names. The page marks the message that needs it with the
-appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, with its
+appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, one that fell back included, with its
 recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
 another model would, is refused with `LocalUnsent` and changes nothing. Hello
 requires the same build on both sides, so no older peer meets either.

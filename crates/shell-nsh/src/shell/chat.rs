@@ -21,7 +21,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
-    MineFacts, Reading, RowKey, RunPreview,
+    MineFacts, Reading, RowKey, RunPreview, Tail,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads, Turn};
 
@@ -234,6 +234,7 @@ struct Model {
     handoff: Option<AnswerHandoff>,
     visit: Option<Visit>,
     version: u64,
+    sent: u64,
     retired_at: u64,
     /// Counts the clears, lost connections and erases, which nothing drawn from the conversation
     /// outlives.
@@ -328,6 +329,18 @@ impl Model {
             self.threads.current_row(thread)
         } else {
             self.browse.row(thread)
+        }
+    }
+
+    fn follow_sent(&mut self, target: Option<ThreadId>) {
+        if target.is_some() && self.member().0.open == target {
+            let history = self.conversation();
+            if history.chat_tail() != Tail::Unknown || !history.reading() {
+                history.latest_chat();
+            }
+            self.sent = self.sent.wrapping_add(1);
+            self.refresh();
+            self.changed = true;
         }
     }
 
@@ -495,6 +508,7 @@ impl Chat {
             handoff: None,
             visit: None,
             version: 0,
+            sent: 0,
             retired_at: 0,
             forgotten: 0,
             project: true,
@@ -650,6 +664,10 @@ impl Chat {
         self.0.borrow().version
     }
 
+    pub(crate) fn sent(&self) -> u64 {
+        self.0.borrow().sent
+    }
+
     /// Which stretch of a conversation this is: another thread or connection is a new one, and so is
     /// the same thread after a clear or an erase.
     pub(crate) fn stretch(&self) -> Stretch {
@@ -720,6 +738,15 @@ impl Chat {
 
     pub(super) fn runs_mut(&self) -> RefMut<'_, Runs> {
         RefMut::map(self.0.borrow_mut(), |m| &mut m.runs)
+    }
+
+    pub(super) fn peek_thread(&self) -> Option<ThreadId> {
+        let m = self.0.borrow();
+        if m.lent.is_some() {
+            m.member().0.open
+        } else {
+            m.runs.thread()
+        }
     }
 
     pub(super) fn settings(&self, view: &SettingsView, pair: &Session) {

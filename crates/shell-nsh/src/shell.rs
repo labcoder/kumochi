@@ -14,8 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
-    AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunOrigin, SettingsOp, SettingsView,
+    AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, ErrorKey, GestureId,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunId, RunOrigin, SettingsOp, SettingsView,
+    ThreadId,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -50,7 +51,7 @@ use kumochi_shell_core::presence::wanted::{
     Event as SurfaceEvent, Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser, owner};
-use kumochi_shell_core::runs::{Models, RunTail};
+use kumochi_shell_core::runs::{Models, Registration, RunTail};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update, VoiceModels};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
@@ -64,7 +65,7 @@ use super::capture::{
 };
 use crate::drawing::{
     Anchor, Bound, DismissChoice, DismissOffer, DismissSample, Drawings, Driver, Events,
-    ReleaseTarget,
+    ReleaseTarget, SavedDrawingNotice,
 };
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
@@ -234,6 +235,8 @@ pub(crate) enum NativeEvent {
     Pull(u64, pointer::PullInput),
     /// The window that pull would drop him on, for the label to name; none over nothing.
     KumoOffer(u64, Option<perch::Offer>),
+    /// Where he sits now, after his host moved; none once that seat is over.
+    Perched(Option<seat::Perched>),
     PeekClicked,
     Fullscreen(Primary),
     /// The process of the window now in front and when that was seen: once at the start, then as
@@ -368,6 +371,7 @@ impl fmt::Debug for NativeEvent {
             Self::GrabKumo(..) => "GrabKumo",
             Self::Pull(..) => "Pull",
             Self::KumoOffer(..) => "KumoOffer",
+            Self::Perched(_) => "Perched",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
             Self::Front(..) => "Front",
@@ -959,6 +963,9 @@ pub(crate) struct Shell {
     voice_over: bool,
     attention: Attention,
     copy: copy::Key<'static>,
+    drawing_replacement_failed: Option<ThreadId>,
+    drawing_notice_run: Option<RunId>,
+    saved_drawing_notice: SavedDrawingNotice,
     /// Whether the view's peek is open, so each opening is announced once.
     voice: announce::PeekVoice,
     voice_models: VoiceModels,
@@ -1090,6 +1097,9 @@ impl Shell {
             voice_over: false,
             attention: Attention::default(),
             copy: copy::Key::default(),
+            drawing_replacement_failed: None,
+            drawing_notice_run: None,
+            saved_drawing_notice: SavedDrawingNotice::Unseen,
             voice: announce::PeekVoice::default(),
             voice_models: Os::VOICE_MODELS,
             taskbar: general::Taskbar::with_setter(Os::SET_TASKBAR),
@@ -1165,6 +1175,7 @@ impl Shell {
             session: &mut self.session,
             prefs: &self.prefs,
             drawings,
+            saved_drawing_notice: &mut self.saved_drawing_notice,
         });
         let asks = drawings.take_watch_asks();
         let acts: Vec<Act> = drawings.take_acts().collect();
@@ -1241,7 +1252,11 @@ impl Shell {
 
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
+        let notice = self.saved_drawing_notice;
         self.drive(|driver| driver.due(now));
+        if notice != self.saved_drawing_notice {
+            self.tell_kumo(now);
+        }
         self.settle_picture(now);
         self.follow_panel_placement(now);
     }
@@ -1590,6 +1605,10 @@ impl Shell {
                 self.pulls.offered(stamp, offer);
                 None
             }
+            NativeEvent::Perched(seat) => {
+                self.pulls.perched(seat, now);
+                None
+            }
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
                 None
@@ -1778,12 +1797,21 @@ impl Shell {
                     && match answer.ask.slot {
                         Slot::Text => self.panel().is_some_and(|panel| panel.shown),
                         Slot::Threads => self.expects_window_binding(),
+                        Slot::Kumo => self.pulls.away(),
                         _ => false,
                     }
                 {
                     answer.reply = Reply::Failed;
                 }
+                // His window's end frees its slot, but he still shows in one: another, uncovered.
+                let uncovered = (answer.ask.slot, answer.ask.op)
+                    == (Slot::Kumo, CaptureOp::Exclude)
+                    && answer.reply == Reply::Gone
+                    && self.pulls.away();
                 self.capture.answered(answer, now);
+                if uncovered {
+                    self.capture.revoke();
+                }
                 None
             }
             NativeEvent::Tick => {
@@ -1844,6 +1872,22 @@ impl Shell {
         };
         let shown = self.chat.runs().shown().map(|shown| shown.run);
         drawings.marks_skipped(shown).then_some(Text::MarksSkipped)
+    }
+
+    fn drawing_notice(&self, thread: Option<ThreadId>) -> Option<Text> {
+        self.session.as_ref().filter(|session| session.open())?;
+        if self.drawing_replacement_failed.is_some() && self.drawing_replacement_failed == thread {
+            Some(Text::DrawingReplacementFailed)
+        } else {
+            (self.saved_drawing_notice == SavedDrawingNotice::Showing)
+                .then_some(Text::SavedDrawingRejected)
+        }
+    }
+
+    fn reset_drawing_notices(&mut self) {
+        self.drawing_replacement_failed = None;
+        self.drawing_notice_run = None;
+        self.saved_drawing_notice = SavedDrawingNotice::Unseen;
     }
 
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
@@ -1920,7 +1964,7 @@ impl Shell {
             self.hold.failed(now).map(|(_, text)| text),
             self.attention.working(),
         )
-        .marks(self.marks_line())
+        .glance_line(self.peek_drawing_notice(), self.marks_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {
@@ -1950,6 +1994,16 @@ impl Shell {
         if let Some(spoken) = spoken {
             self.owed.push(Owed::Next(Next::Announce(spoken)));
         }
+    }
+
+    fn peek_drawing_notice(&self) -> Option<Text> {
+        if (self.drawing_replacement_failed.is_some()
+            || self.saved_drawing_notice == SavedDrawingNotice::Showing)
+            && !self.chat.runs().maintenance_connection()
+        {
+            return self.drawing_notice(self.chat.peek_thread());
+        }
+        None
     }
 
     /// A tray pick: a position is saved and wanted, a Retry counts only while the tray shows it,
@@ -2332,8 +2386,7 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        // The same goes for Kumo's own window.
-        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.away() {
+        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.blocks_capture() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()
@@ -2657,6 +2710,7 @@ impl Shell {
         // A lost hold reads the target the box shows before `Runs` forget the pair's main chat.
         if !self.quit && matches!(event, LinkEvent::State(_)) {
             self.hold_lost();
+            self.chat.forget_unconfirmed();
         }
         self.erase_heard(&event);
         if self.quit {
@@ -2773,6 +2827,17 @@ impl Shell {
                 ..
             } = event
         {
+            if phase == Phase::Thinking
+                && origin.is_some()
+                && matches!(applied.registration, Registration::Named(_))
+            {
+                if self.drawing_replacement_failed == Some(thread) {
+                    self.drawing_replacement_failed = None;
+                }
+                if self.saved_drawing_notice == SavedDrawingNotice::Showing {
+                    self.saved_drawing_notice = SavedDrawingNotice::Dismissed;
+                }
+            }
             let tail = RunTail {
                 run,
                 thread,
@@ -2821,9 +2886,25 @@ impl Shell {
             _ => false,
         };
         if replaced {
+            self.reset_drawing_notices();
             self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }
         let act = match event {
+            LinkEvent::DrawingNotice {
+                generation,
+                key: ErrorKey::DrawingReplacementFailed,
+                thread,
+                run,
+            } if self.session.as_ref().is_some_and(|session| {
+                session.open() && session.generation() == generation
+            }) && !self.chat.runs().maintenance_connection() =>
+            {
+                if self.drawing_notice_run.is_none_or(|previous| run > previous) {
+                    self.drawing_notice_run = Some(run);
+                    self.drawing_replacement_failed = Some(thread);
+                }
+                None
+            }
             LinkEvent::Connected(session) => {
                 self.sample_disconnected();
                 self.welcome_name_advance = NameAdvance::default();
@@ -3056,7 +3137,7 @@ impl Shell {
             | LinkEvent::TaskCounts { .. }
             | LinkEvent::TurnRefused { .. }
             | LinkEvent::TextReady { .. }
-            // Focus and drawing notices wait for this shell's drawing (N-4).
+            // None of the shipped NativeShell flows asks the brain to move input.
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
@@ -3163,10 +3244,12 @@ impl Shell {
         Some(Act::End(self.link.clone(), session))
     }
 
-    /// The shell ends the pair itself: a lost hold's words go home while `Runs` still know the
-    /// pair's main chat, then the chat forgets the pair.
+    /// The shell ends the pair itself: a lost hold's words go home, and what a clear or
+    /// erase may have removed goes, while `Runs` still know the pair, then the chat forgets it.
     fn pair_lost(&mut self) {
+        self.reset_drawing_notices();
         self.hold_lost();
+        self.chat.forget_unconfirmed();
         self.attention.disconnected();
         self.chat.disconnected();
     }
