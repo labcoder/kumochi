@@ -19,8 +19,9 @@ pub(super) struct Original {
 }
 
 pub(super) struct Redraw {
-    run: RunId,
+    pub(super) run: RunId,
     pub(super) successor: SceneId,
+    pub(super) notice_on_release: bool,
     originals: Vec<Original>,
 }
 
@@ -97,11 +98,13 @@ impl Drawing {
         run: RunId,
         successor: SceneId,
         originals: Vec<Original>,
+        notice_on_release: bool,
     ) {
         if !originals.is_empty() {
             self.redraw = Some(Redraw {
                 run,
                 successor,
+                notice_on_release,
                 originals,
             });
         }
@@ -145,6 +148,11 @@ impl Drawing {
             .collect();
         if ids.is_empty() {
             return false;
+        }
+        if redraw.notice_on_release
+            && let Some(at) = self.live(redraw.successor)
+        {
+            self.scenes[at].replaced = true;
         }
         self.redraw = None;
         self.clear_scenes(&ids, out);

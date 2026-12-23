@@ -2853,14 +2853,17 @@ clears the still-matching originals before admitting that write, using the exist
 clear and retry path. A step continuing an original does not clear its own target. This keeps
 the old drawings from consuming room needed for the next step or forcing another drawing off
 the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
+A refusal before paint then reports the loss through the existing replacement notice.
 If the process stops before the old clear commits, recovery may show both.
 
 Four occupied slots, a redraw that fits only when its prior drawings leave, a redraw with another
 step already queued, and a replacement that must retire an unpainted speech-start step still use
-the same-write replacement below. So do local draws, redraws replacing a local drawing, and
-Claude Code's MCP draws. That preserves the visual handoff, speech promise's ordering and
-full-stage redraws. On those paths, or after another write ends the hold, failure before paint
-can still lose the old drawing. The visual hold is not a durable backup.
+the same-write replacement below. A Stop cut can drop that step's objects while its promised
+speech frames still need the retirement marker, so that redraw also uses the same-write path.
+So do local draws, redraws replacing a local drawing, and Claude Code's MCP draws. That preserves
+the visual handoff, speech promise's ordering and full-stage redraws. On those paths, or after
+another write ends the hold, failure before paint can still lose the old drawing. The visual
+hold is not a durable backup.
 
 On the spare-slot path both drawings can overlap at the swap for as long as the successor's
 paint report and the old drawing's removal take. That interval has not been measured.

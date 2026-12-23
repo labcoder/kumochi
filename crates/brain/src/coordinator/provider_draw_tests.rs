@@ -5722,6 +5722,46 @@ fn a_cloud_redraw_leaves_room_for_a_companion_after_its_clear_is_durable() {
 }
 
 #[test]
+fn a_refused_cloud_redraw_reports_the_loss_after_a_later_write_clears_the_original() {
+    use crate::drawing::Input as DrawInput;
+    use kumochi_protocol::message::ControlToShell;
+
+    let scratch = Scratch::new("cloud-redraw-late-loss");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    let more = format!(
+        "{}{END}",
+        PREFIX
+            .replace("diagram", "successor")
+            .replace(r#""id":"s1""#, r#""id":"s2""#)
+            .replace(r#""id":"a""#, r#""id":"b""#)
+    );
+    let (_, effects) = call(&mut core, "more", more.as_bytes());
+    let continued = super::settle(&mut core, &mut store, effects);
+    assert_eq!(cleared_ids(&continued), [old]);
+    assert_eq!(saved_scene_ids(&store), [new]);
+    assert_prefix(&store, &["s1", "s2"]);
+
+    let refused = core
+        .handle(Input::Drawing(DrawInput::SceneFailed { scene: new }))
+        .expect("the successor failed before first paint");
+    let mut effects = super::settle(&mut core, &mut store, refused);
+    effects.extend(core.handle(Input::ShellLost).expect("the run ends"));
+    assert_eq!(saved_scene_ids(&store), []);
+    let notices: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Control(ControlToShell::DrawingReplacementFailed { thread, run }) => {
+                Some((*thread, *run))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, [(T, R)]);
+}
+
+#[test]
 fn a_spare_cloud_redraw_clears_its_original_on_first_paint_not_ready() {
     use crate::drawing::Input as DrawInput;
 

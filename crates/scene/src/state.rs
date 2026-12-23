@@ -371,12 +371,13 @@ impl SceneState {
     pub fn activated(&self) -> u32 {
         self.activated
     }
-    /// Whether a kept, unpainted step asks to start on its own narration.
+    /// Whether an unpainted step can still owe its live narration boundary. A cut drops the
+    /// step's objects, not its queued speech promise. Recovery retires the replayed steps.
     pub fn has_unshown_speech_start(&self) -> bool {
         self.steps
             .range(self.activated.saturating_add(1)..)
             .any(|(_, stored)| {
-                stored.kept && {
+                !stored.retired && {
                     let step = self.original(stored.event);
                     step.start == Start::Speech
                         && step

@@ -707,6 +707,13 @@ impl Drawing {
                     if let Some(at) = self.live(scene) {
                         self.scenes[at].replaced = false;
                     }
+                    if let Some(redraw) = self
+                        .redraw
+                        .as_mut()
+                        .filter(|redraw| redraw.successor == scene)
+                    {
+                        redraw.notice_on_release = false;
+                    }
                     if let Some(ledger) = self.runs.iter_mut().find(|ledger| ledger.run == run) {
                         ledger.loss = None;
                     }

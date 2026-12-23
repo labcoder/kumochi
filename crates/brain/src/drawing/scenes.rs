@@ -77,6 +77,9 @@ impl Drawing {
                 held.replaced = false;
             }
         }
+        if let Some(redraw) = self.redraw.as_mut().filter(|redraw| redraw.run == run) {
+            redraw.notice_on_release = false;
+        }
     }
 
     /// `run` committed `scene`'s step `index`. A scene the brain doesn't hold is stale; any
@@ -252,7 +255,7 @@ impl Drawing {
                     replaced,
                     paint,
                 });
-                self.watch_redraw(run, id, redraw);
+                self.watch_redraw(run, id, redraw, !loss_suppressed);
                 (id, committed.index)
             }
         };
