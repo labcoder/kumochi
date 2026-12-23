@@ -16,6 +16,7 @@ use kumochi_shell_core::presence::geometry::peek::{self, Click, DockArea, Press}
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
 use super::pull::Origin;
+use super::seat::Perched;
 use super::{DockGeometry, NativeEvent, Pick};
 
 /// The press the pointer holds, whether it hovers the owned shapes, and the bar's drag or Kumo's
@@ -93,11 +94,13 @@ impl ReleaseWatch {
 
 /// A step of an admitted pull as an input surface reads it, in physical screen pixels. All but a
 /// move end it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PullInput {
     Move([i32; 2]),
     /// The left button's own release.
     Up([i32; 2]),
+    /// The release, over the window the label named: he sits there. Never an input surface's own.
+    Landed(Perched),
     /// The admitted press never acquired capture, so no body has to come home.
     Aborted,
     /// The pointer went: capture taken, another button, no release, the dock changed or quit.

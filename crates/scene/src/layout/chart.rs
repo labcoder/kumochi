@@ -9,6 +9,7 @@ use crate::{
     Handle, Op, Text, WireId,
     display::{Item, Paint, Prim, TextStyle},
     geom::{Affine, Rect, Vec2},
+    path::PIE_ARC_SEGMENTS,
     record::{Align, ChartKind, Point, Series},
 };
 use axis::{Domain, header};
@@ -185,6 +186,14 @@ fn pie_label(category: Option<&Text>, share: f64) -> Result<Text, PrepareError> 
     }
     Ok(label.try_into()?)
 }
+/// The arc pieces of a slice, its share of a full circle's.
+fn pie_pieces(angle: f64) -> usize {
+    let piece = std::f64::consts::TAU / f64::from(count(PIE_ARC_SEGMENTS));
+    (1..PIE_ARC_SEGMENTS)
+        .find(|pieces| piece * f64::from(count(*pieces)) >= angle)
+        .unwrap_or(PIE_ARC_SEGMENTS)
+}
+
 fn pie_total(series: &Series, scale: f64) -> f64 {
     if scale <= 0.0 {
         return 0.0;
@@ -297,12 +306,12 @@ fn draw(series: &Series, basis: &Basis, build: &mut Build<'_>) -> Result<Drawing
                 let share = (point(p, i).1 / scale) / total;
                 let end = angle + span * share;
                 if end > angle {
-                    let mut points = Vec::new();
+                    let pieces = pie_pieces(end - angle);
+                    let mut points = Vec::with_capacity(pieces + 2);
                     points.push(center);
-                    for s in 0..=crate::path::PIE_ARC_SEGMENTS {
-                        let a = angle
-                            + (end - angle) * f64::from(count(s))
-                                / f64::from(count(crate::path::PIE_ARC_SEGMENTS));
+                    for s in 0..=pieces {
+                        let a =
+                            angle + (end - angle) * f64::from(count(s)) / f64::from(count(pieces));
                         points.push(center + direction(a) * radius);
                     }
                     out.output.push(Prim::Fill {

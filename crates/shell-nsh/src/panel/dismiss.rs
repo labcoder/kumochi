@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use kumochi_protocol::geometry::PhysicalPoint;
+use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::presenter::DismissTarget;
 use kumochi_shell_core::strings::Text;
 use nsh_base::ButtonElement;
@@ -17,7 +18,7 @@ use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
 use crate::platform::typing_view::{EndShows, HeaderEnd, header_height, header_side};
-use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_icon, compact_named};
+use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_icon, compact_named, growing};
 use crate::ui::control::RING_REACH;
 use crate::ui::focus::keep_focus;
 use crate::ui::kumo::HEADER_ROOM;
@@ -412,7 +413,7 @@ fn instructions() -> impl IntoElement {
 }
 
 /// The button of the target at `index`: its title or its number, then where it is. Only a title is
-/// cut to fit.
+/// cut to fit; a number wraps, since it tells the rows apart.
 fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
     let words = catalog();
     let (target, position) = offer.targets[index];
@@ -433,9 +434,7 @@ fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
     };
     let choice = words.with_words(label, &(index + 1).to_string());
     let name = place.map_or_else(|| choice.clone(), |place| whole(&choice, &place));
-    compact(name, Kind::Quiet, || false)
-        .flex_row()
-        .justify_start()
+    growing(compact(name, Kind::Quiet, || false), ButtonSize::Compact).items_start()
 }
 
 #[cfg(test)]
@@ -1258,6 +1257,37 @@ mod tests {
                 }
                 panel.resize([520, 600]);
                 assert_eq!(listed(&panel), [host.clone(), one.clone()], "words again");
+            }
+        }
+    }
+
+    #[test]
+    fn a_numbered_target_wraps_inside_the_list_at_any_text_size() {
+        use super::super::tests::mount_scaled;
+
+        for scale in [1.0, 1.5, 2.25] {
+            for rtl in [false, true] {
+                let (_, items) = mount_scaled::<MountedPicker<true, 11>>(scale, rtl);
+                let name = "Dismiss screen mark 12 (Center)";
+                let row = frame_of(&items, button(&items, name));
+                let label = items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == name => Some(*id),
+                    _ => None,
+                });
+                let label = frame_of(&items, label.expect("the whole name shows"));
+                let at = format!("{scale}× rtl={rtl}: {label:?} in {row:?}");
+                assert!(
+                    row.left().0 >= 12.0 - 1.0 && row.right().0 <= 508.0 + 1.0,
+                    "{at}"
+                );
+                assert!(
+                    label.left() >= row.left() && label.right() <= row.right(),
+                    "{at}"
+                );
+                assert!(
+                    label.top() >= row.top() && label.bottom() <= row.bottom(),
+                    "{at}"
+                );
             }
         }
     }

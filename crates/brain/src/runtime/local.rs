@@ -41,11 +41,9 @@ impl LocalServer {
         self.endpoint == saved.endpoint && self.model == saved.model
     }
 
-    /// Whether this is the server `local` arrived under: its tag, endpoint and model all.
+    /// Whether this is the server `local` arrived under.
     fn matches(&self, local: &LocalArrival) -> bool {
-        self.name().tag.0 == local.tag
-            && self.endpoint == local.endpoint
-            && self.model == local.model
+        self.arrival().same_server(local)
     }
 
     /// What a turn that arrives now carries of it.
@@ -438,6 +436,14 @@ impl Brain {
         &mut self,
         server: Option<(LoopbackEndpoint, LocalModelId)>,
     ) -> Result<(), Full> {
+        self.set_sized_local_server(server, 32_768)
+    }
+
+    pub(super) fn set_sized_local_server(
+        &mut self,
+        server: Option<(LoopbackEndpoint, LocalModelId)>,
+        context: u32,
+    ) -> Result<(), Full> {
         self.local.retire();
         self.local.slug = server
             .as_ref()
@@ -452,7 +458,7 @@ impl Brain {
                 endpoint,
                 model,
                 pictures: false,
-                context: Some(32_768),
+                context: Some(context),
                 fence: Fence::default(),
             })
             .ready();

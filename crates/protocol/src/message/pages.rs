@@ -394,7 +394,8 @@ pub enum PageEventKind {
     /// computer. Appended.
     TurnsLeftOut,
     /// A failed user turn written for a model on this computer, which the user sent on to a cloud
-    /// model that never got it. Sent again to a cloud model, it needs their yes again. Appended.
+    /// model that never got it, or one a cloud model couldn't take that fell back to the model on
+    /// this computer. Sent again to a cloud model, it needs their yes again. Appended.
     FailedLocal {
         /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
         failure: Option<HistoryFailure>,
@@ -402,6 +403,41 @@ pub enum PageEventKind {
     /// Older turns no longer fit the context of the model on this computer that answers here.
     /// Appended.
     OlderLeftOut,
+    /// The cloud model provably never got the turn before it, or refused it before any answer, so
+    /// the model on this computer took it. Appended.
+    FellBack {
+        /// What stopped the cloud model.
+        why: FallbackReason,
+        /// The connection that was to answer.
+        from: super::ConnectionKind,
+        /// The model on this computer, as its picker shows it.
+        model: super::ModelName,
+    },
+}
+
+/// Why a turn went to the model on this computer instead of the chosen cloud one. The store keeps
+/// these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FallbackReason {
+    /// The connection is signed out, or its saved sign-in can't be used.
+    SignedOut,
+    /// The plan's usage limit was reached.
+    PlanUsedUp,
+    /// The account can't use its plan in this app.
+    PlanUnavailable,
+    /// The provider refused the key.
+    KeyRefused,
+    /// The key's account is out of credit.
+    OutOfCredit,
+    /// No connection to the provider could be opened.
+    Unreachable,
+    /// The provider answered that it isn't taking requests now.
+    Outage,
+    /// Claude Code can't be started.
+    NotWorking,
+    /// The provider wasn't available before the turn was sent, and nothing says more: it may have
+    /// answered something else with a reply nobody could use. Appended.
+    Unavailable,
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
@@ -783,6 +819,44 @@ mod tests {
     }
 
     #[test]
+    fn a_fallbacks_line_appends_its_tag() {
+        use crate::message::{ConnectionKind, ModelName};
+
+        for (tag, why) in [
+            FallbackReason::SignedOut,
+            FallbackReason::PlanUsedUp,
+            FallbackReason::PlanUnavailable,
+            FallbackReason::KeyRefused,
+            FallbackReason::OutOfCredit,
+            FallbackReason::Unreachable,
+            FallbackReason::Outage,
+            FallbackReason::NotWorking,
+            FallbackReason::Unavailable,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = PageEventKind::FellBack {
+                why,
+                from: ConnectionKind::ChatGpt,
+                model: ModelName::new("Qwen").expect("a name"),
+            };
+            let bytes = [
+                18,
+                u8::try_from(tag).expect("small"),
+                0,
+                4,
+                b'Q',
+                b'w',
+                b'e',
+                b'n',
+            ];
+            assert_eq!(postcard::to_allocvec(&line).expect("line"), bytes);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(&bytes), Ok(line));
+        }
+    }
+
+    #[test]
     fn a_stopped_tasks_note_appends_its_tag_and_round_trips_in_a_page() {
         use crate::frame::{self, Pipe};
 
@@ -818,7 +892,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[18][..], &[18, 0xac, 0x02, 7]] {
+        for bytes in [&[19][..], &[19, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)
