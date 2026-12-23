@@ -64,7 +64,8 @@ use super::capture::{
     Answer, Ask, Capture, Held, Op as CaptureOp, Refusal, Reply, Route as Toward, Stand,
 };
 use crate::drawing::{
-    Anchor, Bound, DismissChoice, DismissOffer, Drawings, Driver, Events, ReleaseTarget,
+    Anchor, Bound, DismissChoice, DismissOffer, DismissSample, Drawings, Driver, Events,
+    ReleaseTarget,
 };
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
@@ -738,6 +739,7 @@ pub(crate) struct Post {
 /// What the pump hands the root beside its acts.
 #[derive(Debug)]
 pub(crate) enum Next {
+    DismissAvailable(bool),
     DismissOffer(u64, Option<DismissOffer>),
     /// The picker's choice took nothing: it opens again on what is up now.
     DismissAgain {
@@ -916,6 +918,8 @@ pub(crate) struct Shell {
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
+    dismissal_sample: Option<(DismissSample, bool)>,
+    dismissal_available: bool,
     panel_placement: Option<panel_placement::PendingPanel>,
     /// The draw-timing fixture's question, until it is asked.
     fixture: Option<&'static str>,
@@ -1055,6 +1059,8 @@ impl Shell {
             pulls: pull::KumoPull::default(),
             session: None,
             scenes: Scenes::Refused(Refuser::default()),
+            dismissal_sample: None,
+            dismissal_available: false,
             panel_placement: None,
             fixture: None,
             replay: Os::replay_model(),
@@ -2033,7 +2039,7 @@ impl Shell {
     }
 
     fn dismissal_connection(&self, opening: u64) -> Option<u64> {
-        let session = self.open_session()?;
+        let session = self.session.as_ref().filter(|session| session.open())?;
         (!self.quitting_or_restarting()
             && self
                 .display
@@ -2043,6 +2049,36 @@ impl Shell {
                 .panel()
                 .is_some_and(|panel| panel.activated && panel.opening.id() == opening))
         .then(|| session.generation())
+    }
+
+    fn follow_dismissal(&mut self) {
+        let panel = self
+            .panel()
+            .and_then(|panel| self.dismissal_connection(panel.opening.id()));
+        let drawing = match (&self.scenes, panel) {
+            (Scenes::Drawn(drawings), Some(connection)) => Some((drawings, connection)),
+            _ => None,
+        };
+        let sample = drawing.and_then(|(drawings, _)| drawings.dismissal_sample());
+        let previous = self.dismissal_sample;
+        if previous.map(|(sample, _)| sample) == sample {
+            return;
+        }
+        self.dismissal_sample = sample.zip(drawing).map(|(sample, (drawings, connection))| {
+            let display = previous
+                .filter(|(old, _)| old.display == sample.display)
+                .map_or_else(
+                    || drawings.dismissal_display(connection),
+                    |(_, display)| display,
+                );
+            (sample, display)
+        });
+        let available = self.dismissal_sample.is_some_and(|(_, display)| display)
+            && drawing.is_some_and(|(drawings, _)| drawings.presenter().has_dismiss_target());
+        if std::mem::replace(&mut self.dismissal_available, available) != available {
+            self.owed
+                .push(Owed::Next(Next::DismissAvailable(available)));
+        }
     }
 
     fn shortcut_current(&self, lease: ShortcutLease) -> bool {
@@ -3439,6 +3475,7 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     shell.chat_settle(now);
     shell.screen_moved();
     shell.escape_settle();
+    shell.follow_dismissal();
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),

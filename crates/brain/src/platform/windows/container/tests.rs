@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs as _};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -15,6 +16,8 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenCapabilities,
     TokenIsAppContainer,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::GetErrorMode;
+use windows_sys::Win32::System::ErrorReporting::WerGetFlags;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::Container;
@@ -32,6 +35,9 @@ const OPEN_MARK: &str = "open-probe";
 /// The five variables a contained child gets, and nothing else.
 const ENVIRONMENT: [&str; 5] = ["LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "windir"];
 
+/// `ERROR_SHARING_VIOLATION`: someone else has the file.
+const SHARED: i32 = 32;
+
 /// Enough for the probe in a capped job.
 const CAP: usize = 256 * 1024 * 1024;
 
@@ -39,11 +45,15 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 
 mod clipboard;
 
-/// A profile of this test's own, deleted when it drops, so a failed test leaves none behind.
+/// A profile of this test's own, deleted when it drops, so a failed test leaves none behind. The
+/// container goes first: the profile can't be deleted while it's in use.
 struct Profile {
-    name: String,
     container: Container,
+    name: Name,
 }
+
+/// A test profile's name, which deletes the profile when it drops.
+struct Name(String);
 
 impl Profile {
     fn new() -> Self {
@@ -53,17 +63,20 @@ impl Profile {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let container = Container::open(&name).expect("the profile opens");
-        Self { name, container }
+        Self {
+            container,
+            name: Name(name),
+        }
     }
 }
 
-impl Drop for Profile {
+impl Drop for Name {
     fn drop(&mut self) {
-        let deleted = Container::delete(&self.name);
+        let deleted = Container::delete(&self.0);
         assert!(
             deleted.is_ok() || std::thread::panicking(),
             "profile {} wasn't deleted",
-            self.name
+            self.0
         );
     }
 }
@@ -108,6 +121,7 @@ fn probe_in(jobs: &[&Job], container: Option<&Container>, mode: &str) -> Vec<Str
                 "CONNECT ",
                 "RESOLVE ",
                 "CLIPBOARD ",
+                "FAILURES ",
             ]
             .iter()
             .any(|p| line.starts_with(p))
@@ -149,6 +163,17 @@ fn contained_probe() {
         Err(error) => format!("{:?} {:?}", error.kind(), error.raw_os_error()),
     };
     match (args[at + 1].as_str(), args[at + 2].as_str()) {
+        ("failures", _) => {
+            crate::platform::quiet_failures();
+            // SAFETY: reads this process's error mode.
+            let mode = unsafe { GetErrorMode() };
+            // SAFETY: the pseudo handle needs no closing.
+            let process = unsafe { GetCurrentProcess() };
+            let mut flags = 0;
+            // SAFETY: `process` is this process's pseudo handle and `flags` is writable.
+            let read = unsafe { WerGetFlags(process, &raw mut flags) };
+            writeln!(out, "FAILURES mode={mode:#x} read={read} flags={flags:#x}")
+        }
         ("connect", address) => {
             let address = address.parse().expect("an address");
             let connected = TcpStream::connect_timeout(&address, Duration::from_secs(2));
@@ -163,6 +188,10 @@ fn contained_probe() {
             writeln!(out, "CLIPBOARD {windowless}\nCLIPBOARD {in_front}")
         }
         ("token", _) => Ok(()),
+        ("wait", _) => {
+            io::stdin().read_to_end(&mut Vec::new()).expect("stdin");
+            Ok(())
+        }
         _ => panic!("an unknown probe mode"),
     }
     .expect("a String takes writes");
@@ -244,6 +273,25 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
         Err(io::ErrorKind::WouldBlock)
     );
     TcpStream::connect(address).expect("the brain's own connection");
+}
+
+/// Contained in a capped job, as the sealing and drawing workers are, a process can still ask not to
+/// be reported (`SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX`) and to have its heap left out
+/// (`WER_FAULT_REPORTING_FLAG_NOHEAP`). It reads the settings back; it shows nothing of what a
+/// report holds. Mutations: either call left out of `quiet_failures`.
+#[test]
+fn a_contained_child_keeps_its_crash_report_settings() {
+    let profile = Profile::new();
+    profile
+        .container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let capped = Job::capped(4, CAP).expect("the capped job");
+    let lines = probe_in(&[&capped], Some(&profile.container), "failures only");
+    assert_eq!(
+        line(&lines, "FAILURES "),
+        "FAILURES mode=0x3 read=0 flags=0x1"
+    );
 }
 
 /// The shell can itself be in a job, such as a terminal's, so the job that denies the desktop has
@@ -385,14 +433,17 @@ fn a_profiles_delete_never_follows_a_junction_in_its_folder() {
     let canary = scratch.dir().join("canary");
     std::fs::create_dir_all(&canary).expect("a canary folder");
     std::fs::write(canary.join("keep"), b"keep").expect("a canary file");
-    let link = profile.container.folder().join("link");
+    let folder = profile.container.folder().to_owned();
+    let link = folder.join("link");
     junction(&link, &canary);
     assert!(
         link.join("keep").is_file(),
         "the junction reaches the canary"
     );
-    Container::delete(&profile.name).expect("deleted");
-    assert!(!profile.container.folder().exists());
+    let Profile { container, name } = profile;
+    drop(container);
+    Container::delete(&name.0).expect("deleted");
+    assert!(!folder.exists());
     assert_eq!(
         std::fs::read(canary.join("keep")).expect("the canary"),
         b"keep"
@@ -403,13 +454,77 @@ fn a_profiles_delete_never_follows_a_junction_in_its_folder() {
 /// and a second delete finds nothing to do.
 #[test]
 fn a_profile_reopens_and_its_delete_removes_its_folder() {
-    let profile = Profile::new();
-    let again = Container::open(&profile.name).expect("reopened");
-    assert_eq!(again, profile.container, "the same SID and folder");
-    assert!(profile.container.folder().is_dir());
-    Container::delete(&profile.name).expect("deleted");
-    assert!(!profile.container.folder().exists());
-    Container::delete(&profile.name).expect("deleted twice");
+    let Profile { container, name } = Profile::new();
+    let again = Container::open(&name.0).expect("reopened");
+    assert_eq!(again, container, "the same SID and folder");
+    let folder = container.folder().to_owned();
+    assert!(folder.is_dir());
+    drop((container, again));
+    Container::delete(&name.0).expect("deleted");
+    assert!(!folder.exists());
+    Container::delete(&name.0).expect("deleted twice");
+}
+
+/// The file that says who uses the profile `name`.
+fn use_file(name: &str) -> PathBuf {
+    crate::platform::windows::local_app_data()
+        .expect("local app data")
+        .join(format!("{name}.in-use"))
+}
+
+/// A profile stays whole while anything uses it: a start that has only opened it, then a worker
+/// whose starter has let go of everything but its job, as a lost shell's does until Windows ends
+/// it. Once that worker has ended the delete goes through, and leaves no use file behind.
+/// Mutations: the worker doesn't inherit the use; the claim shares its file.
+#[test]
+fn a_profile_isnt_deleted_while_a_worker_or_a_start_uses_it() {
+    let Profile { container, name } = Profile::new();
+    let folder = container.folder().to_owned();
+    let kept = folder.join("kept");
+    std::fs::write(&kept, b"kept").expect("a file in the profile's folder");
+    let refused = |by: &str| {
+        let error = Container::delete(&name.0).expect_err(by);
+        assert_eq!(error.raw_os_error(), Some(SHARED), "{by}");
+        assert!(kept.is_file(), "{by} keeps the profile whole");
+    };
+    refused("an open container");
+    container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let job = Job::new().expect("job");
+    let arg = format!("--exact {PROBE} --ignored --nocapture -q --test-threads=1 {MARK} wait only");
+    let (worker, pipes) =
+        Job::spawn_contained(&exe(), &arg, &[&job], &container).expect("the worker starts");
+    drop(container);
+    refused("a running worker");
+    assert!(
+        !worker.exits_within(Duration::ZERO).expect("the query"),
+        "the worker ran throughout"
+    );
+    job.terminate().expect("the job ends");
+    drop(pipes);
+    Container::delete(&name.0).expect("deleted once the worker has ended");
+    assert!(!folder.exists());
+    assert!(!use_file(&name.0).exists());
+}
+
+/// A start waits for a delete under way, whichever process or session it's in, then makes the
+/// profile again. Mutation: a start doesn't take the use.
+#[test]
+fn a_start_waits_out_a_delete_under_way() {
+    let Profile { container, name } = Profile::new();
+    drop(container);
+    let claimed = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(use_file(&name.0))
+        .expect("the file alone, as a delete has it");
+    let error = Container::open(&name.0)
+        .map(drop)
+        .expect_err("a delete is under way");
+    assert_eq!(error.raw_os_error(), Some(SHARED));
+    drop(claimed);
+    drop(Container::open(&name.0).expect("opened after it"));
 }
 
 #[test]
@@ -428,17 +543,17 @@ fn a_profile_opened_from_several_threads_at_once_opens_in_each() {
             .map(|thread| thread.join().expect("the open returns"))
             .collect()
     });
-    let deleted = Container::delete(&name);
     let codes: Vec<_> = opened
         .iter()
         .map(|open| open.as_ref().map(drop).map_err(io::Error::raw_os_error))
         .collect();
+    let same = opened
+        .windows(2)
+        .all(|pair| pair[0].as_ref().ok() == pair[1].as_ref().ok());
+    drop(opened);
+    let deleted = Container::delete(&name);
     assert_eq!(codes, vec![Ok(()); 8]);
-    assert!(
-        opened
-            .windows(2)
-            .all(|pair| pair[0].as_ref().ok() == pair[1].as_ref().ok())
-    );
+    assert!(same);
     deleted.expect("deleted");
 }
 

@@ -1296,6 +1296,23 @@ fn a_granted_pull_holds_esc_follows_the_pointer_and_tells_the_leave_as_it_ends()
     assert_eq!((steps(&heard), escapes()), (vec![], 0), "a late grant");
 }
 
+/// Mutations: tell the release before the give-back; tell it whatever the give-back found.
+#[test]
+fn a_release_whose_escape_isn_t_given_back_is_lost() {
+    let (stamp, heard) = pressed_kumo();
+    grant_pull(stamp);
+    native::KEEP.set(true);
+    hear(Contact::Up(KUMO));
+    hear(Contact::Up(KUMO));
+    assert_eq!(
+        steps(&heard),
+        [
+            Step::Pull(stamp, PullInput::Move(KUMO)),
+            Step::Pull(stamp, PullInput::Lost)
+        ]
+    );
+}
+
 /// Mutations: pull with no Esc; skip any one check; keep the Esc taken as the button went up.
 #[test]
 fn a_grant_that_finds_no_button_or_no_esc_aborts_the_press_once() {
@@ -1328,7 +1345,9 @@ fn anything_that_takes_the_pointer_or_the_peek_ends_a_pull_once() {
         ("another button", &press_other),
         ("the dock's cancel", &|| assert!(!cancel())),
         ("a quit", &cancel_pull),
-        ("no release", &|| while watched(Left::Up) {}),
+        ("no release", &|| {
+            assert!((0..20).any(|_| !watched(Left::Up)));
+        }),
         ("a new opening", &|| {
             let (g, regions) = with_kumo(placed(Visibility::Open).confirmed_after(None));
             POINTER.with_borrow_mut(|pointer| pointer.set(Some(g), regions, Some(KUMO), AWAY));

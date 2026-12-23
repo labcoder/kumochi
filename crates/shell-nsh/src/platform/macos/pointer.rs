@@ -14,7 +14,7 @@ use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect};
 
 use super::{binding, dock, keys};
 use crate::platform::app::holds_peek;
-use crate::platform::shell::pointer::{Dragged, Left, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
 use crate::platform::shell::pull::{Origin, PULL_ENABLED};
 use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
 
@@ -429,15 +429,25 @@ impl Pointer {
         None
     }
 
-    /// Ends the press on Kumo by `event`: tells how, then gives plain Esc back. Whether there was
-    /// one: it may have held back a leave.
+    /// Ends the press on Kumo by `event`: tells how, then gives plain Esc back. A release can drop
+    /// him, so it is told only once Esc is given back, and as lost if the system kept it. Whether
+    /// there was a press: it may have held back a leave.
     fn end_pull(&mut self, event: Event<[i32; 2]>) -> bool {
         let Some(ended) = self.rules.pulled(event) else {
             return false;
         };
         self.rules.drop_press();
-        binding::tell(ended);
-        self.give_back();
+        if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
+            self.give_back();
+            binding::tell(if native::escape_trusted() {
+                ended
+            } else {
+                NativeEvent::Pull(stamp, PullInput::Lost)
+            });
+        } else {
+            binding::tell(ended);
+            self.give_back();
+        }
         true
     }
 
@@ -1114,6 +1124,8 @@ pub(super) mod native {
         pub(super) static REFUSE: Cell<bool> = const { Cell::new(false) };
         /// Whether an earlier plain Esc was given back.
         pub(super) static TRUSTED: Cell<bool> = const { Cell::new(true) };
+        /// The system keeps the next plain Esc given back.
+        pub(super) static KEEP: Cell<bool> = const { Cell::new(false) };
         /// The left mouse button is down, and no other.
         pub(super) static PRESSED: Cell<bool> = const { Cell::new(true) };
         /// The button goes up while the system takes plain Esc.
@@ -1140,6 +1152,9 @@ pub(super) mod native {
     impl Drop for Escape {
         fn drop(&mut self) {
             ESCAPES.set(ESCAPES.get() - 1);
+            if KEEP.take() {
+                TRUSTED.set(false);
+            }
         }
     }
 

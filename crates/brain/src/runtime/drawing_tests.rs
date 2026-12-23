@@ -1024,6 +1024,56 @@ async fn a_refused_snapshot_scene_is_durably_cleared_before_the_other_scene_is_d
 }
 
 #[tokio::test]
+async fn a_shell_recovery_clear_preserves_the_conversation_and_drawing_rows() {
+    use kumochi_protocol::message::ControlToBrain;
+
+    let scratch = Scratch::new("typed-shell-recovery-clear");
+    let (mut brain, scenes) = typed_brain_with_scenes(&scratch, None, &[&[], &[]]);
+    let [good, refused] = <[_; 2]>::try_from(scenes).expect("two stored scenes");
+    let previous = |store: &Store| {
+        store
+            .conn_for_tests()
+            .prepare("SELECT id, kind, text, body FROM events WHERE thread=2 AND kind<>'scene_cleared' ORDER BY id")
+            .expect("original conversation rows")
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("event rows")
+    };
+    let before = previous(&Store::open(&scratch.db()).expect("original store"));
+    assert!(before.iter().any(|row| row.2.as_deref() == Some("turn")));
+    assert_eq!(before.iter().filter(|row| row.1 == "scene_step").count(), 4);
+    let input = super::super::controls::control_input(ControlToBrain::ClearScenes {
+        scene_ids: vec![refused],
+    })
+    .expect("valid shell control")
+    .expect("drawing input");
+    brain.offline(input);
+    let reply = tokio::time::timeout(super::PATIENCE, brain.inputs.recv())
+        .await
+        .expect("clear deadline")
+        .expect("clear acknowledgement");
+    assert!(matches!(
+        &reply, crate::coordinator::Input::ScenesCleared { scenes, ok: true } if scenes == &[refused]
+    ));
+    brain.offline(reply);
+    brain.close().await;
+    let reopened = Store::open(&scratch.db()).expect("reopen");
+    assert_eq!(previous(&reopened), before);
+    let recovered = reopened.drawing_scenes().expect("recover the visible set");
+    assert_eq!(recovered.skipped, []);
+    let ids: Vec<_> = recovered.scenes.iter().map(|scene| scene.scene).collect();
+    assert_eq!(ids, [good]);
+}
+
+#[tokio::test]
 async fn an_unavailable_drawing_read_starts_the_brain_but_cannot_confirm_quit() {
     let scratch = Scratch::new("typed-recovery-read-failure");
     let (brain, scene) = typed_brain(&scratch, None);

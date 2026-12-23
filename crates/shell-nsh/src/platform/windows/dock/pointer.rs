@@ -231,12 +231,23 @@ impl Pointer {
         true
     }
 
-    /// Tells how the pull ended and gives the pointer and Esc back. A leave held back while the
-    /// pull had capture is told now.
+    /// Tells how the pull ended and gives the pointer and Esc back. A release can drop him, so it
+    /// is told only once both are back with the dock as it was, and as lost otherwise; every other
+    /// ending is told first. A leave held back while the pull had capture is told now.
     fn end_pull(&self, ended: NativeEvent) {
         self.rules.drop_press();
-        binding::tell(ended);
-        self.release();
+        if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
+            let g = self.geometry.get();
+            let clean = self.release() && self.geometry.get() == g;
+            binding::tell(if clean {
+                ended
+            } else {
+                NativeEvent::Pull(stamp, PullInput::Lost)
+            });
+        } else {
+            binding::tell(ended);
+            self.release();
+        }
         if !self.tracked.inside() {
             self.hover(false);
         }
@@ -1451,6 +1462,36 @@ mod tests {
             matches!(events.next(), Some(NativeEvent::Pull(id, PullInput::Lost)) if id == stamp)
         );
         assert!(events.next().is_none(), "no second end or click");
+    }
+
+    /// Mutations: tell the release before the give-back; tell it whatever the give-back found.
+    fn assert_refused_release_is_lost(
+        refuse: &'static std::thread::LocalKey<Cell<bool>>,
+        notes: usize,
+    ) {
+        let _turn = super::super::tests::turn();
+        let (dock, g) = open_proxy();
+        let (stamp, told) = captured(&dock, g);
+        refuse.set(true);
+        send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+        native::OWNER.set(HWND::default());
+        uncaptured(&dock.pointer);
+        for _ in 0..notes {
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::Noted(note)) if note == UNTRUSTED));
+        }
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::Destroyed(id)) if id == DOCK_SURFACE));
+        send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+        lost_once(&told, stamp);
+    }
+
+    #[test]
+    fn a_release_whose_capture_isn_t_given_back_is_lost() {
+        assert_refused_release_is_lost(&native::REFUSE_RELEASE, 0);
+    }
+
+    #[test]
+    fn a_release_whose_escape_isn_t_given_back_is_lost() {
+        assert_refused_release_is_lost(&native::REFUSE_ESCAPE_RELEASE, 1);
     }
 
     #[test]
