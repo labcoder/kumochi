@@ -210,7 +210,7 @@ impl std::ops::Add for Offset {
 }
 
 /// What moved the offset: reader input and its continuation on frames, or
-/// anything else (a command, a reveal, a clamp, a zoom).
+/// anything else (a command, a clamp, a zoom).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Cause {
     Reader,
@@ -3897,7 +3897,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
             continue;
         }
         let bounds = rect_in(&view);
-        let (base, p, lims, dims) = {
+        let (base, p, lims, dims, cause) = {
             let state = view.state();
             let Some(s) = &state.scroll else { continue };
             let base = match s.live.phase {
@@ -3906,7 +3906,12 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
                 _ => pos(s),
             };
             let dims = Offset::new(viewport(&state, true), viewport(&state, false));
-            (base, pos(s), limits(&state), dims)
+            let cause = if s.behavior.reader_focus {
+                Cause::Reader
+            } else {
+                Cause::Other
+            };
+            (base, pos(s), limits(&state), dims, cause)
         };
         // Along both axes: the limits keep a view where it does not move.
         let reveal = |start: f64, len: f64, moved: f32, horizontal: bool| {
@@ -3930,7 +3935,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
         moved_x += to.x - base.x;
         moved_y += to.y - base.y;
         interrupt(surface, &view);
-        animate_to(surface, &view, to, ANIMATION, Cause::Other, false, true);
+        animate_to(surface, &view, to, ANIMATION, cause, false, true);
     }
 }
 

@@ -48,6 +48,9 @@ pub enum LoadFailure {
     /// An earlier native failure used this worker up.
     #[error("an earlier native failure used this worker up")]
     Spent,
+    /// The loaded voice failed its silent first Speak.
+    #[error("the voice failed its warm-up")]
+    WarmUp,
 }
 
 /// Why the worker refused or stopped a Speak. A kind only: no text, audio or native value.
@@ -208,9 +211,11 @@ pub(crate) enum VoiceReply {
         seq: u64,
         pcm: Vec<u8>,
     },
+    /// `low_memory` says the GPU was at its budget when the Speak ended.
     Done {
         seq: u64,
         end: End,
+        low_memory: bool,
     },
     Cancelled {
         found: bool,
@@ -234,10 +239,15 @@ impl std::fmt::Debug for VoiceReply {
                 .field("seq", seq)
                 .field("bytes", &pcm.len())
                 .finish(),
-            Self::Done { seq, end } => f
+            Self::Done {
+                seq,
+                end,
+                low_memory,
+            } => f
                 .debug_struct("Done")
                 .field("seq", seq)
                 .field("end", end)
+                .field("low_memory", low_memory)
                 .finish(),
             Self::Cancelled { found } => f.debug_struct("Cancelled").field("found", found).finish(),
             Self::Refused(failure) => f.debug_tuple("Refused").field(failure).finish(),
