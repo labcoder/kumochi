@@ -1,4 +1,4 @@
-// Modified for Kumochi: track logical removal (docs/development/shell-nsh.md).
+// Modified for Kumochi: track logical removal and clip retained text (docs/development/shell-nsh.md).
 //! `NshView`: the AppKit view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -3347,6 +3347,7 @@ impl NshView {
         // made when it is inserted, before its text comes.
         if self.kind() == ViewKind::Text || self.state().text.is_some() {
             layer.setContentsGravity(unsafe { kCAGravityBottomLeft });
+            layer.setMasksToBounds(true);
         }
         // The same density a sharpening walk would give it, capped by its
         // size: views that mount while an ancestor is scaled (cards while

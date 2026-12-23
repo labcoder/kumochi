@@ -4499,6 +4499,11 @@ use, so Cargo runs its unit tests from the workspace. The tray tests run only on
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
+On macOS `NshView::new_content_layer` clips a text picture to the layer's current bounds.
+When a paragraph rewraps above the viewport, its shorter frame can be entirely out of sight
+while the last line of the old, top-aligned picture still reaches the next paragraph. The clip
+follows the frame immediately, without redrawing the hidden text until it comes back into view.
+
 The macOS patch also turns AppKit's own window animation off for each of the app's windows the
 backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,
 OSC-1794). An overlay's own panel (`popup.rs`) keeps AppKit's default, which wasn't measured.
