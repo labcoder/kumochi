@@ -133,18 +133,22 @@ pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
 }
 
 /// Moves Kumo's own window to `frame`: the one its marker sits in, unless that's the host's or the
-/// dock's.
-pub(super) fn place_kumo(frame: [i32; 4], scale: f32) {
+/// dock's. Whether it is there now.
+pub(super) fn place_kumo(frame: [i32; 4], scale: f32) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
-        return;
+        return false;
     };
     let window = named_view(&KUMO).and_then(|view| view.window());
     let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
     let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
     let frame = dock::primary(mtm).and_then(|primary| dock::frame(frame, scale, primary));
-    if let (Some(window), Some(frame)) = (apart(window, [host.as_ref(), dock.as_ref()]), frame) {
-        window.setFrame_display(frame, false);
-    }
+    let (Some(window), Some(frame)) = (apart(window, [host.as_ref(), dock.as_ref()]), frame) else {
+        return false;
+    };
+    window.setFrame_display(frame, false);
+    // AppKit rounds a window's corner to a whole point.
+    let at = window.frame().origin;
+    (at.x - frame.origin.x).abs() < 1.0 && (at.y - frame.origin.y).abs() < 1.0
 }
 
 /// The text view of the multi-line input `node` mounts in `window`. Single-line,

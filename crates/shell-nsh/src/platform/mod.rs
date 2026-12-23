@@ -360,8 +360,10 @@ pub(crate) trait Dock {
     fn cancel_pull() {}
 
     /// Puts Kumo's own window at `frame`, in physical pixels where `scale` make a point of the
-    /// dock's display, neither raising it nor taking the keyboard. On the UI thread.
-    fn place_kumo(_frame: [i32; 4], _scale: f32) {}
+    /// dock's display, neither raising it nor taking the keyboard. On the UI thread. Whether it is there now.
+    fn place_kumo(_frame: [i32; 4], _scale: f32) -> bool {
+        false
+    }
 
     /// Gives back the foreground the tray menu kept for a pick's window, unless a window took
     /// it. Only Windows lends the menu's foreground to the window a pick opens.
