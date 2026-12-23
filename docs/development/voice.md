@@ -782,7 +782,9 @@ install is committed and the worker is ready; otherwise CPU. That choice lasts f
 even if the GPU becomes ready between sentences. If a chosen GPU worker is lost, the reply's
 speech fails rather than changing voices. A later reply can take the CPU route, or use a new
 GPU worker after the installer's bounded reload. A memory refusal leaves the GPU unavailable
-until a later load; ordinary replies never retry the load. Removing or repairing the part waits
+until a later load; ordinary replies never retry the load. Only `voice::gpu` keeps the voice
+alive: the pump holds it weakly between Speaks, so a stopped or finished reply never keeps a
+retired voice, or its container, from being deleted. Removing or repairing the part waits
 for the owning job to confirm the worker has exited. Elsewhere the worker entry refuses before
 dispatching, and on Windows for
 another processor a load gets `Unsupported`. The worker and the brain share the request, reply
@@ -812,8 +814,11 @@ flowchart LR
   removed or found missing at start. Before the delete it empties the profile's folder, each
   entry through the platform's `remove_tree`, which deletes a junction or link as itself and never
   follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
-  junction the worker left there either. A folder that can't be emptied keeps the profile until the
-  next try; a folder Windows can't look up is left to the profile delete. With no capabilities
+  junction the worker left there either. A folder that can't be emptied, or a profile still in
+  use, keeps the profile, and the removal stays owed in the brain, so another Remove or the next
+  start tries again. Settings doesn't show the GPU part yet. While a removal is owed, the start-up
+  sweep for a missing part leaves the profile to it. A folder Windows can't look up is left to the
+  profile delete. With no capabilities
   Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
   launches with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` beside the job list and the two
   inherited pipe ends, which need no access check. The container SID is granted read and execute
