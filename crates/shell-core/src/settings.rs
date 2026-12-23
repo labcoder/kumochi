@@ -21,7 +21,7 @@ mod options;
 mod saves;
 mod voice;
 mod voice_section;
-pub use local::{LocalPress, LocalRow, LocalSection, LocalStatus};
+pub use local::{LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion};
 pub use options::DockPositionPicker;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 

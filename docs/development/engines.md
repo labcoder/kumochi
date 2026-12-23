@@ -801,7 +801,8 @@ Kumochi suggests three chat models for this computer. `fitting` in
 `crates/protocol/src/local_tier.rs` is the one place that decides which of them to offer: every tier
 up to the heaviest its memory holds, and none above. The heaviest that fits is the default. The brain
 reads the memory (`platform::installed_memory`) with each model list Settings asks for and sends it
-along, for the shell to call `fitting` with. No screen shows it yet.
+along, for the shell to call `fitting` with. Settings › Models shows them
+([settings](settings.md#the-model-server-on-this-computer)).
 
 | Tier | Model | Offered from, graphics card | Offered from, unified memory |
 |---|---|---|---|
