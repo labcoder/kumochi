@@ -64,8 +64,8 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalMoved, LocalUnfinished,
-LocalRefused or LocalUnreadable),
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalOllamaOld, LocalMoved,
+LocalUnfinished, LocalRefused or LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
@@ -76,8 +76,8 @@ input; even whitespace is a newer draft. No frame resends a turn automatically. 
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
 the composer at the same selection and no newer turn or edit has replaced it. Only
-LocalNotAnswering, LocalModelGone, LocalTooLong and LocalRemote prove that server never had the
-turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
+LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote and LocalOllamaOld prove that server
+never had the turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
 delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
 ends LocalUnfinished. A Tasks card
 reply is a claimed turn, so its words come back only through custody (see Claimed turns).
@@ -279,9 +279,9 @@ it ("The fixture engine").
 
 ## Asking about a part
 
-A click on a labelled 3D solid sends `DataToBrain::AskAbout { turn, scene, element }` on the
-data pipe. It carries ids only, never text. It queues with `TextSubmit` in one FIFO of turns,
-so the two keep their order and share the 64-turn bound. The coordinator counts it as a turn on
+`DataToBrain::AskAbout { turn, scene, element }` on the data pipe asks about a labelled 3D solid.
+The brain answers it, but no shell sends it yet. It carries ids only, never text. It queues with
+`TextSubmit` in one FIFO of turns, so the two keep their order and share the 64-turn bound. The coordinator counts it as a turn on
 the connection, like `TextSubmit`, and classifies it once, whether or not the part resolves,
 so the delete fences it passed retire (`coordinator/ask.rs`).
 
@@ -296,8 +296,9 @@ None }`. That takes no run id, and the debug log names only whether the ask was 
 
 Otherwise the ask becomes the turn text from `ask-about-part`, `ask-about-part-info` and
 `ask-about-part-alt` in `locales/en/brain.ftl`, which quote the drawing's own text as
-descriptive data. It runs in the scene's thread, never the shell's selected one, as a typed
-turn would: it uses that thread's model and history and gets the builder's local-time
+descriptive data. The turn is stored as words the person didn't write (`runs.written`), so a path
+in a label never offers a video. It runs in the scene's thread, never the shell's selected one, as
+a typed turn would: it uses that thread's model and history and gets the builder's local-time
 suffix. A part click has no replacement consent, so it is refused if another task is
 working. Right after its first state, and before the immediate failure of
 an ask sent while signed out, the brain sends `Focus { run, thread }` so the shell follows it.
@@ -657,9 +658,9 @@ falls back.
 | Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
 
 All of this must hold too: the run is in Kumo's chat and hasn't moved before; it has no answer
-text, tool call or drawing; it wasn't held and carries no screen or image; and the local server
-that was ready when the message arrived is the same one, and ready now. Otherwise the run ends as it
-does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
+text, tool call or drawing; its picture, if it has one, is a hold's own screenshot; and the local
+server that was ready when the message arrived is the same one, and ready now. Otherwise the run ends
+as it does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
 
 ```mermaid
 sequenceDiagram
@@ -691,6 +692,18 @@ sequenceDiagram
   cause is certain. `Outage` means the message itself was turned away. `SignedOut` is a sign-in or
   saved key that can't be used, whatever the cause: the account may still show as signed in. A saved
   key that changed, or whose check never ran, gives no reason, so its message doesn't move.
+- **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
+  message can do without it, whether or not the cloud model had it. The run drops its copy, the local
+  model is told no picture came, and the line says "without your screenshot". History keeps the
+  record of one that may have been sent, and records any other as unsent, in whichever order the
+  send's receipt and its failure arrive. A hold that was cancelled, by Esc or by another model
+  picked for the chat, never moves. A picture the person typed with or attached is part of what
+  they asked, and one they took back ends its message, so neither moves.
+- **A hold can begin with its model out.** When the hold's cloud model is known to be out for one of
+  the reasons above and the local server is ready (`hold_moves`), the hold is admitted without a
+  screenshot, and its message moves at its first build as a typed one does.
+- **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the model the run
+  moved to, whatever the local server serves by then, and the peek says so until the run ends.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.
@@ -1034,7 +1047,8 @@ same deadline. Reconnecting clears both the outstanding request and the answer.
 
 Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
 the user's switch stays authoritative. A `TypedOnly` state is an offer for its own model, read
-through `typed_screen_notice`, and that switch for every other target and every hold. An anonymous
+through `typed_screen_notice`, and a `TypedOff` one is a refusal for its own model. Both are the
+user's switch for every hold, and `NotReady` for a typed message on any other target. An anonymous
 `ScreenHolds` can't settle a request.
 Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
 target or the offer ends the current hold's screen release immediately, even if the same

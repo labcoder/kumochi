@@ -8,8 +8,8 @@ use kumochi_protocol::frame::{FrameError, encode_payload};
 use kumochi_protocol::message::SpokenLanguage;
 
 use super::{
-    GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, WARM_UP_WINDOWS, pcm, prompt, serve_requests,
-    warm_up,
+    GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, WARM_UP, WARM_UP_WINDOWS, pcm, prompt,
+    serve_requests, warm_up,
 };
 use crate::platform::voice_wire::{
     End, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure, VoiceReply, VoiceRequest,
@@ -373,7 +373,8 @@ fn a_warm_up_speaks_once_stops_at_its_bound_and_reports_a_failure() {
         };
         assert_eq!(warm_up(&mut voice), expected);
         assert_eq!(voice.steps.len(), left);
-        assert_eq!(*events.borrow(), ["start 169"]);
+        let whole = prompt(SpokenLanguage::English, WARM_UP).len();
+        assert_eq!(*events.borrow(), [format!("start {whole}")]);
     }
 }
 

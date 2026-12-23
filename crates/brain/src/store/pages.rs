@@ -706,7 +706,7 @@ impl Pages<'_> {
                  r.screen, r.state = 'active', {failed}, e.created_ms,
                  CASE WHEN octet_length(r.reason) <= ?7 THEN r.reason END,
                  (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id),
-                 r.sent_on IS NOT NULL OR {fell_back}
+                 r.sent_on IS NOT NULL OR {fell_back}, r.written IS 1
                  FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
@@ -752,6 +752,7 @@ impl Pages<'_> {
                         kind,
                         text: String::from_utf8(text).map_err(|_| rusqlite::Error::InvalidQuery)?,
                         cut: false,
+                        written: row.get(13)?,
                     })
                 },
             )
@@ -810,9 +811,19 @@ fn stopped_task(body: Option<&[u8]>) -> rusqlite::Result<PageEventKind> {
 }
 
 fn fell_back_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
-    let super::FellBack { why, from, model } = serde_json::from_slice(row.get_ref(5)?.as_blob()?)
+    let super::FellBack {
+        why,
+        from,
+        model,
+        without_screen,
+    } = serde_json::from_slice(row.get_ref(5)?.as_blob()?)
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    Ok(PageEventKind::FellBack { why, from, model })
+    Ok(PageEventKind::FellBack {
+        why,
+        from,
+        model,
+        without_screen,
+    })
 }
 
 fn issue_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {

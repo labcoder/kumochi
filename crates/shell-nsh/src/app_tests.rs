@@ -2879,7 +2879,7 @@ fn welcome_tab_walks_body_controls_and_footer_in_reading_order() {
                         "Speak answers aloud",
                         "Play",
                         "Kumo’s voice",
-                        "Free up memory when idle",
+                        "Free memory when idle",
                     ],
                 };
                 let mut expected = body.to_vec();
@@ -3119,7 +3119,7 @@ fn settings_and_recovery_tabs_reach_the_bottom_of_the_form() {
                 "Remove",
                 "Play",
                 "Kumo’s voice",
-                "Free up memory when idle",
+                "Free memory when idle",
             ],
         ),
         (
@@ -3584,6 +3584,7 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
             text: "W".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         }
     ));
     let mut edited = Vec::new();

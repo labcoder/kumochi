@@ -78,6 +78,27 @@ takeover of words the window had shown (`kumo abc`) into the dock's older field 
 (`kumo adef`); with a drop and re-send in its place, keys typed at once kept only the first
 (`kumo abcd`) (OSC-939).
 
+**What an edit replaced.** Two edits can leave the same text: typing `apple` over a sent `a`
+and adding `pple` after it both leave `apple`, and typing `a` over `a` leaves the text as it
+was. So an edit can also say the range of the text before it that it replaced, in UTF-16 units,
+and how much it put there (`StampedEdit::splice`). From each source it sends from, the box
+follows what the edits since made of the words it held there (`Sent`): still whole at the start
+of the field, every one replaced, changed in part, or unknown after an edit that gave no range.
+What an edit showed stays shown: a later edit with no range never turns replaced or changed
+words back to unknown. The box checks an edit's range against the two texts and ignores one
+that isn't the edit between them. An edit that puts the same words over a range counts as an
+edit. A composition's edits reach the draft as one, with the one range that covers them; that
+range is checked against the text before and after the composition, not each step. Where one of
+a composition's edits gives no range and the one beside it does, the two can't join, so the
+draft takes what came before as an edit of its own, there, and the rest is counted from it. Neither desktop's field
+reports a range for a composition, committed or cancelled. The box
+keeps a record for every source it sent from until a write lands, which changes the words under
+every range and ends them, all but the records of sent words already replaced: those are gone
+from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
+of the last edit that emptied the field, which a write doesn't end. Both desktops' fields say
+the ranges they are sure of (shell-nsh.md, "The NativeShell pin"); an edit that says none is
+unknown.
+
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
 words the field hasn't reported on, and an edit on an older one is sent the draft again unmerged.
@@ -124,8 +145,9 @@ sequenceDiagram
   before. Declined, nothing changes. Erase and a delete instead forget every editor on what they clear, so
   no answer is heard; the view mounts again, and the takeover replaces the field.
 - **A declined clear blocks an immediate resend.** The box's clear takes just the sent words off a field
-  typed on after them and keeps the rest, so it declines only when an edit went inside or before them
-  and the field no longer begins with them. Then the sent words stay in the field: until the user's next
+  typed on after them and keeps the rest, and a draft that replaced every sent word stays whole as new
+  words. It declines when an edit changed part of them or put words before them. Then the sent words
+  stay in the field: until the user's next
   edit, a press there is `Kept(Sent)` and Restore waits; this follows the words into another editor
   through `leave`. The field still shows them, so a send after that edit repeats them (shortcut: custody
   can't see the text; upgrade if a repeat after such an edit bites). A pictured
@@ -263,9 +285,13 @@ already merges.
   edit each time, until a write lands; change nothing of the field's own draft.
 - Apply a conditional write only while the field is still at its source. A late one also lands on a
   field typed on since at the same generation, merged from the words of the write applied there. A
-  box's clear also lands on a field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
-  otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
-  Any other field declines.
+  box's clear also lands on a field typed on since the press, by what its edits made of the sent
+  words ("The write handshake"): replaced or erased, the new draft stays whole; still whole at the
+  start, the clear takes them off and keeps the rest; changed in part, it declines. Shortcut:
+  with no word of what the edits replaced (one gave no range, or a write landed since), a draft
+  that still begins with the sent words is taken for them and an append, so one typed over them
+  without an erase loses them (sent `a`, retyped as `apple`, keeps `pple`). Decline it instead
+  once both desktops' fields say their ranges.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
 - Every `enter` is answered. The pump answers one for a visit that isn't current as `Stale`, and the view
   answers one it has no visit to post with the same way; a refused box enters again as its host's next visit
@@ -363,6 +389,25 @@ no time bound is promised. Until the brain names the slot's turn, a second press
 answering…". Once it is named or stopped, a newer send from the same slot goes, and the earlier turn's
 claim keeps its words until the brain's word on it, so a slot can have several claims. Words that then come
 home find the field moved on and wait behind Restore.
+
+### A new task's link
+
+A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-app-a-task-is-linked-to)).
+`Boxes` (`shell-nsh/src/shell/chat/boxed.rs`) keeps the link beside custody, keyed by the draft's
+`SlotKey`. A double tap while Kumo sits on an app sets it ([kumo](kumo.md#the-seat)), which waits behind
+`PULL_ENABLED`.
+
+- **The box shows what will go.** "Linked to Notes" and **Remove link** sit over the box while its next
+  words would carry the link. Only a New draft has one, and a second app replaces the first.
+- **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
+  if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
+  task or after an erase, so neither does the link.
+- **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
+  counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
+  if its words come home after.
+- **Setting one takes a waiting send back**, since it was pressed before the box showed the link. Removing
+  one doesn't: the send goes on without it.
+- A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
 
 ### An attached image
 
@@ -558,9 +603,14 @@ this computer"), whatever becomes of the press under it; a press the brain then 
 The pump gives the brain's reason with `turned_down`, for the words its `heard` just brought home. An item
 turned down keeps the reason (`held_for`) until Restore brings both into the field. The
 item has one reason for all its words, so a lost hold's words that share it with a turned-down message are
-said under that message's reason; on their own there they begin no line. A
+said under that message's reason; on their own there they begin no line, unless their hold had a picture. A
 field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
 the first edit.
+
+A hold's picture never comes home, and the box says so wherever the hold's words are: `given_back_pictured`
+for the draft, `held_pictured` for the item, whose line says it until Restore, and then for the draft the
+words joined. There it is all that's said (`Back::Restored`), unless the brain turned the words down. Each slot has its own record, so a loss elsewhere changes nothing. The item counts its lost
+pictures, so a carry spends only those of the words it took.
 
 A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
 it was out stay held.

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
     ControlToShell, Cursor, DataToShell, Narration, OutputGeneration, Phase, RunId, SegmentId,
-    SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, StepRef,
+    SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, SpokenLanguage, StepRef,
 };
 
 use super::{
@@ -117,7 +117,10 @@ pub(super) fn queued() -> Coordinator {
     let mut core = fresh();
     core.register_queued_output(RATE, OutputGeneration(1), Narration::Conducted)
         .unwrap();
-    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .unwrap();
     core.handle(Input::Turn {
         turn: 1,
         thread: None,
@@ -469,7 +472,10 @@ fn a_late_decision_for_a_released_run_on_a_plain_output_stays_stale() {
     let mut core = fresh();
     core.register_queued_output(RATE, OutputGeneration(1), Narration::Plain)
         .unwrap();
-    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .unwrap();
     core.handle(Input::Turn {
         turn: 1,
         thread: None,
@@ -697,6 +703,7 @@ fn spoken_segment(n: u32, text: &str) -> Vec<Effect> {
             segment: SegmentId(n),
             rate: RATE,
             text: text.into(),
+            language: SpokenLanguage::English,
         },
         Effect::Credit {
             run: R,
@@ -775,6 +782,7 @@ fn a_spoken_answer_ends_done_only_after_its_last_segment_played() {
                 segment: SEG,
                 rate: RATE,
                 text: "Hello there.".into(),
+                language: SpokenLanguage::English,
             },
             Effect::Credit {
                 run: R,
@@ -844,9 +852,9 @@ fn a_spoken_run_with_nothing_to_say_ends_at_once() {
 
 #[test]
 fn without_spoken_replies_or_an_output_device_a_run_stays_text() {
-    for (loaded, output) in [(false, true), (true, false)] {
+    for (language, output) in [(None, true), (Some(SpokenLanguage::English), false)] {
         let mut core = fresh();
-        core.handle(Input::SpokenReplies { loaded })
+        core.handle(Input::SpokenReplies { language })
             .expect("never stale");
         if output {
             core.handle(Input::AudioOutput {
@@ -1143,6 +1151,7 @@ fn a_new_turn_while_draining_revokes_the_old_speech_and_starts_at_once() {
                 app: None,
                 run: next,
                 text: "next".into(),
+                written: true,
                 screen: None,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
@@ -1302,6 +1311,7 @@ fn speech_effects_and_inputs_show_no_text_or_audio() {
         segment: SEG,
         rate: RATE,
         text: marker.into(),
+        language: SpokenLanguage::English,
     };
     let audio = tts(Synthesized::Audio(vec![12_345; 3]));
     for shown in [format!("{speak:?}"), format!("{audio:?}")] {
@@ -1332,7 +1342,10 @@ fn pictured_hold_reply() -> Coordinator {
     );
     core.register_queued_output(RATE, OutputGeneration(1), Narration::Conducted)
         .unwrap();
-    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .unwrap();
     core.set_pictures(PictureRoutes::new(true, false));
     core.submit_hold(
         hold,

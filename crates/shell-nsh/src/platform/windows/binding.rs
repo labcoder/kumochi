@@ -23,7 +23,9 @@ use nsh_platform_windows::{ComponentContext, Components, NativeComponent, elemen
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SUBCLASSPROC, SetWindowSubclass,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_HWNDNEXT, GW_HWNDPREV,
     GetAncestor, GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic,
@@ -272,6 +274,27 @@ extern "system" fn panel_order(
     answer
 }
 
+/// Takes the handle on Kumo down with his own window, whoever hides or destroys that.
+extern "system" fn kumo_life(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: removes this window's own subclass during its final message.
+        let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(kumo_life), id) };
+    }
+    // SAFETY: forwards the unchanged window message along the subclass chain.
+    let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message == WM_NCDESTROY || message == WM_WINDOWPOSCHANGED && !presence::shown(hwnd) {
+        super::dock::handle::retire();
+    }
+    answer
+}
+
 extern "system" fn quit_life(
     hwnd: HWND,
     message: u32,
@@ -379,15 +402,33 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
         return true;
     }
     let Some(host) = host else {
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        // SAFETY: the marker names this thread's own live top-level window.
-        let stands = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.is_ok();
+        // Windows can take HWND_TOPMOST for a shown window and leave it where it was. Behind the
+        // dock, which is always on top, he is above other apps' windows all the same.
+        let after = [
+            Some(HWND_TOPMOST),
+            dock().filter(|&dock| presence::shown_topmost(dock)),
+        ];
+        let stands = after.into_iter().flatten().any(|after| {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            // SAFETY: both are this thread's own live top-level windows.
+            unsafe { SetWindowPos(window, Some(after), 0, 0, 0, 0, flags) }.ok();
+            presence::shown_topmost(window)
+        });
         quit_on_top(window);
         return stands;
     };
     // SAFETY: the marker names this thread's own live top-level window.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
-    place_above(&[window.0.expose_provenance()], host).is_ok()
+    let own = window.0.expose_provenance();
+    if let Some(handle) = super::dock::handle::shown() {
+        if place_above(&[own, handle.0.expose_provenance()], host).is_ok() {
+            return true;
+        }
+        if !super::dock::handle::retire() {
+            return false;
+        }
+    }
+    place_above(&[own], host).is_ok()
 }
 
 pub(super) fn hide_kumo() {
@@ -446,6 +487,14 @@ pub(super) fn window(surface: SurfaceId) -> Option<HWND> {
 fn dock_parent(life: Life) -> Option<HWND> {
     let (marker, parent) = (life.window?, life.adopted?);
     owned(marker, parent).then_some(parent)
+}
+
+/// Where [`tell`] goes, for another thread.
+pub(super) fn natives() -> Option<Sender<NativeEvent>> {
+    NOTICES
+        .try_with(|notices| notices.get().cloned())
+        .ok()
+        .flatten()
 }
 
 /// Tells the pump `event`, once the root handed over where. A local already torn down, as the
@@ -774,10 +823,19 @@ impl NativeComponent for Marker {
             // The question may show before its marker is adopted; then it asks from here.
             activate_quit(ticket);
         }
-        if matches!(self.1, Kind::Panel) && owned(window, parent) {
-            // SAFETY: the panel marker names this thread's own top-level window, and the subclass
-            // stores no pointer.
-            let _ordered = unsafe { SetWindowSubclass(parent, Some(panel_order), 1, 0) };
+        let watch: SUBCLASSPROC = match self.1 {
+            Kind::Panel => Some(panel_order),
+            Kind::Kumo => Some(kumo_life),
+            _ => None,
+        };
+        if watch.is_some() && owned(window, parent) {
+            // SAFETY: the marker names this thread's own top-level window, and neither subclass
+            // stores a pointer.
+            let watched = unsafe { SetWindowSubclass(parent, watch, 1, 0) }.as_bool();
+            // The peek keeps a Kumo whose window's end nobody would hear.
+            if !watched && matches!(self.1, Kind::Kumo) {
+                return;
+            }
         }
         self::life(self.1).set(Some(Life {
             adopted: Some(parent),
@@ -840,6 +898,10 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
                     window: None,
                     ..life
                 }));
+                // His window may outlive its marker, but nothing finds it any more.
+                if matches!(kind, Kind::Kumo) {
+                    super::dock::handle::retire();
+                }
             }
         }
     }
@@ -915,6 +977,41 @@ pub(super) mod tests {
 
         pub(in crate::platform::windows) fn top_level() -> Self {
             Self::new(WS_POPUP, None)
+        }
+
+        pub(in crate::platform::windows) fn shown() -> Self {
+            Self::top_level().show()
+        }
+
+        /// As the dock stands, above every ordinary window.
+        pub(in crate::platform::windows) fn shown_topmost() -> Self {
+            use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+
+            Self::extended(WS_EX_TOPMOST, WS_POPUP, None).show()
+        }
+
+        fn show(self) -> Self {
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+
+            // SAFETY: shows this thread's own zero-area fixture without activating it.
+            let _was_visible = unsafe { ShowWindow(self.0, SW_SHOWNOACTIVATE) };
+            self
+        }
+
+        /// One shown over all of `frame`, for a press to land on.
+        pub(in crate::platform::windows) fn pressable([x, y, width, height]: [i32; 4]) -> Self {
+            use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+
+            /// Without this style a static control says the pointer isn't over it.
+            const SS_NOTIFY: WINDOW_STYLE = WINDOW_STYLE(0x100);
+
+            let window = Self::new(WS_POPUP | SS_NOTIFY, None);
+            // SAFETY: this thread's own live window.
+            let _was_disabled = unsafe { EnableWindow(window.0, true) };
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            // SAFETY: as above; it is placed and shown without activating it.
+            unsafe { SetWindowPos(window.0, None, x, y, width, height, flags) }.expect("shown");
+            window
         }
 
         pub(in crate::platform::windows) fn minimized() -> Self {
@@ -998,6 +1095,27 @@ pub(super) mod tests {
         // SAFETY: a read of the z-order below this thread's own live window.
         let below = unsafe { GetWindow(kumo.0, GW_HWNDNEXT) }.expect("a window below his");
         assert_eq!(below, sheet.0);
+    }
+
+    /// Mutation: take Windows' word that he was raised.
+    #[test]
+    fn a_kumo_shown_among_other_apps_windows_is_raised_above_them_all() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, WS_EX_TOPMOST};
+
+        let dock = Window::extended(WS_EX_TOPMOST, WS_POPUP, None);
+        let (kumo, sheet) = (Window::top_level(), Window::top_level());
+        for window in [&dock, &kumo] {
+            // SAFETY: shows this thread's own zero-area fixture without activating it.
+            let _was_visible = unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
+        }
+        let _dock = dock_under(dock.0);
+        let _kumo = adopted_as(Kind::Kumo, kumo.0);
+        let _sheet = adopted_as(Kind::Puffs, sheet.0);
+        assert!(!presence::shown_topmost(kumo.0), "as he sits on an app");
+        assert!(stand_kumo(None));
+        assert!(presence::shown_topmost(kumo.0));
+        assert!(place_puffs([10, 20, 400, 300]), "right behind him");
+        assert!(presence::shown_topmost(kumo.0));
     }
 
     /// Leaves its window where it is in the z-order, as a system that refuses that move would.

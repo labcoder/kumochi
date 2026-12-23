@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; an edit says the range it replaced; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -72,8 +72,8 @@ use std::{
 
 use block2::RcBlock;
 use nsh_core::{
-    Bounds, Color, EventKind, EventPayload, InputConfig, PayloadValue, Points, SubmitBehavior,
-    TextAlign, ValueFate, ViewKind,
+    Bounds, Color, EventKind, EventPayload, InputConfig, InputSplice, PayloadValue, Points,
+    SubmitBehavior, TextAlign, ValueFate, ViewKind,
     geometry::{Point, Size, px},
     tailwind::state,
     text_edit::{char_len, clip_chars},
@@ -466,6 +466,10 @@ pub(crate) struct InputState {
     /// (`onChangeText`) or set from JS. A callback that sees another text
     /// comes before the change that reports it.
     known: RefCell<String>,
+    /// What the user's edit since `known` replaced: `None` with no edit since, `Some(None)`
+    /// when no range is sure, as for a composition's edits or more than one
+    /// (Modified for Kumochi).
+    replaced: Cell<Option<Option<InputSplice>>>,
     /// The text an input method is composing, while a composition is in
     /// progress.
     composition: RefCell<Option<String>>,
@@ -595,6 +599,8 @@ impl Ctx {
         let Some((surface, view, input)) = self.get() else {
             return;
         };
+        // What the edits this reports replaced; a change the app made reports none.
+        let splice = input.replaced.take().flatten();
         if input.sensitive() {
             return;
         }
@@ -622,7 +628,7 @@ impl Ctx {
         surface.event(
             view.id(),
             EventKind::ChangeText,
-            EventPayload::Text { text, count, stamp },
+            EventPayload::Text { text, count, stamp, splice },
         );
         if !composing {
             self.composition_changed();
@@ -671,6 +677,9 @@ impl Ctx {
         let composing = marked.is_some();
         *input.composition.borrow_mut() = marked;
         if !composing {
+            // A composition says no range, and leaves none for the edit after it
+            // (Modified for Kumochi).
+            input.replaced.set(None);
             if let Some((value, count, stamp)) = input.pending_value.take() {
                 // Only if JS saw every edit (a commit that changed the text was
                 // reported before).
@@ -978,6 +987,7 @@ impl Ctx {
                 text: String::new(),
                 count: 0,
                 stamp: 0,
+                splice: None,
             });
             return true;
         }
@@ -988,6 +998,7 @@ impl Ctx {
             text,
             count,
             stamp,
+            splice: None,
         });
         if blur {
             self.unfocus();
@@ -1140,6 +1151,11 @@ impl Ctx {
         replacement: Option<&NSString>,
     ) -> bool {
         let Some(input) = self.user_edit() else {
+            // An edit the adapter makes itself says no range, and ends one the editor asked
+            // about and never made (Modified for Kumochi).
+            if let (Some(input), Some(_)) = (self.input.upgrade(), replacement) {
+                input.replaced.set(Some(None));
+            }
             return true;
         };
         if input.sensitive() {
@@ -1157,6 +1173,7 @@ impl Ctx {
             if range.length > 0 {
                 self.key_press("Backspace");
             }
+            input.replacing(text_view, range, 0);
             return true;
         }
         // A single line never holds a line break: pasted ones become
@@ -1180,6 +1197,7 @@ impl Ctx {
             self.key_press(key_of(fit));
         }
         if fit.len() == text.len() && !flattened {
+            input.replacing(text_view, range, replacement.length());
             return true;
         }
         // The edit as asked never happens (a clipped one, made here, is
@@ -2783,6 +2801,9 @@ fn undo_replayed() {
         let Some(input) = cx.user_edit() else {
             continue;
         };
+        // An undo or a redo says no range, whatever the editor asked on the way
+        // (Modified for Kumochi).
+        input.replaced.set(None);
         let text = input.editor.borrow().text();
         if text != *input.known.borrow() {
             cx.changed();
@@ -3210,6 +3231,24 @@ impl InputState {
         self.restyling.set(false);
     }
 
+    /// The user is replacing `range` of `editor`'s text with `inserted` UTF-16 units. One
+    /// edit of plain text since the last report says its range; a composition's edits, a
+    /// second edit, or one cut to fit say none (Modified for Kumochi).
+    fn replacing(&self, editor: &NSTextView, range: NSRange, inserted: usize) {
+        let unit = |n: usize| u32::try_from(n).ok();
+        let composing =
+            self.marking.get() || editor.hasMarkedText() || self.composition.borrow().is_some();
+        let sure = self.replaced.get().is_none() && !composing;
+        let edit = || {
+            Some(InputSplice {
+                start: unit(range.location)?,
+                end: unit(range.location.checked_add(range.length)?)?,
+                inserted: unit(inserted)?,
+            })
+        };
+        self.replaced.set(Some(if sure { edit() } else { None }));
+    }
+
     /// Sets the text without reporting it, keeping the caret where it was
     /// (at the end if it was there).
     fn replace_text(&self, text: &str) {
@@ -3237,6 +3276,9 @@ impl InputState {
             editor.select(caret, caret);
         }
         self.applying.set(false);
+        // The app's write is no edit, and what was asked before it says nothing of the next
+        // (Modified for Kumochi).
+        self.replaced.set(None);
         self.flush_pending_placeholder_if_empty();
         self.update_placeholder();
         self.cx.selection_changed();
@@ -3247,7 +3289,12 @@ impl InputState {
     /// reports `stamp` with its edits once it shows the text.
     fn apply_value(&self, text: &str, count: u32, stamp: u64) {
         match ValueFate::of(count, self.count.get(), self.editor.borrow().text() == text) {
-            ValueFate::Shown => self.shown_stamp.set(stamp),
+            ValueFate::Shown => {
+                // An edit the field hasn't reported is part of what the app now takes as
+                // shown (Modified for Kumochi).
+                self.replaced.set(None);
+                self.shown_stamp.set(stamp);
+            }
             ValueFate::Apply => {
                 self.replace_text(text);
                 self.shown_stamp.set(stamp);
@@ -3438,6 +3485,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             pressing: Cell::new(false),
             focus_click: Cell::new(false),
             known: RefCell::new(String::new()),
+            replaced: Cell::new(None),
             composition: RefCell::new(None),
             pending_value: RefCell::new(None),
             rejected: Cell::new(None),
@@ -5433,6 +5481,7 @@ pub(crate) fn staged(
             editor.select(start, end);
         }
         *input.known.borrow_mut() = text.to_owned();
+        input.replaced.set(None);
         input.shown_stamp.set(stamp);
         input.applying.set(false);
         input.cx.selection_changed();

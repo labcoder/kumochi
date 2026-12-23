@@ -427,6 +427,7 @@ fn actual_presence_keeps_hold_and_listening_off_even_after_ready_and_deferred_ef
                             view: kumochi_protocol::message::VoiceView {
                                 speech_input: PartState::Ready,
                                 spoken_replies: PartState::Ready,
+                                multilingual: None,
                             },
                         }]),
                         cx,

@@ -100,6 +100,8 @@ pub(crate) mod panel;
 pub(crate) mod popout;
 #[path = "../quit_question.rs"]
 pub(crate) mod quit_question;
+#[path = "../screen_view.rs"]
+pub(crate) mod screen_view;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
@@ -171,6 +173,7 @@ use crate::launch::{Launch, LaunchError};
 use capture::{Held, Op, Reply};
 use kumochi_shell_core::platform::host::HostId;
 use panel::{Location, Placement, Shaped};
+use shell::seat::Perched;
 use shell::tray::Ticket;
 use shell::voice_settings::Work;
 use shell::{
@@ -377,8 +380,20 @@ pub(crate) trait Dock {
     /// Hides Kumo's own window until it next stands somewhere. On the UI thread.
     fn hide_kumo() {}
 
+    /// Lets a press take Kumo where he sits, directly above that host and under his own window, or
+    /// nowhere with none. Without it he only can't be picked up; whether his own window is still
+    /// directly above the host. On the UI thread.
+    fn grip_kumo(_grip: Option<(HostId, Perched)>) -> bool {
+        true
+    }
+
     /// Tells the pump `event` from the UI thread.
     fn tell(_event: NativeEvent) {}
+
+    /// Where [`Self::tell`] goes, for another thread to tell the pump. On the UI thread.
+    fn natives() -> Option<Sender<NativeEvent>> {
+        None
+    }
 
     /// Puts the puffs' sheet at `frame` as [`Self::place_kumo`] does his window, and directly
     /// behind that window while it is there.

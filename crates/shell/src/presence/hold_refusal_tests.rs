@@ -186,6 +186,7 @@ fn refuse(faults: &[Refusal], cx: &mut TestAppContext) -> Left {
                         VoiceView {
                             speech_input: PartState::NotInstalled,
                             spoken_replies: PartState::Ready,
+                            multilingual: None,
                         },
                     ));
                 }),

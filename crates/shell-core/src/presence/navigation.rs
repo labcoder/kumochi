@@ -1,7 +1,7 @@
 //! Where the app view is: its tab, its Settings section, and where the keyboard goes when either
 //! changes. The docked panel presents it now; the window shares it in D7.
 
-use super::wanted::Tab;
+use super::wanted::{Landing, Tab};
 
 /// A Settings section, in sidebar order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,6 +95,18 @@ impl Navigation {
         }
     }
 
+    /// Goes to `landing` as a press there would, and to the message box for a new task.
+    pub fn land(&mut self, landing: Landing) -> Focus {
+        match landing {
+            Landing::Tab(tab) => self.choose(tab, Intent::Activated),
+            Landing::Settings(target) => self.settings(Some(target)),
+            Landing::NewTask => {
+                self.tab = Tab::Tasks;
+                Focus::Composer
+            }
+        }
+    }
+
     /// Opens Settings at `target` (Ctrl+, opens it at the current section), from any tab.
     pub fn settings(&mut self, target: Option<SettingsTarget>) -> Focus {
         let focus = match target {
@@ -157,6 +169,17 @@ mod tests {
             Focus::Section(Section::Privacy),
             "from Tasks too"
         );
+    }
+
+    #[test]
+    fn a_landing_goes_where_its_press_would_and_a_new_task_to_its_box() {
+        let mut at = Navigation::default();
+        assert_eq!(at.land(Landing::Tab(Tab::Tasks)), Focus::Tabs);
+        assert_eq!(at.land(Landing::Tab(Tab::Chat)), Focus::Composer);
+        assert_eq!(at.land(Landing::NewTask), Focus::Composer);
+        assert_eq!(at.tab(), Tab::Tasks);
+        let row = SettingsTarget::Row(Row::ShowScreen);
+        assert_eq!(at.land(Landing::Settings(row)), Focus::Row(Row::ShowScreen));
     }
 
     #[test]

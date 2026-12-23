@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    ControlToShell, DataToShell, RunId, VoicePreviewAction, VoicePreviewState,
+    ControlToShell, DataToShell, RunId, SpokenLanguage, VoicePreviewAction, VoicePreviewState,
 };
 
 use crate::voice::reply::{Reply, ReportMode, Revoker};
@@ -32,7 +32,7 @@ impl Coordinator {
         &mut self,
         request: u32,
         action: VoicePreviewAction,
-        sentence: Option<String>,
+        sentence: Option<(String, SpokenLanguage)>,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
         if action == VoicePreviewAction::Stop {
@@ -55,7 +55,8 @@ impl Coordinator {
         let output = self
             .output
             .filter(|(_, _, mode)| *mode == ReportMode::Queued);
-        let (Some((rate, generation, mode)), Some(sentence)) = (output, sentence) else {
+        let (Some((rate, generation, mode)), Some((sentence, language))) = (output, sentence)
+        else {
             return vec![status(request, VoicePreviewState::Unavailable)];
         };
         if self.current.occupied()
@@ -70,7 +71,7 @@ impl Coordinator {
         };
         let run = RunId(next);
         self.last_run = run;
-        let mut reply = Reply::new(run, rate, generation, mode);
+        let mut reply = Reply::new(run, language, rate, generation, mode);
         let mut speech = Vec::new();
         reply.text(&sentence, &mut speech);
         reply.close(&mut speech);
@@ -199,7 +200,7 @@ mod tests {
             let output = OutputGeneration(1);
             core.register_queued_output(24_000, output, Narration::Plain)
                 .unwrap();
-            core.preview_request(1, Play, Some("Hello.".into()));
+            core.preview_request(1, Play, Some(("Hello.".into(), SpokenLanguage::English)));
             let (run, segment) = (RunId(1), SegmentId(0));
             for made in [Synthesized::Audio(vec![5; 240]), Synthesized::Done] {
                 core.handle(Input::Tts { run, segment, made }).unwrap();
@@ -228,7 +229,10 @@ mod tests {
     #[test]
     fn voice_preview_is_a_single_use_audio_owner_that_stops_without_storing_a_turn() {
         let mut core = Coordinator::new(ThreadId(1), ThreadId(1), RunId(8), Vec::new());
-        let preview = || Some("This is a short voice sample.".to_owned());
+        let preview = || {
+            let sentence = "This is a short voice sample.".to_owned();
+            Some((sentence, SpokenLanguage::English))
+        };
         assert!(matches!(
             core.preview_request(1, Play, preview()).as_slice(),
             [Effect::Control(ControlToShell::VoicePreview {

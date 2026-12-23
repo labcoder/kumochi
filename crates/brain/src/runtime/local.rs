@@ -12,8 +12,7 @@ use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::local_tier::{LocalTier, Memory};
 use kumochi_protocol::message::{
     ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalModelList, LocalModelRow,
-    LocalServerState, LocalServerView, LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
-    ModelSlug, UserError,
+    LocalServerState, LocalServerView, LoopbackAddress, ModelInfo, ModelSlug, UserError,
 };
 use tokio::task::JoinHandle;
 
@@ -74,11 +73,7 @@ impl LocalServer {
         let Named { slug, tag } = self.name();
         Ready {
             connection: tag,
-            models: vec![ModelInfo {
-                slug: slug.clone(),
-                display_name: shown(&self.model),
-                supported_efforts: None,
-            }],
+            models: vec![listing(slug.clone(), &self.model)],
             images: Some(self.pictures.then_some(slug).into_iter().collect()),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
@@ -86,39 +81,18 @@ impl LocalServer {
     }
 }
 
-/// What the picker and Settings show for `model`: its id, or only the file's name when the id is a
-/// path, cut to fit a [`ModelName`].
-fn shown(model: &LocalModelId) -> ModelName {
-    let name = own_name(model).trim();
-    let cut: String = name.chars().take(MAX_MODEL_NAME_CHARS).collect();
-    ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
-}
-
-/// All of `model`'s id, or of the file's name when the id is a path.
-fn own_name(model: &LocalModelId) -> &str {
-    let id = model.as_str();
-    id.rsplit(['/', '\\'])
-        .find(|part| is_path(id) && !part.trim().is_empty())
-        .unwrap_or(id)
+/// How the shell lists `model`, by the name its choices use and never its id.
+fn listing(slug: ModelSlug, model: &LocalModelId) -> ModelInfo {
+    ModelInfo {
+        slug,
+        display_name: model.shown(),
+        supported_efforts: None,
+    }
 }
 
 /// The suggested model `model` is, by its whole name: a longer one can be shown as the same.
 fn suggested(model: &LocalModelId) -> Option<LocalTier> {
-    LocalTier::named(own_name(model))
-}
-
-/// Whether `id` names a file by its path, whose folders can hold the user's name: rooted, relative,
-/// on a drive, or a model file's own. An Ollama name's slashes separate its registry and namespace,
-/// and its list gives every name a tag, so none reads as one.
-fn is_path(id: &str) -> bool {
-    let drive = id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && id.as_bytes().get(1) == Some(&b':');
-    id.starts_with(['/', '~'])
-        || id.starts_with("./")
-        || id.starts_with("../")
-        || id.contains('\\')
-        || drive
-        || id.to_ascii_lowercase().ends_with(".gguf")
+    LocalTier::named(model.own_name())
 }
 
 /// The server its saved settings name, at an endpoint that may be opened.
@@ -251,7 +225,7 @@ impl Brain {
             let result = offers.map_err(Failure::user_error).map(|offers| {
                 let rows = offers.into_iter().map(|offered| LocalModelRow {
                     tier: suggested(&offered.model),
-                    name: shown(&offered.model),
+                    name: offered.model.shown(),
                     model: offered.model,
                     text_only: offered.text_only,
                     remote: offered.remote,
@@ -369,13 +343,29 @@ impl Brain {
         self.tell_local(link)
     }
 
-    /// Tells the shell which server is saved and where it stands.
+    /// Tells the shell which server is saved, where it stands and the model it names.
     pub(super) fn tell_local(&mut self, mut link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
         self.tell_implied_default(link.as_deref_mut())?;
         let Some(link) = link else {
             return Ok(());
         };
-        link.control(&ControlToShell::LocalServer(self.local_view()))
+        link.control(&ControlToShell::LocalServer(self.local_view()))?;
+        let models = self.local_models();
+        let sent = link.catalogs[ConnectionKind::LocalChat].as_ref();
+        if sent.map_or(models.is_empty(), |(sent, _)| *sent == models) {
+            return Ok(());
+        }
+        self.send_models(link, ConnectionKind::LocalChat, models)
+    }
+
+    /// The saved server's one model, whether or not it answers now, so a choice of it keeps its name
+    /// while it's checked or not running.
+    fn local_models(&self) -> Vec<ModelInfo> {
+        let saved = self.local.slug.clone().zip(self.config.local_server());
+        saved
+            .map(|(slug, saved)| listing(slug, &saved.model))
+            .into_iter()
+            .collect()
     }
 
     fn local_view(&self) -> Option<LocalServerView> {

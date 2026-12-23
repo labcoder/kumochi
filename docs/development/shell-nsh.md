@@ -643,12 +643,27 @@ Settings is drawn as Paper lays it out, from five more:
   line under the label instead of fragmenting its title and notes. The Voice preview and idle
   rows use that same rule only above 100% text. The microphone keeps a more compact label
   column at 100% so the system default still fits beside it at the narrowest width.
+  A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
+  save does. Saving… or "Not saved. Try again." shows in place of the help, in room the row always
+  keeps for that one line. The reason is in the tooltip, and is what screen readers hear: the help
+  is hidden from them too while a status stands in for it. The reason is that setting's own, kept
+  whatever another setting's save does until one of its own succeeds. A row
+  names the texts it keeps more room for, and those show whole: a name's length limit, say, whose
+  answer isn't to try again. What the system itself says of a setting (Startup apps holding Kumochi
+  off, a taskbar that wouldn't change) isn't a save's answer, so it takes the help's line. Saving…
+  waits 200 ms, so a quick save changes nothing on screen: what the line said, an earlier refusal
+  too, stays until then or the answer. A refusal shows at once. The help comes back
+  when the setting's own state drops the refusal: once a save of it succeeds, or once a name or
+  the help box is edited or put back with Esc.
   `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
-- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger.
-  The microphone uses `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
-  than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger,
+  always as big as its biggest title, so a pick never moves what is beside or under it.
+  It lays out every title to know that, so it is for the app's own short, fixed lists. A list that
+  can grow or carries names from outside uses `fitting_dropdown`.
+  The microphone and the GitHub repository use `fitting_dropdown`: its closed trigger is as big as
+  its first title or as its row makes it, whatever is picked, and ellipsizes a longer choice; the list and the accessible value keep the full choice. With none chosen,
   the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
   the microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice
@@ -746,7 +761,7 @@ its own switch lives.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
-notes. A voice model's row is one line, what it does, its
+notes. The name and help fields say Unsaved or Saved under their label at rest. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -908,7 +923,8 @@ chord, a saved custom one or the default (`Binding::named`), and only while the 
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
-mood, since Kumo's own chat thinks with the same face.
+mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
+computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
 The root owns three values:
 
@@ -2022,8 +2038,9 @@ next display frame. Arrow keys move the message cursor without adding a Tab stop
 Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
 none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
 otherwise without giving up its height, so nothing under it moves; faded, it takes no pointer, so
-a tap under a message copies nothing. Only the cursor's Copy is a
-Tab stop, so Tab from the list reaches it. It copies the words as stored (an answer's Markdown,
+a tap under a message copies nothing. Of these links only the cursor's Copy is a
+Tab stop. A Copy code inside an earlier message can come first in Tab order.
+The message link copies the words as stored (an answer's Markdown,
 not its drawing) through Copy code's write and outcome. For 1.4 s the same button shows a muted,
 non-underlined Copied caption with a green tick when the clipboard took the words, or Couldn't
 copy when it didn't. The caption doesn't replace the focus or press target. The Copy action's
@@ -2380,7 +2397,9 @@ flowchart LR
   room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
   away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
-  of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+  of the source and its language, so scrolling never tries again. A drawing that ran out of time is
+  drawn once more first, with the same time again, unless the conversation has been left: the time
+  counts the worker's start, which can be slow the first time. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Chat with the real worker** is checked on Windows by two ignored tests, which CI runs after
   building `kumochid` (`pictures_worker_tests.rs`). An answer's SVG and chart become pictures, and
@@ -2398,6 +2417,12 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
+- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
+  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+  its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
+  when they already show, after another press, when the reader or the rows have moved since, or while
+  it follows its end. Show picture on code lists taller than its picture takes the card off
+  screen before it has a layout, so its row is scrolled to first.
 
 #### Issue cards
 
@@ -2476,7 +2501,8 @@ sequenceDiagram
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
+growing to six, then scrolling inside), then a row 28 points tall, or its labels' line at larger
+text (`button::compact_height`, which its buttons share), that ends in the talk keys while the
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
@@ -2553,6 +2579,22 @@ image never makes the field again. Nothing shows while the pump offers no image.
 | Preparing to ready | the spinner and the picture cross-fade in place, `LIGHT_MS` | at once |
 | The spinner | turns only while an image is prepared | still |
 
+#### The box's screen
+
+`screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
+pill: the screen button right of the picture button, and in the same row above the words the chip while
+the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
+screen, which is always so while `TYPED_SCREEN` is off.
+
+- **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
+  included, even if nothing could be offered now. It takes no picture, and gives the field the focus.
+  A change to what a press asks remakes the button, so a press queued before it reaches a button
+  that's gone: a late "take it off" can't include the screen under a new offer.
+- **Off always says why**: the button's name and note are the pump's reason (`ScreenWhy::text`).
+- **The chip says what goes where.** Its note and what a screen reader hears name the model the
+  screenshot goes to, and that Send takes it.
+- It moves as the image's row does, in the table above.
+
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
   way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
@@ -2565,8 +2607,9 @@ image never makes the field again. Nothing shows while the pump offers no image.
   another control keeps it).
 - **Custody.** Each press carries the source it was made at, never the words a native submit
   reported, so custody refuses a stale press, and a write applies only while the field is still
-  at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
-  otherwise it takes only the sent words off a field that still begins with them. Words that
+  at its `if_at`. A sent press's clear follows what the field's edits since made of the sent
+  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole and takes
+  them off one that only added after them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
@@ -2594,6 +2637,7 @@ image never makes the field again. Nothing shows while the pump offers no image.
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
   with Chat open there is no peek; so too of a hold the brain refused or never kept without saying why.
+  Once Restore brought them back it says only that a picture wasn't kept, if one was lost.
   Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
   sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
@@ -2606,10 +2650,12 @@ image never makes the field again. Nothing shows while the pump offers no image.
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
-  A redraw that lost the old drawing uses this same line and the peek's glance, only on
-  the connection and task that received the failure. When the presenter rejects saved stills
+  When a completed turn tried to draw but returned nothing new, this line and the peek's glance
+  say “No drawing came back.” even if an older drawing is still visible. Chat announces it once.
+  A redraw that lost the old drawing uses the same slot and takes precedence for that turn.
+  Both stay on the connection and conversation that received the notice. When the presenter rejects saved stills
   in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
-  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  typed, spoken, or repeated turn clears the turn's notice for its own conversation and
   the saved-drawing line in any conversation; a refused turn does not clear either. Higher
   priority refusals, questions and Stop or Retry controls still take their places. Ordinary
   reconnect, eviction, dismissal and erase do not report a drawing failure.
@@ -2783,8 +2829,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 - **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
   is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
-  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
-  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
+  your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
@@ -3182,7 +3228,7 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   and the header's note are polite live regions, and the card's accessible name carries them.
 - **Focus.** The confirm takes away the control that asked (the header, or Try again), so the
   focus moves to the Tasks tab on the next frame.
-- **Focus when a part goes.** `ui::focus::keep_focus` is the one place that hands the focus on
+- **Focus when a part goes.** `ui::focus::keep_focus` hands the focus on
   when a part is removed with it inside, and only then: a Needs you card's reply (sent, or its
   card leaving), the list or the board, the sidebar and the head's All tasks bar as the window
   crosses 720 points (to the Tasks tab, `focus::Home`, which each host provides where it mounts
@@ -3196,7 +3242,9 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   when the part goes, such as Search or the message box, never moves. The reply's part belongs to the
   overview, not its card: a page that drops the card drops the card's watch with it, so the
   overview watches the one open reply, and `TasksState::show` closes a reply whose card left
-  Needs you, so it doesn't reopen and take the focus if the card comes back.
+  Needs you, so it doesn't reopen and take the focus if the card comes back. The message box's
+  screen button and chip use `hand_on_focus` instead: the field is always mounted, so it takes the
+  focus in the same update, through `if_focus_unclaimed`, and never from a control that took it first.
 - **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
   Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
@@ -3711,10 +3759,25 @@ pending change from another source. Ordinary Esc and other watch boundaries do n
 ### A typed send's screen
 
 `shell/chat/screen_send.rs` covers a typed send that asks for the screen, as a hold's release is
-covered ([screen.md](screen.md#a-typed-sends-cover)). The box's check is a `ScreenCheck` taken
-under the current offer; a settle drops it once the offer goes or its target, pair or choice
-moves, and a send that would go now or later, decided in a moved context, is refused rather than
-sent plain; so is one whose context moved while it was covered. A ticked send that waits for its
+covered ([screen.md](screen.md#a-typed-sends-cover)). The pump owns the box's check, a `ScreenCheck`,
+and the box draws `ScreenShown` from it: what a press of the button would tick or why it is off
+(`ScreenWhy`), the check a message now includes, and why the last one was dropped. With the
+show-screen switch off the reason is still the model's (`ScreenHolds::TypedOff`); it's the setting's
+only while the switch isn't known to be saved off. `ScreenInput::Include`
+hands back the offer the button was drawn for, and the pump ticks it only while that is still the
+offer. A message carries at most one picture, so no screen is offered beside an image or while one is
+being chosen; nor is it while Chat is open as a window, which no capture covers yet.
+
+A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
+same model included. One line says so, whatever the cause. It stays with its conversation until that
+box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
+that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
+its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
+nothing. A press carries the check its box showed (`Seen`), so one
+made as the check came or went is refused (`TypedScreenOther`), and the next one sends what the box
+then shows. A send that would go now or later, decided in a moved context, is refused rather than
+sent plain; so is one whose context moved while it was covered. `ScreenInput::Remove` takes back the
+send its check was for as well, whether it waits or is being covered. A ticked send that waits for its
 pair, while it registers or Kumo's speech drains, comes back refused if a settle drops the check
 meanwhile. A covered send keeps its custody permit, so its slot takes no other press until it
 goes; then custody clears the field it was pressed at, and a refusal brings its words back with
@@ -3723,7 +3786,8 @@ the words and the check in the box. The lease is
 requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
 Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
 talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.
-Dormant: no view ticks the check until typed screen is on (OSC-1105).
+Dormant: nothing is offered until typed screen is on (`TYPED_SCREEN`, OSC-1105), and no view draws
+the button yet.
 
 ## The dock's keys
 
@@ -4286,9 +4350,13 @@ that test red.
 
 ## Videos
 
-Nothing in the shell shows a video yet. The backends can play one local MP4 inside this process,
-from a file the shell already opened: `video_file(VideoFile)`. A string source, path or URL, is
-still refused, because the root's capabilities grant no file or host.
+A message the person wrote that names a local MP4 can show a card that plays it. It is off:
+`CHAT_VIDEO` in `crates/protocol/src/constants.rs` stays false until the desk checks on Windows and
+the Mac pass, and until then no message is read for a path and no file is opened (OSC-961).
+
+The backends play one local MP4 inside this process, from a file the shell already opened:
+`video_file(VideoFile)`. A string source, path or URL, is still refused, because the root's
+capabilities grant no file or host.
 
 ```mermaid
 flowchart LR
@@ -4325,7 +4393,54 @@ flowchart LR
 - **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
   `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
 
-**The risk.** The system's decoders run in the shell's process with the user's rights, and they are
+### The card in chat
+
+```mermaid
+flowchart LR
+    M["the person's message"] -->|"ClipPath::in_message"| C["card: name, Play video"]
+    C -->|press| O["ClipPath::open, off the UI thread"]
+    O -->|checked file| P["the one Player"]
+    O -->|why not| L["a line on the card"]
+    P --> V["video_file and our controls"]
+```
+
+- **Which messages.** The first full path to an `.mp4` in the person's own message, in quotes or bare
+  (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
+  `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
+  `ClipPath`'s `Debug` leaves the path out.
+- **A model's words in the person's turn.** An
+  [ask about a drawing's part](runs.md#asking-about-a-part) is stored as a user turn but quotes the
+  part's label, its description and the drawing's text, all written by the model. So only a turn the
+  store marks as typed or spoken (`PageEvent::written`) shows a card. A turn stored before that mark
+  existed shows none.
+- **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
+- **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
+  down, and a linked one, a junction too, is refused before anything in it is looked at. Windows
+  keeps each one open until the file is, so it can't be renamed to put a link in its place. OneDrive's
+  mark on a synced folder isn't a link, so a synced file plays when its content is on the device. An
+  online-only one is refused, not fetched. Windows is asked what the drive letter stands for before
+  the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
+  disk volume passes. The open file must then still be where its path says. On the Mac each folder's
+  volume must be local and its listing here, and the open itself refuses a link anywhere on the path
+  (`O_NOFOLLOW_ANY`, from macOS 11). The Mac doesn't keep the folders open, so one swapped for a link
+  between the look and the open could be looked into, but nothing in it is opened.
+- **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
+  file or an event that comes late for an ended play is dropped. The view mounts the video only while
+  its play lasts, so ending the play closes the file. Until then
+  Windows won't let the file be deleted, renamed or saved over.
+- **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
+  scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
+  isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
+  list out anew. Coming back shows the card, and playing takes a new press.
+- **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
+- **Controls.** One button through every state, so a press never takes the focus from under the
+  keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
+  are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
+  the shell of no pause.
+
+### The risk
+
+The system's decoders run in the shell's process with the user's rights, and they are
 large native code reading a file someone else may have made. A bug in one could crash Kumochi or
 run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
 decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
@@ -4634,6 +4749,21 @@ use, so Cargo runs its unit tests from the workspace. The tray tests run only on
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
+The macOS backend announces a text that changes in a live region. Upstream compared labels, but
+VoiceOver reads a plain text's value, so its label is never set and no change was announced
+(OSC-1949). `access::update` now compares what VoiceOver reads, and that is what it announces. A
+text isn't announced as it first mounts, nor when it becomes empty. Kumochi keeps hidden windows
+mounted, and the dock and the pop-out can both hold Settings, so a change is announced only from a
+view that shows in a window on the screen (`access::is_on_screen`): not one ordered out, in the Dock
+or of a hidden app. The window may be covered and needs no focus. An alert that appears is read as
+before, whether or not its window is on the screen yet.
+
+`tests/live_regions.rs` holds the cases, with two windows showing the same state. It stands in for
+AppKit's `NSAccessibilityPostNotificationWithUserInfo`, so it hears each announcement where it leaves
+the backend, not what VoiceOver speaks. Like `hidden_window_popups` it puts small windows on the
+screen for a few seconds: `cargo test -p nsh-platform-macos --test live_regions`, which the macOS
+workflow runs.
+
 On macOS `NshView::set_content_frame` clips a retained text picture when its layer shrinks.
 An old line can still reach the next paragraph from above the viewport or the next column
 from the left. A frame change alone need not mark the text stale, and clearing the stale mark
@@ -4685,7 +4815,8 @@ the test, not traced further).
 
 `tests/hidden_window_popups.rs` holds the cases: a menu mounted in a window never shown, one
 mounted in a minimized window, a window that hides or minimizes with its menu open, a menu
-mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), and a
+mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), a window
+of the app's own that reports the app's Hide while another covers it (`states_changed`), and a
 field focused in a menu mounted in a hidden or minimized window while another window is key. That
 other window keeps the keyboard until the field's window shows and becomes key, and then a key
 the app hands out reaches the field with no click. It needs a real window, so it runs on the
@@ -4956,9 +5087,29 @@ Windows no longer makes the field report its text again. So the message box can 
 its newest write from one made on older text, and merge the older one (custody.md, "The write
 handshake"). Plain values,
 JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
-both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
-the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
-input step.
+both types prints the length, the stamp and an edit's range, never the text, as does that of
+`EventPayload::Text`, the event that carries an edit. `EventPayload::Text` and `StampedEdit` also carry
+`splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
+(custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
+input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
+that covers both. The Windows backend reports a range only when it is sure of it: for typing, a
+paste, Backspace, Delete, a cut and a value set through UI Automation. RichEdit's selection
+before the edit message, its caret after and the text's change in length say it
+(`richedit::Typed`), so a letter typed over itself is reported though the text is the same, to
+a field bound with a stamped value; a plain field hears of its text only when it changes. A
+composition says `None`, since the field can't tell a commit from a cancel, and one that puts
+the words back reports nothing. So do undo, redo, a drop, any other change no edit message made,
+and edits that didn't follow one another before the field looked. Each look at the notes and each
+app write drops what was noted, so nothing carries to the next edit. The app's own write is no
+edit and reports nothing; one that matches the text already there drops an edit the field hadn't
+reported before it takes the new stamp. The macOS backend keeps the same rule with the range its
+editor is asked to replace (`shouldChangeTextInRange`): one edit of plain text since its last
+report says it, a letter typed over itself included. A composition, committed or cancelled, an
+undo, a redo, a second edit before a report, an edit the backend makes itself (one cut to
+`maxLength`, `insert_text`) and a change that reached the text another way say `None`; the app's
+own write is no edit, reports nothing and drops a range no edit followed. The core's tests, `stamp` in its library tests, run in
+the pinned source tree with the patches applied, as above; the Windows backend's run in CI's
+Windows text input step, the macOS one's in its `ime` target on a Mac.
 
 For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
 If the input is offscreen and has no native view yet, its first mount carries the pending
@@ -5087,19 +5238,47 @@ row; it never consults a newer engine layout. Both backends find that row with t
 `scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
 runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
-changing the viewport. A stale mapping carries only direction; a partial mount cannot
-authorize paging. The handler may measure the offset only when the engine installed it and
+changing the viewport. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. If the current list's offset was installed but row geometry
-was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
-Only that measurement can confirm an edge and ask for an older or newer page. A stale
-mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
-measured older edge; further motion at a native clamp need not produce another sample.
+was unavailable, or the sample's mapping or viewport size is stale, Chat measures the
+viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
+
+Chat's list never decides to load history. It tells the shell two things, and
+`Wants::look` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
+place a page is asked for:
+
+- `Input::Heading`: the reader moved toward an edge. Every reader sample, each key that
+  scrolls the list and each wheel notch sends one, the notch included because at a native
+  clamp it moves nothing and so produces no sample.
+- `Input::Scrolled`: a look at the settled list, with the reader's place and which edges are
+  in view. A reader sample with current geometry is a look. `List::look` takes one, moving
+  nothing, on the frame after the mapping, the viewport or what can load changes, and on the
+  frame after a notch that no sample followed. A look is dropped if the visit, mapping,
+  viewport or reader moved while it was measured. Older messages is a look from the start of
+  the list, where the button is drawn.
+
+An edge is in view from half a point short of its clamp, for a sample and for a measured look
+alike: the engine moves a list no nearer than that, so a notch from there moves nothing.
+
+So a page that arrives is looked at, but asks for nothing: only the reader's next move does.
+
+A look that arrives while another read is in flight can't ask. If that read then changes
+nothing the list shows, no new look follows it, and the page comes with the reader's next notch.
+
+The list hears every notch over it, including one the composer's own scroll still owns. At a
+clamp under the pointer that notch loads one page, and the reader's place is kept.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
+
+Finishing a reply replaces its own live controls. If one held focus, Chat asks
+`nsh-core` to return focus to the list with the cursor on the replacement message,
+without scrolling. `if_focus_unclaimed` runs at most once, when a batch starts with
+focus and ends without it. Another focus command in the batch wins. If focus already
+left before the update, Chat does nothing. Waiting a frame would race the next Tab.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three

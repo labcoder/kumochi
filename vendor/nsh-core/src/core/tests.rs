@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells; owned file selection; focus rings in scroll views; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells; owned file selection; focus rings in scroll views; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -21614,6 +21614,7 @@ mod components {
                 text: "Ada".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
@@ -21818,17 +21819,24 @@ mod components {
         assert_ne!(input, first[0].0, "the input is made again");
         assert_eq!((text.as_str(), stamp), ("", 7));
         c.input_changed(input, "a", 1);
+        let splice = Some(crate::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 1,
+        });
         let typed = EventPayload::Text {
             text: "a".into(),
             count: 1,
             stamp: 7,
+            splice,
         };
         assert!(c.component_event(input, EventKind::ChangeText, &typed));
         assert_eq!(
             RESTAMPED.with_borrow(Clone::clone),
             [crate::StampedEdit {
                 text: "a".into(),
-                stamp: 7
+                stamp: 7,
+                splice,
             }]
         );
     }
@@ -21845,7 +21853,8 @@ mod components {
         assert_eq!(ValueFate::of(2, 1, false), ValueFate::Apply);
     }
 
-    /// A stamped value's Debug and a stamped edit's show no text, and a sensitive input keeps none.
+    /// A stamped value's Debug, a stamped edit's and that of the event that carries an edit show
+    /// no text, and a sensitive input keeps none.
     #[test]
     fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
         let value = crate::StampedValue {
@@ -21859,10 +21868,41 @@ mod components {
         let edit = crate::StampedEdit {
             text: "SENTINEL-8".into(),
             stamp: 4,
+            splice: Some(crate::InputSplice {
+                start: 0,
+                end: 2,
+                inserted: 10,
+            }),
         };
         let shown = format!("{:?}", [edit]);
-        assert_eq!(shown, "[StampedEdit { len: 10, stamp: 4 }]");
+        assert_eq!(
+            shown,
+            "[StampedEdit { len: 10, stamp: 4, \
+             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) }]"
+        );
         assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
+        // The event that carries the edit from the input, and the queue entry that carries it on.
+        let event = crate::element::JsEvent::Event(
+            2,
+            EventKind::ChangeText,
+            EventPayload::Text {
+                text: "SENTINEL-9".into(),
+                count: 1,
+                stamp: 4,
+                splice: Some(crate::InputSplice {
+                    start: 0,
+                    end: 2,
+                    inserted: 10,
+                }),
+            },
+        );
+        let shown = format!("{event:?}");
+        assert_eq!(
+            shown,
+            "Event(2, ChangeText, Text { len: 10, count: 1, stamp: 4, \
+             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) })"
+        );
+        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-9"));
         let mut c = input_core();
         apply(
             &mut c,
@@ -21904,6 +21944,27 @@ mod components {
             inserted: 1,
         };
         assert_eq!(replace.selection((3, 6)), (2, 5));
+    }
+
+    #[test]
+    fn two_edits_join_into_the_one_range_that_covers_both() {
+        let edit = |start, end, inserted| crate::InputSplice {
+            start,
+            end,
+            inserted,
+        };
+        // A letter typed over itself, then four more after it.
+        assert_eq!(edit(0, 1, 1).then(edit(1, 1, 4)), Some(edit(0, 1, 5)));
+        // An append, then a Backspace inside it.
+        assert_eq!(edit(1, 1, 4).then(edit(4, 5, 0)), Some(edit(1, 1, 3)));
+        // The later edit before the earlier one.
+        assert_eq!(edit(2, 3, 1).then(edit(0, 1, 1)), Some(edit(0, 3, 3)));
+        // The later edit after it: the text between counts as replaced by itself.
+        assert_eq!(edit(0, 1, 2).then(edit(4, 5, 0)), Some(edit(0, 4, 4)));
+        assert_eq!(edit(0, 0, u32::MAX).then(edit(1, 1, 1)), None);
+        let last = edit(u32::MAX, u32::MAX, 0);
+        assert_eq!(last.then(edit(u32::MAX, u32::MAX, 1)), None);
+        assert_eq!(edit(3, 2, 0).then(edit(0, 0, 1)), None);
     }
 
     #[test]
@@ -34795,6 +34856,61 @@ mod views {
         c.run_frame(crate::time::now());
         let shown = texts(&c.commit().unwrap());
         assert!(shown.contains(&"log in out in out".into()), "{shown:?}");
+    }
+
+    #[test]
+    fn a_focus_fallback_runs_only_for_unclaimed_focus_in_the_removal_batch() {
+        use crate::tailwind::state::FOCUSED;
+
+        let recoveries = |move_focus: fn(&mut Core<FakeEngine>, NodeId, NodeId)| {
+            let mut c = core();
+            c.mount_root(&Root::new::<FocusRemount>(|| ()));
+            let batch = c.commit().unwrap();
+            let field = native_parent(&c, text_node(&batch, "field")).unwrap();
+            let toggle = native_parent(&c, text_node(&batch, "toggle")).unwrap();
+            c.set_states(field, FOCUSED);
+            c.commit();
+            let count = std::rc::Rc::new(Cell::new(0));
+            {
+                let _entered = c.components.runtime.enter();
+                let calls = count.clone();
+                crate::element::if_focus_unclaimed(move || calls.set(calls.get() + 1));
+            }
+            assert!(c.component_event(toggle, EventKind::Press, &EventPayload::None));
+            move_focus(&mut c, field, toggle);
+            c.commit();
+            assert!(c.key(field).is_err());
+            let at_removal = count.get();
+            c.set_states(toggle, FOCUSED);
+            c.commit();
+            c.set_states(toggle, 0);
+            c.run_frame(crate::time::now());
+            c.commit();
+            assert_eq!(count.get(), at_removal, "no late retry");
+            at_removal
+        };
+        assert_eq!(recoveries(|_, _, _| {}), 1);
+        assert_eq!(recoveries(|c, _, to| c.set_states(to, FOCUSED)), 0);
+        assert_eq!(recoveries(|c, from, _| c.set_states(from, 0)), 0);
+        let at_root = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.set_states(ROOT_ID, FOCUSED);
+        });
+        let at_frame = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.run_frame(crate::time::now());
+        });
+        assert_eq!((at_root, at_frame), (0, 0), "focus left before removal");
+        assert_eq!(
+            recoveries(|c, _, id| {
+                c.apply(Op::Command {
+                    id,
+                    command: Command::Focus,
+                })
+                .unwrap();
+            }),
+            0
+        );
     }
 
     #[derive(Clone, PartialEq, Props)]
@@ -78478,6 +78594,11 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
         text: "sk-secret".into(),
         count: 3,
         stamp: 0,
+        splice: Some(crate::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 9,
+        }),
     };
     assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
     assert_eq!(
@@ -78487,6 +78608,7 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
             text: String::new(),
             count: 3,
             stamp: 0,
+            splice: None,
         })
     );
     // An ordinary input's events pass as they are, without a copy.
@@ -78581,6 +78703,7 @@ mod sensitive_components {
             text: "sk-marker".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         };
         assert!(c.component_event(input, EventKind::ChangeText, &changed));
         for key in ["k", "Enter"] {

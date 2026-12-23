@@ -2,15 +2,21 @@
 
 use kumochi_shell_core::threads::{
     HistoryEdge,
-    chat::{Mapping, Reading, Row, RowKey, Tail},
+    chat::{Edges, Mapping, Reading, Row, RowKey, Tail},
 };
-use nsh_core::element::{ElementRef, ReaderScrollEvent, px, spawn};
+use nsh_core::element::{ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn};
 use nsh_core::geometry::{Points, Size, percentage};
-use nsh_core::{KeyEvent, ListScrollPosition, keymap::Modifiers};
+use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
+use crate::ui::control::RING_REACH;
+
+use super::pictures::{Place, Pressed};
 use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
 };
+
+/// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
+const CLAMP: f32 = 0.5;
 
 fn keeps_local_inset(key: RowKey) -> bool {
     matches!(
@@ -179,6 +185,9 @@ impl List {
         };
         let basis = self.delta_basis.replace(None);
         self.invalidate();
+        self.send(Input::Heading(
+            ScrollIntent::for_motion(event.delta.y).edge(),
+        ));
         let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
         if !event.offset_installed {
             self.pause(current);
@@ -202,21 +211,18 @@ impl List {
             self.read_after(intent);
             return;
         }
-        let end = event.delta.y.0 > 0.0
-            && event.offset.y.0 >= (event.content_size.height.0 - event.size.height.0).max(0.0);
-        let edge = if event.delta.y.0 < 0.0 && event.offset.y.0 <= 0.0 {
-            HistoryEdge::Older
-        } else if end {
-            HistoryEdge::Newer
-        } else {
-            HistoryEdge::Inside
+        // The sample is a settled look of its own: its offset and extent come from one snapshot.
+        let at = Edges {
+            older: event.offset.y.0 <= CLAMP,
+            newer: event.offset.y.0 + CLAMP
+                >= (event.content_size.height.0 - event.size.height.0).max(0.0),
         };
-        if end && tail == Tail::Newest {
+        if at.newer && event.delta.y.0 > 0.0 && tail == Tail::Newest {
             self.track_viewport(Viewport::FollowingEnd(event.size));
             self.confirm_depth(self.height.get_untracked());
             c.reading.set(Reading::Following);
             c.passage.replace(None);
-            self.send(Input::Scrolled(mapping, Reading::Following, edge));
+            self.send(Input::Scrolled(mapping, Reading::Following, at));
             return;
         }
         let index = event.row.as_deref().and_then(|tag| {
@@ -261,16 +267,52 @@ impl List {
                 c.known_end.replace(Some(place));
             }
         }
-        self.send(Input::Scrolled(mapping, reading, edge));
+        self.send(Input::Scrolled(mapping, reading, at));
         if anchor.is_none() {
             self.remeasure();
         }
     }
 
+    /// A wheel notch always says where the reader is heading. One that moves the list is followed
+    /// by its sample; one at the clamp moves nothing, so the list is looked at on the next frame.
+    // shortcut: a notch the composer's scroll still owns is heard here too, and at a clamp under
+    // the pointer it loads one page; ask the engine which view a notch moved if that is seen.
+    pub(super) fn wheel(self, visit: Option<u64>, event: &WheelEvent) {
+        let (x, y) = event.delta.xy();
+        if self.accepts(visit)
+            && !event.modifiers.ctrl
+            && !event.modifiers.shift
+            && y.abs() > x.abs()
+        {
+            self.press(None);
+            self.send(Input::Heading(ScrollIntent::for_motion(px(y)).edge()));
+            let (serial, ..) = self.serial.get();
+            request_animation_frame(move |_| {
+                if self.accepts(visit) && self.serial.get().0 == serial {
+                    self.look();
+                }
+            });
+        }
+    }
+
+    /// Looks at where the list has settled, moving nothing, and reports an edge in view that has
+    /// more to load. A look is taken whenever the list or what it can load changes, and after a
+    /// notch that moved nothing.
+    pub(super) fn look(self) {
+        let c = self.conversation;
+        self.at_viewport(HistoryEdge::Inside, move |mapping, _, _, at| {
+            if c.page
+                .with_untracked(|p| at.older && p.older || at.newer && p.newer)
+            {
+                self.send(Input::Scrolled(mapping, c.reading.get_untracked(), at));
+            }
+        });
+    }
+
     pub(super) fn invalidate(self) -> u64 {
         self.serial.with(|s| {
-            *s = s.wrapping_add(1);
-            *s
+            *s = (s.0.wrapping_add(1), s.1, None);
+            s.0
         })
     }
 
@@ -312,18 +354,18 @@ impl List {
     }
 
     fn read_after(self, intent: ScrollIntent) {
-        self.at_viewport(intent.edge(), move |mapping, pos, height, edge| {
+        self.at_viewport(intent.edge(), move |mapping, pos, height, at| {
             let c = self.conversation;
             self.delta_basis.replace(None);
             if intent == ScrollIntent::FollowAtEnd
-                && edge == HistoryEdge::Newer
+                && at.newer
                 && c.page.with_untracked(|p| p.tail == Tail::Newest)
             {
                 self.track_viewport(self.followed_viewport());
                 self.confirm_depth(self.height.get_untracked());
                 c.passage.replace(None);
                 c.reading.set(Reading::Following);
-                self.send(Input::Scrolled(mapping, Reading::Following, edge));
+                self.send(Input::Scrolled(mapping, Reading::Following, at));
                 return;
             }
             let anchor = pos.and_then(|pos| {
@@ -349,9 +391,9 @@ impl List {
                     })
                 }));
                 c.reading.set(Reading::At(a));
-                self.send(Input::Scrolled(mapping, Reading::At(a), edge));
-            } else if edge != HistoryEdge::Inside {
-                self.send(Input::Scrolled(mapping, Reading::Paused, edge));
+                self.send(Input::Scrolled(mapping, Reading::At(a), at));
+            } else if at != Edges::default() {
+                self.send(Input::Scrolled(mapping, Reading::Paused, at));
             }
             if let Some(pos) = pos
                 && let Some(key) = c
@@ -379,6 +421,7 @@ impl List {
         };
         self.invalidate();
         self.delta_basis.replace(None);
+        self.send(Input::Heading(intent.edge()));
         if !(intent == ScrollIntent::FollowAtEnd && self.following_newest()) {
             self.pause(current);
         }
@@ -396,11 +439,7 @@ impl List {
 
     fn pause(self, mapping: Mapping) {
         self.keep_place();
-        self.send(Input::Scrolled(
-            mapping,
-            Reading::Paused,
-            HistoryEdge::Inside,
-        ));
+        self.send(Input::Scrolled(mapping, Reading::Paused, Edges::default()));
     }
 
     fn keep_place(self) {
@@ -454,10 +493,12 @@ impl List {
         c.reading.set(Reading::Following);
     }
 
+    /// Measures where the list has settled and which of its edges are in view, then acts if
+    /// nothing moved meanwhile. A caller `toward` the newer edge acts only on a measured end.
     fn at_viewport(
         self,
         toward: HistoryEdge,
-        act: impl FnOnce(Mapping, Option<ListScrollPosition>, Points, HistoryEdge) + 'static,
+        act: impl FnOnce(Mapping, Option<ListScrollPosition>, Points, Edges) + 'static,
     ) {
         if !self.active.get_untracked() {
             return;
@@ -468,44 +509,42 @@ impl List {
         let visit = self.visit.get_untracked();
         let width = self.width.get_untracked();
         let height = self.height.get_untracked();
-        let serial = self.serial.get();
+        let (serial, ..) = self.serial.get();
         let measured = self.element.measure_scroll_position();
-        let end =
-            (toward == HistoryEdge::Newer).then(|| (self.element.measure(), self.bottom.measure()));
+        let must = toward == HistoryEdge::Newer;
+        let end = (must || c.page.with_untracked(|p| p.older || p.newer))
+            .then(|| (self.element.measure(), self.bottom.measure()));
         spawn(async move {
             let position = measured.await;
-            let edge = if let Some((viewport, bottom)) = end {
-                let (Some(viewport), Some(bottom)) = (viewport.await, bottom.await) else {
-                    return;
-                };
-                if height.0 <= 0.0
-                    || viewport.frame.size.height != height
-                    || bottom.frame.size.height.0 <= 0.0
-                {
-                    return;
-                }
-                if bottom.page.y + bottom.frame.size.height <= viewport.page.y + height {
-                    HistoryEdge::Newer
-                } else {
-                    HistoryEdge::Inside
-                }
-            } else if toward == HistoryEdge::Older
-                && position.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP)
-            {
-                HistoryEdge::Older
-            } else {
-                HistoryEdge::Inside
+            let mut at = Edges {
+                older: position
+                    .is_some_and(|pos| pos.index == 0 && pos.offset.0 <= CLAMP - LIST_TOP),
+                newer: false,
             };
+            if let Some((viewport, bottom)) = end {
+                match (viewport.await, bottom.await) {
+                    (Some(viewport), Some(bottom))
+                        if height.0 > 0.0
+                            && viewport.frame.size.height == height
+                            && bottom.frame.size.height.0 > 0.0 =>
+                    {
+                        at.newer = bottom.page.y.0 + bottom.frame.size.height.0
+                            <= viewport.page.y.0 + height.0 + CLAMP;
+                    }
+                    _ if must => return,
+                    _ => {}
+                }
+            }
             if self.active.get_untracked()
                 && self.visit.get_untracked() == visit
-                && self.serial.get() == serial
+                && self.serial.get().0 == serial
                 && self.width.get_untracked() == width
                 && self.height.get_untracked() == height
                 && c.life.get_untracked() == life
                 && c.page.with_untracked(|p| p.mapping) == mapping
                 && self.current_mapping() == Some(mapping)
             {
-                act(mapping, position, height, edge);
+                act(mapping, position, height, at);
             }
         });
     }
@@ -535,19 +574,26 @@ impl List {
             } else {
                 self.keep_place();
             }
-            self.send(Input::Scrolled(mapping, reading, HistoryEdge::Older));
+            // The button is drawn at the start of the list, so pressing it is a look from there.
+            self.send(Input::Heading(HistoryEdge::Older));
+            let start = Edges {
+                older: true,
+                newer: false,
+            };
+            self.send(Input::Scrolled(mapping, reading, start));
         });
     }
 
     fn page_by(self, intent: ScrollIntent) {
+        self.press(None);
         let down = intent.edge() == HistoryEdge::Newer;
         let check = if down && self.following_newest() {
             HistoryEdge::Newer
         } else {
             HistoryEdge::Inside
         };
-        self.at_viewport(check, move |_, position, height, edge| {
-            if down && edge == HistoryEdge::Newer && self.following_newest() {
+        self.at_viewport(check, move |_, position, height, at| {
+            if down && at.newer && self.following_newest() {
                 return;
             }
             let distance = if down { height.0 } else { -height.0 };
@@ -565,6 +611,79 @@ impl List {
                     list.scroll_to_offset(px(0.0), false);
                 }
             });
+        });
+    }
+
+    /// Notes a press that changes the height of the diagram's `card` at `place`, in the row `key`.
+    /// One that shrinks to more than a list's height above the list is taken off screen before it
+    /// has a layout. Its row is then scrolled to, and [`Self::keep_in_view`] does the rest.
+    pub(super) fn pressed(self, place: Place, key: RowKey, card: ElementRef) {
+        let page = self.conversation.page;
+        let rows = page.with_untracked(|p| p.mapping);
+        self.press(Some((place, rows)));
+        let noted = self.serial.get();
+        let (card, list) = (card.measure(), self.element.measure());
+        spawn(async move {
+            let (card, Some(list)) = (card.await, list.await) else {
+                return;
+            };
+            let near = list.page.y - list.frame.size.height;
+            let gone = card.is_none_or(|card| card.page.y + card.frame.size.height < near);
+            let index = page.with_untracked(|p| p.rows.iter().position(|(k, _)| *k == key));
+            if gone
+                && self.serial.get() == noted
+                && self.current_mapping() == Some(rows)
+                && self.active.get_untracked()
+                && let Some(index) = index.and_then(|i| u32::try_from(i).ok())
+            {
+                self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Older), move |list| {
+                    list.scroll_to_index(index, percentage(0.0), px(0.0), false);
+                });
+                self.press(Some((place, rows)));
+            }
+        });
+    }
+
+    /// Drops what an earlier press still had to scroll, at once: a page key measures first, and a
+    /// notch at the clamp moves nothing.
+    fn press(self, on: Option<Pressed>) {
+        self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
+    }
+
+    /// Scrolls just far enough to show `buttons` and a focus ring around them, once the card at
+    /// `place` has the height its press gave it. Another press, a move by the reader or new rows
+    /// drop that, and a list following its end keeps what is above it in place already.
+    pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
+        let (serial, count, pressed) = self.serial.get();
+        let Some((_, rows)) = pressed.filter(|(pressed, _)| *pressed == place) else {
+            return;
+        };
+        self.serial.with(|s| s.2 = None);
+        let position = self.element.measure_scroll_position();
+        let (buttons, list) = (buttons.measure(), self.element.measure());
+        spawn(async move {
+            let (Some(at), Some(buttons), Some(list)) = (position.await, buttons.await, list.await)
+            else {
+                return;
+            };
+            let same =
+                self.serial.get() == (serial, count, None) && self.current_mapping() == Some(rows);
+            if !same || !self.active.get_untracked() || self.following_newest() {
+                return;
+            }
+            let top = buttons.page.y - list.page.y - px(LIST_TOP + RING_REACH);
+            let below = buttons.page.y + buttons.frame.size.height + px(RING_REACH)
+                - (list.page.y + list.frame.size.height);
+            let distance = if below.0 > 0.0 {
+                below
+            } else {
+                top.min(px(0.0))
+            };
+            if distance.0 != 0.0 {
+                self.keyboard_scroll(ScrollIntent::for_motion(distance), move |list| {
+                    list.scroll_to_index(at.index, percentage(0.0), -at.offset - distance, false);
+                });
+            }
         });
     }
 

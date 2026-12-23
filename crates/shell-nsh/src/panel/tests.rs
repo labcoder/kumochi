@@ -1,5 +1,6 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, SystemTime};
 
 use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate, Permille};
 use kumochi_shell_core::custody::SlotKey;
@@ -12,6 +13,7 @@ use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
+use nsh_core::time::Clock;
 use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
     Points, PressEvent, ROOT_ID, Size,
@@ -31,12 +33,11 @@ use crate::words::catalog;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
-    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
     use kumochi_protocol::message::Incarnation;
     use kumochi_shell_core::link::Session;
     use std::sync::atomic::Ordering;
 
-    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
     let now = Instant::now();
     let due = now + ANSWER;
     let (stop, _stopped) = async_channel::bounded(1);
@@ -59,6 +60,47 @@ fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
     ACTIVE.store(0, Ordering::SeqCst);
     REQUESTED.store(0, Ordering::SeqCst);
     assert_eq!((admitted, late), (true, false));
+}
+
+/// Mutation: open either ask as one that has no lease.
+#[test]
+fn an_ask_whose_lease_ended_before_it_arrived_starts_no_opening() {
+    use crate::platform::shortcut::Lease;
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let ended = || {
+        let lease = Lease {
+            serial: 7,
+            epoch: 0,
+        };
+        PairedLease(lease, Session::detached(3, Incarnation(1)))
+    };
+    let position = Position::Center;
+    for ask in [
+        TypingAsk::OpenShortcut {
+            opening: 1,
+            position,
+            shortcut: ended(),
+        },
+        TypingAsk::NewTask {
+            opening: 1,
+            position,
+            shortcut: Some(ended()),
+        },
+    ] {
+        panel.ask(ask);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Unstarted(1)))
+        ));
+        assert_eq!(panel.opening.get(), None);
+    }
 }
 
 #[test]
@@ -269,6 +311,53 @@ impl Component for StartingPanel {
     }
 }
 
+/// A panel that lands on New, which the pump shows by then.
+struct LandingPanel;
+
+impl Component for LandingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        state.show_tasks(Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            open: Opened::New,
+            ..Cards::default()
+        });
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin_with_lease(1, now, None, Some(Landing::NewTask));
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+/// Mutation: land as a press on the Tasks tab does, which leaves the keyboard on the tabs.
+#[test]
+fn a_panel_that_lands_on_a_new_task_gives_its_box_the_focus() {
+    let (mut core, mut items) = mount::<LandingPanel>();
+    items.extend(turn(&mut core));
+    items.extend(next_frame(&mut core));
+    let focused: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [labelled(&items, "Start a task")]);
+}
+
 #[test]
 fn new_task_hands_the_box_the_focus_once_it_shows() {
     let (mut core, mut items) = mount::<StartingPanel>();
@@ -315,6 +404,7 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
         text: "on".into(),
         count: 1,
         stamp: core.input_stamp(labelled(&items, "pump")),
+        splice: None,
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let mut shown = turn(&mut core);
@@ -370,6 +460,7 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
         text: "on".into(),
         count: 1,
         stamp: core.input_stamp(labelled(&items, "pump")),
+        splice: None,
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let shown = core.commit().expect("New shown").items;
@@ -1040,6 +1131,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
 fn taskbar_display_fixture<const OFFLINE: bool>() -> TaskbarDisplay {
     TaskbarDisplay {
         choice: (!OFFLINE).then_some(kumochi_shell_core::settings::TaskbarChoice::Hidden),
+        saving: false,
         notice: OFFLINE.then_some(kumochi_shell_core::strings::Text::SettingsTaskbarUnavailable),
         save_notice: None,
     }
@@ -1090,6 +1182,7 @@ impl<
                     value: String::new(),
                     saving: true,
                     status: Some("Saving…".to_owned()),
+                    state: None,
                 },
                 quit_warning: Preference {
                     choice: if WARNING {
@@ -1584,7 +1677,9 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(&*text.text)
             }
             _ => None,
@@ -2263,6 +2358,7 @@ fn switching_tabs_keeps_the_edited_field_mounted() {
             text: draft.into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         }
     ));
     for tab in ["Tasks", "Settings", "Chat"] {
@@ -2526,7 +2622,8 @@ fn redock_steps(
                             .is_some()
                     );
                     opening += 1;
-                    (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
+                    (_, _stopped) =
+                        panel.begin_with_lease(opening, now, None, tab.map(Landing::Tab));
                 }
                 Redock::Admit => panel.finish(opening, TypingEvent::Activated(opening), now),
                 Redock::ShowRecovery => {
@@ -2662,6 +2759,7 @@ fn typing_in_the_short_dock_returns_to_the_scrolled_away_composer() {
             text,
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         }
     ));
     let edited = settle_recovery_panel(&mut core);
@@ -2910,6 +3008,7 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
         text: RECOVERY_DRAFT.into(),
         count: 0,
         stamp,
+        splice: None,
     };
     let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
@@ -3125,6 +3224,7 @@ fn show_local_reminder(
         text: RECOVERY_DRAFT.into(),
         count: 0,
         stamp: core.input_stamp(input),
+        splice: None,
     };
     assert!(core.component_event(input, EventKind::SubmitEditing, &submit));
     let Some(BoxInput::Press { source, words, .. }) = take_box() else {
@@ -3210,6 +3310,7 @@ fn recovery_panel_cases(
                 text: draft.into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             }
         ));
         items.extend(settle_recovery_panel(&mut core));
@@ -4456,7 +4557,7 @@ fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
             .expect("the position dropdown has notes");
         let has_hint = items.iter().any(|item| {
             matches!(item, MountItem::Text { id, text, .. }
-                if text.text == "Nearest preset: Top left" && path_from_root(&items, *id).contains(&notes))
+                if text.text == "Nearest: Top left" && path_from_root(&items, *id).contains(&notes))
         });
 
         choose_bar_position(
@@ -4513,6 +4614,23 @@ fn choose_bar_position(
     }
 }
 
+/// Whether screen readers pass over `id`, by its latest style and properties.
+fn unread(items: &[MountItem], id: NodeId) -> bool {
+    let hidden = |of: fn(&MountItem) -> Option<(NodeId, bool)>| {
+        let mut latest = items.iter().rev().filter_map(of);
+        latest
+            .find(|(node, _)| *node == id)
+            .is_some_and(|(_, hidden)| hidden)
+    };
+    hidden(|item| match item {
+        MountItem::ViewStyle { id, style } => Some((*id, style.hidden)),
+        _ => None,
+    }) || hidden(|item| match item {
+        MountItem::ViewProps { id, props } => Some((*id, props.accessibility.hidden)),
+        _ => None,
+    })
+}
+
 fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes: &[&str]) {
     let order = items
         .iter()
@@ -4548,13 +4666,17 @@ fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes:
     let described_by = access.described_by.expect("the picker has notes");
     let described: Vec<_> = order
         .iter()
-        .filter(|&&id| path_from_root(items, id).contains(&described_by))
+        .filter(|&&id| {
+            let path = path_from_root(items, id);
+            path.contains(&described_by) && !path.iter().any(|&around| unread(items, around))
+        })
         .filter_map(|node| {
             items.iter().rev().find_map(|item| match item {
                 MountItem::Text { id, text, .. } if id == node => Some(&*text.text),
                 _ => None,
             })
         })
+        .filter(|text| !text.is_empty())
         .collect();
     assert_eq!(
         described.as_slice(),
@@ -4568,18 +4690,20 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
 
-    const HELP: &str = "Or drag the bar along any edge";
+    const HELP: &str = "Or drag it along any edge";
     const CUSTOM: &str = "Custom position";
-    const NEAREST: &str = "Nearest preset: Top center";
+    const NEAREST: &str = "Nearest: Top center";
 
     GENERAL_PRESSES.with_borrow_mut(Vec::clear);
     let (send, receive) = async_channel::bounded(1);
     POSITION_UPDATES.set(Some(receive));
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount_on::<BareSettings<false, true, false, true>>(Os::MacOs);
     let trigger = labelled(&items, "Bar position");
     core.set_tree_order_tracking(true);
     items.extend(core.commit().expect("initial tree order").items);
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, "Nearest preset: Top left"]);
+    assert_bar_position(&items, trigger, CUSTOM, &["Nearest: Top left"]);
 
     let update =
         |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, change: PositionUpdate| {
@@ -4605,7 +4729,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(view, Update::Unsolicited);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST]);
+    assert_bar_position(&items, trigger, CUSTOM, &[NEAREST]);
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a new hint isn't a selection"
@@ -4642,6 +4766,10 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
         }),
     );
     assert_bar_position(&items, trigger, "Top center", &[HELP]);
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
+    items.extend(core.commit().expect("the save shows").items);
+    assert_bar_position(&items, trigger, "Top center", &["Saving…"]);
 
     update(
         &mut core,
@@ -4651,7 +4779,12 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(saved, Update::Answer);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST, "Check settings"]);
+    assert_bar_position(
+        &items,
+        trigger,
+        CUSTOM,
+        &["Couldn't save that setting. Try again."],
+    );
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a refusal isn't a selection"
@@ -4662,7 +4795,6 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::Text;
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -4686,7 +4818,10 @@ fn a_refused_preset_save_restores_the_custom_projection() {
 
     let restored = GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
-    assert_eq!(restored.position_notice, Some(Text::DockError));
+    assert_eq!(
+        restored.position_save.error,
+        Some(ErrorKey::SettingsRefused.into())
+    );
     assert_eq!(restored.position, None);
 }
 
@@ -4806,6 +4941,7 @@ fn general_sends_its_presses_under_their_settings_view() {
             text: "Momo".into(),
             count: 1,
             stamp: core.input_stamp(kumo),
+            splice: None,
         }
     ));
     let quit = catalog().with_app(Text::QuitApp);
@@ -4890,6 +5026,8 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     use nsh_core::{Checked, LiveRegion, tailwind::state::FOCUSED};
 
     GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount::<BareSettings<false, true, true>>();
     let switch = labelled(&items, "Ask before quitting during a task");
     let state = |items: &[MountItem]| {
@@ -4908,6 +5046,9 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     };
     core.set_states(switch, FOCUSED);
     activate_tab(&mut core, switch);
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
     items.extend(core.commit().expect("the warning is saving").items);
     let (focusable, checked, notes) = state(&items);
     assert!(focusable, "saving must not remove the focused switch");
@@ -5079,7 +5220,9 @@ fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(text.text.as_str())
             }
             _ => None,

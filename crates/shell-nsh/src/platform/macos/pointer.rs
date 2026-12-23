@@ -16,7 +16,7 @@ use super::{binding, dock, keys};
 use crate::platform::app::holds_peek;
 use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
 use crate::platform::shell::pull::{Origin, PULL_ENABLED};
-use crate::platform::shell::seat;
+use crate::platform::shell::seat::{self, Perched};
 use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
@@ -45,6 +45,9 @@ type DragEscape = escape::DragEscape<(), native::Escape, native::EscapeRefused>;
 enum PanelInput {
     Clicks,
     HoverOnly,
+    /// Presses on a seated Kumo.
+    #[cfg_attr(test, expect(dead_code, reason = "only the real panel has it"))]
+    Handle,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -259,11 +262,7 @@ impl Pointer {
         holds_peek: fn() -> bool,
     ) -> Option<NativeEvent> {
         let geometry = geometry.filter(|g| g.visibility.is_some());
-        let kept = self
-            .geometry
-            .zip(geometry)
-            .is_some_and(|(old, new)| old.keeps_pull(new));
-        if !kept {
+        if !self.rules.keeps_pull(self.geometry, geometry) {
             self.end_pull(Event::SourceClosed);
         }
         if geometry.is_none() {
@@ -353,10 +352,7 @@ impl Pointer {
                 let start = self.geometry.is_some_and(corridor).then_some(at);
                 self.rules.press(target, start);
                 if target.is_some_and(|press| press.hit == Hit::Kumo) {
-                    let ask = self.rules.ask_kumo(input(Input::stamp), Origin::Dock, at);
-                    if ask.is_some_and(|ask| !binding::try_tell(ask)) {
-                        self.rules.pulled(Event::SourceClosed);
-                    }
+                    self.ask_kumo(Origin::Dock, at);
                 } else if let (Some(g), Some(_), Some(_)) = (self.geometry, target, start)
                     && self
                         .rules
@@ -384,6 +380,33 @@ impl Pointer {
             }
         };
         told.map(Heard::Told)
+    }
+
+    /// Asks for Kumo's pull by a press on him at `at`.
+    fn ask_kumo(&self, origin: Origin, at: [i32; 2]) {
+        let ask = self.rules.ask_kumo(input(Input::stamp), origin, at);
+        if ask.is_some_and(|ask| !binding::try_tell(ask)) {
+            self.rules.pulled(Event::SourceClosed);
+        }
+    }
+
+    /// Acts on `contact` with the handle of a Kumo seated as `seat`: a press asks for his pull, and
+    /// what follows it goes to the pull as one off the peek does. The dock hears of nothing else.
+    fn on_handle(
+        &mut self,
+        contact: Contact,
+        seat: Option<Perched>,
+        holds_peek: fn() -> bool,
+    ) -> Option<Heard> {
+        if !self.rules.pulling() {
+            if let (Contact::Down(at), Some(seat)) = (contact, seat) {
+                self.ask_kumo(Origin::App(seat), at);
+            }
+            return None;
+        }
+        let heard = self.pulling(contact, holds_peek);
+        self.give_back();
+        heard
     }
 
     /// Acts on `contact` while the bar is pressed. `AppKit` sends the pressing panel the drag and
@@ -615,9 +638,23 @@ pub(super) fn cancel_pull() {
     with_pointer(|pointer| pointer.stop_pull(Event::SourceClosed, holds_peek));
 }
 
+/// Ends a press on a seated Kumo that still waits for its grant.
+pub(super) fn drop_handle() {
+    with_pointer(|pointer| {
+        if pointer.rules.asked_off_a_seat() {
+            pointer.stop_pull(Event::SourceClosed, holds_peek);
+        }
+    });
+}
+
+/// Whether a press on a seated Kumo has the pointer.
+pub(super) fn pulls_off_a_seat() -> bool {
+    POINTER.with_borrow(|pointer| matches!(pointer.rules.pull_origin(), Some(Origin::App(_))))
+}
+
 /// The pump admitted the press `stamp` on Kumo: takes plain Esc and holds him if the press still
-/// waits and its button is down, else aborts it. A stale grant does nothing. No capture is needed,
-/// but with no Esc to end it there is no pull.
+/// waits, its button is down and he still sits where it was made, else aborts it. A stale grant does
+/// nothing. No capture is needed, but with no Esc to end it there is no pull.
 pub(super) fn grant_pull(stamp: u64) {
     let Some(lease) = POINTER.with_borrow(|pointer| {
         pointer
@@ -633,6 +670,11 @@ pub(super) fn grant_pull(stamp: u64) {
     let escape = escape.filter(|_| ready());
     with_pointer(|pointer| {
         let caught_up = escape.and_then(|escape| {
+            if let Some(Origin::App(sat)) = pointer.rules.pull_origin()
+                && !(pointer.rules.asked(stamp) && seat::lift(stamp, sat.revision))
+            {
+                return None;
+            }
             let caught_up = pointer.rules.hold_kumo(stamp)?;
             pointer.held = Some(escape);
             Some(caught_up)
@@ -775,14 +817,14 @@ pub(super) fn action(offer: Weak<kumochi_shell_core::presence::geometry::peek::A
     unsafe_code,
     reason = "the pointer panel's own view class, the view's initializer, its tracking area, its delayed check and the run loop mode it peeks in"
 )]
-mod native {
+pub(super) mod native {
     use std::cell::{Cell, RefCell};
 
     use kumochi_shell_core::escape::SpeechEscapeOwner;
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::{AnyObject, NSObjectProtocol};
     use nsh_platform_macos::objc2::{
-        AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+        AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
     };
     use nsh_platform_macos::objc2_app_kit::{
         NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
@@ -805,6 +847,7 @@ mod native {
     };
 
     mod alpha;
+    pub(in crate::platform::macos) mod handle;
 
     /// Rebuild with `false` if `WindowServer` swallows clicks in the clear frame.
     const ALPHA_PANEL: bool = true;
@@ -825,6 +868,7 @@ mod native {
         #[unsafe(super(NSView, NSResponder, NSObject))]
         #[thread_kind = MainThreadOnly]
         #[name = "DockPointerView"]
+        #[ivars = PanelInput]
         struct View;
 
         // SAFETY: an NSView subclass meets NSObjectProtocol through NSObject.
@@ -833,12 +877,14 @@ mod native {
         impl View {
             #[unsafe(method(isFlipped))]
             fn is_flipped(&self) -> bool {
-                ALPHA_PANEL
+                ALPHA_PANEL || *self.ivars() == PanelInput::Handle
             }
 
             #[unsafe(method(drawRect:))]
             fn draw_rect(&self, _dirty: NSRect) {
-                if ALPHA_PANEL {
+                if *self.ivars() == PanelInput::Handle {
+                    handle::draw(self);
+                } else if ALPHA_PANEL {
                     alpha::draw(self);
                 }
             }
@@ -903,7 +949,7 @@ mod native {
 
     /// The view, tracking the pointer over all of itself whether or not the app is active.
     fn view(mtm: MainThreadMarker, input: PanelInput) -> Retained<View> {
-        let view = View::alloc(mtm).set_ivars(());
+        let view = View::alloc(mtm).set_ivars(input);
         // SAFETY: NSView's designated initializer, on a view just allocated.
         let view: Retained<View> = unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
         let mut options = NSTrackingAreaOptions::MouseEnteredAndExited
@@ -958,7 +1004,7 @@ mod native {
         );
         panel.setHidesOnDeactivate(false);
         let view = view(mtm, input);
-        if ALPHA_PANEL {
+        if ALPHA_PANEL || input == PanelInput::Handle {
             view.setWantsLayer(true);
             panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
             panel.setAcceptsMouseMovedEvents(true);
@@ -1068,6 +1114,10 @@ mod native {
         let heard = with_pointer(|pointer| {
             let g = pointer.geometry?;
             let contact = physical(at, g.scale, primary).map_or(Contact::Left, contact);
+            if *view.ivars() == PanelInput::Handle {
+                let seat = crate::platform::macos::handle::seat();
+                return pointer.on_handle(contact, seat, crate::platform::app::holds_peek);
+            }
             pointer.on(contact, crate::platform::app::holds_peek)
         });
         if let Some(heard) = heard {

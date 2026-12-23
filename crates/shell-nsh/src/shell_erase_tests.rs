@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use kumochi_protocol::message::{
     AppearanceSettings, AssistantName, Backdrop, Category, ControlToBrain, DockPosition,
-    EraseState, Incarnation, KumoRate, Look, Remaining, SettingsOp,
+    EraseState, ErrorKey, Incarnation, KumoRate, Look, Remaining, SettingsOp, UserError,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::onboarding::Welcome;
@@ -2028,6 +2028,7 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     shell.check.start = Some(Box::new(|_, _| panic!("capture must not start")));
@@ -2095,6 +2096,7 @@ fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
         },
     });
     let section = shell.prefs.voice_section(shell.voice_host());
@@ -2127,6 +2129,7 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     let wired = shell.prefs.voice_section(shell.voice_host());
@@ -2163,6 +2166,57 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
         sent(&heard),
         [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
     );
+}
+
+/// The host installs the other voice and saves a language only where the brain offers that voice.
+#[test]
+fn the_other_voice_and_its_language_are_taken_only_where_offered() {
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::{PartState, SpokenLanguage, VoiceView};
+    use kumochi_protocol::voice::VoicePart;
+
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.voice_models = super::VoiceModels::BOTH;
+    let offer = |shell: &mut Shell, multilingual| {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::Ready,
+                multilingual,
+            },
+        });
+    };
+    let press = |shell: &mut Shell, press| {
+        let press = SettingsPress::Voice {
+            generation: 1,
+            press,
+        };
+        in_panel(shell, panel, press);
+        sent(&heard)
+    };
+    offer(&mut shell, None);
+    sent(&heard);
+    let spanish = VoicePress::Language(SpokenLanguage::Spanish);
+    assert_eq!(press(&mut shell, spanish), []);
+    offer(&mut shell, Some(PartState::NotInstalled));
+    let section = shell.prefs.voice_section(shell.voice_host());
+    let install = section.languages.expect("offered").model.setup;
+    let install = install.expect("install the voice");
+    assert_eq!(
+        press(&mut shell, VoicePress::Model(install)),
+        [ControlToBrain::Settings(SettingsOp::InstallVoice(
+            VoicePart::SpokenRepliesMultilingual
+        ))]
+    );
+    assert_eq!(
+        press(&mut shell, spanish),
+        [ControlToBrain::Settings(SettingsOp::SetSpokenLanguage(
+            SpokenLanguage::Spanish
+        ))]
+    );
+    offer(&mut shell, None);
+    assert_eq!(press(&mut shell, VoicePress::Model(install)), []);
 }
 
 #[test]
@@ -2212,6 +2266,7 @@ fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     shell.erase_screen();
@@ -2528,6 +2583,40 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
             _ => None,
         }),
         Some(KumoRate::Uncapped),
+    );
+}
+
+/// A refused microphone or frame rate reaches its row with the brain's own reason.
+#[test]
+fn a_refused_microphone_or_frame_rate_reaches_its_row_with_its_reason() {
+    use kumochi_shell_core::settings::Save;
+
+    let (mut shell, heard, _panel) = with_panel(Instant::now());
+    sent(&heard);
+    let id = kumochi_protocol::message::MicrophoneId::new("usb").unwrap();
+    for save in [
+        Save::Microphone(Some(id)),
+        Save::Appearance(AppearanceChange::KumoRate(KumoRate::Uncapped)),
+    ] {
+        let session = shell.session.as_ref();
+        let pair = session.map(|session| (&shell.link, session));
+        assert_eq!(shell.prefs.apply_save(save, pair).result, Ok(true));
+        shell.apply(LinkEvent::Error {
+            generation: 1,
+            error: ErrorKey::ConfigUnreadable.into(),
+        });
+        let mut kept = settings_at(1, DockPosition::Center);
+        if let LinkEvent::Settings { answer, .. } = &mut kept {
+            *answer = true;
+        }
+        shell.apply(kept);
+    }
+    shell.erase_screen();
+    let microphone = shell.microphone_view().refused;
+    let rate = shell.screen.general.rate_error.clone();
+    assert_eq!(
+        [microphone, rate].map(|error| error.as_ref().map(UserError::key)),
+        [Some(ErrorKey::ConfigUnreadable); 2]
     );
 }
 

@@ -8,7 +8,7 @@ use super::{
     UserName,
 };
 
-fn view(assistant: &str, user: Option<&str>) -> SettingsView {
+pub(super) fn view(assistant: &str, user: Option<&str>) -> SettingsView {
     SettingsView {
         assistant_name: AssistantName::new(assistant).expect("valid assistant name"),
         user_name: user.map(|name| UserName::new(name).expect("valid user name")),
@@ -29,6 +29,7 @@ fn view(assistant: &str, user: Option<&str>) -> SettingsView {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     }
 }
 
@@ -310,7 +311,8 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
         7,
         kumochi_protocol::message::VoiceView {
             speech_input: PartState::Unloaded,
-            spoken_replies: PartState::Ready
+            spoken_replies: PartState::Ready,
+            multilingual: None,
         }
     ));
     let reload = state
@@ -1208,4 +1210,48 @@ fn only_an_unconfirmed_renewal_notice_goes_when_the_account_recovers() {
     assert!(settings.clear_renewal_notice());
     assert_eq!(settings.notice(), None);
     assert!(!settings.clear_renewal_notice(), "already gone");
+}
+
+/// The microphone and Kumo's frame rate each keep why their own save was refused, whatever another
+/// setting's save does, until one of their own is kept.
+#[test]
+fn a_refused_microphone_or_frame_rate_keeps_its_own_reason_until_it_saves() {
+    use super::AppearanceChange;
+    use kumochi_protocol::message::{KumoRate, Look, MicrophoneId, UserError};
+
+    let mut settings = connected();
+    let mut saved = settings.view().unwrap().clone();
+    let id = MicrophoneId::new("usb").unwrap();
+    let rate = AppearanceChange::KumoRate(KumoRate::Uncapped);
+    let unreadable = UserError::from(ErrorKey::ConfigUnreadable);
+    let refused = UserError::from(ErrorKey::SettingsRefused);
+    let answers = |settings: &mut Settings, error: &UserError| {
+        settings.error(error.clone());
+        let kept = settings.view().unwrap().clone();
+        settings.set_view(kept, Update::Answer);
+    };
+    assert!(settings.send_microphone(Some(id.clone()), |_| true));
+    answers(&mut settings, &unreadable);
+    assert!(settings.send_appearance(rate, |_| true));
+    answers(&mut settings, &unreadable);
+    assert!(settings.send_appearance(AppearanceChange::Look(Look::Day), |_| true));
+    answers(&mut settings, &refused);
+    let reasons = |settings: &Settings| {
+        [settings.microphone_error(), settings.kumo_rate_error()]
+            .map(|error| error.map(UserError::key))
+    };
+    let kept = Some(ErrorKey::ConfigUnreadable);
+    assert_eq!(reasons(&settings), [kept, kept]);
+
+    assert!(settings.send_microphone(Some(id.clone()), |_| true));
+    saved.microphone = Some(id);
+    settings.set_view(saved.clone(), Update::Answer);
+    assert_eq!(reasons(&settings), [None, kept]);
+    assert!(settings.send_appearance(rate, |_| true));
+    answers(&mut settings, &refused);
+    assert_eq!(reasons(&settings), [None, Some(ErrorKey::SettingsRefused)]);
+    assert!(settings.send_appearance(rate, |_| true));
+    saved.appearance.kumo_rate = KumoRate::Uncapped;
+    settings.set_view(saved, Update::Answer);
+    assert_eq!(reasons(&settings), [None, None]);
 }

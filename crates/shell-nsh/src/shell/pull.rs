@@ -7,6 +7,7 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
+use kumochi_protocol::message::AppName;
 use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH, Lift, Motion, PEEK_WIDTH, PERCH_WIDTH};
 
 use super::DockGeometry;
@@ -23,8 +24,8 @@ pub(crate) const PULL_ENABLED: bool = false;
 pub(crate) enum Origin {
     /// The dock's open peek, held open for the pull.
     Dock,
-    /// Another app's window, where he rested as this body.
-    App(Body),
+    /// Another app's window, where he sat like this.
+    App(Perched),
 }
 
 impl Origin {
@@ -68,6 +69,8 @@ struct State {
     dock: Cell<Option<DockGeometry>>,
     live: Cell<Option<Live>>,
     seat: Cell<Option<Perched>>,
+    /// The seat his last drop began and its app's name once found, until a new task takes it.
+    dropped: RefCell<Option<(u64, Option<AppName>)>>,
     offer: Cell<Option<Offer>>,
     /// The pointer moved him since the last sample.
     moved: Cell<bool>,
@@ -108,6 +111,7 @@ impl KumoPull {
             dock: Cell::new(None),
             live: Cell::new(None),
             seat: Cell::new(None),
+            dropped: RefCell::new(None),
             offer: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
@@ -142,6 +146,12 @@ impl KumoPull {
     /// already held by, or no perch, takes nothing. A body on its way home is caught where it is.
     pub(crate) fn grab(&self, stamp: u64, origin: Origin, at: [i32; 2], now: Instant) -> bool {
         if !self.0.enabled || self.held().is_some() {
+            return false;
+        }
+        let sat = self.0.seat.get().map(|seat| seat.revision);
+        if let Origin::App(seat) = origin
+            && sat != Some(seat.revision)
+        {
             return false;
         }
         let Some(home) = self.rest(origin) else {
@@ -179,10 +189,15 @@ impl KumoPull {
         self.0.offer.set(None);
         if let PullInput::Landed(seat) = input {
             self.0.seat.set(Some(seat));
-            live.origin = Origin::App(seat.body);
+            self.0.dropped.replace(Some((seat.revision, None)));
+            live.origin = Origin::App(seat);
             live.lift.return_to(seat.body, now);
             self.show(Some(live));
             return;
+        }
+        // The seat he was taken from is told as over before the pull is.
+        if self.0.seat.get().is_none() {
+            live.origin = Origin::Dock;
         }
         let home = self
             .home(live.origin)
@@ -206,6 +221,9 @@ impl KumoPull {
     // the settle along if a desk shows the jump.
     pub(crate) fn perched(&self, seat: Option<Perched>, now: Instant) {
         let was = self.0.seat.replace(seat);
+        if seat.is_none() {
+            self.0.dropped.take();
+        }
         if self.held().is_some() || (seat, was) == (None, None) {
             return;
         }
@@ -219,6 +237,25 @@ impl KumoPull {
             })
         });
         self.show(leaving);
+    }
+
+    /// The app under the seat that began at `seat` is `app`. One found for an older seat is dropped.
+    pub(crate) fn named(&self, seat: u64, app: AppName) {
+        if let Some((began, name)) = &mut *self.0.dropped.borrow_mut()
+            && *began == seat
+        {
+            *name = Some(app);
+        }
+    }
+
+    /// Whether he sits where he was dropped and no new task was started from there yet.
+    pub(crate) fn dropped(&self) -> bool {
+        self.held().is_none() && self.0.dropped.borrow().is_some()
+    }
+
+    /// A new task starts from his seat: its app's name, if one was found. A drop starts one task.
+    pub(super) fn take_dropped(&self) -> Option<AppName> {
+        self.0.dropped.take()?.1
     }
 
     /// Follows the dock as confirmed: a body on its way to a peek that moved or closed goes to
@@ -299,6 +336,7 @@ impl KumoPull {
 
     /// Drops the pull, the seat and his picture.
     pub(super) fn cancel(&self) {
+        self.0.dropped.take();
         if self.0.seat.take().is_some() || self.0.live.get().is_some() {
             self.show(None);
         }
@@ -310,7 +348,7 @@ impl KumoPull {
         match origin {
             Origin::Dock if self.0.seat.get().is_some() => None,
             Origin::Dock => pull_body(self.0.dock.get()?),
-            Origin::App(body) => Some(body),
+            Origin::App(_) => self.0.seat.get().map(|seat| seat.body),
         }
     }
 
@@ -360,7 +398,9 @@ impl KumoPull {
         self.0.live.set(live);
         self.0.framing.set(frames);
         self.tell_away();
-        let seat = self.0.seat.get();
+        // In the hand he is on no seat, though the pull may still give one back.
+        let held = live.is_some_and(|live| live.held.is_some());
+        let seat = self.0.seat.get().filter(|_| !held);
         let body = live.map(|live| live.lift.body(now));
         let off = body.or(seat.map(|seat| seat.body)).map(|body| Off {
             body,
@@ -427,17 +467,58 @@ mod tests {
         let later = now + Duration::from_secs(1);
         assert!((width(&pulled(now), later) - 48.0).abs() < 0.25);
         let pulls = KumoPull::enabled();
-        let small = Body {
-            floor: [300.0, 200.0],
-            width: 32.0,
-        };
-        assert!(pulls.grab(7, Origin::App(small), [300, 190], now));
+        let small = seat(4, 300.0);
+        pulls.perched(Some(small), now);
+        assert!(pulls.grab(7, Origin::App(small), [300, 290], now));
         assert!((width(&pulls, later) - 48.0).abs() < 0.25);
         pulls.step(PullInput::Lost, later);
+        let rest = later + Duration::from_secs(1);
+        assert!((width(&pulls, rest) - 32.0).abs() < 0.25, "on it again");
+    }
+
+    /// Mutations: take him from a seat he has left; draw him on it in the hand; go back to where the
+    /// seat was when he was taken; fly back to a seat that is over; hold the dock.
+    #[test]
+    fn a_pull_off_his_seat_goes_back_to_it_as_it_is_now_or_home() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let rest = later + Duration::from_secs(1);
+        let taken = || {
+            let pulls = pulled(now);
+            pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+            pulls.sample(later, FULL);
+            assert!(!pulls.grab(8, Origin::App(seat(3, 500.0)), [500, 290], later));
+            assert!(pulls.grab(8, Origin::App(seat(4, 500.0)), [500, 290], later));
+            assert!(!pulls.holds_dock());
+            let off = pulls.sample(later, FULL).0.expect("held");
+            assert_eq!((off.body, off.seat), (seat(4, 500.0).body, None));
+            pulls.step(PullInput::Move([900, 600]), later);
+            pulls
+        };
+
+        let pulls = taken();
+        pulls.perched(Some(seat(6, 560.0)), later);
+        assert!(pulls.held().is_some());
+        pulls.step(PullInput::Escaped, later);
+        let off = pulls.sample(later, FULL).0.expect("on his way");
+        assert!((off.body.floor[0] - 560.0).abs() > 50.0, "no jump");
+        let off = pulls.sample(rest, FULL).0.expect("seated");
         assert_eq!(
-            pulls.sample(later + Duration::from_secs(1), FULL),
-            (None, false)
+            (off.body, off.seat),
+            (seat(6, 560.0).body, Some(seat(6, 560.0)))
         );
+
+        let pulls = taken();
+        pulls.perched(None, later);
+        pulls.step(PullInput::Up([900, 600]), later);
+        assert!(
+            pulls
+                .sample(later, FULL)
+                .0
+                .is_some_and(|off| off.seat.is_none())
+        );
+        assert_eq!(pulls.sample(rest, FULL), (None, false), "on the peek");
+        assert!(!pulls.away());
     }
 
     #[test]
@@ -605,6 +686,41 @@ mod tests {
         assert!(!pulls.away());
         pulls.perched(None, home);
         assert_eq!(pulls.sample(home, FULL), (None, false));
+    }
+
+    /// Mutations: take a name found for an older seat; keep one past its seat; start a task from
+    /// him in the hand, or a second one from the same drop.
+    #[test]
+    fn a_drop_starts_one_task_named_for_its_own_seat() {
+        let now = Instant::now();
+        let app = |name| AppName::new(name).expect("a name");
+        let pulls = pulled(now);
+        assert!(!pulls.dropped());
+        pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+        pulls.named(4, app("Notes"));
+        pulls.named(3, app("Mail"));
+        pulls.perched(Some(seat(6, 560.0)), now);
+        assert!(pulls.dropped());
+
+        assert!(pulls.grab(8, Origin::App(seat(6, 560.0)), [560, 290], now));
+        assert!(!pulls.dropped(), "in the hand");
+        pulls.step(PullInput::Escaped, now);
+        assert!(pulls.dropped(), "given back");
+        assert_eq!(pulls.take_dropped(), Some(app("Notes")));
+        assert!(!pulls.dropped());
+        pulls.named(4, app("Notes"));
+        assert_eq!(pulls.take_dropped(), None);
+
+        for over in [
+            |pulls: &KumoPull, now| pulls.perched(None, now),
+            |pulls: &KumoPull, _| pulls.cancel(),
+        ] {
+            let pulls = pulled(now);
+            pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+            pulls.named(4, app("Notes"));
+            over(&pulls, now);
+            assert!(!pulls.dropped());
+        }
     }
 
     /// Mutation: fly him home in the units of a scale the dock no longer has.

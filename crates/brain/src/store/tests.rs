@@ -247,7 +247,7 @@ fn a_newer_schema_is_refused() {
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {
             found: 99,
-            known: 22
+            known: 23
         })
     ));
 }
@@ -328,7 +328,7 @@ fn a_v19_store_keeps_its_bound_tags_and_gains_the_tag_table() {
         )
         .expect("a bound thread");
     drop(Store::open(&db).expect("the store migrates"));
-    assert_eq!(user_version(&db), 22);
+    assert_eq!(user_version(&db), 23);
     let raw = Connection::open(&db).expect("raw open");
     let bound: Option<Vec<u8>> = raw
         .query_row(
@@ -364,7 +364,7 @@ fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
     let scratch = Scratch::new("schema-v11");
     let db = store_at(scratch.dir(), 11);
     drop(Store::open_existing(&db).expect("the existing store"));
-    assert_eq!(user_version(&db), 22);
+    assert_eq!(user_version(&db), 23);
     let cutoffs: i64 = Connection::open(&db)
         .expect("raw open")
         .query_row("SELECT count(*) FROM chatgpt_recovery_context", [], |row| {
@@ -383,7 +383,7 @@ fn a_v21_stores_tasks_are_linked_to_no_app() {
         .execute_batch("INSERT INTO threads (title, created_ms, updated_ms) VALUES ('old', 1, 1)")
         .expect("an older task");
     let store = Store::open_existing(&db).expect("the existing store");
-    assert_eq!(user_version(&db), 22);
+    assert_eq!(user_version(&db), 23);
     let linked: Option<String> = store
         .conn
         .query_row("SELECT app FROM threads WHERE title = 'old'", [], |row| {
@@ -431,7 +431,7 @@ fn a_recovered_v12_store_keeps_its_cutoff_at_v13() {
         )
         .expect("a store the recovery operation took to v12");
     let store = Store::open_existing(&db).expect("the recovered store");
-    assert_eq!(user_version(&db), 22);
+    assert_eq!(user_version(&db), 23);
     let row: (Vec<u8>, i64, i64) = store
         .conn
         .query_row("SELECT * FROM chatgpt_recovery_context", [], |row| {
@@ -460,7 +460,7 @@ fn a_store_another_connection_holds_is_not_migrated() {
     assert!(matches!(opened, Err(StoreError::Shared)));
     drop(old);
     drop(Store::open_existing(&db).expect("alone, the store opens"));
-    assert_eq!(user_version(&db), 22);
+    assert_eq!(user_version(&db), 23);
 }
 
 #[test]
@@ -538,7 +538,7 @@ fn a_store_under_the_old_name_is_adopted_once_and_swept_at_each_start() {
     let old = old_name(&db);
     let store = Store::open(&db).expect("the adopted store");
     assert_eq!(titles(&store), ["kept"]);
-    assert_eq!(user_version(&db), 22);
+    assert_eq!(user_version(&db), 23);
     store.leftovers().remove().expect("the old file goes");
     assert!(!old.exists());
     drop(store);
@@ -1257,7 +1257,7 @@ fn a_deleted_tasks_app_leaves_every_file() {
         .begin_linked_turn(
             (task, Some("t"), Some(&app)),
             run,
-            "hi",
+            ("hi", true),
             None,
             None,
             super::threads::Claim::Cloud,

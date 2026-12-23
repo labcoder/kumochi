@@ -131,6 +131,72 @@ fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
 }
 
 #[test]
+fn a_finished_turn_whose_draws_were_all_refused_shows_one_chat_notice() {
+    const LINE: &str = "No drawing came back.";
+    let mut opened = chat_open();
+    opened.shell.apply(run_state(1, 7, Phase::Thinking));
+    let before = opened.step().0;
+    let refused = || LinkEvent::DrawingNotice {
+        generation: 1,
+        key: ErrorKey::DrawingNotReturned,
+        thread: ThreadId(1),
+        run: RunId(7),
+    };
+    opened.shell.apply(refused());
+    opened.shell.apply(run_state(1, 7, Phase::Done));
+    let after = opened.step().0;
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(words.iter().filter(|word| word.as_str() == LINE).count(), 1);
+    opened.shell.apply(refused());
+    assert_eq!(opened.step().0, None);
+}
+
+#[test]
+fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
+    use ErrorKey::{DrawingNotReturned, DrawingReplacementFailed};
+
+    for keys in [
+        [DrawingNotReturned, DrawingReplacementFailed],
+        [DrawingReplacementFailed, DrawingNotReturned],
+    ] {
+        let mut opened = chat_open();
+        opened.shell.apply(run_state(1, 7, Phase::Thinking));
+        opened.step();
+        let notice = |run, key| LinkEvent::DrawingNotice {
+            generation: 1,
+            key,
+            thread: ThreadId(1),
+            run: RunId(run),
+        };
+        opened.shell.apply(notice(6, DrawingNotReturned));
+        assert_eq!(opened.step().0, None, "an older run cannot add a notice");
+        for key in keys {
+            opened.shell.apply(notice(7, key));
+        }
+        opened.shell.apply(run_state(1, 7, Phase::Done));
+        let composer = opened.step().0.expect("the box gets the failure");
+        assert_eq!(
+            composer.drawing_notice,
+            Some(Text::DrawingReplacementFailed)
+        );
+        assert_eq!(
+            opened.shell.peek_drawing_notice(),
+            Some(Text::DrawingReplacementFailed)
+        );
+        let _ = opened.send("draw another");
+        opened
+            .shell
+            .apply(accepted_turn(1, 8, RunOrigin::Typed { turn: 1 }));
+        assert_eq!(opened.step().0.expect("the next turn").drawing_notice, None);
+        for key in keys {
+            opened.shell.apply(notice(7, key));
+        }
+        assert_eq!(opened.step().0, None, "an obsolete notice stays dismissed");
+    }
+}
+
+#[test]
 fn a_late_drawing_failure_shows_in_the_mounted_box() {
     const LINE: &str = "The replacement couldn't be drawn. Your previous drawings were removed.";
     let mut opened = chat_open();
@@ -356,6 +422,7 @@ impl Opened {
             kind,
             text,
             cut: false,
+            written: false,
         }]);
     }
 
@@ -544,9 +611,12 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             slot: Some(kumo_box(&shell)),
             held: None,
             held_for: None,
+            held_pictured: false,
             given_back: None,
             drawing_notice: None,
             image: None,
+            app: None,
+            screen: None,
         })
     );
 }
@@ -1004,9 +1074,12 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             slot: Some(kumo_box(&chat.shell)),
             held: None,
             held_for: None,
+            held_pictured: false,
             given_back: None,
             drawing_notice: None,
             image: None,
+            app: None,
+            screen: None,
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -1060,9 +1133,12 @@ fn what_the_box_is_told_never_prints_its_words() {
         slot: None,
         held: None,
         held_for: None,
+        held_pictured: false,
         given_back: None,
         drawing_notice: None,
         image: None,
+        app: Some(kumochi_protocol::message::AppName::new(MARK).expect("a name")),
+        screen: None,
     }))];
     for next in carried {
         let shown = format!("{next:?}");
@@ -1731,6 +1807,7 @@ mod picker {
                 },
                 text: "my words".into(),
                 cut: false,
+                written: false,
             }],
         );
         let _ = opened.shell.native(
@@ -2677,6 +2754,33 @@ next"
         );
         assert_eq!(opened.offer(), None);
         assert_eq!(kumo_press(&mut opened), Press::Attached);
+    }
+
+    /// The image, then the app, then the words. Mutation: send the image's words without the app.
+    #[test]
+    fn a_linked_new_task_sends_its_image_then_its_app_then_its_words() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        assert!(opened.shell.chat.runs_mut().select_thread(None));
+        let _ = opened.field();
+        let (slot, _) = opened.shell.box_slot_for_tests().expect("a box");
+        opened.link("Notes");
+        let image = Some(Ok(attach::sealed_for_tests()));
+        (opened.shell).attach_for_tests(slot, &on("gpt-a"), image);
+        drop(opened.step());
+        while opened.sent.try_recv().is_ok() {}
+        let told = opened.send("look");
+        assert_eq!(cleared(&told), ["look"], "{told:?}");
+        let sent: Vec<_> = std::iter::from_fn(|| opened.sent.try_recv().ok()).collect();
+        let [
+            DataToBrain::ImageBegin { turn: 1, .. },
+            DataToBrain::ImageChunk { turn: 1, .. },
+            DataToBrain::TaskApp { turn: 1, app },
+            DataToBrain::TextSubmit { turn: 1, .. },
+        ] = sent.as_slice()
+        else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(app.as_str(), "Notes");
     }
 
     /// A rolled-back New draft waits behind the one shown when that one holds only an image.
@@ -3626,11 +3730,13 @@ next"
                 kind,
                 text: String::new(),
                 cut: false,
+                written: false,
             };
             let line = PageEventKind::FellBack {
                 why: FallbackReason::Outage,
                 from: ChatGpt,
                 model: ModelName::new("Qwen").expect("name"),
+                without_screen: false,
             };
             opened.paged(vec![
                 event(2, line),

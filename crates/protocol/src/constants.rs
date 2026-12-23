@@ -666,6 +666,10 @@ pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 /// no setting, saved choice or job can reach one until a release turns it on.
 pub const LOCAL_CHAT: bool = false;
 
+/// The oldest Ollama that can answer: the first that takes a name it runs only on this computer
+/// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.
+pub const OLDEST_OLLAMA: &str = "0.18.0";
+
 /// Whether a typed send may ask for the screen. Off: the shell offers no screen check and the
 /// brain admits no typed screen turn; both sides flip together when it ships (OSC-1105 E/F).
 // shortcut: dormant until the owner accepts typed screen (OSC-1105).
@@ -681,6 +685,11 @@ pub const ATTACH_IMAGES: bool = false;
 /// stays its code block and no drawing worker starts (OSC-959).
 // shortcut: dormant until erase sees the last worker gone and the Windows 11 check passes (OSC-959).
 pub const DIAGRAM_PICTURES: bool = false;
+
+/// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
+/// drawn and no file is opened (OSC-961).
+// shortcut: dormant until the desk checks on Windows and the Mac pass (OSC-961).
+pub const CHAT_VIDEO: bool = false;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.

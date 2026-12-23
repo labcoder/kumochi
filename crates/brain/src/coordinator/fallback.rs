@@ -1,24 +1,30 @@
 //! A run whose cloud model provably never got its message, or refused it before any answer, moves
 //! to the model on this computer and goes on there (docs/development/runs.md, "Falling back").
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DeliveryProof, ErrorKey, FallbackReason, RunId,
+    ConnectionKind, ControlToShell, DataToShell, DeliveryProof, ErrorKey, FallbackReason,
+    ModelName, RunId, ScreenClass,
 };
 
-use super::{Availability, Coordinator, Effect, LocalArrival, Run, Stale, StoreOp};
+use super::availability::Arrived;
+use super::{
+    Availability, Coordinator, Effect, HoldSnapshot, LocalArrival, PictureOrigin, Run, Stale,
+    StoreOp,
+};
 use crate::connections::anthropic::error::Failure as Anthropic;
 use crate::connections::model::error::Failure as Responses;
-use crate::context::ConnectionTag;
+use crate::context::{ConnectionTag, Route, Screen};
 use crate::engines::EngineFailure;
-use crate::store::{Failure, FellBack};
+use crate::store::{Failure, FellBack, UnsentScreen};
 
 /// Where a run's one move to the model on this computer stands.
 #[derive(Debug)]
 pub(super) enum Move {
-    /// The store is recording it. The run ends as it would have if that fails.
-    Storing(Failure),
+    /// The store is recording it, to `model`. The run ends as `failure` if that fails.
+    Storing { failure: Failure, model: ModelName },
     /// It's recorded, or couldn't be: the run never moves again.
     Settled,
 }
@@ -85,13 +91,56 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
 }
 
 impl Run {
-    /// Ends the wait for the store: what the run would have failed as.
-    fn settle_move(&mut self) -> Result<Failure, Stale> {
-        let Some(&Move::Storing(failure)) = self.fallback.as_ref() else {
-            return Err(Stale);
-        };
-        self.fallback = Some(Move::Settled);
-        Ok(failure)
+    /// Ends the wait for the store: what the run would have failed as, and the model it moved to.
+    fn settle_move(&mut self) -> Result<(Failure, ModelName), Stale> {
+        match self.fallback.replace(Move::Settled) {
+            Some(Move::Storing { failure, model }) => Ok((failure, model)),
+            other => {
+                self.fallback = other;
+                Err(Stale)
+            }
+        }
+    }
+
+    /// Whether its picture, if it has one, lets it move: a hold's screenshot was attached by itself,
+    /// so its words go on alone, while one the person chose to send, or took back, ends its run.
+    fn picture_moves(&self) -> bool {
+        self.screen.as_ref().is_none_or(|screen| {
+            matches!(screen.origin, PictureOrigin::Hold(_))
+                && !matches!(screen.screen, Screen::Withdrawn)
+        })
+    }
+
+    /// Answers on `local` from here on, on its words alone. A screenshot no send could have written
+    /// is recorded as unsent, whether the send that wrote nothing said so before now or none was
+    /// ever granted. One that may have gone keeps its record until its send settles, and only the
+    /// run's copy goes.
+    fn move_to(&mut self, local: &LocalArrival, effects: &mut Vec<Effect>) {
+        let (choice, connection) = (local.choice(), ConnectionTag(local.tag));
+        let snapshot = self.snapshot.as_mut().expect("a run moves after a build");
+        snapshot.choice = Some(choice.clone());
+        snapshot.connection = connection;
+        if let Some(hold) = &mut self.hold {
+            hold.defaults = snapshot.clone();
+        }
+        if self.carried().is_some() {
+            effects.push(Effect::Store(StoreOp::RepairScreen {
+                run: self.id,
+                correction: UnsentScreen::Unsent,
+            }));
+        }
+        if let Some(screen) = &mut self.screen {
+            if screen.screen.is_picture() {
+                screen.screen = Screen::PictureNotIncluded(ScreenClass::ModelCantSee);
+                screen.told = true;
+            }
+            screen.route = Route {
+                kind: ConnectionKind::LocalChat,
+                tag: connection,
+            };
+            screen.model = Some(choice.model);
+        }
+        self.screen_lost = None;
     }
 }
 
@@ -103,17 +152,68 @@ impl Coordinator {
         self.unread[kind] = reason;
     }
 
+    /// The local server a message that arrived under `arrived` may move to: the one ready then, if
+    /// it still is.
+    fn local_ready(&self, arrived: &Arrived) -> Option<LocalArrival> {
+        arrived.local().filter(|local| {
+            let now = self.local_arrival.as_ref();
+            now.is_some_and(|now| now.same_server(local))
+                && matches!(
+                    self.availability_of(ConnectionKind::LocalChat),
+                    Availability::Ready(_)
+                )
+        })
+    }
+
+    /// [`why`] for a model on `kind`, where one that isn't listed counts only when `kind`'s models
+    /// never were.
+    fn passed_over(
+        &self,
+        kind: ConnectionKind,
+        reason: ErrorKey,
+        proof: Proof,
+    ) -> Option<FallbackReason> {
+        match (reason, proof) {
+            (ErrorKey::ModelUnavailable, Proof::Unsent) => self.unread[kind],
+            (reason, proof) => why(reason, proof),
+        }
+    }
+
+    /// The name of the model the local server has ready.
+    fn local_name(&self) -> Option<ModelName> {
+        let Availability::Ready(ready) = self.availability_of(ConnectionKind::LocalChat) else {
+            return None;
+        };
+        Some(ready.models.first()?.display_name.clone())
+    }
+
+    /// Whether `hold` is answered on this computer because its cloud model is known to be out, its
+    /// kind being `now`: it's admitted, and its message moves at its first build.
+    pub(super) fn hold_moves(&self, hold: &HoldSnapshot, now: &Availability) -> bool {
+        let reason = match now {
+            Availability::Unavailable(reason) => reason.key(),
+            Availability::Ready(ready) if !ready.lists(hold.defaults.choice.as_ref()) => {
+                ErrorKey::ModelUnavailable
+            }
+            Availability::Ready(_) | Availability::Finding => return false,
+        };
+        hold.thread == Some(self.main_thread)
+            && self
+                .passed_over(hold.kind(), reason, Proof::Unsent)
+                .is_some()
+            && self.local_ready(&hold.arrived).is_some()
+    }
+
     /// The local server `run` may move to after its cloud model failed with `proof`, and what
     /// the chat says of it: only in Kumo's chat, once, with nothing answered, and only to the
-    /// server that was ready when the message arrived and still is.
-    // shortcut: a held message, or one sent with the screen or an image, never moves; add them
-    // with the line that says its picture wasn't used.
+    /// server that was ready when the message arrived and still is. A hold that was cancelled,
+    /// whatever cancelled it, never goes on: a model going out doesn't cancel one that may move.
     fn fallback(&self, run: &Run, proof: Option<Proof>) -> Option<(LocalArrival, FellBack)> {
         let silent = run.progress.text_bytes == 0 && run.steps == 0 && !run.tools.calling();
         if run.thread != self.main_thread
             || run.fallback.is_some()
-            || run.hold.is_some()
-            || run.screen.is_some()
+            || (run.hold.as_ref()).is_some_and(|hold| hold.cancel.load(Ordering::SeqCst))
+            || !run.picture_moves()
             || !silent
         {
             return None;
@@ -124,19 +224,16 @@ impl Coordinator {
             .choice
             .as_ref()
             .map_or(ConnectionKind::ChatGpt, |choice| choice.connection);
-        let why = match (run.error.as_ref()?.key(), proof?) {
-            (ErrorKey::ModelUnavailable, Proof::Unsent) => self.unread[from]?,
-            (reason, proof) => why(reason, proof)?,
+        let why = self.passed_over(from, run.error.as_ref()?.key(), proof?)?;
+        let local = self.local_ready(&run.arrived)?;
+        let model = self.local_name()?;
+        let moved = FellBack {
+            why,
+            from,
+            model,
+            without_screen: run.screen.is_some(),
         };
-        let local = run.arrived.local().filter(|local| {
-            let now = self.local_arrival.as_ref();
-            now.is_some_and(|now| now.same_server(local))
-        })?;
-        let Availability::Ready(ready) = self.availability_of(ConnectionKind::LocalChat) else {
-            return None;
-        };
-        let model = ready.models.first()?.display_name.clone();
-        Some((local, FellBack { why, from, model }))
+        Some((local, moved))
     }
 
     /// Moves the current run, about to end as `failure`, to the model on this computer when it may:
@@ -157,7 +254,10 @@ impl Coordinator {
         };
         let run = self.current.live_mut().expect("the run was just read");
         let (id, thread) = (run.id, run.thread);
-        run.fallback = Some(Move::Storing(failure));
+        run.fallback = Some(Move::Storing {
+            failure,
+            model: moved.model.clone(),
+        });
         if proof != Some(Proof::Refused) {
             run.progress.first_grant = None;
             run.progress.answered = false;
@@ -165,6 +265,7 @@ impl Coordinator {
         run.build = None;
         run.route = None;
         run.finding = None;
+        run.move_to(&local, effects);
         self.revoke_mcp(id, effects);
         self.close_context_grants(id);
         tracing::info!(run = id.0, ?failure, why = ?moved.why, "the run moves to the local model");
@@ -181,7 +282,7 @@ impl Coordinator {
     /// The store couldn't record a move: the local server gets nothing, and the run ends as it
     /// would have.
     pub(super) fn not_moved(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
-        let failure = self.current(run)?.settle_move()?;
+        let (failure, _) = self.current(run)?.settle_move()?;
         self.fail(run, failure, effects)
     }
 
@@ -195,14 +296,8 @@ impl Coordinator {
         let Ok(current) = self.current(run) else {
             return Ok(());
         };
-        current.settle_move()?;
-        let local = current.arrived.local().expect("a run moves to its arrival");
-        let snapshot = current
-            .snapshot
-            .as_mut()
-            .expect("a run moves after a build");
-        snapshot.choice = Some(local.choice());
-        snapshot.connection = ConnectionTag(local.tag);
+        let (_, model) = current.settle_move()?;
+        effects.push(Effect::Control(ControlToShell::MovedToLocal { run, model }));
         current.effective_effort = None;
         current.error = None;
         current.finish = None;

@@ -302,6 +302,9 @@ pub struct FellBack {
     pub(crate) why: kumochi_protocol::message::FallbackReason,
     pub(crate) from: kumochi_protocol::message::ConnectionKind,
     pub(crate) model: kumochi_protocol::message::ModelName,
+    /// Its hold's screenshot didn't go with it.
+    #[serde(default)]
+    pub(crate) without_screen: bool,
 }
 
 /// An event to append. Its `Debug` shows only the kind, so a log line can't carry content.
@@ -589,6 +592,7 @@ impl Store {
 
     /// Stores a user turn in one transaction: the thread when `title` names a new one, the run,
     /// and the user's text. Ids come from the caller and must be above [`Store::high_water`].
+    /// The turn isn't marked as the person's words: only [`Store::begin_linked_turn`] can say so.
     ///
     /// # Errors
     /// Fails with [`StoreError::NoThread`] when an existing thread isn't live, and with
@@ -654,10 +658,12 @@ impl Store {
         replaced: Option<WorkingTask>,
         claim: Claim<'_>,
     ) -> Result<LocalBind, StoreError> {
-        self.begin_linked_turn((thread, title, None), run, text, screen, replaced, claim)
+        let words = (text, false);
+        self.begin_linked_turn((thread, title, None), run, words, screen, replaced, claim)
     }
 
-    /// [`Store::begin_routed_turn`], with the app the thread `title` makes is linked to.
+    /// [`Store::begin_routed_turn`], with the app the thread `title` makes is linked to, and
+    /// whether the person typed or spoke `text`.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
@@ -665,7 +671,7 @@ impl Store {
         &mut self,
         (thread, title, app): (ThreadId, Option<&str>, Option<&AppName>),
         run: RunId,
-        text: &str,
+        (text, written): (&str, bool),
         screen: Option<HeldScreen>,
         replaced: Option<WorkingTask>,
         claim: Claim<'_>,
@@ -696,7 +702,8 @@ impl Store {
             }
         }
         note_left_out(&tx, thread, claim, now)?;
-        insert_turn(&tx, (thread, run, replaced), claim, text, screen, now)?;
+        let words = (text, written);
+        insert_turn(&tx, (thread, run, replaced), claim, words, screen, now)?;
         tx.commit()?;
         Ok(LocalBind::Bound)
     }
@@ -1094,13 +1101,14 @@ fn note_left_out(
     Ok(())
 }
 
-/// A turn's run, marked with who it's for and what a hold carried into it, and its user text, in
-/// a live thread, then Kumo's note when the run it replaced was a task's.
+/// A turn's run, marked with who it's for, what a hold carried into it and whether the person wrote
+/// its words, and its user text, in a live thread, then Kumo's note when the run it replaced was a
+/// task's.
 fn insert_turn(
     conn: &Connection,
     (thread, run, replaced): (i64, i64, Option<WorkingTask>),
     claim: Claim<'_>,
-    text: &str,
+    (text, written): (&str, bool),
     screen: Option<HeldScreen>,
     now: i64,
 ) -> Result<(), StoreError> {
@@ -1114,10 +1122,10 @@ fn insert_turn(
     };
     let screen = screen.map(held::begun);
     let inserted = conn.execute(
-        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag, sent_on)
-         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7
+        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag, sent_on, written)
+         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8
          WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0)",
-        params![run, thread, now, screen, cloud, local_tag, sent_on],
+        params![run, thread, now, screen, cloud, local_tag, sent_on, written],
     )?;
     if inserted == 0 {
         return Err(StoreError::StaleId);

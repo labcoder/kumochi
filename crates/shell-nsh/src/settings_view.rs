@@ -530,14 +530,21 @@ fn frame_rate(
     let strings = catalog();
     let label = strings.get(Text::AppearanceKumoRate);
     let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
-    let notes = view()
-        .child(caption(strings.get(Text::AppearanceKumoRateHelp)))
-        .child(when(saving, move || {
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(caption(catalog().get(Text::SettingsSaving)))
-        }))
-        .child(not_saved(screen, |refused| refused.kumo_rate));
+    let status = move || {
+        let strings = catalog();
+        if saving() {
+            return Some(strings.get(Text::SettingsSaving));
+        }
+        screen.with(|screen| {
+            let unsent = screen.appearance_error.kumo_rate;
+            let refused = screen.general.rate_error.as_ref();
+            refused
+                .map(|error| strings.error(error))
+                .or_else(|| unsent.then(|| strings.get(Text::AppearanceNotSaved)))
+        })
+    };
+    let help = caption(strings.get(Text::AppearanceKumoRateHelp));
+    let notes = setting::saving_notes(help, status, []);
     setting::row(label.clone(), notes, move |notes| {
         dropdown(
             label,

@@ -772,6 +772,16 @@ pub enum ControlToBrain {
         /// The turn on this connection.
         turn: u32,
     },
+    /// The app that the new task of hold `gesture`'s words is linked to, sent as the keys come up,
+    /// before the hold's [`Self::KeyUp`]. It's only a name and permits nothing. The brain drops it
+    /// unless that hold is the pending one and is for a new thread; a second one replaces the
+    /// first. Never answered. Appended.
+    HoldApp {
+        /// The released gesture.
+        gesture: GestureId,
+        /// The app's own name.
+        app: AppName,
+    },
 }
 
 /// The requested change to the local Settings audition.
@@ -1166,6 +1176,13 @@ pub enum ControlToShell {
         /// What the server there lists, or why that wasn't read.
         result: Result<LocalModelList, UserError>,
     },
+    /// A live run's message moved to the model on this computer, which now answers it. Appended.
+    MovedToLocal {
+        /// The run, still live when this was sent.
+        run: RunId,
+        /// The model's name.
+        model: ModelName,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -1251,6 +1268,9 @@ pub enum ScreenHolds {
         /// This offer's revision.
         revision: NoticeRevision,
     },
+    /// The user turned screen holds off, and a typed message can't show the screen now either, for
+    /// this reason. Appended.
+    TypedOff(ScreenOff),
 }
 
 /// The model a [`ScreenHolds`] offers the screen to.
@@ -1270,10 +1290,10 @@ impl ScreenHolds {
     /// The offer as a hold may use it, or why it has none.
     ///
     /// # Errors
-    /// Says why holds are voice only; [`Self::TypedOnly`] reads as turned off.
+    /// Says why holds are voice only; [`Self::TypedOnly`] and [`Self::TypedOff`] read as turned off.
     pub const fn for_hold(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
         match self {
-            Self::TypedOnly { .. } => Err(ScreenOff::TurnedOff),
+            Self::TypedOnly { .. } | Self::TypedOff(_) => Err(ScreenOff::TurnedOff),
             Self::On { .. } | Self::Off(_) => self.for_typed(),
         }
     }
@@ -1301,7 +1321,7 @@ impl ScreenHolds {
                 slug,
                 revision: *revision,
             }),
-            Self::Off(off) => Err(*off),
+            Self::Off(off) | Self::TypedOff(off) => Err(*off),
         }
     }
 }

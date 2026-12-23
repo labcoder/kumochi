@@ -134,4 +134,4 @@ fn check(file: &File) -> Result<u64, SealError> {
 
 #[cfg(test)]
 #[path = "picked_tests.rs"]
-mod tests;
+pub(super) mod tests;

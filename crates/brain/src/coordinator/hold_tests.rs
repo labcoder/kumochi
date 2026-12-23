@@ -130,6 +130,7 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
             app: None,
             run: R,
             text: "exact recognized words".into(),
+            written: true,
             screen: None,
             local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
@@ -738,6 +739,7 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
                 app: None,
                 run: R,
                 text: "words".into(),
+                written: true,
                 screen: held,
                 local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
@@ -1594,6 +1596,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             app: None,
             run: NEXT,
             text: "second".into(),
+            written: true,
             screen: Some(HeldScreen::Withdrawn),
             local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
@@ -1630,6 +1633,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             app: None,
             run: NEXT,
             text: "second".into(),
+            written: true,
             screen: Some(HeldScreen::Unsent),
             local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
@@ -1895,6 +1899,8 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
     }
 }
 
+#[path = "interruption_tests.rs"]
+mod interruptions;
 #[path = "screen_sent_tests.rs"]
 mod sent;
 

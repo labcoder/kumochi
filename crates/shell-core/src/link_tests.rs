@@ -157,14 +157,17 @@ fn voice_status_crosses_the_real_control_pipe_with_its_connection_generation() {
         VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
         },
         VoiceView {
             speech_input: PartState::Unloaded,
             spoken_replies: PartState::Downloading { done: 1, total: 2 },
+            multilingual: None,
         },
         VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     ] {
         frame::write(
@@ -319,6 +322,42 @@ fn screen_hold_messages_cross_the_real_control_pipe_with_reader_generation() {
     }
     drop(link.control);
     assert!(link.link.join().expect("joined"));
+}
+
+/// A linked turn, with an image or without, is one item in the queue, so one the link refuses leaves
+/// no app for the plain turn that takes its number. Mutation: queue the name ahead of its turn.
+#[test]
+fn a_refused_linked_turn_names_no_app_for_the_next_of_its_number() {
+    use super::attached_tests::{from_notes, plain, submit};
+    use super::{DataOut, SendDenied};
+    let (_brain, pipe) = pair("linked-outbox");
+    let link = LinkHandle::detached();
+    let session = Session::detached(7, Incarnation(1));
+    let (control, _controls) = async_channel::bounded(1);
+    let (data, queued) = async_channel::bounded(1);
+    *link.shared.outbox.lock().expect("outbox lock") = Some(super::Outbox {
+        generation: 7,
+        control,
+        data,
+        pipe: Arc::new(pipe),
+        submits: std::sync::atomic::AtomicU32::new(0),
+        queued_input: super::QueuedInput::default(),
+        closing: Arc::default(),
+    });
+    assert_eq!(link.send_data(&session, from_notes(plain(1))), Ok(()));
+    assert_eq!(
+        link.send_data(&session, from_notes(plain(2))),
+        Err(SendDenied::Busy)
+    );
+    let image = crate::attach::sealed_of(&[1, 2, 3]);
+    let (denied, _) = link
+        .send_attached(&session, from_notes(submit(2, "look")), image)
+        .expect_err("the queue is full");
+    assert_eq!(denied, SendDenied::Busy);
+    assert!(matches!(queued.try_recv(), Ok(DataOut::Linked(_))));
+    assert_eq!(link.send_data(&session, plain(2)), Ok(()));
+    assert!(matches!(queued.try_recv(), Ok(DataOut::Submit(ref sent)) if *sent == plain(2)));
+    assert!(queued.is_empty());
 }
 
 #[test]
@@ -636,6 +675,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
             kind: PageEventKind::User,
             text: "private text".to_owned(),
             cut: true,
+            written: false,
         }],
         next: Some(EventId(4)),
     };
@@ -1810,6 +1850,7 @@ fn the_brain_s_first_frames_with_the_account_view_keep_the_connection() {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     };
     let origin = IssueSession {
         incarnation: Incarnation(4),
