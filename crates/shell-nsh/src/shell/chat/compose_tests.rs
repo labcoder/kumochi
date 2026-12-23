@@ -195,7 +195,11 @@ impl Opened {
 
     /// Presses event 1's repeat under the line naming `under`.
     fn repeat_under(&mut self, under: Option<ScreenRecipient>) {
-        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain, under);
+        self.repeat_as(RepeatHow::AskAgain, under);
+    }
+
+    fn repeat_as(&mut self, how: RepeatHow, under: Option<ScreenRecipient>) {
+        let input = chat::Input::Repeat(EventId(1), how, under);
         let _ = self
             .shell
             .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
@@ -3071,10 +3075,10 @@ next"
     }
 
     /// A turn that fell back to the model on this computer was written for a cloud one, so the line
-    /// its repeat waits under says who had it, not who it was written for. Mutation: say one line
+    /// its repeat waits under says it moved, not who it was written for. Mutation: say one line
     /// for both.
     #[test]
-    fn a_turn_that_fell_back_says_the_local_model_had_it_before_it_goes_to_a_cloud_one() {
+    fn a_turn_that_fell_back_says_it_moved_before_it_goes_to_a_cloud_model() {
         use kumochi_protocol::message::{
             DeliveryProof, FallbackReason, HistoryFailure, HistoryFailureCause,
         };
@@ -3085,9 +3089,17 @@ next"
                 delivery,
             })
         };
-        for (failure, press) in [
-            (failure(DeliveryProof::NotSent), "Try again"),
-            (failure(DeliveryProof::PartialAnswer), "Ask again"),
+        for (failure, how, press) in [
+            (
+                failure(DeliveryProof::NotSent),
+                RepeatHow::TryAgain,
+                "Try again",
+            ),
+            (
+                failure(DeliveryProof::PartialAnswer),
+                RepeatHow::AskAgain,
+                "Ask again",
+            ),
         ] {
             let mut opened = offered(choice("gpt-a", High, ChatGpt));
             drop(opened.step());
@@ -3108,7 +3120,7 @@ next"
                 event(2, line),
                 event(1, PageEventKind::FailedLocal { failure }),
             ]);
-            opened.repeat_under(None);
+            opened.repeat_as(how, None);
             assert_eq!(opened.repeats(), []);
             let asked = opened
                 .shell
