@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           cargo build --locked --release --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-shell-nsh -p kumochi-brain
-          cargo test --locked --release --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-brain --lib --no-run --message-format=json > build.json
+          cargo test --locked --profile bundle --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-brain --lib --no-run --message-format=json > build.json
           exe=$(grep -o '"executable":"[^"]*"' build.json | tail -1 | cut -d'"' -f4 | sed 's/\\\\/\\/g')
           echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
       - name: Pinned libraries
