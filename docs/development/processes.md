@@ -472,7 +472,8 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
 - Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.
 - One worker runs at a time in the whole shell. Its slot is taken before the start and freed only
   once the process has exited, even after the call has returned; until then a drawing is `Busy`.
-- One 2 s deadline covers the start, the request, the reply and the exit. A picture counts only
+- One 2 s deadline covers the start, the request, the reply and the exit. Chat draws once more after
+  a `TimedOut`, with a new deadline, since a first start can be slow. A picture counts only
   when the worker then exited by itself, with success. A worker that has replied whole and
   lingers gives `TimedOut`, never its picture. The deadline bounds what counts, not when the call
   returns: a start the OS holds up can run past it, and ending the worker can take up to 5 s more.

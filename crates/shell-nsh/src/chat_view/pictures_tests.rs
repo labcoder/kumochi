@@ -12,6 +12,7 @@ use kumochi_protocol::message::{
     PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId, Tool, Work,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+use kumochi_shell_core::svg_draw::Refusal;
 use kumochi_shell_core::threads::Threads;
 use kumochi_shell_core::threads::chat::Reading;
 use nsh_core::element::{
@@ -1511,4 +1512,41 @@ fn a_source_the_check_refuses_starts_no_worker() {
         let drawn = draw(source, Form { fit, ink }, &Cancel::new());
         assert!(matches!(drawn, Drawn::Refused), "{source}");
     }
+}
+
+/// What [`attempts`] makes of `answers`, given in turn, the last for good, and how many it took.
+fn attempted(answers: &[Result<u8, DrawError>]) -> (Result<u8, DrawError>, usize) {
+    let mut asked = 0;
+    let drawn = attempts(|| {
+        asked += 1;
+        answers[asked.min(answers.len()) - 1]
+    });
+    (drawn, asked)
+}
+
+#[test]
+fn only_a_drawing_that_ran_out_of_time_is_tried_again_and_once() {
+    let late = Err(DrawError::TimedOut);
+    assert_eq!(attempted(&[late, Ok(1)]), (Ok(1), 2));
+    assert_eq!(attempted(&[late]), (late, 2));
+    let busy = Err(DrawError::Busy);
+    assert_eq!(attempted(&[busy, late, busy, Ok(1)]), (Ok(1), 4));
+    for why in [
+        DrawError::Refused(Refusal::Incomplete),
+        DrawError::Lost,
+        DrawError::Unavailable,
+        DrawError::Cancelled,
+    ] {
+        assert_eq!(attempted(&[Err(why), Ok(1)]), (Err(why), 1));
+        assert_eq!(attempted(&[late, Err(why), Ok(1)]), (Err(why), 2));
+    }
+}
+
+/// The slot of a worker that outlives its end stays taken, so the second try never starts. The
+/// diagram has had its time, and isn't asked for again as one that only found the slot taken is.
+#[test]
+fn a_second_try_that_finds_no_slot_is_out_of_time() {
+    let (drawn, _) = attempted(&[Err(DrawError::TimedOut), Err(DrawError::Busy)]);
+    assert_eq!(drawn, Err(DrawError::TimedOut));
+    assert_eq!(attempted(&[Err(DrawError::Busy)]).0, Err(DrawError::Busy));
 }
