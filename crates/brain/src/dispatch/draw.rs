@@ -55,7 +55,10 @@ pub(crate) const fn sent(prompt: &str) -> &str {
 
 /// Swaps in the smaller `draw` for the one model it was tested with. The match is exact, so a
 /// later Sonnet keeps the full one until it is tested too.
-pub(crate) fn fit_draw(tools: &mut [ToolSchema], choice: Option<&ModelChoice>) {
+pub(crate) fn fit_draw(
+    mut tools: Vec<ToolSchema>,
+    choice: Option<&ModelChoice>,
+) -> Vec<ToolSchema> {
     let tested = choice.is_some_and(|choice| {
         choice.connection == ConnectionKind::AnthropicKey
             && choice.model.as_str() == "claude-sonnet-5-6"
@@ -67,6 +70,7 @@ pub(crate) fn fit_draw(tools: &mut [ToolSchema], choice: Option<&ModelChoice>) {
         draw.description = SHORT;
         draw.parameters = serde_json::from_str(SHORT_SCHEMA).expect("the schema file is JSON");
     }
+    tools
 }
 
 pub(super) fn complete(
