@@ -18,9 +18,9 @@ struct Opened {
 }
 
 impl VideoFile {
-    /// `file` as a video, or `None` when it doesn't start as an MP4 does, with an `ftyp` box. A
-    /// platform picks its reader by what a file holds, and some it could pick (a playlist's) fetch
-    /// what the file names. Reads the file, so never on the UI thread.
+    /// `file` as a video, or `None` when it doesn't start as an MP4 does, with an `ftyp` box that
+    /// fits in it. That is a look at eight bytes: what follows may be anything, so a platform still
+    /// gives the file to its MP4 reader alone. Reads the file, so never on the UI thread.
     ///
     /// # Errors
     /// When the file's length or first bytes can't be read.
@@ -29,7 +29,9 @@ impl VideoFile {
         let video = Self(Arc::new(Opened { file, len }));
         let mut head = [0; 8];
         let read = video.read_at(&mut head, 0)?;
-        Ok((read == head.len() && head[4..] == *b"ftyp").then_some(video))
+        let [a, b, c, d, name @ ..] = head;
+        let fits = (8..=len).contains(&u64::from(u32::from_be_bytes([a, b, c, d])));
+        Ok((read == head.len() && name == *b"ftyp" && fits).then_some(video))
     }
 
     /// Its length in bytes when it was opened.
@@ -93,9 +95,18 @@ mod tests {
     #[test]
     fn only_a_file_that_starts_as_an_mp4_is_a_video() {
         for (name, bytes, is_video) in [
-            ("whole", &b"\0\0\0\x18ftypisom"[..], true),
+            ("whole", &b"\0\0\0\x0cftypisom"[..], true),
             ("shortest", b"\0\0\0\x08ftyp", true),
             ("cut", b"\0\0\0\x08fty", false),
+            ("longer than the file", b"\0\0\0\x0dftypisom", false),
+            ("shorter than its head", b"\0\0\0\x07ftyp", false),
+            ("captions", b"<!--ftyp--><SAMI></SAMI>", false),
+            ("a sound", b"RIFFftypWAVEfmt ", false),
+            (
+                "a broadcast's address",
+                b"[ab]ftyp=1\r\n[Address]\r\n",
+                false,
+            ),
             ("empty", b"", false),
             ("late", b"\0\0\0\x08free\0\0\0\x08ftyp", false),
             ("playlist", b"#EXTM3U\nhttp://127.0.0.1/a.ts", false),

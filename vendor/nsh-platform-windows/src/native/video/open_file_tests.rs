@@ -16,18 +16,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows::Win32::{
-    Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0},
-    Media::MediaFoundation::{
-        IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_EVENT_ERROR,
-        MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
+use windows::{
+    Win32::{
+        Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0},
+        Media::MediaFoundation::{
+            IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_EVENT_ERROR,
+            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
+        },
+        Storage::FileSystem::FILE_FLAG_OVERLAPPED,
+        System::{
+            Com::{COINIT_MULTITHREADED, CoInitializeEx, STATFLAG_NONAME, STREAM_SEEK},
+            IO::{CancelIoEx, DeviceIoControl, OVERLAPPED},
+            LibraryLoader::GetModuleHandleW,
+            Threading::{CreateEventW, INFINITE, WaitForSingleObject},
+        },
     },
-    Storage::FileSystem::FILE_FLAG_OVERLAPPED,
-    System::{
-        Com::{COINIT_MULTITHREADED, CoInitializeEx, STATFLAG_NONAME, STREAM_SEEK},
-        IO::{CancelIoEx, DeviceIoControl, OVERLAPPED},
-        Threading::{CreateEventW, INFINITE, WaitForSingleObject},
-    },
+    core::{AsImpl, HSTRING},
 };
 
 use super::*;
@@ -69,6 +73,7 @@ fn stream(bytes: &[u8]) -> (Scratch, IStream) {
     let stream = FileStream {
         file: scratch.open(),
         at: Mutex::new(0),
+        open: Arc::new(AtomicBool::new(true)),
     };
     (scratch, stream.into())
 }
@@ -139,20 +144,18 @@ impl IMFMediaEngineNotify_Impl for Report_Impl {
 #[derive(Debug, PartialEq)]
 enum Outcome {
     ShowedAFrame,
-    Failed,
+    /// With the engine's error and what lies behind it.
+    Failed(u16, HRESULT),
     Nothing,
 }
 
-/// What an engine makes of what `load` gives it, within five seconds of being asked to play.
-fn play(load: impl FnOnce(Mf, &IMFMediaEngine)) -> Outcome {
-    // SAFETY: COM for this test's thread; balanced by the process's exit.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-        .ok()
-        .unwrap();
+/// What an engine with `source`'s reader, if any, makes of what `load` gives it, within five
+/// seconds of being asked to play.
+fn play(source: Option<&Source>, load: impl FnOnce(&IMFMediaEngine)) -> Outcome {
     let (sent, events) = mpsc::channel();
-    let mf = mf::get().expect("Media Foundation");
-    let engine = engine(mf, None, &Report(sent).into()).expect("a media engine");
-    load(mf, &engine);
+    let reader = source.map(|source| &source.reader);
+    let engine = engine(started(), None, &Report(sent).into(), reader).expect("a media engine");
+    load(&engine);
     // SAFETY: a call on a live engine.
     unsafe { engine.SetMuted(true) }.unwrap();
     // SAFETY: as above.
@@ -164,7 +167,16 @@ fn play(load: impl FnOnce(Mf, &IMFMediaEngine)) -> Outcome {
             Ok(event) if event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY.0 => {
                 break Outcome::ShowedAFrame;
             }
-            Ok(event) if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 => break Outcome::Failed,
+            Ok(event) if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 => {
+                // SAFETY: as above.
+                let error = unsafe { engine.GetError() }.unwrap();
+                // SAFETY: a call on the error just made.
+                let kind = unsafe { error.GetErrorCode() };
+                // SAFETY: as above.
+                let cause = unsafe { error.GetExtendedErrorCode() };
+                let cause = cause.err().map_or(S_OK, |error| error.code());
+                break Outcome::Failed(kind, cause);
+            }
             Ok(_) => {}
             Err(_) => break Outcome::Nothing,
         }
@@ -174,8 +186,40 @@ fn play(load: impl FnOnce(Mf, &IMFMediaEngine)) -> Outcome {
     outcome
 }
 
-fn play_file(file: &VideoFile) -> Outcome {
-    play(|mf, engine| load(mf, engine, file).unwrap())
+/// COM for this test's thread, balanced by the process's exit, and Media Foundation.
+fn started() -> Mf {
+    // SAFETY: a plain call, repeated by the same thread at most.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .unwrap();
+    mf::get().expect("Media Foundation")
+}
+
+/// What comes of `file`, and whether the MP4 reader took it.
+fn play_file(file: &VideoFile) -> (Outcome, bool) {
+    let source = Source::new(started(), file).unwrap();
+    let outcome = play(Some(&source), |engine| source.load(engine).unwrap());
+    // SAFETY: `Source::new` made the reader from this type.
+    let reader = unsafe { AsImpl::<Mp4Reader>::as_impl(&source.reader) };
+    (outcome, reader.open.load(Ordering::SeqCst))
+}
+
+/// Which of Windows' readers for other formats this process has loaded so far.
+fn other_readers() -> Vec<&'static str> {
+    [
+        "mfasfsrcsnk.dll",
+        "mfds.dll",
+        "mfmkvsrcsnk.dll",
+        "mfmpeg2srcsnk.dll",
+        "mfnetsrc.dll",
+        "mfsrcsnk.dll",
+    ]
+    .into_iter()
+    .filter(|name| {
+        // SAFETY: a terminated name that lives until the call returns.
+        unsafe { GetModuleHandleW(&HSTRING::from(*name)) }.is_ok()
+    })
+    .collect()
 }
 
 /// A server on this machine that counts who connects and answers nobody.
@@ -355,22 +399,26 @@ fn located(clip: Vec<u8>, flag: u8, location: &str) -> Vec<u8> {
     replace(clip, &parents, b"dref", &table)
 }
 
-/// A QuickTime reference movie: no tracks, only the address of another movie.
-fn reference_movie(location: &str) -> Vec<u8> {
+/// A QuickTime reference movie: the address of another movie, and no tracks unless `tracks_too`.
+fn reference_movie(location: &str, tracks_too: bool) -> Vec<u8> {
     let len = u32::try_from(location.len() + 1).unwrap().to_be_bytes();
     let reference = boxed(
         b"rdrf",
         &[&[0; 4], b"url ", &len, location.as_bytes(), &[0]],
     );
+    let references = boxed(b"rmra", &[&boxed(b"rmda", &[&reference])]);
+    let at = find(CLIP, b"moov");
+    let tracks = &CLIP[at + 8..at + size(CLIP, at)];
     let movie = boxed(
         b"moov",
-        &[&boxed(b"rmra", &[&boxed(b"rmda", &[&reference])])],
+        &[if tracks_too { tracks } else { &[] }, &references],
     );
     replace(CLIP.to_vec(), &[], b"moov", &movie)
 }
 
-/// The clip marked as encrypted, with a PlayReady header that asks for its license at `location`.
-fn licensed(location: &str) -> Vec<u8> {
+/// The clip with a PlayReady header that asks for its license at `location`, and its track marked
+/// as `encrypted` or left as it was.
+fn licensed(location: &str, encrypted: bool) -> Vec<u8> {
     const PLAYREADY: [u8; 16] = [
         0x9A, 0x04, 0xF0, 0x79, 0x98, 0x40, 0x42, 0x86, 0xAB, 0x92, 0xE6, 0x5B, 0xE0, 0x88, 0x5F,
         0x95,
@@ -407,9 +455,13 @@ fn licensed(location: &str) -> Vec<u8> {
             &boxed(b"schi", &[&boxed(b"tenc", &[&key])]),
         ],
     );
-    let encrypted = boxed(b"encv", &[entry, &protection]);
+    let entry = boxed(b"encv", &[entry, &protection]);
     let parents = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd"];
-    let clip = replace(clip, &parents, b"avc1", &encrypted);
+    let clip = if encrypted {
+        replace(clip, &parents, b"avc1", &entry)
+    } else {
+        clip
+    };
 
     let details = find(&clip, b"udta");
     let details = &clip[details..details + size(&clip, details)];
@@ -425,8 +477,53 @@ fn an_open_file_plays_after_its_name_is_gone() {
     let file = clip.open();
     let moved = clip.0.with_extension("moved");
     std::fs::rename(&clip.0, &moved).unwrap();
-    let outcome = play_file(&file);
-    assert_eq!(outcome, Outcome::ShowedAFrame);
+    assert_eq!(play_file(&file), (Outcome::ShowedAFrame, true));
+}
+
+#[test]
+#[ignore = "needs Media Foundation, which Windows Server and N editions lack, and a process of its own: cargo test -p nsh-platform-windows --lib -- --ignored --exact --nocapture native::video::open_file::tests::only_the_mp4_reader_gets_a_file"]
+fn only_the_mp4_reader_gets_a_file() {
+    let (address, calls) = server();
+    let outcome = play_file(&Scratch::new(CLIP).open());
+    let usual = other_readers();
+    println!("the clip: {outcome:?}, other readers loaded: {usual:?}");
+    assert_eq!(outcome, (Outcome::ShowedAFrame, true));
+
+    let broadcast = format!("[Address]\r\nNSC Format Version=3.0\r\nUnicast URL={address}\r\n");
+    let behind = |body: &[u8]| Scratch::new(&[&boxed(b"ftyp", &[b"isom", &[0; 4]]), body].concat());
+    let files = [
+        ("noise", behind(&[0x5A; 4096])),
+        (
+            "captions",
+            behind(b"<SAMI><BODY><SYNC Start=0><P>x</P></SYNC></BODY></SAMI>"),
+        ),
+        (
+            "a sound",
+            behind(
+                b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xAC\0\0\x88\x58\x01\0\x02\0\x10\0data\x04\0\0\0\0\0\0\0",
+            ),
+        ),
+        ("a broadcast's address", behind(broadcast.as_bytes())),
+    ];
+    for (what, file) in &files {
+        let (outcome, taken) = play_file(&file.open());
+        let readers = other_readers();
+        println!("{what}: {outcome:?}, taken: {taken}, other readers loaded: {readers:?}");
+        assert!(matches!(outcome, Outcome::Failed(..)) && !taken, "{what}");
+        assert_eq!(readers, usual, "{what}");
+    }
+
+    // The same file and the engine left alone: the other readers get it, and are seen.
+    let open = Arc::new(AtomicBool::new(true));
+    let source = Source {
+        bytes: bytes(started(), &files[0].1.open(), open).unwrap(),
+        ..Source::new(started(), &files[0].1.open()).unwrap()
+    };
+    let outcome = play(None, |engine| source.load(engine).unwrap());
+    let readers = other_readers();
+    println!("control, the engine left alone: {outcome:?}, other readers loaded: {readers:?}");
+    assert_ne!(readers, usual);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -440,7 +537,7 @@ fn no_mp4_makes_windows_open_another_file_or_address() {
 
     // The same engine, told to open the address and then the file: both are seen.
     let open = |source: &str| {
-        play(|_, engine| {
+        play(None, |engine| {
             // SAFETY: a call on a live engine.
             unsafe { engine.SetSource(&BSTR::from(source)) }.unwrap();
         })
@@ -457,29 +554,39 @@ fn no_mp4_makes_windows_open_another_file_or_address() {
     assert_eq!(visits(), before, "the file sends nobody to the server");
     drop(watch);
 
-    // The rewritten boxes still make an MP4 Windows plays, when they say the pictures are inside.
-    let inside = Scratch::new(&located(CLIP.to_vec(), 1, &address));
-    let outcome = play_file(&inside.open());
-    println!("control, rewritten but whole: {outcome:?}");
-    assert_eq!(outcome, Outcome::ShowedAFrame);
+    // The rewritten boxes still make an MP4 Windows plays, when its own pictures are left to it.
+    for (what, bytes) in [
+        ("a data reference", located(CLIP.to_vec(), 1, &address)),
+        ("a reference movie", reference_movie(&address, true)),
+        ("a license", licensed(&address, false)),
+    ] {
+        let before = visits();
+        let outcome = play_file(&Scratch::new(&bytes).open());
+        println!("control, {what} beside its pictures: {outcome:?}");
+        assert_eq!(outcome, (Outcome::ShowedAFrame, true), "{what}");
+        assert_eq!(visits(), before, "{what}");
+    }
 
     let mut followed = Vec::new();
     for (what, bytes) in [
         ("pictures at an address", elsewhere(&address)),
         ("pictures in another file, by URL", elsewhere(&url)),
         ("pictures in another file, by path", elsewhere(path)),
-        ("a reference movie to an address", reference_movie(&address)),
-        ("a reference movie to a file", reference_movie(&url)),
-        ("a license at an address", licensed(&address)),
+        (
+            "a reference movie to an address",
+            reference_movie(&address, false),
+        ),
+        ("a reference movie to a file", reference_movie(&url, false)),
+        ("a license at an address", licensed(&address, true)),
     ] {
         let file = Scratch::new(&bytes);
         let watch = Watch::new(&other.0);
         let before = visits();
-        let outcome = play_file(&file.open());
+        let (outcome, taken) = play_file(&file.open());
         // A visit could still be on its way when the engine gives up.
         std::thread::sleep(Duration::from_secs(1));
         let (visits, opened) = (visits() - before, watch.opened());
-        println!("{what}: {outcome:?}, {visits} visits, opened: {opened}");
+        println!("{what}: {outcome:?}, taken: {taken}, {visits} visits, opened: {opened}");
         if outcome == Outcome::ShowedAFrame || visits != 0 || opened {
             followed.push(what);
         }

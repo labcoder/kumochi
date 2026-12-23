@@ -60,7 +60,8 @@ use windows::{
         },
         Media::MediaFoundation::{
             CLSID_MFMediaEngineClassFactory, IMFDXGIDeviceManager, IMFMediaEngine,
-            IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+            IMFMediaEngineClassFactory, IMFMediaEngineExtension, IMFMediaEngineNotify,
+            IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_EXTENSION,
             MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT,
             MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED, MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED,
             MF_MEDIA_ENGINE_EVENT_CANPLAY, MF_MEDIA_ENGINE_EVENT_ENDED,
@@ -274,10 +275,13 @@ impl VideoItem {
         let source = source.unwrap_or("an open file");
         let serial = self.serial.get();
         let made = mf::get().and_then(|mf| {
-            let engine = make_engine(mf, self.key, surface.ui_thread(), self.id, serial)?;
-            Ok((mf, engine))
+            let opened = file.map(|file| open_file::Source::new(mf, file));
+            let opened = opened.transpose()?;
+            let reader = opened.as_ref().map(|opened| &opened.reader);
+            let engine = make_engine(mf, self.key, surface.ui_thread(), self.id, serial, reader)?;
+            Ok((opened, engine))
         });
-        let (mf, engine) = match made {
+        let (opened, engine) = match made {
             Ok(made) => made,
             Err(err) => {
                 self.status.failed.set(true);
@@ -289,8 +293,8 @@ impl VideoItem {
         };
         self.emitter
             .emit(EventKind::LoadStart, || EventPayload::None);
-        let loading = match (file, &url) {
-            (Some(file), _) => open_file::load(mf, &engine, file),
+        let loading = match (opened, &url) {
+            (Some(opened), _) => opened.load(&engine),
             // SAFETY: a call on the engine just made.
             (None, Some(url)) => unsafe { engine.SetSource(&BSTR::from(url.as_str())) },
             (None, None) => Ok(()),
@@ -941,6 +945,7 @@ fn make_engine(
     ui: UiThread,
     id: NodeId,
     serial: u64,
+    reader: Option<&IMFMediaEngineExtension>,
 ) -> Result<IMFMediaEngine> {
     let manager = device_manager(mf)?;
     let notify = Notify {
@@ -949,19 +954,25 @@ fn make_engine(
         id,
         serial,
     };
-    engine(mf, Some(&manager), &notify.into())
+    engine(mf, Some(&manager), &notify.into(), reader)
 }
 
-/// A media engine reporting to `notify`, decoding on `manager`'s device or without one.
+/// A media engine reporting to `notify`, decoding on `manager`'s device or without one, that asks
+/// `reader` first for what it loads.
 fn engine(
     mf: mf::Mf,
     manager: Option<&IMFDXGIDeviceManager>,
     notify: &IMFMediaEngineNotify,
+    reader: Option<&IMFMediaEngineExtension>,
 ) -> Result<IMFMediaEngine> {
-    let attributes = mf.attributes(3)?;
+    let attributes = mf.attributes(4)?;
     if let Some(manager) = manager {
         // SAFETY: a call on the attributes just made with a live interface.
         unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager) }?;
+    }
+    if let Some(reader) = reader {
+        // SAFETY: as above.
+        unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_EXTENSION, reader) }?;
     }
     // SAFETY: as above.
     unsafe { attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, notify) }?;
