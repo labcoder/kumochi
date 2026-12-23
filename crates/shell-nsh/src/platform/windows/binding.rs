@@ -975,6 +975,11 @@ pub(super) mod tests {
             Self::top_level().show()
         }
 
+        /// A dialog's window, shown over `owner` and as disabled as the rest.
+        pub(in crate::platform::windows) fn shown_over(owner: HWND) -> Self {
+            Self::new(WS_POPUP, Some(owner)).show()
+        }
+
         /// As the dock stands, above every ordinary window.
         pub(in crate::platform::windows) fn shown_topmost() -> Self {
             use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;

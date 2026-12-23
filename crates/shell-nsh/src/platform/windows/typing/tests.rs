@@ -79,13 +79,26 @@ fn enable<const ON: bool>(window: &Window) {
     let _was = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(window.0, ON) };
 }
 
-/// Windows shows a download in a window of this process, over the file window, and puts another app
-/// in front as it goes: as the pick ends, or with the file window still open. The panel takes the
-/// front back once, and a front it's refused is a departure. An app the user switches to while that
-/// window is up still is one, and so is any other window's end. Mutations: forget the dialog's
-/// window; take the front back while it's shown; try again.
+/// `opening` serves an activated `panel`, which a dialog blocks, and a window of ours over that
+/// dialog has the front: the one Windows shows a download in.
+fn downloading(opening: u64, panel: &Window) -> Window {
+    serve(opening);
+    let activated = show(opening, |_| Ok(None), || panel.0);
+    assert_eq!(activated, Some(TypingEvent::Activated(opening)));
+    enable::<false>(panel);
+    let download = shown();
+    let front = departure(opening, download.0, |_| panic!("nothing to take back"));
+    assert_eq!(front, Some(Location::Transient));
+    download
+}
+
+/// Windows puts another app in front as a download's window goes: after the pick ended, or with the
+/// file window still open. What takes input then takes the front back, once. With nothing to take
+/// it, or refused, it's a departure. Mutations: forget the download's window; try again; answer with
+/// the blocked panel; take a discarded panel's front back.
 #[test]
-fn the_panel_takes_back_the_front_a_closed_dialog_gave_away() {
+fn the_front_a_closed_download_gave_away_is_taken_back_once() {
+    let untried = |_| panic!("nothing to take back");
     let other = other_process();
     let away = Some(Location::Elsewhere(other.0.addr()));
     let tried = Cell::new(None);
@@ -93,54 +106,78 @@ fn the_panel_takes_back_the_front_a_closed_dialog_gave_away() {
         tried.set(Some(window));
         Ok(None)
     };
-    let refuse = |_| Err(WindowError::Activate);
-    let untried = |_| panic!("nothing to take back");
-    let window = shown();
-    let _marker = panel_under(window.0);
-    let download = || {
-        serve(1);
-        assert_eq!(
-            show(1, |_| Ok(None), || window.0),
-            Some(TypingEvent::Activated(1))
-        );
-        enable::<false>(&window);
-        let shown = shown();
-        let front = departure(1, shown.0, untried);
-        assert_eq!(front, Some(Location::Transient));
-        enable::<true>(&window);
-        shown
-    };
+    let panel = shown();
+    let marker = panel_under(panel.0);
 
-    drop(download());
+    let download = downloading(1, &panel);
+    enable::<true>(&panel);
+    let still = departure(1, download.0, untried);
+    assert_eq!(still, Some(Location::Transient), "it outlasts the pick");
+    drop(download);
     assert_eq!(departure(1, other, take), Some(Location::Transient));
-    assert_eq!(tried.take(), Some(window.0));
+    assert_eq!(tried.take(), Some(panel.0));
     assert_eq!(departure(1, other, untried), away, "once");
     assert_eq!(hidden::<false>(1), Some(true));
 
-    drop(download());
-    assert_eq!(departure(1, other, refuse), away, "refused");
-    assert_eq!(hidden::<false>(1), Some(true));
-
-    let open = download();
-    assert_eq!(departure(1, other, untried), away, "the user's switch");
-    let home = departure(1, window.0, untried);
-    assert_eq!(home, Some(Location::Panel));
-    drop(open);
+    let dialog = Window::shown_over(panel.0);
+    enable::<true>(&dialog);
+    drop(downloading(2, &panel));
+    assert_eq!(departure(2, other, take), Some(Location::Transient));
     assert_eq!(
-        departure(1, other, untried),
-        away,
-        "Chat had the front since"
+        tried.take(),
+        Some(dialog.0),
+        "the file window is still open"
     );
+    assert_eq!(hidden::<false>(2), Some(true));
+
+    enable::<false>(&dialog);
+    drop(downloading(3, &panel));
+    assert_eq!(departure(3, other, untried), away, "nothing takes input");
+    assert_eq!(hidden::<false>(3), Some(true));
+
+    drop(downloading(4, &panel));
+    enable::<true>(&panel);
+    let refused = departure(4, other, |_| Err(WindowError::Activate));
+    assert_eq!(refused, away, "refused");
+    assert_eq!(hidden::<false>(4), Some(true));
+
+    drop(downloading(5, &panel));
+    enable::<true>(&panel);
+    drop(marker);
+    let gone = departure(5, other, untried);
+    assert_eq!(gone, Some(Location::Elsewhere(0)), "no panel to return to");
+}
+
+/// The front is the user's once they switch while the download shows, whenever it closes, and once
+/// Chat or another of our windows had it since. Mutations: remember the download past the first app
+/// in front, past the panel, or past another window of ours.
+#[test]
+fn a_front_the_user_moved_is_never_taken_back() {
+    let untried = |_| panic!("nothing to take back");
+    let other = other_process();
+    let away = Some(Location::Elsewhere(other.0.addr()));
+    let panel = shown();
+    let _marker = panel_under(panel.0);
+
+    let download = downloading(1, &panel);
+    enable::<true>(&panel);
+    assert_eq!(departure(1, other, untried), away, "the user's switch");
+    drop(download);
+    assert_eq!(departure(1, other, untried), away, "it closed behind them");
+    assert_eq!(hidden::<false>(1), Some(true));
 
     let menu = shown();
-    assert_eq!(departure(1, menu.0, untried), Some(Location::Transient));
-    drop(menu);
-    assert_eq!(
-        departure(1, other, untried),
-        away,
-        "a window that blocks nothing"
-    );
-    assert_eq!(hidden::<false>(1), Some(true));
+    for (opening, since, at) in [
+        (2, panel.0, Location::Panel),
+        (3, menu.0, Location::Transient),
+    ] {
+        let download = downloading(opening, &panel);
+        enable::<true>(&panel);
+        assert_eq!(departure(opening, since, untried), Some(at));
+        drop(download);
+        assert_eq!(departure(opening, other, untried), away);
+        assert_eq!(hidden::<false>(opening), Some(true));
+    }
 }
 
 #[test]

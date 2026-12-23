@@ -150,7 +150,7 @@ pub(super) fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu: Men
 
 /// Where the foreground is from `opening`'s panel. When a dialog's window goes and Windows hands the
 /// front to another app, which the user didn't choose, the panel or the dialog still open over it
-/// takes the front back, once.
+/// tries once to take the front back.
 pub(super) fn departure(
     opening: u64,
     front: HWND,
@@ -160,24 +160,25 @@ pub(super) fn departure(
     let panel = serving.held?.window;
     let found = location(panel, front, dock::proxy_window(), serving.extra.menu);
     let dialog = &mut serving.extra.dialog;
-    let handed = match found {
-        Location::Panel => {
-            *dialog = None;
-            false
+    let mut handed = false;
+    match found {
+        Location::Panel => *dialog = None,
+        // The download's window keeps the front a while after the panel takes input again.
+        Location::Transient if *dialog != Some(front) => {
+            *dialog = (transient::blocked(panel) && transient::ours(front)).then_some(front);
         }
-        Location::Transient => {
-            if transient::blocked(panel) && focus::process_of(front) == std::process::id() {
-                *dialog = Some(front);
-            }
-            false
+        // Spent at the first sight of another app: one still shown means the user switched.
+        Location::Elsewhere(app) => {
+            let gone = dialog.take().is_some_and(|w| !presence::shown(w));
+            handed = gone && app != 0;
         }
-        Location::Elsewhere(_) => {
-            presence::shown(panel) && dialog.take_if(|w| !presence::shown(*w)).is_some()
-        }
-        Location::Unknown => false,
-    };
+        Location::Transient | Location::Unknown => {}
+    }
     SERVING.set(Some(serving));
-    if handed && activate(transient::unblocked(panel)).is_ok() {
+    if handed
+        && let Some(window) = transient::unblocked(panel)
+        && activate(window).is_ok()
+    {
         return Some(Location::Transient);
     }
     Some(found)
