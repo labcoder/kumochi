@@ -643,11 +643,19 @@ Settings is drawn as Paper lays it out, from five more:
   line under the label instead of fragmenting its title and notes. The Voice preview and idle
   rows use that same rule only above 100% text. The microphone keeps a more compact label
   column at 100% so the system default still fits beside it at the narrowest width.
+  A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
+  save does. Saving… or the refusal shows in place of the help, in room the row always keeps for
+  the usual refusals; a longer one shows as Settings not saved, whole in its tooltip and for
+  screen readers. Saving… waits 200 ms, so a quick save changes nothing on screen, and an
+  earlier refusal stays until then or the answer. A refusal shows at once. The help comes back
+  when the setting's own state drops the refusal: once a save of it succeeds, or once a name or
+  the help box is edited or put back with Esc.
   `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
-- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger.
-  The microphone uses `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger,
+  always as big as its biggest title, so a pick never moves what is beside or under it.
+  The microphone and the GitHub repository use `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
   than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
   the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
   the microphone's "Choose one" when the saved one isn't connected.
@@ -743,7 +751,7 @@ its own switch lives.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
-notes. A voice model's row is one line, what it does, its
+notes. The name and help fields say Unsaved or Saved under their label at rest. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove

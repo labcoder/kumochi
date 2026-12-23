@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
@@ -25,6 +26,7 @@ use nsh_core::element::AnyElement;
 
 use nsh_core::desktop::DesktopCommand;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, EventPayload, MountItem,
     NodeId, Points, Size, ViewKind,
@@ -1339,6 +1341,8 @@ struct Saving {
     rest: BTreeMap<NodeId, (Points, String)>,
     faults: Vec<String>,
     at: String,
+    clock: Clock,
+    _time: ClockGuard,
 }
 
 impl Saving {
@@ -1352,6 +1356,8 @@ impl Saving {
         };
         let mut prefs = Prefs::default();
         prefs.set_view(kept.clone(), Update::Unsolicited);
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let time = clock.enter();
         let (send, changes) = async_channel::unbounded();
         CHANGES.set(Some(changes));
         let mut saving = Self {
@@ -1362,6 +1368,8 @@ impl Saving {
             rest: BTreeMap::new(),
             faults: Vec::new(),
             at: format!("{section:?} in {width} at {scale}×"),
+            clock,
+            _time: time,
         };
         saving.show_prefs();
         saving.rest = saving.places();
@@ -1417,19 +1425,38 @@ impl Saving {
         }
     }
 
-    /// Notes a page that doesn't say `words`.
+    fn wait(&mut self, ms: u64) {
+        self.clock
+            .advance_to(self.clock.now() + Duration::from_millis(ms));
+        self.page.settle();
+    }
+
+    /// What the page says.
+    fn words(&self) -> Vec<String> {
+        let texts = self.page.texts().into_iter();
+        texts.map(|(.., text)| text).collect()
+    }
+
+    /// Notes a page that doesn't say `words`, which for a save it does only once 200 ms are over.
     fn says(&mut self, words: &str) {
-        if !self.page.texts().iter().any(|(.., text)| text == words) {
+        if words == SAVING {
+            self.wait(199);
+            if self.words().iter().any(|text| text == SAVING) {
+                self.faults.push(format!("{} says it early", self.at));
+            }
+            self.wait(1);
+        }
+        if !self.words().iter().any(|text| text == words) {
             self.faults
                 .push(format!("{} doesn't say {words:?}", self.at));
         }
+        self.check(words);
     }
 
-    /// Checks the page with `words` said, then again once `change` is over.
+    /// Makes `change`, which has the page say `words`.
     fn check_said(&mut self, words: &str, change: impl FnOnce(&mut Screen) + 'static) {
         self.show(change);
         self.says(words);
-        self.check(words);
     }
 }
 
@@ -1447,9 +1474,11 @@ fn fields_save(page: &mut Saving) {
             _ => None,
         })
         .collect();
+    page.says("Saved");
     for field in [Field::Assistant, Field::User] {
         page.prefs.change(field, "Momo");
         page.show_prefs();
+        page.says("Unsaved");
         page.check("a name typed");
         for input in &inputs {
             page.page
@@ -1485,6 +1514,57 @@ fn fields_save(page: &mut Saving) {
     page.show_prefs();
     page.check("the help text refused");
     page.prefs.cancel_help();
+}
+
+/// A save answered within 200 ms never shows, neither over the help nor over an earlier refusal,
+/// which goes only with the answer. A refusal shows at once.
+#[test]
+fn a_quick_save_changes_no_words() {
+    let warning = |pending, refused: bool| {
+        move |s: &mut Screen| {
+            let warning = &mut Arc::make_mut(&mut s.general).quit_warning;
+            warning.pending = pending;
+            warning.error = refused.then(|| ErrorKey::SettingsRefused.into());
+        }
+    };
+    let mut page = Saving::open(Section::General, 520.0, 1.0);
+    let rest = page.words();
+    page.show(warning(true, false));
+    page.wait(199);
+    assert_eq!(page.words(), rest, "a save's first moments");
+    page.show(warning(false, false));
+    page.wait(1000);
+    assert_eq!(page.words(), rest, "its answer drops the wait");
+    page.show(warning(false, true));
+    let refused = page.words();
+    assert!(refused.iter().any(|text| text == REFUSED));
+    let help = catalog().get(Text::SettingsWorkingQuitWarningHelp);
+    assert!(
+        !refused.contains(&help),
+        "the refusal takes the help's place"
+    );
+    page.show(warning(true, false));
+    page.wait(199);
+    assert_eq!(page.words(), refused, "the next save's first moments");
+    page.show(warning(false, false));
+    assert_eq!(page.words(), rest, "the help is back");
+}
+
+/// A refusal too long for its row shows as Settings not saved, whole for screen readers, and its
+/// row stays where it is.
+#[test]
+fn a_long_refusal_shows_short_and_reads_whole() {
+    let error = ErrorKey::ConfigUnreadable.into();
+    let whole = catalog().error(&error);
+    let mut page = Saving::open(Section::General, 426.0, 2.25);
+    page.show(move |s| Arc::make_mut(&mut s.general).quit_warning.error = Some(error));
+    page.says("Settings not saved");
+    assert_eq!(page.faults, [""; 0]);
+    assert!(page.page.items.iter().any(|item| matches!(
+        item,
+        MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some(whole.as_str())
+    )));
 }
 
 /// Whatever a save is doing, no row of Settings moves: not while it waits, not once it is kept or
@@ -1574,6 +1654,8 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
                     ..Preference::default()
                 });
             });
+            let saving = page.words().iter().filter(|text| *text == SAVING).count();
+            assert_eq!(saving, if pending { 4 } else { 0 }, "every row of Voice");
         }
         found.append(&mut page.faults);
     }

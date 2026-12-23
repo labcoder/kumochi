@@ -1,11 +1,14 @@
 //! A Settings row as Paper lays them out: the label and what it says under it on the left, the
 //! control on the right, and a divider below.
 
+use std::time::Duration;
+
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, IntoReactive, ParentElement,
-    SharedString, Styled, View, computed, dynamic, element_ref, font_scale, px, view,
+    SharedString, Styled, View, computed, dynamic, effect, element_ref, font_scale, px,
+    set_timeout, signal, view,
 };
 use nsh_core::geometry::{Length, relative};
 use nsh_core::{LiveRegion, Points};
@@ -13,6 +16,9 @@ use nsh_core::{LiveRegion, Points};
 use super::text::{body, caption, heading, tooltip};
 use super::theme::Size;
 use crate::words::catalog;
+
+/// How long a save waits before its row says so, so that a quick one doesn't flicker.
+const SAVING_AFTER: Duration = Duration::from_millis(200);
 
 /// The narrowest a wrapping row's label column gets before its control takes the next line:
 /// below it the title and notes break into word fragments.
@@ -80,7 +86,8 @@ impl<E: IntoElement> From<E> for Notes {
 
 /// Notes as tall whatever the setting's save is doing. `status`, Saving… or why the choice wasn't
 /// kept, shows in place of `resting`, in the room `room` takes or else the usual refusals. A
-/// longer status shows as Settings not saved, whole in the tooltip and for screen readers.
+/// longer status shows as Settings not saved, whole in the tooltip and for screen readers. A save
+/// done within [`SAVING_AFTER`] changes nothing: what the notes said stays until it is answered.
 pub(crate) fn saving_notes(
     resting: impl IntoElement,
     status: impl Fn() -> Option<String> + 'static,
@@ -88,7 +95,17 @@ pub(crate) fn saving_notes(
 ) -> Notes {
     let room = room.unwrap_or_else(|| catalog().get(Text::SettingsUnavailable));
     let most = room.chars().count();
-    let status = computed(status);
+    let told = computed(status);
+    let status = signal(told.get_untracked());
+    effect(move || {
+        let told = told.get();
+        if told.as_ref() == Some(&catalog().get(Text::SettingsSaving)) {
+            // The effect owns the wait, so an answer before its end drops it.
+            drop(set_timeout(SAVING_AFTER, move || status.set(told)));
+        } else {
+            status.set(told);
+        }
+    });
     let long = computed(move || status.get().filter(|text| text.chars().count() > most));
     let short = move || match long.get() {
         Some(_) => catalog().get(Text::SettingsNotSaved),

@@ -1,5 +1,6 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, SystemTime};
 
 use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate, Permille};
 use kumochi_shell_core::custody::SlotKey;
@@ -12,6 +13,7 @@ use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{Component, Environment, JsEvent, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyFocus, KeyMatch, Keystroke, Modifiers};
 use nsh_core::platform::Os;
+use nsh_core::time::Clock;
 use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
     Points, PressEvent, ROOT_ID, Size,
@@ -4536,6 +4538,8 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     GENERAL_PRESSES.with_borrow_mut(Vec::clear);
     let (send, receive) = async_channel::bounded(1);
     POSITION_UPDATES.set(Some(receive));
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount_on::<BareSettings<false, true, false, true>>(Os::MacOs);
     let trigger = labelled(&items, "Bar position");
     core.set_tree_order_tracking(true);
@@ -4602,6 +4606,10 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             );
         }),
     );
+    assert_bar_position(&items, trigger, "Top center", &[HELP]);
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
+    items.extend(core.commit().expect("the save shows").items);
     assert_bar_position(&items, trigger, "Top center", &[HELP, "Saving…"]);
 
     update(
@@ -4858,6 +4866,8 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     use nsh_core::{Checked, LiveRegion, tailwind::state::FOCUSED};
 
     GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
     let (mut core, mut items) = mount::<BareSettings<false, true, true>>();
     let switch = labelled(&items, "Ask before quitting during a task");
     let state = |items: &[MountItem]| {
@@ -4876,6 +4886,9 @@ fn a_pending_quit_warning_keeps_its_focus_stop_and_announces_refusal() {
     };
     core.set_states(switch, FOCUSED);
     activate_tab(&mut core, switch);
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + Duration::from_millis(200));
+    core.run_component_tasks();
     items.extend(core.commit().expect("the warning is saving").items);
     let (focusable, checked, notes) = state(&items);
     assert!(focusable, "saving must not remove the focused switch");
