@@ -1004,7 +1004,7 @@ index ae5519b..12c67e7 100644
      fn bottom_aligned_list_preserves_native_bottom_bounce() {
          let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..ca9eb17 100644
+index 6c63e63..c64f5da 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -1240,7 +1240,7 @@ index 6c63e63..ca9eb17 100644
          match prop {
              Prop::Source(source) => {
                  if let Some(image) = node.rare.as_deref_mut().and_then(|r| r.image.as_mut()) {
-@@ -7642,7 +7726,14 @@ impl<M: TextEngine> Core<M> {
+@@ -7642,7 +7726,15 @@ impl<M: TextEngine> Core<M> {
                      let centered = centers_content(&scroll.behavior);
                      let b = &mut scroll.behavior;
                      match prop {
@@ -1252,10 +1252,11 @@ index 6c63e63..ca9eb17 100644
 +                        }
                          ScrollProp::Paging(on) => b.paging = on,
 +                        ScrollProp::ReaderScope(scope) => b.reader_scope = scope,
++                        ScrollProp::ReaderFocus(on) => b.reader_focus = on,
                          ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                          ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                          ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
-@@ -8649,9 +8740,20 @@ impl<M: TextEngine> Core<M> {
+@@ -8649,9 +8741,20 @@ impl<M: TextEngine> Core<M> {
                      flags |= dirty::NATIVE;
                  }
              }
@@ -1278,7 +1279,7 @@ index 6c63e63..ca9eb17 100644
                      if input.value != value {
                          input.value = value;
                          flags |= dirty::INPUT_VALUE;
-@@ -8662,6 +8764,7 @@ impl<M: TextEngine> Core<M> {
+@@ -8662,6 +8765,7 @@ impl<M: TextEngine> Core<M> {
              Prop::DefaultValue(value) => {
                  if let Some(input) = node.input.as_mut()
                      && !input.value_set
@@ -1286,7 +1287,7 @@ index 6c63e63..ca9eb17 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8772,23 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8773,23 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -1310,7 +1311,7 @@ index 6c63e63..ca9eb17 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8809,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8810,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -1319,7 +1320,7 @@ index 6c63e63..ca9eb17 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11266,7 +11388,8 @@ impl<M: TextEngine> Core<M> {
+@@ -11266,7 +11389,8 @@ impl<M: TextEngine> Core<M> {
          if let Some(input) = node.input.as_mut() {
              input.content = None;
              flags |= dirty::INPUT;
@@ -1329,7 +1330,7 @@ index 6c63e63..ca9eb17 100644
                  flags |= dirty::INPUT_VALUE;
              }
          }
-@@ -11367,8 +11490,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11491,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -1345,7 +1346,7 @@ index 6c63e63..ca9eb17 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -11672,10 +11800,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11672,10 +11801,13 @@ impl<M: TextEngine> Core<M> {
                      });
                  }
                  if flags & dirty::INPUT_VALUE != 0 {
@@ -1360,7 +1361,7 @@ index 6c63e63..ca9eb17 100644
                      });
                  }
              }
-@@ -12140,18 +12271,14 @@ impl<M: TextEngine> Core<M> {
+@@ -12140,18 +12272,14 @@ impl<M: TextEngine> Core<M> {
          let baselines = self.attachment_baselines(key);
          let mut parts = TextAttachments {
              alignments: crate::AttachmentAlignments::default(),
@@ -1381,7 +1382,7 @@ index 6c63e63..ca9eb17 100644
          self.hide_attachments(key, false);
          if multiplier != 1.0 {
              if let Some(strut) = &mut text.paragraph_strut {
-@@ -12165,22 +12292,43 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,22 +12293,43 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -1428,7 +1429,7 @@ index 6c63e63..ca9eb17 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12342,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12343,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -1438,7 +1439,7 @@ index 6c63e63..ca9eb17 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12362,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12363,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -1457,7 +1458,7 @@ index 6c63e63..ca9eb17 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12381,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12382,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -1468,7 +1469,7 @@ index 6c63e63..ca9eb17 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -12293,15 +12449,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12293,15 +12450,16 @@ impl<M: TextEngine> Core<M> {
                      // inline box's does: an empty attachment at each end in
                      // the span's style, so its background spans it too.
                      let (first, last) = span_padding(child, out.rtl);
@@ -1493,7 +1494,7 @@ index 6c63e63..ca9eb17 100644
                      // A link with a hint (its URL) hears the pointer come
                      // over its characters and leave them. A span that takes
                      // no presses (a `RichEditor`'s link mark: the editor's
-@@ -13684,9 +13841,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13842,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -1504,7 +1505,7 @@ index 6c63e63..ca9eb17 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13867,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13868,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -1516,7 +1517,7 @@ index 6c63e63..ca9eb17 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13882,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13883,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -1527,7 +1528,7 @@ index 6c63e63..ca9eb17 100644
                      cx.prepared = None;
                  }
              }
-@@ -13748,9 +13906,13 @@ impl<M: TextEngine> Core<M> {
+@@ -13748,9 +13907,13 @@ impl<M: TextEngine> Core<M> {
          if let Some(l) = self.nodes[key as usize].layout {
              // Padding of spans is no view's.
              let cx = self.text_cx(l);
@@ -1543,7 +1544,7 @@ index 6c63e63..ca9eb17 100644
              }
          }
          let attached = self.nodes[key as usize]
-@@ -15414,7 +15576,14 @@ fn commit_text<M: TextEngine>(
+@@ -15414,7 +15577,14 @@ fn commit_text<M: TextEngine>(
              EventKind::TextLayout,
              text_lines(engine, &text, &layout),
          ));
@@ -1559,7 +1560,7 @@ index 6c63e63..ca9eb17 100644
      }
      if !text.attachments.is_empty() {
          placements.push((key, layout.clone(), content));
-@@ -15447,9 +15616,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15617,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -1570,7 +1571,7 @@ index 6c63e63..ca9eb17 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15979,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15980,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1581,7 +1582,7 @@ index 6c63e63..ca9eb17 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16188,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16189,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1594,7 +1595,7 @@ index 6c63e63..ca9eb17 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16211,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16212,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1603,7 +1604,7 @@ index 6c63e63..ca9eb17 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16225,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16226,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1617,7 +1618,7 @@ index 6c63e63..ca9eb17 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16266,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16267,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1628,7 +1629,7 @@ index 6c63e63..ca9eb17 100644
              if greedy && size.width.0 <= measured {
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
-@@ -16827,8 +16996,6 @@ fn shown_by(item: &MountItem) -> Shown {
+@@ -16827,8 +16997,6 @@ fn shown_by(item: &MountItem) -> Shown {
  struct TextAttachments<'a> {
      /// Where each sits in its line.
      alignments: crate::AttachmentAlignments,
@@ -4967,7 +4968,7 @@ index 0591f59..8a83032 100644
          other_owner.dispose();
          outer.dispose();
 diff --git a/src/element/scrollable.rs b/src/element/scrollable.rs
-index 211a93a..11ee615 100644
+index 211a93a..49996e9 100644
 --- a/src/element/scrollable.rs
 +++ b/src/element/scrollable.rs
 @@ -1,3 +1,4 @@
@@ -4975,10 +4976,15 @@ index 211a93a..11ee615 100644
  //! How scroll views and lists scroll ([`Scrollable`]): the behavior props
  //! and scroll events `Scroll` and `List` share in TS
  //! (`ScrollingHostProps`).
-@@ -223,6 +224,23 @@ pub trait Scrollable: Element {
+@@ -223,6 +224,28 @@ pub trait Scrollable: Element {
          self.listen_scroll(EventKind::Refresh, listener.into_listener(), events::unit)
      }
  
++    /// Include movement revealing the focus in [`Self::on_reader_scroll`].
++    fn reader_focus(self, on: bool) -> Self {
++        self.set_scroll_prop(Prop::Scroll(ScrollProp::ReaderFocus(on)))
++    }
++
 +    /// Opts a named viewport into native reader movement samples on supporting hosts.
 +    /// Change `scope` when the same node starts a new reader session; `None` opts out.
 +    /// Change the viewport's `native_id` when its row mapping changes. Mark each row's
@@ -5024,7 +5030,7 @@ index be4adbc..90aa994 100644
      /// once (a card or chart appearing in the last row) is followed by an
      /// animated scroll whose target keeps up with the end, rather than a
 diff --git a/src/mount.rs b/src/mount.rs
-index d7eb1a0..0a5688b 100644
+index d7eb1a0..b62ea6b 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
@@ -5032,24 +5038,27 @@ index d7eb1a0..0a5688b 100644
  use std::sync::Arc;
  
  use nsh_macros::PropEnum;
-@@ -210,6 +211,8 @@ pub enum NativeProps {
+@@ -210,6 +211,10 @@ pub enum NativeProps {
  pub struct ScrollBehavior {
      /// Stops at multiples of the viewport.
      pub paging: bool,
 +    /// The opaque identity of the active reader session; `None` opts out.
 +    pub reader_scope: Option<u64>,
++    /// Reveal of a focused descendant counts as reader movement.
++    pub reader_focus: bool,
      /// Stops at multiples of this length (0: off).
      pub snap_interval: Points,
      /// Stops at these offsets.
-@@ -270,6 +273,7 @@ impl Default for ScrollBehavior {
+@@ -270,6 +275,8 @@ impl Default for ScrollBehavior {
      fn default() -> Self {
          Self {
              paging: false,
 +            reader_scope: None,
++            reader_focus: false,
              snap_interval: Points::ZERO,
              snap_offsets: Vec::new(),
              snap_alignment: SnapAlignment::Start,
-@@ -648,6 +652,9 @@ pub struct InputConfig {
+@@ -648,6 +655,9 @@ pub struct InputConfig {
      pub placeholder_color: Option<Color>,
      /// Hide the characters (passwords).
      pub secure: bool,
@@ -5059,7 +5068,7 @@ index d7eb1a0..0a5688b 100644
      /// Keyboard layout.
      pub keyboard: KeyboardType,
      /// The keyboard's look (iOS).
-@@ -746,6 +753,7 @@ impl Default for InputConfig {
+@@ -746,6 +756,7 @@ impl Default for InputConfig {
              placeholder: String::new(),
              placeholder_color: None,
              secure: false,
@@ -5067,7 +5076,7 @@ index d7eb1a0..0a5688b 100644
              keyboard: KeyboardType::Default,
              keyboard_appearance: KeyboardAppearance::Default,
              return_key: ReturnKeyType::Default,
-@@ -1117,6 +1125,11 @@ pub enum MountItem {
+@@ -1117,6 +1128,11 @@ pub enum MountItem {
          /// The input's edit count this value is based on: the platform drops
          /// it if the user typed since (see [`crate::EventPayload::Text`]).
          count: u32,
@@ -5080,7 +5089,7 @@ index d7eb1a0..0a5688b 100644
      /// Where the text of an input goes (inside padding and border).
      InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..b01dd0b 100644
+index c1d8952..676bfca 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
@@ -5166,7 +5175,7 @@ index c1d8952..b01dd0b 100644
  }
  
  /// A bar button UIKit draws itself, with the system's look, symbol or
-@@ -2127,9 +2169,15 @@ pub enum ImageProp {
+@@ -2127,9 +2169,18 @@ pub enum ImageProp {
  /// A behavior property of a scroll view or list.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum ScrollProp {
@@ -5179,10 +5188,13 @@ index c1d8952..b01dd0b 100644
 +    /// The Rust viewport listens for committed reader movement.
 +    #[prop(internal, reset = ScrollProp::ReaderScope(None))]
 +    ReaderScope(Option<u64>),
++    /// Include movement revealing the focus in the viewport's reader samples.
++    #[prop(internal, reset = ScrollProp::ReaderFocus(false))]
++    ReaderFocus(bool),
      /// `snapToInterval`: stops at multiples of this length (0: off).
      #[prop(js = "snapToInterval", on = SCROLLING)]
      SnapInterval(Points),
-@@ -3653,6 +3701,176 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
+@@ -3653,6 +3704,176 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
          .rposition(|b| b.style == DialogButtonStyle::Default)
  }
  
@@ -5359,7 +5371,7 @@ index c1d8952..b01dd0b 100644
  /// A non-style property of a host node.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum Prop {
-@@ -3876,6 +4094,8 @@ pub enum Prop {
+@@ -3876,6 +4097,8 @@ pub enum Prop {
      /// `value`: the text, controlled by JS.
      #[prop(js = "value", on = INPUT, shared)]
      Value(String),
@@ -5368,7 +5380,7 @@ index c1d8952..b01dd0b 100644
      /// `defaultValue`: the initial text.
      #[prop(js = "defaultValue", once, on = INPUT)]
      DefaultValue(String),
-@@ -3888,6 +4108,10 @@ pub enum Prop {
+@@ -3888,6 +4111,10 @@ pub enum Prop {
      /// `masked`: the text is hidden (passwords).
      #[prop(js = "masked", on = INPUT)]
      Secure(bool),
@@ -5379,7 +5391,7 @@ index c1d8952..b01dd0b 100644
      /// `keyboardType`: the keyboard layout.
      #[prop(js = "keyboardType", on = INPUT)]
      KeyboardType(KeyboardType),
-@@ -4645,7 +4869,16 @@ mod tests {
+@@ -4645,7 +4872,16 @@ mod tests {
                  Some((name, value.parse().ok()?))
              })
              .collect();
@@ -5396,7 +5408,7 @@ index c1d8952..b01dd0b 100644
              let prop = kind.prop_name().trim_start_matches("on");
              let mut name = String::new();
              for (i, c) in prop.chars().enumerate() {
-@@ -4662,7 +4895,7 @@ mod tests {
+@@ -4662,7 +4898,7 @@ mod tests {
          }
          assert_eq!(
              codes.len(),
@@ -5793,7 +5805,7 @@ index 3548b43..a67fbe1 100644
 +    dispose(Test, reader);
 +}
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 63aed7a..566b3ab 100644
+index 63aed7a..c343b14 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -6388,16 +6400,33 @@ index 63aed7a..566b3ab 100644
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it. The key's own move,
      // as the backends with a key scroll of their own report it.
-@@ -2574,7 +2872,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+@@ -2560,9 +2858,14 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+         return Points(0.0);
+     }
+     let (start, len) = (start.0, len.0);
+-    let Some((base, pos, dim, min, max)) = host.scroll(|s, size| {
++    let Some((base, pos, dim, min, max, motion)) = host.scroll(|s, size| {
+         let (min, max) = s.limits(size);
+-        (s.goal(), s.offset(), s.viewport(size), min, max)
++        let motion = if s.behavior.reader_focus {
++            Motion::Reader
++        } else {
++            Motion::Other
++        };
++        (s.goal(), s.offset(), s.viewport(size), min, max, motion)
+     }) else {
+         return Points(0.0);
+     };
+@@ -2574,7 +2877,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
          return Points(0.0);
      }
      interrupt(host);
 -    animate_along(host, to, ANIMATION, false, true);
-+    animate_along(host, to, ANIMATION, Motion::Other, false, true);
++    animate_along(host, to, ANIMATION, motion, false, true);
      Points(to - base)
  }
  
-@@ -2854,6 +3152,7 @@ mod tests {
+@@ -2854,6 +3157,7 @@ mod tests {
              to: y(100.0),
              start: 1.0,
              duration: 300.0,
@@ -6405,7 +6434,7 @@ index 63aed7a..566b3ab 100644
              momentum: false,
              end: true,
          };
-@@ -3279,6 +3578,7 @@ mod tests {
+@@ -3279,6 +3583,7 @@ mod tests {
          /// The key moves it was told of, in order.
          key_moves: std::cell::RefCell<Vec<KeyMove>>,
          events: std::cell::RefCell<Vec<EventKind>>,
@@ -6413,7 +6442,7 @@ index 63aed7a..566b3ab 100644
      }
  
      impl TestHost {
-@@ -3294,6 +3594,7 @@ mod tests {
+@@ -3294,6 +3599,7 @@ mod tests {
                  reports: Default::default(),
                  key_moves: Default::default(),
                  events: Default::default(),
@@ -6421,7 +6450,7 @@ index 63aed7a..566b3ab 100644
              }
          }
  
-@@ -3330,6 +3631,9 @@ mod tests {
+@@ -3330,6 +3636,9 @@ mod tests {
              self.key_moves.borrow_mut().push(key_move);
          }
          fn moved(&self, _: Point<Points>) {}
@@ -6431,7 +6460,7 @@ index 63aed7a..566b3ab 100644
          fn pulled(&self, _: Points) {}
          fn relayout(&self) {}
          fn redraw(&self) {
-@@ -3504,6 +3808,22 @@ mod tests {
+@@ -3504,6 +3813,22 @@ mod tests {
          thumb_end(&host);
      }
  
@@ -6454,7 +6483,7 @@ index 63aed7a..566b3ab 100644
      #[test]
      fn a_key_scroll_tells_the_host_every_key_move() {
          let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
-@@ -3668,6 +3988,7 @@ mod tests {
+@@ -3668,6 +3993,7 @@ mod tests {
                  to: Offset::new(0.0, 400.0),
                  start: 0.0,
                  duration: ANIMATION,

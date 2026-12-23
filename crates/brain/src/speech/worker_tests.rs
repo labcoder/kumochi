@@ -309,6 +309,60 @@ fn native_requests(ending: usize) -> Vec<u8> {
 }
 
 #[test]
+fn a_loaded_voice_speaks_until_its_unload_and_refuses_decodes() {
+    let speak = |text: &str| SpeechRequest::Speak {
+        text: text.to_owned(),
+        language: VoiceLanguage::Spanish,
+    };
+    let mut input = Vec::new();
+    for (id, request) in [
+        (21, speak("Hola.")),
+        (
+            22,
+            SpeechRequest::Decode {
+                rate: 16_000,
+                pcm: vec![0; 2],
+            },
+        ),
+        (23, speak("")),
+        (24, SpeechRequest::Unload),
+    ] {
+        write_message(&mut input, id, &request, Speech::MAX_REQUEST).expect("request");
+    }
+    let output = Mutex::new(Vec::new());
+    let (sherpa, models) =
+        crate::platform::sherpa::tests::voice_load(Some((vec![0.0, 1.0], 44_100)));
+    let next = voiced(&mut input.as_slice(), &output, 17, models.dir(), || {
+        Ok(sherpa)
+    });
+    assert!(matches!(next, Ok(None)));
+    let bytes = output.into_inner().expect("output");
+    let mut replies = Vec::new();
+    let mut unread = bytes.as_slice();
+    while let Some(reply) =
+        read_request::<SpeechReply>(&mut unread, Speech::MAX_REPLY).expect("framed reply")
+    {
+        replies.push(reply);
+    }
+    assert_eq!(
+        replies,
+        [
+            (17, SpeechReply::Loaded),
+            (
+                21,
+                SpeechReply::Spoken {
+                    rate: 44_100,
+                    pcm: vec![0, 0, 0xff, 0x7f],
+                }
+            ),
+            (22, SpeechReply::NotLoaded),
+            (23, SpeechReply::Failed(NativeError::Input)),
+            (24, SpeechReply::Unloaded),
+        ]
+    );
+}
+
+#[test]
 #[expect(clippy::disallowed_methods, reason = "spawns while holding spawn_lock")]
 fn a_decode_child_fail_stops_without_another_input_request() {
     const KEY: &str = "KUMOCHI_TEST_DECODE_FAILSTOP";

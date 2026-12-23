@@ -24,6 +24,8 @@ use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
 use crate::drawing::Anchor;
+use kumochi_shell_core::platform::host::HostId;
+
 use crate::platform::shell::peek::DockPicture;
 use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
@@ -242,6 +244,7 @@ impl DockUi {
                 && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
+                binding::quit_on_top(self.proxy.hwnd());
                 self.placed = true;
                 self.confirm(g);
                 self.tray.position.set(g.position.standard_index());
@@ -715,6 +718,18 @@ impl crate::platform::Dock for super::Windows {
 
     fn place_kumo(frame: [i32; 4], _scale: f32) -> bool {
         binding::place_kumo(frame)
+    }
+
+    fn place_puffs(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_puffs(frame)
+    }
+
+    fn stand_kumo(host: Option<HostId>) -> bool {
+        binding::stand_kumo(host)
+    }
+
+    fn hide_kumo() {
+        binding::hide_kumo();
     }
 
     fn tell(event: NativeEvent) {
