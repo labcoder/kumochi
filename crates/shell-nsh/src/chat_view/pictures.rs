@@ -402,18 +402,26 @@ impl Pictures {
     }
 
     fn draw(self, source: &Written, form: Form, at: Place, away: &HashMap<u64, f32>, turn: u64) {
-        let mut reads = false;
+        let mut shows = false;
         let started = self.0.with(|store| {
             if store.running.is_some() || store.turns != turn || store.settled(source, form) {
                 return None;
             }
-            if store.given_up(source) {
-                // No picture comes for this card's empty plate, so it reads its code.
-                reads = store.read.insert(at);
-                return None;
-            }
-            if !room(&mut store.kept, &store.cards, away) {
-                store.starved = true;
+            let drawn = |store: &Store| {
+                let drawn = store.kept.iter().filter(|kept| kept.shown.image.is_some());
+                drawn.count()
+            };
+            let before = drawn(store);
+            let given_up = store.given_up(source);
+            let fits = !given_up && room(&mut store.kept, &store.cards, away);
+            shows = drawn(store) != before;
+            if !fits {
+                store.starved |= !given_up;
+                // No picture comes for an empty plate on screen, so this card reads its code.
+                let face = face(&store.kept, source, Some(form));
+                if face.is_some_and(|at| store.kept[at].shown.image.is_none()) {
+                    shows |= store.read.insert(at);
+                }
                 return None;
             }
             let draw = store.draw.clone()?;
@@ -423,8 +431,7 @@ impl Pictures {
             let large = store.large.contains(&at).then_some(at);
             Some((draw, store.owner, cancel, large))
         });
-        // The cards that gave up their pictures show it, and so does one that reads its code.
-        if reads || !away.is_empty() {
+        if shows {
             self.change();
         }
         let Some((draw, owner, cancel, large)) = started else {

@@ -2348,8 +2348,9 @@ flowchart LR
   off screen, farthest first. A position is a turn old when it is used, and that margin keeps an
   ordinary scroll from reaching such a card in between. A longer jump can, and its picture is then
   drawn again. The card keeps its buttons and an empty plate of the picture's size, so nothing being
-  read moves and the focus stays. It is drawn again once seen, or if it can't be, that card alone
-  reads its code. If nothing is that far away, a card waits as it is until another goes.
+  read moves and the focus stays. It is drawn again once seen. If it can't be, for want of
+  room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
+  away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
   of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.

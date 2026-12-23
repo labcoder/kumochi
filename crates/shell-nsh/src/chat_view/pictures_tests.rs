@@ -1156,6 +1156,71 @@ fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
     assert_eq!(empty.count(), 1, "the other keeps its plate");
 }
 
+/// The picture that takes the room is then too near to give it back.
+#[test]
+fn an_empty_plate_with_no_room_is_code() {
+    let second = SVG.replace("40", "50");
+    let answer = [fenced(SVG), lines(0, 10), fenced(&second), lines(10, 14)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    let at = bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    assert!(asked.source.contains("50"));
+    assert!(
+        m.images.values().eq(&[[1, 1]]),
+        "the first gave up its room"
+    );
+    m.answer(asked, limited(WIDE));
+
+    bring(&mut m, at, "Line 0 ", 60.0);
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[WIDE]), "the second keeps its room");
+    assert!(
+        m.says("Show picture") && m.says("0 0 40 20"),
+        "the first is code"
+    );
+}
+
+/// The picture with the room and the diagram without it are both on screen.
+#[test]
+fn a_diagram_with_no_room_stays_code_and_nothing_looks_again_at_rest() {
+    let mut m = Mounted::new(&[&[fenced(SVG), fenced(&SVG.replace("40", "50"))].join("\n\n")]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[WIDE]), "only one has the room");
+    let changes = |m: &mut Mounted| m.ask(|c| c.pictures.changed().get_untracked());
+    let before = changes(&mut m);
+    m.asks_nothing();
+    m.asks_nothing();
+    assert_eq!(changes(&mut m), before, "nothing changed at rest");
+}
+
+/// The far picture goes, and the wide one on screen still leaves no room.
+#[test]
+fn a_picture_given_up_in_vain_leaves_its_card_too() {
+    let [second, third] = ["50", "60"].map(|width| fenced(&SVG.replace("40", width)));
+    let answers = [
+        [fenced(SVG), lines(0, 10)].join("\n\n"),
+        [second, third, lines(10, 14)].join("\n\n"),
+    ];
+    let mut m = Mounted::new(&[&answers[0], &answers[1]]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited([60, 30]));
+    let at = bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    bring(&mut m, at, "Line 10 ", 100.0);
+    m.asks_nothing();
+    let mut shown: Vec<_> = m.images.values().copied().collect();
+    shown.sort_unstable();
+    assert_eq!(shown, [[1, 1], WIDE]);
+}
+
 #[test]
 fn only_a_card_a_viewport_away_gives_up_its_picture() {
     let full = |ids: std::ops::Range<usize>| -> (Vec<Kept>, Vec<Card>) {
