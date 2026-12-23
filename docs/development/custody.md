@@ -92,8 +92,9 @@ range is checked against the text before and after the composition, not each ste
 a composition's edits gives no range and the one beside it does, the two can't join, so the
 draft takes what came before as an edit of its own, there, and the rest is counted from it. Neither desktop's field
 reports a range for a composition, committed or cancelled, so a clear that lands after a commit
-declines: the text can't tell words added after the sent ones from words composed over them,
-and the words a composition showed last need not be what it put in. The box
+declines and the sent words stay in the box with the new ones: the text can't tell words added
+after the sent ones from words composed over them, and the words a composition showed last
+need not be what it put in. The box
 keeps a record for each of the last sixteen sources it sent from until a write lands (a press
 custody refuses never hears of a clear, so the oldest goes first), which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
@@ -119,8 +120,8 @@ The box counts only the last text at composition end, not marked intermediates. 
 may have no edit. Then it decides the request on the actual draft. Even if the native composition
 started before the editor heard about it, the field rejects the staged stamp after the composition
 ends. An intervening edit or mark makes the editor reconsider the request; only an accepted stamp
-installs the proposed text. A fill that no longer fits stays behind Restore. A clear rechecks the
-sent prefix. A stale result cannot settle another attempt.
+installs the proposed text. A fill that no longer fits stays behind Restore. A clear is decided
+on what the composition left: after a commit it declines, so the sent words can stay in the box. A stale result cannot settle another attempt.
 
 The dock, window and reply fields share this rule. A lost link does not own the field's answer.
 On leave or teardown the editor cancels any delivery not already claimed by the native field,

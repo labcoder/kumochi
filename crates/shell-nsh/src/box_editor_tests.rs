@@ -895,8 +895,8 @@ fn composed_after(sent: &str, tail: &str, commit: &str) -> String {
 /// a `b` typed after it reads as the two with `ab` added, and is kept whole too: taking the
 /// first `a` off would leave `bab` where the words were `abb`. Words composed after the sent
 /// ones are kept with them, and a cancelled composition leaves the clear to empty the field.
-/// Mutations: take a commit that begins with the text before it for an addition, or one that
-/// ends with the words the composition showed.
+/// Mutations: leave the sent words whole after an edit that says no range, or take a draft
+/// that begins with them for them and an addition.
 #[test]
 fn a_clear_after_a_commit_loses_nothing() {
     for (sent, tail, commit, left) in [
