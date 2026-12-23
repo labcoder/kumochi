@@ -192,7 +192,7 @@ connection's tuning. Expiry is terminal but never releases an unconfirmed device
 
 `EventsChanged { thread }` (data tag 24) says a thread's stored events changed with no run frame,
 such as a held turn's picture marked sent, a stored turn that tied a task to its local model, an
-issue draft whose run is already over, or Kumo's note that a task was stopped. The
+issue draft whose run is already over, or Kumo's note that a task was stopped or deleted. The
 brain sends a picture's only on the hold's own connection, after queuing the write, so any page read
 that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
 tied task's, a draft's and a note's once it is stored. A draft whose run goes on is read when that run
