@@ -6,10 +6,21 @@ use lyon::{
     },
 };
 
-use super::{DASH, Prim};
+use super::{DASH, HALO, Prim};
 use crate::geom::Vec2;
 
 impl Prim {
+    /// How far ink and its halo can paint past the points: half the stroke, or its longest miter.
+    pub(crate) fn reach(&self) -> f32 {
+        match self {
+            Self::Line { points, width, .. } if points.len() > 2 => {
+                (width * 0.5 + HALO) * StrokeOptions::DEFAULT_MITER_LIMIT
+            }
+            Self::Line { width, .. } => width * 0.5 + HALO,
+            Self::Rect { .. } | Self::Fill { .. } | Self::Text { .. } => HALO,
+        }
+    }
+
     /// Tests a fully drawn stroke using the painter's join, cap and miter defaults.
     /// `None` means the stroke could cover the point but its dash distance was not proved.
     pub fn stroke_at(&self, at: Vec2, phase: f32) -> Option<bool> {

@@ -41,7 +41,7 @@ fn proposal(core: &mut Coordinator, at: (BuildKey, LaunchId, u32), args: &[u8]) 
     let [Effect::Store(StoreOp::CommitCall(call))] = effects.as_slice() else {
         panic!("expected one local write, got {effects:?}");
     };
-    assert_eq!(call.then, Some(Then::IssueDrafted));
+    assert_eq!(call.then, Some(Then::IssueDrafted(call.thread)));
     call.clone()
 }
 
@@ -217,7 +217,14 @@ fn revoking_an_mcp_draft_launch_drops_its_reply_but_not_its_committed_card() {
                 outcome: Committed::Done,
                 then: call.then
             }),
-            Ok(vec![Effect::Control(ControlToShell::ThreadsChanged)]),
+            Ok([
+                Some(Effect::Control(ControlToShell::ThreadsChanged)),
+                (stop == "esc").then_some(Effect::Data(DataToShell::EventsChanged { thread })),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()),
+            "only an ended run's card is told of at once"
         );
         assert_eq!(
             core.take_mcp_answer(build, launch, &key(1)),
