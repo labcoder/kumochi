@@ -4093,7 +4093,7 @@ fn a_cloud_redraw_and_its_companion_do_not_evict_another_tasks_drawing() {
                     index,
                     bytes: bytes.as_bytes().to_vec(),
                 },
-                crate::drawing::RedrawPolicy::Cloud,
+                crate::drawing::RedrawPolicy::AfterPaint,
             )
             .expect("cloud redraw record");
         store.settle(&mut drawing, out);
@@ -4130,7 +4130,7 @@ fn a_cloud_redraw_does_not_hold_a_local_original_for_first_paint() {
                     index,
                     bytes: bytes.as_bytes().to_vec(),
                 },
-                RedrawPolicy::Cloud,
+                RedrawPolicy::AfterPaint,
             )
             .expect("cloud redraw record");
         store.settle(&mut drawing, out);
