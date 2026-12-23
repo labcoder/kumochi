@@ -421,6 +421,7 @@ impl Rig {
                 JobAsk {
                     generation: Generation(1),
                     built: Built {
+                        left_out: false,
                         request: ModelRequest {
                             choice: Some(choice(CHATGPT, "m")),
                             instructions: String::new(),

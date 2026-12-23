@@ -149,6 +149,7 @@ fn engine(endpoint: LoopbackEndpoint) -> LocalEngine {
         endpoint,
         ModelSlug::new(SLUG).expect("slug"),
         LocalModelId::new(MODEL).expect("id"),
+        4_096,
         Budget::default(),
         Fence::default(),
     )
@@ -347,6 +348,7 @@ async fn a_full_path_id_is_the_requests_model_exactly() {
         endpoint,
         ModelSlug::new(SLUG).expect("slug"),
         LocalModelId::new(r"C:\Users\Zoë Q\models\m 1.gguf").expect("id"),
+        4_096,
         Budget::default(),
         Fence::default(),
     );
@@ -849,6 +851,7 @@ fn fenced(endpoint: LoopbackEndpoint, fence: &Fence) -> LocalEngine {
         endpoint,
         ModelSlug::new(SLUG).expect("slug"),
         LocalModelId::new(MODEL).expect("id"),
+        4_096,
         Budget::default(),
         fence.clone(),
     )
