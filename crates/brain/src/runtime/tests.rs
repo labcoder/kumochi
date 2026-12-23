@@ -662,7 +662,8 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                 ControlToShell::Account(_)
                 | ControlToShell::Connections(_)
                 | ControlToShell::LocalServer(_)
-                | ControlToShell::ScreenHolds(_) => {}
+                | ControlToShell::ScreenHolds(_)
+                | ControlToShell::DrawingNotReturned { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }

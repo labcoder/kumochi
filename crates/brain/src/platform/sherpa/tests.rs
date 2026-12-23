@@ -1,7 +1,7 @@
 //! The FFI owner's guards and error paths against a fake C table, the loader's pins and
 //! closure policy, and Windows-only checks against the real DLLs.
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io;
@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kumochi_protocol::voice::NativeFile;
+use kumochi_protocol::voice::{NativeFile, SUPERTONIC_FILES};
 use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -32,11 +32,14 @@ use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 
 use super::super::windows::{dacl_sddl, final_path_matches, local_app_data, modules, system_dir};
-use super::abi::{LAYOUT, RawRecognizer, RawStream, RecognizerConfig, RecognizerResult};
+use super::abi::{
+    GeneratedAudio, GenerationConfig, LAYOUT, RawRecognizer, RawStream, RawTts, RecognizerConfig,
+    RecognizerResult, TtsConfig,
+};
 use super::staging::{NATIVE_CLOSURE, ORT, SHERPA, check_closure, only_expected_added, stage};
 use super::{Fns, MAX_TRANSCRIPT_BYTES, MODEL_FILES, NativeError, Sherpa, sample_count};
 use crate::scratch::Scratch as ScratchDir;
-use crate::speech::SpeechSupervisor;
+use crate::speech::{SpeechSupervisor, VoiceLanguage};
 use crate::test_support::Scratch;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
 
@@ -59,6 +62,12 @@ pub(super) struct Fake {
     peak: usize,
     text_mode: TextMode,
     expected_peak: Option<usize>,
+    /// The voice's model paths, threads and provider.
+    voice: Option<(Vec<String>, i32, String)>,
+    /// Each Speak's text, speaker, steps, speed and extra options.
+    spoken: Vec<(String, i32, i32, f32, String)>,
+    /// What each Speak answers: samples and a rate. `None` answers null.
+    audio: Option<(Vec<f32>, i32)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -294,6 +303,115 @@ unsafe extern "C-unwind" fn destroy_result(raw: *const RecognizerResult) {
         .push("destroy result");
 }
 
+/// Audio and the samples it points into, freed together.
+#[repr(C)]
+struct FakeAudio {
+    audio: GeneratedAudio,
+    samples: Vec<f32>,
+    fixture: Arc<Mutex<Fake>>,
+}
+
+/// The fake table's voice takes files that all hold `fixture`, so its pins are that content's.
+pub(super) fn voice_pins(sherpa: &Sherpa, pins: [NativeFile; 7]) -> [NativeFile; 7] {
+    if sherpa.fake.is_none() {
+        return pins;
+    }
+    pins.map(|pin| NativeFile {
+        bytes: 7,
+        sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+        ..pin
+    })
+}
+
+pub(super) fn create_tts_for(sherpa: &Sherpa, config: &TtsConfig) -> *const RawTts {
+    let Some(fixture) = &sherpa.fake else {
+        // SAFETY: the production constructor passes a live ABI-matching config.
+        return unsafe { (sherpa.fns.create_tts)(config) };
+    };
+    let model = &config.model;
+    let files = &model.supertonic;
+    let seen = (
+        [
+            files.duration_predictor,
+            files.text_encoder,
+            files.vector_estimator,
+            files.vocoder,
+            files.tts_json,
+            files.unicode_indexer,
+            files.voice_style,
+        ]
+        .map(read)
+        .to_vec(),
+        model.num_threads,
+        read(model.provider),
+    );
+    fake(sherpa, |fake| {
+        fake.calls.push("create voice");
+        fake.voice = Some(seen);
+        if fake.null_recognizer {
+            std::ptr::null()
+        } else {
+            Box::into_raw(Box::new(FakeRecognizer(Arc::clone(fixture)))).cast()
+        }
+    })
+}
+
+unsafe extern "C-unwind" fn unused_create_tts(_: *const TtsConfig) -> *const RawTts {
+    std::ptr::null()
+}
+
+unsafe extern "C-unwind" fn destroy_tts(raw: *const RawTts) {
+    // SAFETY: create_tts_for allocated this voice, which is destroyed once.
+    let voice = unsafe { Box::from_raw(raw.cast_mut().cast::<FakeRecognizer>()) };
+    voice.0.lock().expect("fixture").calls.push("destroy voice");
+}
+
+unsafe extern "C-unwind" fn generate(
+    raw: *const RawTts,
+    text: *const c_char,
+    config: *const GenerationConfig,
+    callback: *const c_void,
+    argument: *mut c_void,
+) -> *const GeneratedAudio {
+    assert!(callback.is_null() && argument.is_null());
+    // SAFETY: the voice lives across this call.
+    let voice = unsafe { &*raw.cast::<FakeRecognizer>() };
+    // SAFETY: the code under test passes a live ABI-matching config.
+    let config = unsafe { &*config };
+    let mut fake = voice.0.lock().expect("fixture");
+    fake.calls.push("generate");
+    fake.spoken.push((
+        read(text),
+        config.sid,
+        config.num_steps,
+        config.speed,
+        read(config.extra),
+    ));
+    let Some((samples, sample_rate)) = fake.audio.clone() else {
+        return std::ptr::null();
+    };
+    let audio = GeneratedAudio {
+        samples: samples.as_ptr(),
+        n: i32::try_from(samples.len()).expect("a short fixture"),
+        sample_rate,
+    };
+    Box::into_raw(Box::new(FakeAudio {
+        audio,
+        samples,
+        fixture: Arc::clone(&voice.0),
+    }))
+    .cast()
+}
+
+unsafe extern "C-unwind" fn destroy_audio(raw: *const GeneratedAudio) {
+    // SAFETY: made by generate's Box; `audio` is FakeAudio's first field.
+    let audio = unsafe { Box::from_raw(raw.cast_mut().cast::<FakeAudio>()) };
+    let mut fake = audio.fixture.lock().expect("fixture");
+    fake.calls.push("destroy audio");
+    drop(fake);
+    drop(audio.samples);
+}
+
 unsafe extern "C-unwind" fn version() -> *const c_char {
     c"2.0.1".as_ptr()
 }
@@ -313,6 +431,10 @@ fn sherpa(text: Option<&[u8]>) -> Sherpa {
             decode_stream,
             get_result,
             destroy_result,
+            create_tts: unused_create_tts,
+            destroy_tts,
+            generate,
+            destroy_audio,
             version,
             git_sha1: version,
         },
@@ -568,6 +690,124 @@ fn bad_input_is_refused_before_any_stream() {
     let max = usize::try_from(i32::MAX).expect("64-bit");
     assert_eq!(sample_count(max), Ok(i32::MAX));
     assert_eq!(sample_count(max + 1), Err(NativeError::Input));
+}
+
+fn voice_fixture() -> Scratch {
+    let scratch = Scratch::trusted("speech-voice");
+    std::fs::create_dir_all(scratch.dir()).unwrap();
+    for file in SUPERTONIC_FILES {
+        std::fs::write(scratch.dir().join(file.name), b"fixture").unwrap();
+    }
+    scratch
+}
+
+/// A fake table whose voice answers every Speak with `audio`, and its model files.
+pub(crate) fn voice_load(audio: Option<(Vec<f32>, i32)>) -> (Sherpa, Scratch) {
+    let sherpa = sherpa(None);
+    fake(&sherpa, |fake| fake.audio = audio);
+    (sherpa, voice_fixture())
+}
+
+#[test]
+fn a_voice_gets_supertonics_files_and_speaks_each_language_by_its_code() {
+    let (sherpa, models) = voice_load(Some((vec![0.0, 0.5, -1.5, 1.0], 44_100)));
+    let voice = sherpa.voice(models.dir()).expect("created");
+    for (language, extra) in [
+        (VoiceLanguage::Spanish, r#"{"lang":"es","seed":42}"#),
+        (VoiceLanguage::French, r#"{"lang":"fr","seed":42}"#),
+        (
+            VoiceLanguage::BrazilianPortuguese,
+            r#"{"lang":"pt","seed":42}"#,
+        ),
+    ] {
+        assert_eq!(
+            voice.speak("Olá.", language),
+            Ok((44_100, vec![0, 16_384, -32_767, 32_767]))
+        );
+        assert_eq!(
+            fake(&sherpa, |fake| fake.spoken.pop()),
+            Some(("Olá.".to_owned(), 0, 8, 1.0, extra.to_owned()))
+        );
+    }
+    drop(voice);
+    let files =
+        SUPERTONIC_FILES.map(|file| models.dir().join(file.name).to_str().unwrap().to_owned());
+    assert_eq!(
+        fake(&sherpa, |fake| fake.voice.clone()),
+        Some((files.to_vec(), 4, "cpu".to_owned()))
+    );
+    assert_eq!(
+        calls(&sherpa),
+        [
+            "create voice",
+            "generate",
+            "destroy audio",
+            "generate",
+            "destroy audio",
+            "generate",
+            "destroy audio",
+            "destroy voice",
+        ]
+    );
+}
+
+#[test]
+fn unusable_audio_fails_and_is_still_destroyed() {
+    let longest = 8_000 * 30;
+    for (audio, want) in [
+        (vec![0.0; longest], Ok((8_000, vec![0; longest]))),
+        (vec![0.0; longest + 1], Err(NativeError::Synthesis)),
+        (vec![], Err(NativeError::Synthesis)),
+        (vec![0.0, f32::NAN], Err(NativeError::Synthesis)),
+        (vec![f32::INFINITY], Err(NativeError::Synthesis)),
+    ] {
+        let (sherpa, models) = voice_load(Some((audio, 8_000)));
+        let voice = sherpa.voice(models.dir()).expect("created");
+        assert_eq!(voice.speak("Hola.", VoiceLanguage::Spanish), want);
+        assert_eq!(
+            calls(&sherpa),
+            ["create voice", "generate", "destroy audio"]
+        );
+    }
+    for rate in [0, -1, 48_001] {
+        let (sherpa, models) = voice_load(Some((vec![0.0], rate)));
+        let voice = sherpa.voice(models.dir()).expect("created");
+        assert_eq!(
+            voice.speak("Hola.", VoiceLanguage::Spanish),
+            Err(NativeError::Synthesis),
+            "{rate}"
+        );
+    }
+    let (sherpa, models) = voice_load(None);
+    let voice = sherpa.voice(models.dir()).expect("created");
+    assert_eq!(
+        voice.speak("Hola.", VoiceLanguage::Spanish),
+        Err(NativeError::Synthesis)
+    );
+    assert_eq!(
+        voice.speak(" ", VoiceLanguage::Spanish),
+        Err(NativeError::Input)
+    );
+    assert_eq!(calls(&sherpa), ["create voice", "generate"]);
+}
+
+#[test]
+fn a_null_voice_is_create_and_a_missing_or_changed_file_makes_no_native_call() {
+    let (sherpa, models) = voice_load(None);
+    fake(&sherpa, |fake| fake.null_recognizer = true);
+    assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Create));
+    assert_eq!(calls(&sherpa), ["create voice"]);
+    for file in &SUPERTONIC_FILES {
+        let path = models.dir().join(file.name);
+        for changed in [&b"fixturE"[..], b"fixture."] {
+            std::fs::write(&path, changed).unwrap();
+            assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Pin));
+        }
+        std::fs::write(&path, b"fixture").unwrap();
+    }
+    std::fs::remove_file(models.dir().join(SUPERTONIC_FILES[6].name)).unwrap();
+    assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Missing));
+    assert_eq!(calls(&sherpa), ["create voice"]);
 }
 
 // Staging and the held load path. The pins here are copies of a harmless system DLL under names

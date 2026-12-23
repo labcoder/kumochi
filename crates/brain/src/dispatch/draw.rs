@@ -6,7 +6,10 @@ use kumochi_protocol::message::{ConnectionKind, ModelChoice};
 use kumochi_scene::{DrawRecord, StepError, TokenError, Tokenizer, parse_draw_input};
 use sha2::{Digest as _, Sha256};
 
-use super::{Caller, DrawAction, Ledger, LedgerKey, Prepared, Step, Tool};
+use super::{
+    Caller, DrawAction, Ledger, LedgerKey, MAX_ARGS, Prepared, RunCtx, Step, Tool, ToolError,
+    ToolOutput, permitted,
+};
 use crate::context::ToolSchema;
 use crate::drawing::CallError;
 use crate::engines::ToolName;
@@ -22,7 +25,7 @@ pub(super) fn stream(
         super::DrawAction::Record { index, bytes } if record(bytes, *index).is_err() => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
-        super::DrawAction::Complete(_) => {
+        super::DrawAction::Complete(_) | super::DrawAction::Small(_) => {
             return super::Step::Answer(super::ToolOutput::Error(super::ToolError::Invalid));
         }
         _ => {}
@@ -83,6 +86,38 @@ pub(super) fn complete(
     Step::Screen {
         key,
         draw: DrawAction::Complete(draw),
+    }
+}
+
+pub(super) fn small(run: &mut RunCtx<'_>, caller: Caller, name: ToolName, args: &[u8]) -> Step {
+    if name != ToolName::Draw || matches!(caller, Caller::Mcp { .. }) {
+        return Step::Answer(ToolOutput::Error(ToolError::NotHere));
+    }
+    let key = caller.key();
+    let hash = (args.len() <= MAX_ARGS).then(|| {
+        let mut hash = Sha256::new();
+        hash.update(b"small-draw\0");
+        hash.update(args);
+        hash.finalize().into()
+    });
+    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, || hash) {
+        return step;
+    }
+    let admitted = permitted(run, key.route, name)
+        .and_then(|_| run.control.check().map_err(ToolError::from))
+        .and_then(|()| hash.ok_or(ToolError::TooLarge));
+    let hash = match admitted {
+        Ok(hash) => hash,
+        Err(error) => {
+            run.ledger.refuse(&key, name, error);
+            return Step::Answer(ToolOutput::Error(error));
+        }
+    };
+    run.ledger.reserve(&key, caller);
+    run.ledger.bind_draw(&key, hash);
+    Step::Screen {
+        key,
+        draw: DrawAction::Small(args.to_vec()),
     }
 }
 
@@ -449,6 +484,21 @@ mod tests {
             });
             assert!(in_words, "the smaller draw lacks {missing}");
         }
+    }
+
+    #[test]
+    fn the_smaller_draws_whole_examples_are_calls_the_parser_takes() {
+        let calls = SHORT
+            .lines()
+            .filter(|line| line.starts_with(r#"{"records":"#));
+        let records: Vec<_> = calls
+            .map(|call| {
+                let args = validate(call.as_bytes()).expect("a whole call");
+                args.records.into_parts().0.len()
+            })
+            .collect();
+        // The diagram in two steps, the mark in one and the evidence in two, each after a begin.
+        assert_eq!(records, [3, 2, 3]);
     }
 
     #[test]

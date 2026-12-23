@@ -429,7 +429,7 @@ impl Coordinator {
         }
         self.expose(thread, &mut effects);
         self.fence_mcp(&mut effects);
-        self.provider_sources_changed(&mut effects);
+        self.drawing_sources_changed(&mut effects);
         effects.push(Effect::RetirePreviews {
             thread: Some(thread),
         });

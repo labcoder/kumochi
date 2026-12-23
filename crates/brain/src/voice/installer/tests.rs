@@ -1136,6 +1136,25 @@ fn a_gpu_reinstall_waits_for_the_cancelled_workers_exit() {
 }
 
 #[test]
+fn a_ready_gpu_voice_that_gives_way_fails_without_a_reload() {
+    let gpu = VoicePart::SpokenRepliesGpu;
+    let (mut installer, startup) = Installer::start(
+        [Durable::Absent, Durable::Absent, Durable::Installed],
+        [Ok(false), Ok(false), Ok(true)],
+        [true; VoicePart::COUNT],
+        &[],
+        true,
+    );
+    let [Effect::Load { ask, .. }] = startup[..] else {
+        panic!("one load: {startup:?}");
+    };
+    installer.reported(gpu, report(ask, LoadEvent::Loaded));
+    assert!(installer.ready(gpu));
+    assert_eq!(installer.reported(gpu, report(ask, LoadEvent::Failed)), []);
+    assert!(!installer.ready(gpu));
+}
+
+#[test]
 fn cancel_sends_every_install_back_to_where_it_was() {
     let mut installer = fresh();
     installer.install(SpeechInput);

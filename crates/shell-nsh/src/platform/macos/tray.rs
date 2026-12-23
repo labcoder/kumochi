@@ -237,6 +237,10 @@ impl crate::platform::Dock for super::Mac {
         super::binding::place_kumo(frame, scale)
     }
 
+    fn place_puffs(frame: [i32; 4], scale: f32) -> bool {
+        super::binding::place_puffs(frame, scale)
+    }
+
     fn stand_kumo(host: Option<HostId>) -> bool {
         super::binding::stand_kumo(host).is_some()
     }

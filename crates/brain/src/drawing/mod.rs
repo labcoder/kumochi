@@ -17,7 +17,6 @@ mod ready;
 mod redraw;
 mod scenes;
 mod screen;
-#[cfg(test)]
 mod small;
 mod snapshot;
 #[cfg(test)]
@@ -41,12 +40,13 @@ use crate::coordinator::{BuildKey, Effect, Stale, StoreOp};
 use crate::engines::CallId;
 
 pub use call::{CallEnd, CallError, Remaining};
-pub(crate) use digest::{Digest, PrivateScene};
+pub(crate) use digest::Digest;
+pub use digest::PrivateScene;
 pub use io::{Reply, StoredScene, Target, Write};
 pub use prepare::{PrepareJob, Prepared, Shared};
 pub(crate) use reaccount::{ReaccountJob, Reaccounted};
 pub(crate) use redraw::RedrawPolicy;
-pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item};
+pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item, stored_small_item};
 pub use snapshot::Snapshot;
 pub(crate) use snapshot::{CHUNK_TARGET, preview_chunks};
 
@@ -104,6 +104,19 @@ pub enum Input {
         call: CallId,
         /// The typed records in tokenizer order.
         records: crate::dispatch::DrawRecords,
+    },
+    /// A local create/add call, with the eligible target set captured for its request.
+    SmallCall {
+        /// The resolved thread.
+        thread: ThreadId,
+        /// The owning build, revoked if its context is withdrawn.
+        build: BuildKey,
+        /// The host's internal call id.
+        call: CallId,
+        /// The eligible target revisions when the request was built.
+        targets: Vec<PrivateScene>,
+        /// The complete native arguments.
+        args: Vec<u8>,
     },
     /// One closed record of a streamed call, in tokenizer order.
     Record {
@@ -329,7 +342,8 @@ impl Author {
         *self == Self::Kept || self.tag().is_some()
     }
 
-    /// Whether `run` may learn nothing of a scene with this authorship but that its name is taken.
+    /// Whether a model run must not see the scene's content or owner. A compact draw may
+    /// still learn that the stage is full, and a scene name can be taken.
     fn hides_from(&self, run: &Self) -> bool {
         self.is_local() && (*self == Self::Kept || self.tag() != run.tag())
     }
@@ -394,6 +408,12 @@ enum Job {
     Work {
         key: BuildKey,
         work: Work,
+    },
+    Small {
+        build: BuildKey,
+        call: CallId,
+        targets: Vec<PrivateScene>,
+        args: Vec<u8>,
     },
     Record {
         run: RunId,
@@ -688,6 +708,23 @@ impl Drawing {
                 call::CompleteArgs::Checked(records, redraw),
                 &mut out,
             )?,
+            Input::SmallCall {
+                thread,
+                build,
+                call,
+                targets,
+                args,
+            } => self.complete_call(
+                thread,
+                build.run,
+                call,
+                call::CompleteArgs::Small {
+                    build,
+                    targets,
+                    args,
+                },
+                &mut out,
+            )?,
             Input::Record {
                 thread,
                 run,
@@ -844,7 +881,9 @@ impl Drawing {
             });
         writing
             || self.queue.iter().any(|job| {
-                matches!(job, Job::ReplyText { key, .. } | Job::Work { key, .. } if key.run == run)
+                matches!(job,
+                    Job::ReplyText { key, .. } | Job::Work { key, .. } | Job::Small { build: key, .. }
+                    if key.run == run)
                     || matches!(job, Job::Record { run: owner, .. }
                     | Job::Reject { run: owner, .. }
                     | Job::Finish { run: owner, .. } if *owner == run)
@@ -950,6 +989,12 @@ impl Drawing {
         self.pending.is_none() && self.queue.is_empty()
     }
 
+    pub(crate) fn has_queued_small(&self, build: BuildKey) -> bool {
+        self.queue
+            .iter()
+            .any(|job| matches!(job, Job::Small { build: owner, .. } if *owner == build))
+    }
+
     /// A write is in the store or a step is being laid out; an owed cut whose write failed isn't,
     /// nor is a laid-out step waiting for an owed clear.
     pub fn in_flight(&self) -> bool {
@@ -1029,6 +1074,16 @@ impl Drawing {
                         .push(Effect::DrawingReplyText { key, text, end });
                 }
                 Job::Work { key, work } => out.effects.push(Effect::DrawingWork { key, work }),
+                Job::Small {
+                    build,
+                    call,
+                    targets,
+                    args,
+                } => {
+                    if let Some(at) = self.open_call(build.run, &call) {
+                        self.intake_small(at, &targets, &args, out);
+                    }
+                }
                 Job::Record {
                     run,
                     call,
@@ -1147,6 +1202,7 @@ impl fmt::Debug for Input {
             Self::Rejected { .. } => "Rejected",
             Self::Call { .. } => "Call",
             Self::CheckedCall { .. } => "CheckedCall",
+            Self::SmallCall { .. } => "SmallCall",
             Self::Record { .. } => "Record",
             Self::CallFinished { .. } => "CallFinished",
             Self::StopScenes { .. } => "StopScenes",

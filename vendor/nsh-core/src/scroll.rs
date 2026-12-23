@@ -2858,9 +2858,14 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     }
     let (start, len) = (start.0, len.0);
-    let Some((base, pos, dim, min, max)) = host.scroll(|s, size| {
+    let Some((base, pos, dim, min, max, motion)) = host.scroll(|s, size| {
         let (min, max) = s.limits(size);
-        (s.goal(), s.offset(), s.viewport(size), min, max)
+        let motion = if s.behavior.reader_focus {
+            Motion::Reader
+        } else {
+            Motion::Other
+        };
+        (s.goal(), s.offset(), s.viewport(size), min, max, motion)
     }) else {
         return Points(0.0);
     };
@@ -2872,7 +2877,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     }
     interrupt(host);
-    animate_along(host, to, ANIMATION, Motion::Other, false, true);
+    animate_along(host, to, ANIMATION, motion, false, true);
     Points(to - base)
 }
 
