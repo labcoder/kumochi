@@ -103,8 +103,9 @@ clicks, so the app underneath keeps working. While one is on screen, Esc clears 
 (see [Esc](escape.md)). Kumochi centers each drawing in the free area beside its panel,
 shrinks it to fit, or enlarges it up to twice its canvas size when there is room. A drawing
 uses its declared canvas, or its content bounds when no canvas size was given. When a new drawing
-is added next to one that stays, it takes free room beside it, or beside what a finished one shows
-when its canvas leaves none. With no room at all, it's centered and can overlap. Moving the
+is added next to one that stays, it takes free room beside it, or beside what that one shows
+when its canvas leaves none. With too little room, for example beside an open chat, it's centered
+and can overlap. Moving the
 dock, opening or closing a typing, Threads or Settings panel, or changing the display
 re-places the drawing immediately, without redrawing its steps. When there is room, the free
 area stays clear of the open panel and reserves room for the smaller status peek even when

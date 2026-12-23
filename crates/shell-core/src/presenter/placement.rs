@@ -80,26 +80,37 @@ fn occupies_band(id: SceneId, slot: &Slot, previously_selected: &[Option<SceneId
     slot.draws_ink() || (previously_selected.contains(&Some(id)) && slot.retains_ink())
 }
 
-/// The stage box for a kept drawing whose card misses every older reserved card at its normal
-/// scale, or else misses what each finished one shows, or the whole stage when neither is there.
-/// One already `placed` on screen stays while it misses what they show, and one that covers them
-/// from the whole stage stays too: nothing shown moves for room that opened late.
+/// The stage box for a kept drawing. One already `placed` on screen stays while what it shows
+/// misses what the older ones show, or while no other place is better. Any other goes where its
+/// whole canvas misses their reserved cards at its normal scale, or else what they show, or else
+/// at the bottom of the stage if only its empty canvas covers what they show there: a drawing
+/// mostly fills its canvas from the top, so it grows away from them.
 fn kept_stage(
     stage: Rect,
     older: impl Iterator<Item = Occupied> + Clone,
     view: &SceneView,
     placed: Option<CardBand>,
 ) -> CardBand {
-    let whole = stage.into();
+    let whole = CardBand::from(stage);
     if view.card().is_none() {
         return whole;
     }
-    let beside = clear_stage(stage, older.clone().map(|[_, shown]| shown), view);
-    if let Some(placed) = placed.filter(|_| beside == placed) {
+    let shown = older.clone().map(|[_, shown]| shown);
+    let card_in = |band| view.layout().card_in_band(stage, band);
+    let misses = |band: &CardBand| {
+        let mut shown = shown.clone();
+        card_in(*band).is_some_and(|card| shown.all(|(older, _)| !card.0.intersects(older.0)))
+    };
+    if let Some(placed) = placed.filter(misses) {
         return placed;
     }
     clear_stage(stage, older.map(|[reserved, _]| reserved), view)
-        .or(beside.filter(|_| placed != Some(whole)))
+        .or_else(|| {
+            let (_, canvas) = view.card_geometry().filter(|_| placed != Some(whole))?;
+            clear_stage(stage, shown.clone(), view)
+                .or_else(|| Some(whole.bottom(canvas)).filter(misses))
+        })
+        .or(placed.filter(|&band| card_in(band).is_some()))
         .unwrap_or(whole)
 }
 
@@ -159,6 +170,21 @@ impl Presenter {
         })
     }
 
+    /// Until when a kept drawing's first ink waits to learn how far an older one reaches, if it
+    /// does: an older one that is stopped, failed or gone is not waited for.
+    pub(super) fn waits_for_older(&self, id: SceneId) -> Option<std::time::Instant> {
+        let scene = self.scenes.get(&id)?;
+        if scene.view.activated() > 0 || !keeps_others(scene.state.view().header()) {
+            return None;
+        }
+        self.scenes
+            .range(..id)
+            .map(|(_, older)| older)
+            .filter(|older| older.cut == super::Cut::Open && !older.skipping && older.unprepared())
+            .filter_map(|older| older.awaited_until)
+            .max()
+    }
+
     /// Where a kept drawing goes, given the drawings already on `screen`.
     pub(super) fn stage_for(
         &self,
@@ -205,31 +231,19 @@ impl Presenter {
         Some((stage, kept_stage(stage, older, view, None)))
     }
 
-    pub(super) fn refresh_kept_after(
-        &mut self,
-        id: SceneId,
-        before: Option<Occupied>,
-        after: Option<Occupied>,
-    ) {
-        let lost_ink = self
+    pub(super) fn refresh_kept_after(&mut self, id: SceneId, shows: bool) {
+        if let Some(selected) = self
             .selected_cards
             .iter_mut()
             .find(|slot| **slot == Some(id))
-            .is_some_and(|selected| {
-                let still_selected = after.is_some()
-                    && self
-                        .frames
-                        .borrow()
-                        .selected_slots()
-                        .any(|(peer, slot, _)| peer == id && slot.retains_ink());
-                if !still_selected {
-                    *selected = None;
-                }
-                !still_selected
-            });
-        if lost_ink || before != after {
-            self.reflow(Excluded(id), self.selected_cards);
+        {
+            let frames = self.frames.borrow();
+            let mut kept = frames.selected_slots().filter(|_| shows);
+            if !kept.any(|(peer, slot, _)| peer == id && slot.retains_ink()) {
+                *selected = None;
+            }
         }
+        self.reflow(Excluded(id), self.selected_cards);
     }
 
     pub(super) fn reflow_selection(&mut self) {

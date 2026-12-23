@@ -693,11 +693,7 @@ impl Presenter {
     pub fn stop_owned(&mut self, run: RunId, now: Instant) -> Result<Vec<Effect>, Broken> {
         let mut owned = [None; MAX_VISIBLE_SCENES];
         for (slot, (id, scene)) in owned.iter_mut().zip(&self.scenes) {
-            if scene.activation.owned_by(run)
-                || scene.running.as_ref().is_some_and(|work| work.run == run)
-                || scene.ready.iter().any(|work| work.run == run)
-                || scene.queue.iter().any(|work| work.run == run)
-            {
+            if scene.worked_by(run) {
                 *slot = Some(*id);
             }
         }
@@ -1024,6 +1020,14 @@ impl Presenter {
             ..
         } = lane;
         let fenced = self.fenced.is_some_and(|fenced| run <= fenced);
+        // A run writes its draw calls in order: this one's step means the earlier are written.
+        for (_, older) in self.scenes.range_mut(..id) {
+            if older.worked_by(run) {
+                let revision = older.state.view().revision();
+                older.drawn_at.get_or_insert(revision);
+                older.awaited_until.get_or_insert(now + DEADLINE);
+            }
+        }
         let scene = self.scenes.get_mut(&id).ok_or(Broken::Order)?;
         let candidate = result.ok_or(Broken::Step)?.map_err(|_| Broken::Step)?;
         let preparation = scene
@@ -1121,7 +1125,6 @@ impl Presenter {
             StopOutcome::Cleared => None,
         };
         if let Some(rest) = rest {
-            let before = scene.occupied();
             let mut view = placement::resting_view(
                 &rest,
                 scene.state.view().activated(),
@@ -1160,8 +1163,8 @@ impl Presenter {
                 self.release(id);
                 self.forget(id, out);
             } else {
-                let after = self.scenes[&id].occupied();
-                self.refresh_kept_after(id, before, after);
+                let shows = self.scenes[&id].view.card().is_some();
+                self.refresh_kept_after(id, shows);
             }
         } else {
             self.release(id);
@@ -1402,7 +1405,6 @@ impl Presenter {
         if let Some(mut scene) = self.scenes.remove(&id) {
             scene.halt();
             let bytes = scene.held();
-            let before = scene.occupied();
             let Scene {
                 state,
                 rest,
@@ -1413,7 +1415,7 @@ impl Presenter {
             state.release(&mut self.global).expect(BOUND);
             let frame = self.frames.borrow_mut().take(id);
             drop(Deferred::new((rest, view, frame, activation), bytes));
-            self.refresh_kept_after(id, before, None);
+            self.refresh_kept_after(id, false);
         }
     }
 

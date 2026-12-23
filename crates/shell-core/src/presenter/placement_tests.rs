@@ -458,14 +458,14 @@ fn the_placement_count_rises_for_each_pose_placed_again_and_for_nothing_else() {
     acknowledge(&mut presenter, LIVE, 3, cut.cut.clone(), now).expect("cut the delayed rectangle");
     assert_eq!(
         placements(&presenter),
-        moved + 1,
-        "the kept peer moved in the cut"
+        moved,
+        "a cut that frees room moves nothing already drawn"
     );
 
     assert!(presenter.set_stage(stage()));
     assert_eq!(
         placements(&presenter),
-        moved + 3,
+        moved + 2,
         "a stage change places both again"
     );
 }
@@ -2025,38 +2025,217 @@ fn a_drawing_beside_what_the_first_shows_stays_when_a_wider_place_opens() {
     assert_eq!(settled(&mut presenter), [first, third, fourth]);
 }
 
-/// Mutations: count a drawing as finished before its call ends, or before its last step shows;
-/// move a drawing that is on screen over another at its own next step.
+/// Mutations: count a drawing as written before a later one of its run draws, or when another
+/// run's does; move a drawing that is on screen over another at its own next step.
 #[test]
-fn a_drawing_shown_while_the_first_is_still_drawn_never_jumps() {
+fn a_drawing_shown_over_another_runs_unfinished_one_never_jumps() {
     let (mut presenter, now) = live();
     presenter.set_stage(DISPLAY);
-    let [second, third] = [1, 2].map(|more| SceneId(LIVE.0 + more));
+    let next = SceneId(LIVE.0 + 1);
     begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
-    begin_row(&mut presenter, RUN, second, Others::Keep, now);
+    begin_row(&mut presenter, RunId(6), next, Others::Keep, now);
     assert_eq!(settled(&mut presenter), [CENTRED, CENTRED], "as before");
 
-    // Its last step is here but not on screen when its call ends.
-    let last = commit(&mut presenter, LIVE, 1, row("r1", 60), now).expect("commit");
     end(&mut presenter, LIVE, now);
-    end(&mut presenter, second, now);
-    activate_step(&mut presenter, second, 1, row("r1", 60), now);
-    begin_row(&mut presenter, RUN, third, Others::Keep, now);
-    let lower = down(CENTRED, 100.0);
+    end(&mut presenter, next, now);
+    activate_step(&mut presenter, next, 1, row("r1", 60), now);
     assert_eq!(
         settled(&mut presenter),
-        [CENTRED, CENTRED, lower, CENTRED],
-        "the first can still grow"
-    );
-
-    show(&mut presenter, LIVE, 1, last, now);
-    activate_step(&mut presenter, second, 2, row("r2", 30), now);
-    let middle = down(CENTRED, 40.0);
-    assert_eq!(
-        settled(&mut presenter),
-        [CENTRED, lower, CENTRED, lower, middle, CENTRED],
+        [CENTRED, CENTRED, down(CENTRED, 100.0)],
         "finishing the first moves nothing already on screen"
     );
+}
+
+/// The stage under the dock on a 2560 by 1440 display: a centred canvas starts at 412.5.
+const UNDER_DOCK: Rect = Rect {
+    origin: Vec2::new(32.0, 177.0),
+    size: Vec2::new(2496.0, 1191.0),
+};
+
+fn begin_empty(presenter: &mut Presenter, id: SceneId, others: Others, now: std::time::Instant) {
+    let mut header = header();
+    header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+    header.begin.others = others;
+    header.begin.size = Some([600.0, 360.0].map(|axis| axis.try_into().expect("canvas axis")));
+    let begin = DataToShell::SceneBegin { scene: id, header };
+    data(presenter, begin, now).expect("begin");
+}
+
+fn prepare_row(
+    presenter: &mut Presenter,
+    id: SceneId,
+    index: u32,
+    y: u16,
+    now: std::time::Instant,
+) {
+    let effects = commit(presenter, id, index, row(&format!("r{index}"), y), now).expect("commit");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepare");
+}
+
+/// Mutations: count a drawing as unfinished until its call ends; leave out the steps it hasn't
+/// shown; ask for room for the second one's whole canvas.
+#[test]
+fn two_drawings_of_one_reply_stay_apart_in_either_order_and_never_move() {
+    // Below a card whose last row is at 20 a canvas's 760 fits. Below one at 55 only 745 is left.
+    for [first, second] in [[20, 55], [55, 20]] {
+        for together in [true, false] {
+            let (mut presenter, now) = live();
+            presenter.set_stage(UNDER_DOCK);
+            let ids = [LIVE, SceneId(LIVE.0 + 1)];
+            let consume = |presenter: &mut Presenter, id, index| {
+                presenter
+                    .consume_ready(id, index, now, 0, 0)
+                    .expect("activate");
+                settled(presenter)
+            };
+            for (id, others, last) in [
+                (ids[0], Others::Clear, first),
+                (ids[1], Others::Keep, second),
+            ] {
+                begin_empty(&mut presenter, id, others, now);
+                for (index, y) in [(0, 10), (1, last)] {
+                    prepare_row(&mut presenter, id, index, y, now);
+                    if !together {
+                        consume(&mut presenter, id, index);
+                    }
+                }
+                if !together {
+                    end(&mut presenter, id, now);
+                }
+            }
+            if together {
+                consume(&mut presenter, ids[0], 0);
+                let shown = consume(&mut presenter, ids[1], 0);
+                consume(&mut presenter, ids[0], 1);
+                let drawn = consume(&mut presenter, ids[1], 1);
+                assert_eq!([drawn[0], drawn[2]], shown[..], "nothing shown moves");
+                for id in ids {
+                    end(&mut presenter, id, now);
+                }
+            }
+            let drawn = settled(&mut presenter);
+            let [upper, lower] = [&drawn[..2], &drawn[2..]].map(|rows| rows[0].union(rows[1]));
+            assert_eq!(upper.origin, Vec2::new(1080.0, 432.5));
+            assert!(
+                lower.origin.y >= upper.max().y + 40.0,
+                "their cards are apart: {first} then {second}, together: {together}"
+            );
+        }
+    }
+}
+
+/// Mutation: put the second drawing at the bottom though it still covers what the first shows.
+#[test]
+fn two_drawings_on_a_stage_too_short_for_both_are_centred_and_never_move() {
+    let (mut presenter, now) = live();
+    // The same display with the chat open.
+    presenter.set_stage(at(32.0, 597.0, 2496.0, 771.0));
+    let next = SceneId(LIVE.0 + 1);
+    let centred = down(CENTRED, 282.5);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    begin_row(&mut presenter, RUN, next, Others::Keep, now);
+    assert_eq!(settled(&mut presenter), [centred; 2]);
+    activate_step(&mut presenter, next, 1, row("r1", 60), now);
+    end(&mut presenter, LIVE, now);
+    end(&mut presenter, next, now);
+    assert_eq!(
+        settled(&mut presenter),
+        [centred, centred, down(centred, 100.0)]
+    );
+}
+
+/// Mutation: centre a drawing that grows into another when no other place is clear.
+#[test]
+fn a_drawing_that_grows_into_another_with_nowhere_clear_to_go_stays() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(UNDER_DOCK);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    activate_step(&mut presenter, LIVE, 1, row("r1", 55), now);
+    begin_row(&mut presenter, RUN, next, Others::Keep, now);
+    let before = settled(&mut presenter);
+    assert_eq!(before[2].origin, Vec2::new(1080.0, 648.0), "at the bottom");
+    activate_step(&mut presenter, next, 1, row("r1", 0), now);
+    let after = settled(&mut presenter);
+    assert_eq!(after[..3], before[..]);
+    assert_eq!(
+        after[3],
+        down(before[2], -20.0),
+        "its card now covers the first's"
+    );
+}
+
+/// Mutations: don't wait; wait past the limit, or for a drawing that is gone, stopped or another
+/// run's; sleep past the end of the wait.
+#[test]
+fn a_second_drawing_waits_briefly_for_the_firsts_steps() {
+    let next = SceneId(LIVE.0 + 1);
+    let shown = |presenter: &Presenter| presenter.scenes[&next].view.activated();
+    let ms = std::time::Duration::from_millis;
+    let waiting = |run: RunId| {
+        let (mut presenter, now) = live();
+        presenter.set_stage(UNDER_DOCK);
+        begin_empty(&mut presenter, LIVE, Others::Clear, now);
+        prepare_row(&mut presenter, LIVE, 0, 10, now);
+        let late = commit(&mut presenter, LIVE, 1, row("r1", 60), now).expect("commit");
+        begin_empty(&mut presenter, next, Others::Keep, now);
+        let effects = commit_as(&mut presenter, run, next, 0, row("r0", 10), now).expect("commit");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepare");
+        let generation = presenter.generation.expect("live");
+        presenter.advance(generation, now).expect("advance");
+        (presenter, now, generation, only_job(late))
+    };
+
+    let (mut presenter, now, generation, late) = waiting(RUN);
+    assert_eq!(shown(&presenter), 0);
+    let ready = now + ms(20);
+    presenter
+        .completed(late.run(&mut Shaper), ready)
+        .expect("prepare");
+    assert!(presenter.next_wake(ready).is_some_and(|at| at <= ready));
+    presenter.advance(generation, ready).expect("advance");
+    assert_eq!(shown(&presenter), 1, "the first's last step is ready");
+
+    let (mut presenter, now, generation, _never) = waiting(RUN);
+    let [before, limit] = [249, 250].map(|after| now + ms(after));
+    presenter.advance(generation, before).expect("advance");
+    assert_eq!(shown(&presenter), 0);
+    presenter.sample(60_000);
+    assert_eq!(presenter.next_wake(before), Some(limit));
+    presenter.advance(generation, limit).expect("advance");
+    assert_eq!(shown(&presenter), 1, "it never becomes ready");
+    let drawn = settled(&mut presenter);
+    assert_eq!(drawn[0], drawn[1], "so how far it reaches isn't known");
+
+    let (mut presenter, now, generation, _never) = waiting(RUN);
+    let scenes = vec![LIVE];
+    data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("removed");
+    presenter.advance(generation, now).expect("advance");
+    assert_eq!(shown(&presenter), 1, "the first is dismissed");
+
+    let (mut presenter, now, generation, _never) = waiting(RUN);
+    presenter.stop(RUN, now).expect("stop");
+    presenter
+        .advance(generation, now + ms(250))
+        .expect("advance");
+    assert_eq!(shown(&presenter), 0, "Stop ends the second too");
+    assert!(presenter.waits_for_older(next).is_none());
+
+    let (mut presenter, now, ..) = waiting(RUN);
+    presenter.clear(now).expect("clear");
+    assert!(presenter.scenes.is_empty(), "erase takes both");
+
+    let (mut presenter, now, _, _never) = waiting(RunId(6));
+    assert_eq!(shown(&presenter), 1, "another run's doesn't wait");
+    let third = SceneId(LIVE.0 + 2);
+    begin_empty(&mut presenter, third, Others::Keep, now);
+    prepare_row(&mut presenter, third, 0, 10, now);
+    let waits = [next, third].map(|id| presenter.waits_for_older(id));
+    assert_eq!(waits, [None, Some(now + ms(250))], "only first ink waits");
 }
 
 /// Mutation: place again only the drawings after the one about to show.
@@ -2066,8 +2245,23 @@ fn a_drawing_not_yet_shown_when_the_first_finishes_goes_beside_it() {
     presenter.set_stage(DISPLAY);
     begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
     assert_eq!(settled(&mut presenter), [CENTRED]);
-    begin_row(&mut presenter, RUN, SceneId(LIVE.0 + 1), Others::Keep, now);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RunId(6), next, Others::Keep, now);
     end(&mut presenter, LIVE, now);
+    assert_eq!(settled(&mut presenter), [CENTRED, BELOW]);
+}
+
+/// Mutations: ignore the end of the first's call; count it as unwritten again once an edit ends.
+#[test]
+fn a_later_runs_drawing_goes_beside_a_finished_one_even_while_an_edit_waits() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(DISPLAY);
+    let next = SceneId(LIVE.0 + 1);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    end(&mut presenter, LIVE, now);
+    let _unprepared = commit(&mut presenter, LIVE, 1, row("r1", 40), now).expect("commit");
+    end(&mut presenter, LIVE, now);
+    begin_row(&mut presenter, RunId(6), next, Others::Keep, now);
     assert_eq!(settled(&mut presenter), [CENTRED, BELOW]);
 }
 

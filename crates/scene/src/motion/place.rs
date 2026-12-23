@@ -76,6 +76,15 @@ impl SceneView {
             .map(|(card, _)| self.layout.drawn_card(card, scale))
     }
 
+    /// The card round what this view will show once a later step leaves it at `layout`.
+    pub fn card_after(&self, layout: &LayoutState) -> Option<CardRect> {
+        let placement = self.placement.for_layout(layout);
+        let Fit::Stage { card, .. } = placement.fit else {
+            return None;
+        };
+        Some(layout.drawn_card(card, placement.transform.0[0]))
+    }
+
     /// The card of the whole fit, a declared canvas's empty parts included, which the drawing
     /// reserves on the host's stage, and its unrounded bounds for cutting free bands.
     pub fn card_geometry(&self) -> Option<(CardRect, CardBand)> {

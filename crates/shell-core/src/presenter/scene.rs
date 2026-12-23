@@ -104,8 +104,10 @@ pub(super) struct Scene {
     /// The palette it began in: every step it prepares keeps it, so a look change waits for the
     /// next scene.
     pub(super) theme: Arc<Theme>,
-    /// The revision its first draw call ended at, or zero once it was stopped or reopened.
+    /// The revision its first draw call was written up to, or zero once it was stopped or reopened.
     pub(super) drawn_at: Option<u32>,
+    /// When a newer kept drawing stops waiting for its steps to be prepared.
+    pub(super) awaited_until: Option<Instant>,
 }
 
 /// A prepared result, with the worker's full charge of its layout for when it becomes rest.
@@ -181,12 +183,16 @@ impl Out {
 
 impl Scene {
     pub(super) fn occupied(&self) -> Option<Occupied> {
-        // Finished once its first draw call ended and every step of that call has started.
-        if self.drawn_at.is_some_and(|at| self.view.activated() >= at) {
-            finished(&self.view)
-        } else {
-            self.view.card_geometry().map(|reserved| [reserved; 2])
+        let [reserved, (shown, _)] = finished(&self.view)?;
+        if self.drawn_at.is_none() || self.unprepared() {
+            return Some([reserved; 2]);
         }
+        let all = self
+            .ready
+            .iter()
+            .filter_map(|ready| self.view.card_after(&ready.step.after))
+            .fold(shown.0, |all, card| all.union(card.0));
+        Some([reserved, (kumochi_scene::layout::CardRect(all), all.into())])
     }
 
     #[expect(
@@ -214,6 +220,7 @@ impl Scene {
         let drawn_at = (state.view().activated() > 0).then_some(0);
         Self {
             drawn_at,
+            awaited_until: None,
             activation,
             retained,
             paint: rest.paint_work(),
@@ -244,6 +251,21 @@ impl Scene {
             (None, Some(ticket)) => Some((ticket.eligible_at?, ticket.run, ticket.index)),
             (None, None) => None,
         }
+    }
+
+    /// Whether its first draw call is written but has a step neither on screen nor prepared, so
+    /// what it will show isn't known yet.
+    pub(super) fn unprepared(&self) -> bool {
+        let prepared = self.view.activated() as usize + self.ready.len();
+        self.drawn_at.is_some_and(|at| prepared < at as usize)
+    }
+
+    /// Whether `run` drew what it shows last, or has a step waiting here.
+    pub(super) fn worked_by(&self, run: RunId) -> bool {
+        self.activation.owned_by(run)
+            || self.running.as_ref().is_some_and(|work| work.run == run)
+            || self.ready.iter().any(|work| work.run == run)
+            || self.queue.iter().any(|work| work.run == run)
     }
 
     /// Whether the next step's predecessor is ready and the window has a position for it.
