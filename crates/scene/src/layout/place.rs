@@ -22,6 +22,8 @@ pub struct CardRect(pub Rect);
 pub struct CardBand {
     min: [f64; 2],
     max: [f64; 2],
+    /// The most a drawing may be scaled here: infinite for its usual size.
+    pub most: f32,
 }
 
 impl From<Rect> for CardBand {
@@ -33,6 +35,7 @@ impl From<Rect> for CardBand {
                 min[0] + f64::from(rect.size.x),
                 min[1] + f64::from(rect.size.y),
             ],
+            most: f32::INFINITY,
         }
     }
 }
@@ -74,19 +77,19 @@ impl CardBand {
         [
             Self {
                 min: [x, occupied_bottom],
-                max: self.max,
+                ..self
             },
             Self {
-                min: self.min,
                 max: [right, top],
+                ..self
             },
             Self {
-                min: self.min,
                 max: [left, bottom],
+                ..self
             },
             Self {
                 min: [occupied_right, y],
-                max: self.max,
+                ..self
             },
         ]
     }
@@ -170,7 +173,7 @@ fn project_card(
     max_scale: f32,
     band: CardBand,
 ) -> (Placed, CardBand, bool) {
-    let max_scale = f64::from(max_scale);
+    let max_scale = f64::from(max_scale.min(band.most));
     let pad = 2.0 * f64::from(CARD_PAD);
     let fit = |available: f64, length: f32| {
         if length <= 0.0 {
@@ -203,21 +206,44 @@ fn project_card(
         CardBand {
             min: [x.min, y.min],
             max: [x.max, y.max],
+            ..band
         },
         x.fits && y.fits,
     )
 }
 
 impl LayoutState {
-    /// Centers the full-stage fit in a band if both padded axes fit at that scale.
-    pub fn place_in_band(&self, stage: Rect, band: CardBand) -> Option<Placed> {
-        let (placed, _, fits) = self.project_in_band(stage.into(), band);
-        fits.then_some(placed)
+    /// Centers the full-stage fit in a band if both padded axes fit at that scale, with the
+    /// card's unrounded bounds.
+    pub fn place_in_band(&self, stage: Rect, band: CardBand) -> Option<(Placed, CardBand)> {
+        let (placed, edges, fits) = self.project_in_band(stage.into(), band);
+        fits.then_some((placed, edges))
+    }
+
+    /// The scale that fits the whole drawing with its pad into `band`, never rounded up.
+    pub fn scale_in(&self, band: CardBand) -> f32 {
+        let (placed, ..) = self.project_in_band(band, band);
+        placed.transform.0[0].next_down()
+    }
+
+    /// The size of the smallest words drawn, before the presentation scale: infinite for none.
+    pub fn smallest_words(&self) -> f32 {
+        let sizes = self.objects.values().flat_map(|object| {
+            let pose = self.resting_transform(object.item.handle);
+            let [a, b, c, d, ..] = pose.unwrap_or_default().0;
+            let scale = (a * d - b * c).abs().sqrt();
+            let primitives = object.item.primitives.iter();
+            primitives.filter_map(move |primitive| match primitive {
+                Prim::Text { style, .. } => Some(style.size * scale),
+                _ => None,
+            })
+        });
+        sizes.fold(f32::INFINITY, f32::min)
     }
 
     /// The card round what is drawn once [`Self::place_in_band`] puts it in a band.
     pub fn card_in_band(&self, stage: Rect, band: CardBand) -> Option<CardRect> {
-        let placed = self.place_in_band(stage, band)?;
+        let (placed, _) = self.place_in_band(stage, band)?;
         Some(self.drawn_card(placed.card, placed.transform.0[0]))
     }
 

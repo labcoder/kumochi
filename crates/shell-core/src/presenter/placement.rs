@@ -1,5 +1,8 @@
 //! Host geometry changes re-place existing views without restarting their clocks or preparing.
-use std::ops::Bound::{self, Excluded, Included, Unbounded};
+use std::{
+    cell::Cell,
+    ops::Bound::{self, Excluded, Included, Unbounded},
+};
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
@@ -94,14 +97,16 @@ fn occupies_band(id: SceneId, slot: &Slot, previously_selected: &[Option<SceneId
 /// misses what the older ones show, or while no other place is better. Any other goes where its
 /// whole canvas misses their reserved cards at its normal scale, or else what they show, or else
 /// at the bottom of the stage if only its empty canvas covers what they show there: a drawing
-/// mostly fills its canvas from the top, so it grows away from them.
+/// mostly fills its canvas from the top, so it grows away from them. One not
+/// `placed` can be made smaller instead. A placed one keeps its size.
 fn kept_stage(
     stage: Rect,
     older: impl Iterator<Item = Occupied> + Clone,
     view: &SceneView,
     placed: Option<CardBand>,
 ) -> CardBand {
-    let whole = CardBand::from(stage);
+    let mut whole = CardBand::from(stage);
+    whole.most = placed.map_or(whole.most, |placed| placed.most);
     if view.card().is_none() {
         return whole;
     }
@@ -114,22 +119,51 @@ fn kept_stage(
     if let Some(placed) = placed.filter(misses) {
         return placed;
     }
-    clear_stage(stage, older.map(|[reserved, _]| reserved), view)
+    clear_stage(stage, whole, older.map(|[reserved, _]| reserved), view)
         .or_else(|| {
-            let (_, canvas) = view.card_geometry().filter(|_| placed != Some(whole))?;
-            clear_stage(stage, shown.clone(), view)
+            let canvas = view.layout().place_in_band(stage, whole);
+            let (_, canvas) = canvas.filter(|_| placed != Some(whole))?;
+            clear_stage(stage, whole, shown.clone(), view)
                 .or_else(|| Some(whole.bottom(canvas)).filter(misses))
         })
         .or(placed.filter(|&band| card_in(band).is_some()))
+        .or_else(|| smaller(stage, whole, shown.clone(), view).filter(|_| placed.is_none()))
         .unwrap_or(whole)
+}
+
+/// The least a drawing is shrunk to, as a share of its usual size.
+const LEAST_SIZE: f32 = 0.6;
+/// The least its words are shrunk to, in logical pixels.
+const LEAST_WORDS: f32 = 12.0;
+
+/// The clear region that keeps a drawing largest, at the size that fits it there, unless that is
+/// too small.
+fn smaller(
+    stage: Rect,
+    whole: CardBand,
+    older: impl Iterator<Item = Obstacle> + Clone,
+    view: &SceneView,
+) -> Option<CardBand> {
+    let layout = view.layout();
+    let best = Cell::new(None::<CardBand>);
+    free_region(whole, older, &|mut region| {
+        region.most = layout.scale_in(region);
+        let fits = layout.place_in_band(stage, region).is_some();
+        if fits && best.get().is_none_or(|best| region.most > best.most) {
+            best.set(Some(region));
+        }
+        false
+    });
+    let least = (layout.scale_in(whole) * LEAST_SIZE).max(LEAST_WORDS / layout.smallest_words());
+    best.get().filter(|best| best.most >= least)
 }
 
 fn clear_stage(
     stage: Rect,
+    whole: CardBand,
     older: impl Iterator<Item = Obstacle> + Clone,
     view: &SceneView,
 ) -> Option<CardBand> {
-    let whole = stage.into();
     let obstacles = older.clone();
     let clear = |card: CardRect| {
         obstacles
@@ -139,10 +173,13 @@ fn clear_stage(
     let fits = |region| {
         view.layout()
             .place_in_band(stage, region)
-            .is_some_and(|placed| clear(placed.card))
+            .is_some_and(|(placed, _)| clear(placed.card))
     };
-    if let Some(current_stage) = view.band().filter(|&band| fits(band)) {
-        return Some(current_stage);
+    if let Some(mut current_stage) = view.band() {
+        current_stage.most = whole.most;
+        if fits(current_stage) {
+            return Some(current_stage);
+        }
     }
     if fits(whole) {
         return Some(whole);

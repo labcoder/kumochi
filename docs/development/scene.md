@@ -224,9 +224,10 @@ step can fill it. A later edit doesn't make it unwritten. The first search count
 too, so an older drawing never grows into a newer one through a step that was already known.
 
 A kept drawing that isn't on screen yet, or that a stage change places afresh, also counts the
-older drawings of its own run that show no ink yet, because their entrance is delayed or their first step hasn't started. Its first ink waits
-while one of them has unprepared steps or is still replacing another drawing, for at most 250 ms
-after its own first step arrived, and not at all once that one is stopped, failed or gone.
+older drawings of its own run that show no ink yet, because their entrance is delayed or their
+first step hasn't started. Its first ink waits while one of them has unprepared steps or is still
+replacing another drawing, for at most 250 ms after its own first step arrived, and not at all
+once that one is stopped, failed or gone.
 
 If that fails too, the new drawing goes to the bottom of the stage when only empty parts of its
 canvas would cover what the older ones show. Its canvas stays on the stage, and a drawing mostly
@@ -237,10 +238,17 @@ A kept drawing on screen doesn't move for a place that opens later. One that had
 an older drawing stays there too when that one finishes; a stage change or a recovery places it
 afresh.
 
-If none fits, the drawing is centered on the whole stage and can
+If none fits and the drawing isn't on screen yet, or a stage change places it afresh, it is made
+smaller: of the bands beside what the older ones show, it takes the one that keeps it largest. It
+is never made smaller than 60% of its full-stage scale, or so small that words in its steps so far
+are under 12 logical pixels. It keeps that scale limit through later steps and in any new band,
+even when room opens, until the next stage change. Growing past its canvas can still shrink it to
+fit the stage, as it does any drawing. A recovery sizes it afresh.
+
+If that is too small, the drawing is centered on the whole stage at its full-stage scale and can
 overlap older ones; its backing is then left out when it would draw over an older
 picture's own card, so a forced overlap never hides the older drawing. The presenter never
-shrinks the new drawing or moves an older one to make room. Recovery and stage changes place up to four drawings in scene order.
+moves or shrinks an older one to make room. Recovery and stage changes place up to four drawings in scene order.
 An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
 if the set of cards selected to draw changes, and the drawing about to show for the first time,
 since an older one can have been written after it was placed. Another run's drawing with no ink yet, or a
