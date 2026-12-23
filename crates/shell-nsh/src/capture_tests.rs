@@ -1650,8 +1650,7 @@ fn an_open_that_fails_after_its_lease_ended_revokes_no_later_lease() {
     assert_eq!(sent(&heard).len(), 0);
 }
 
-/// No slot covers Kumo's own window, so a capture and a pull refuse each other for as long as the
-/// other may still show or see it. Mutations: read only the held pull; admit a pull under a lease.
+/// A capture and a pull refuse each other for as long as the other may still show or see him move. Mutations: read only the held pull; admit a pull under a lease.
 #[test]
 fn a_capture_and_a_pull_refuse_each_other() {
     let now = Instant::now();
@@ -1684,4 +1683,83 @@ fn a_capture_and_a_pull_refuse_each_other() {
     let restore = asks(&mut shell);
     land(&mut shell, restore, now);
     assert!(grab(&mut shell, 10));
+}
+
+/// Seated, he is left out of a capture in his own slot. Mutations: refuse while he sits, for hours;
+/// admit one as he settles, as he flies home or with no window of his own; grant one with his window
+/// missing, or gone for another before it is covered.
+#[test]
+fn a_capture_leaves_out_a_seated_kumo_and_waits_while_he_moves() {
+    let start = Instant::now();
+    let now = start + Duration::from_secs(1);
+    let seated = |window: bool| {
+        let (mut shell, heard) = connected(now);
+        shell.pulls = pull::KumoPull::enabled();
+        let open = Some(kumochi_shell_core::presence::geometry::peek::Visibility::Open);
+        let g = DockGeometry::new(Position::TopCenter, [0, 0, 800, 600], 1.0, open);
+        shell.pulls.placed(g, start);
+        assert!(shell.pulls.grab(7, pull::Origin::Dock, [400, 60], start));
+        if window {
+            shell.pulls.window_opened();
+        }
+        let body = kumochi_shell_core::presence::kumo::Body {
+            floor: [300.0, 200.0],
+            width: 32.0,
+        };
+        let seat = seat::Perched { revision: 1, body };
+        shell.pulls.step(pointer::PullInput::Landed(seat), start);
+        (shell, heard)
+    };
+    let busy = Err(Refusal::Busy);
+    let full = kumochi_shell_core::presence::kumo::Motion::Full;
+
+    for (kumo, stand) in [
+        (
+            [Reply::Read(Some(Held { life: 90 })), Reply::Done],
+            Stand::Granted,
+        ),
+        (
+            [Reply::Read(Some(Held { life: 90 })), Reply::Gone],
+            Stand::Restoring,
+        ),
+        ([Reply::Read(None), Reply::Done], Stand::Idle),
+    ] {
+        let (mut shell, _heard) = seated(true);
+        assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy, "settling");
+        shell.pulls.sample(now, full);
+        assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+        let (his, others): (Vec<_>, Vec<_>) = asks(&mut shell)
+            .into_iter()
+            .partition(|(ask, _)| ask.slot == Slot::Kumo);
+        read(&mut shell, others, 0, now);
+        for out in his {
+            reply(&mut shell, out, kumo[0], now);
+        }
+        for out in asks(&mut shell) {
+            let covered = if out.0.slot == Slot::Kumo {
+                kumo[1]
+            } else {
+                Reply::Done
+            };
+            reply(&mut shell, out, covered, now);
+        }
+        assert_eq!(shell.capture.stand(), stand);
+    }
+
+    let (mut shell, _heard) = seated(true);
+    shell.pulls.sample(now, full);
+    shell.pulls.perched(None, now);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        busy,
+        "going home"
+    );
+
+    let (mut shell, _heard) = seated(false);
+    shell.pulls.sample(now, full);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        busy,
+        "on the peek's"
+    );
 }

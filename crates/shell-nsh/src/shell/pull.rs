@@ -222,7 +222,13 @@ impl KumoPull {
         }
     }
 
-    /// Whether he is off the peek or still has a window of his own, which no capture leaves out.
+    /// Whether a capture must wait for him. One leaves his own window out, but only while he sits
+    /// still in it: only a pull opens it, and a capture admitted first refuses the pull.
+    pub(crate) fn blocks_capture(&self) -> bool {
+        self.0.live.get().is_some() || self.0.seat.get().is_some() != self.0.window.get()
+    }
+
+    /// Whether he is off the peek or still has a window of his own.
     pub(crate) fn away(&self) -> bool {
         self.0.live.get().is_some() || self.0.seat.get().is_some() || self.0.window.get()
     }
