@@ -38,10 +38,10 @@ mod store_op;
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::mcp::draft::draft_launch;
-#[cfg(test)]
-pub(crate) use tests::routes::pictured_claude_run;
 #[cfg(all(test, windows))]
 pub(crate) use tests::routes::{built_for, pictured_run};
+#[cfg(test)]
+pub(crate) use tests::routes::{pictured_claude_run, sent_on_built};
 #[cfg(test)]
 pub(crate) use tests::speech::speaking;
 mod thread_op;

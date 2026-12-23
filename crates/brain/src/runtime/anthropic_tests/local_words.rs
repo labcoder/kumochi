@@ -1117,7 +1117,7 @@ fn stored_for(scratch: &Scratch, run: RunId) -> (bool, Option<String>, String) {
 }
 
 /// Words sent on are stored as the cloud's as soon as their request goes out, while its reply is still
-/// to come. Mutation: don't tell the send that it carries them.
+/// to come. Mutation: mark them when the reply starts.
 #[tokio::test]
 async fn words_sent_on_are_the_clouds_as_they_go_out() {
     let scratch = Scratch::new("local-sent-on-going-out");

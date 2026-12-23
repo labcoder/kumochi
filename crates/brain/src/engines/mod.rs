@@ -229,7 +229,7 @@ pub enum Answer {
 /// A granted send. Dropping it, wherever it is, reports `SendUnsent` on the store-reply channel,
 /// which the brain always drains, so a lost grant settles too; `SendSettled` instead once the
 /// transport has said it attempted a write of its request. One that carries words sent on to its
-/// model says so at that write too, with `SendWrote`: its end can come much later, or never.
+/// model reports that at once too, with `SendWrote`: Claude Code's end can come much later, or never.
 #[derive(Debug)]
 #[must_use = "dropping a SendLease settles its send"]
 pub struct SendLease {

@@ -1821,12 +1821,18 @@ fn words_sent_on() -> Coordinator {
     core
 }
 
-/// The same run with its first request granted, which alone says nothing.
-fn sent_on_granted() -> (Coordinator, crate::coordinator::LeaseId) {
+/// The same run with its first request, whose key this returns, waiting for its grant.
+pub(crate) fn sent_on_built() -> (Coordinator, SendKey) {
     let mut core = words_sent_on();
     core.handle(Input::TurnStored { run: R }).expect("current");
     let started = core.handle(built(Some(choice(KEY, "m")))).expect("current");
     assert_eq!(reached(&started), 0, "a request that waits for its grant");
+    (core, SendKey::Build(key()))
+}
+
+/// The same run with that request granted, which alone says nothing.
+fn sent_on_granted() -> (Coordinator, crate::coordinator::LeaseId) {
+    let (mut core, _) = sent_on_built();
     let granted = core.handle(ask_to_send()).expect("current");
     assert_eq!(reached(&granted), 0, "nothing is written yet");
     (core, lease_of(&granted))

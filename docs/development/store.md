@@ -360,12 +360,14 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
 - **Words sent on.** Words written for a local model that the user sent on to a cloud model by name are
   stored with `sent_on`, not as the cloud's. `Store::reached_cloud` is the only thing that ever makes a
   stored run `cloud`: the coordinator queues it (`StoreOp::ReachedCloud`) once a request that carries
-  the words may have written any of itself, which the send says at that write (`SendWrote`), and it
-  applies only to the model `sent_on` names. What the round says proves nothing: Claude Code can
-  speak and stop before anything is written to it. A summary's rewrite doesn't carry them, so it doesn't count. Words sent on
+  the words may have written any of itself, and it applies only to the model `sent_on` names. The send
+  says so (`SendWrote`): Claude Code's as its first chunk is admitted, a ChatGPT or Anthropic key's as
+  its upload ends or is cut. What the round says proves nothing: Claude Code can speak and stop before
+  anything is written to it. A summary's rewrite doesn't carry them, so it doesn't count. Words sent on
   with a screenshot or an attached image follow the same rule. A turn refused, stopped, replaced or
   lost with nothing written stays local for good, and so does one whose mark couldn't be written or
-  whose brain ended before it heard of the write. When the mark lands after the run ended, the thread's page is announced again.
+  whose brain ended before it heard of the write. When the mark lands after the run ended, the
+  thread's page is announced again.
   Until then the task is kept from other threads whole, but it isn't tied to a local model (`TIED`):
   its own cloud requests leave that run out.
 - **Kumo's chat** can hold both kinds, so `Snapshot::conversation` filters its runs, and
