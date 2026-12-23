@@ -1,24 +1,27 @@
 //! A message whose cloud model provably has no answer to give goes to the model on this computer.
 
 use kumochi_protocol::message::{
-    AssistantName, ConnectionKind, DataToShell, DeliveryProof, Effort, ErrorKey, EventId,
-    FallbackReason, LocalModelId, ModelChoice, ModelInfo, ModelName, ModelSlug, Phase, RunId,
-    ThreadId, UserError,
+    AssistantName, ConnectionKind, ControlToShell, DataToShell, DeliveryProof, Effort, ErrorKey,
+    EventId, FallbackReason, GestureId, LocalModelId, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    Phase, RunId, ThreadId, UserError,
 };
 
 use super::super::fallback::{Proof, why};
+use super::routes::jpeg;
 use super::{Coordinator, Effect, Input, R, SendKey, StoreOp, engine_key};
 use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
 use crate::connections::local::{Failure as Local, endpoint::LoopbackEndpoint, named};
 use crate::connections::model::error::RejectionOrigin;
 use crate::context::window::Window;
-use crate::context::{Built, ConnectionTag, ModelRequest, Origin, RunSnapshot};
+use crate::context::{
+    Built, ConnectionTag, InputItem, ModelRequest, Origin, Role, RunSnapshot, Screen,
+};
 use crate::coordinator::{
-    Availability, CompactBuilt, ContextBuilt, JobAsk, LocalArrival, Ready, Unbuilt,
-    model_unavailable,
+    Availability, CompactBuilt, ContextBuilt, HoldKey, HoldSnapshot, JobAsk, LocalArrival,
+    PictureOrigin, Ready, TypedKey, Unbuilt, model_unavailable,
 };
 use crate::engines::{EngineFailure, Finish, TurnEvent};
-use crate::store::{Failure, FellBack, Generation, Interruption, RunEnd};
+use crate::store::{Failure, FellBack, Generation, Interruption, RunEnd, UnsentScreen};
 
 const MAIN: ThreadId = ThreadId(1);
 const KEY: ConnectionKind = ConnectionKind::AnthropicKey;
@@ -201,18 +204,23 @@ fn request() -> ModelRequest {
     }
 }
 
+/// What a message in Kumo's chat reads: the key's model.
+fn defaults() -> RunSnapshot {
+    RunSnapshot {
+        origin: Origin::Kumo,
+        assistant: AssistantName::new("Kumo").expect("name"),
+        user: None,
+        choice: Some(choice(KEY, "sonnet")),
+        connection: ConnectionTag(5),
+        help_instructions: None,
+    }
+}
+
 /// The current build's result, on the key's model for a run's first.
 fn build(core: &Coordinator, result: Result<(), Unbuilt>) -> Input {
     Input::ContextBuilt(ContextBuilt {
         key: engine_key(core, R),
-        snapshot: Some(RunSnapshot {
-            origin: Origin::Kumo,
-            assistant: AssistantName::new("Kumo").expect("name"),
-            user: None,
-            choice: Some(choice(KEY, "sonnet")),
-            connection: ConnectionTag(5),
-            help_instructions: None,
-        }),
+        snapshot: Some(defaults()),
         result: result.map(|()| Built {
             left_out: false,
             request: request(),
@@ -270,6 +278,11 @@ fn overloaded() -> EngineFailure {
 /// What a move to model `m` for `why` does: it closes the cloud attempt, writes the move and tells
 /// the shell nothing.
 fn moves(why: FallbackReason) -> Vec<Effect> {
+    moves_with(why, false)
+}
+
+/// [`moves`], where the message may have been held to share the screen.
+fn moves_with(why: FallbackReason, without_screen: bool) -> Vec<Effect> {
     vec![
         Effect::CancelEngine { run: R },
         Effect::Store(StoreOp::FallBack {
@@ -280,6 +293,7 @@ fn moves(why: FallbackReason) -> Vec<Effect> {
                 why,
                 from: KEY,
                 model: ModelName::new("Qwen").expect("name"),
+                without_screen,
             },
         }),
     ]
@@ -343,8 +357,15 @@ fn a_refused_or_unsent_message_goes_on_under_the_local_model() {
             effects[0],
             Effect::Data(DataToShell::EventsChanged { thread: MAIN })
         );
-        assert!(matches!(effects[1], Effect::ArmDeadlineAt { run: R, .. }));
-        let [Effect::Store(StoreOp::BuildContext(build_on))] = &effects[2..] else {
+        assert_eq!(
+            effects[1],
+            Effect::Control(ControlToShell::MovedToLocal {
+                run: R,
+                model: ModelName::new("Qwen").expect("name"),
+            })
+        );
+        assert!(matches!(effects[2], Effect::ArmDeadlineAt { run: R, .. }));
+        let [Effect::Store(StoreOp::BuildContext(build_on))] = &effects[3..] else {
             panic!("{failure:?}: {effects:?}");
         };
         let snapshot = build_on.snapshot.as_ref().expect("the run's own");
@@ -530,22 +551,333 @@ fn a_message_moves_to_the_same_server_whatever_its_context_and_must_fit_it() {
     assert!(end_of(&effects).is_some());
 }
 
-/// A message with a picture never moves, whether or not a cloud model may have read it, and nor does
-/// a held one yet. Mutations: drop either check.
+/// A picture the person chose to send, or took back, keeps its message with the model it was for,
+/// whether or not a cloud model may have read it. Mutation: let any picture's message move.
 #[test]
-fn a_held_or_pictured_message_stays_with_the_model_it_was_sent_for() {
-    for held in [false, true] {
-        let mut core = core();
-        sending(&mut core, Some(MAIN));
-        let hold = super::hold::prepared(&core, Some(MAIN));
-        let run = core.current.live_mut().expect("live");
-        if held {
-            run.hold = Some(hold);
-        } else {
-            run.sent_screen("sonnet", crate::context::Screen::Withdrawn);
+fn a_message_sent_for_its_picture_stays_with_the_model_it_was_sent_for() {
+    let key = TypedKey { epoch: 0, turn: 1 };
+    for (origin, screen) in [
+        (PictureOrigin::Typed(key), picture()),
+        (PictureOrigin::Attached(key), Screen::Image(jpeg())),
+        (PictureOrigin::Hold(HOLD), Screen::Withdrawn),
+    ] {
+        for told in [false, true] {
+            let mut core = core();
+            sending(&mut core, Some(MAIN));
+            let run = core.current.live_mut().expect("live");
+            run.sent_screen("sonnet", screen.clone());
+            let kept = run.screen.as_mut().expect("just put");
+            (kept.origin, kept.told) = (origin, told);
+            let effects = finish(&mut core, unreachable());
+            assert!(end_of(&effects).is_some(), "{origin:?} {told}: {effects:?}");
         }
-        let effects = finish(&mut core, unreachable());
-        assert!(end_of(&effects).is_some(), "held {held}: {effects:?}");
+    }
+}
+
+const HOLD: HoldKey = HoldKey {
+    epoch: 7,
+    gesture: GestureId(11),
+};
+
+fn picture() -> Screen {
+    Screen::Picture(jpeg(), None, crate::context::Geometry::FIXTURE)
+}
+
+fn out(kind: ConnectionKind, reason: ErrorKey) -> Input {
+    Input::Engines(kind, Availability::Unavailable(reason.into()))
+}
+
+/// A hold in `thread` on the key's model, its choice read.
+fn hold(core: &Coordinator, thread: ThreadId) -> HoldSnapshot {
+    let Ok(StoreOp::ReadHold(read)) = core.prepare_hold(
+        HOLD,
+        Some(thread),
+        1,
+        defaults(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    ) else {
+        panic!("a hold is read")
+    };
+    let mut snapshot = read.snapshot;
+    snapshot.generation = Some(Generation(0));
+    snapshot
+}
+
+/// Run 10 spoken in Kumo's chat with `screen`, stored, its first build out.
+fn spoken(core: &mut Coordinator, screen: Option<Screen>) {
+    let hold = hold(core, MAIN);
+    core.submit_hold(hold, "hi".into(), screen)
+        .expect("admitted");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+}
+
+/// The first build of a spoken run, whose turn is the request's one item.
+fn spoken_build(core: &Coordinator) -> Input {
+    let Input::ContextBuilt(mut done) = build(core, Ok(())) else {
+        unreachable!("a build")
+    };
+    done.snapshot = None;
+    let live = core.current.live().expect("live");
+    let made = done.result.as_mut().expect("built");
+    made.request.choice = live.snapshot.as_ref().and_then(|kept| kept.choice.clone());
+    made.request.input = vec![said(Role::User, "hi")];
+    Input::ContextBuilt(done)
+}
+
+fn said(role: Role, text: &str) -> InputItem {
+    InputItem::Message {
+        role,
+        text: text.to_owned(),
+    }
+}
+
+const CANT_SEE: &str = "The screen was not included: this model can't be sent images.";
+
+/// The moved run's request to the local server, granted there.
+fn local_request(core: &mut Coordinator) -> Vec<InputItem> {
+    let effects = core.handle(spoken_build(core)).expect("current");
+    let input = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::StartEngine { request, .. } => Some(request.request.input.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no request: {effects:?}"));
+    assert_eq!(core.route_kind(R), Some(LOCAL));
+    grant(core);
+    input
+}
+
+/// A spoken message moves as a typed one does and stays stoppable by its hold, though what ended
+/// its cloud model cancelled the hold too. Mutations: keep the hold's old choice, its old flag, or
+/// the run's old control.
+#[test]
+fn a_spoken_message_goes_on_under_the_local_model() {
+    let refused = refusal(429, RejectionOrigin::Whole);
+    for (failure, why) in [
+        (refused, FallbackReason::Outage),
+        (unreachable(), FallbackReason::Unreachable),
+    ] {
+        let mut core = core();
+        spoken(&mut core, None);
+        core.handle(spoken_build(&core)).expect("current");
+        grant(&mut core);
+        let old = core
+            .current
+            .live()
+            .expect("live")
+            .hold
+            .clone()
+            .expect("held");
+        old.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(finish(&mut core, failure), moves(why));
+        core.handle(out(KEY, ErrorKey::AnthropicUnreachable))
+            .expect("never stale");
+        let effects = stored(&mut core);
+        let Some(Effect::Store(StoreOp::BuildContext(build_on))) = effects.last() else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(build_on.control.check(), Ok(()), "the read may run");
+        assert_eq!(local_request(&mut core), [said(Role::User, "hi")]);
+        let ended = core.cancel_hold(HOLD);
+        assert_eq!(
+            end_of(&ended),
+            Some(RunEnd::Interrupted(Interruption::Stop))
+        );
+    }
+}
+
+/// What became of a spoken message's screenshot when its cloud model failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picture {
+    /// The key was refused before the screenshot was let go.
+    Kept,
+    /// It was let go, but no connection opened.
+    NotWritten,
+    /// The provider read it, and refused the message.
+    Refused,
+}
+
+/// A screenshot stays behind when its spoken message moves, and history says only what's known of
+/// it: one never let go is recorded as not included, one let go for a send that wrote nothing as
+/// unsent once that send says so, and one a refused request carried keeps its record. The local model
+/// gets the words alone and is told so each time. Mutations: keep the picture; record a sent one as
+/// not included; keep the cloud's recipient.
+#[test]
+fn a_spoken_message_leaves_its_screenshot_behind() {
+    for sent in [Picture::Kept, Picture::NotWritten, Picture::Refused] {
+        let mut core = core();
+        core.set_pictures(crate::coordinator::PictureRoutes::new(true, false));
+        core.handle(Input::Engines(
+            KEY,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(5),
+                models: vec![info("sonnet", "Sonnet")],
+                trusted_draw: false,
+                images: Some(vec![ModelSlug::new("sonnet").expect("slug")]),
+            }),
+        ))
+        .expect("never stale");
+        spoken(&mut core, Some(picture()));
+        core.handle(spoken_build(&core)).expect("current");
+        let mut let_go = None;
+        let effects = if sent == Picture::Kept {
+            core.handle(out(KEY, ErrorKey::AnthropicKeyRejected))
+                .expect("never stale")
+        } else {
+            let key = SendKey::Build(engine_key(&core, R));
+            let effects = core
+                .handle(Input::SendReady { key, hold: None })
+                .expect("current");
+            let [Effect::Store(StoreOp::GrantScreen { lease }), ..] = effects[..] else {
+                panic!("the picture's own authorization: {effects:?}");
+            };
+            let granted = core
+                .handle(Input::ScreenGrantStored {
+                    lease,
+                    result: Ok(()),
+                })
+                .expect("current");
+            let_go = granted.iter().find_map(|effect| match effect {
+                Effect::Grant(lease) => Some(*lease),
+                _ => None,
+            });
+            assert!(let_go.is_some(), "{granted:?}");
+            assert!(core.current.live().expect("live").exposed());
+            finish(
+                &mut core,
+                if sent == Picture::Refused {
+                    refusal(402, RejectionOrigin::Whole)
+                } else {
+                    unreachable()
+                },
+            )
+        };
+        assert_eq!(end_of(&effects), None, "{sent:?}: {effects:?}");
+        let recorded = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::CantSeeScreen { run: R })));
+        assert_eq!(recorded, sent == Picture::Kept, "{sent:?}: {effects:?}");
+        assert!(!core.current.live().expect("live").exposed());
+        if let Some(lease) = let_go {
+            let settled = if sent == Picture::NotWritten {
+                Input::SendUnsent { lease }
+            } else {
+                Input::SendSettled { lease }
+            };
+            let effects = core.handle(settled).expect("its lease is out");
+            let unsent = effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    Effect::Store(StoreOp::RepairScreen {
+                        run: R,
+                        correction: UnsentScreen::Unsent
+                    })
+                )
+            });
+            assert_eq!(unsent, sent == Picture::NotWritten, "{sent:?}: {effects:?}");
+        }
+        stored(&mut core);
+        assert_eq!(
+            local_request(&mut core),
+            [said(Role::User, "hi"), said(Role::Developer, CANT_SEE)],
+            "{sent:?}"
+        );
+    }
+}
+
+/// A hold in Kumo's chat starts while its cloud model is known to be out, or goes out under it, and
+/// its message moves before anything is sent. Mutations: admit only a model that answers; let the
+/// change cancel the hold; keep a screenshot for a model with no sign-in.
+#[test]
+fn a_hold_whose_model_is_out_is_answered_by_the_local_one() {
+    let reason = ErrorKey::AnthropicKeyRejected;
+    for before in [false, true] {
+        for screen in [None, Some(picture())] {
+            let mut core = core();
+            if before {
+                core.handle(out(KEY, reason)).expect("never stale");
+            }
+            let held = hold(&core, MAIN);
+            if !before {
+                let now = Availability::Unavailable(reason.into());
+                assert!(!core.hold_availability_changes(KEY, &now, Some(&held)));
+                core.handle(out(KEY, reason)).expect("never stale");
+            }
+            assert!(core.admits_hold(&held), "before: {before}");
+            let pictured = screen.is_some();
+            core.submit_hold(held, "hi".into(), screen)
+                .expect("admitted");
+            core.handle(Input::TurnStored { run: R }).expect("current");
+            let effects = core.handle(spoken_build(&core)).expect("current");
+            let moved = moves_with(FallbackReason::KeyRefused, pictured);
+            assert!(
+                effects.ends_with(&moved[1..]),
+                "{before} {pictured}: {effects:?}"
+            );
+            stored(&mut core);
+            let mut asked = vec![said(Role::User, "hi")];
+            asked.extend(pictured.then(|| said(Role::Developer, CANT_SEE)));
+            assert_eq!(local_request(&mut core), asked, "{before} {pictured}");
+        }
+    }
+}
+
+/// A model that goes out under a running spoken message, before its first build is bound, doesn't
+/// cancel it. Mutation: cancel it as before.
+#[test]
+fn a_spoken_message_outlives_its_models_outage_before_it_is_built() {
+    let mut core = core();
+    spoken(&mut core, None);
+    core.handle(out(KEY, ErrorKey::AnthropicKeyRejected))
+        .expect("never stale");
+    let run = core.current.live().expect("still going");
+    assert_eq!(run.control.0.check(), Ok(()));
+    let effects = core.handle(spoken_build(&core)).expect("current");
+    assert_eq!(effects, moves(FallbackReason::KeyRefused));
+}
+
+/// Everything else refuses a hold as before: no local model, one that changed since, a task, a
+/// model that's gone, or a reason the person has to fix. A list that was never read isn't a model
+/// that's gone. Mutation: drop any one of them.
+#[test]
+fn a_hold_whose_model_is_out_is_refused_without_the_whole_rule() {
+    let rejected = ErrorKey::AnthropicKeyRejected;
+    let refused = |core: &mut Coordinator, held: &HoldSnapshot, why: &str| {
+        assert!(!core.admits_hold(held), "{why}");
+        assert_eq!(core.submit_hold(held.clone(), "hi".into(), None), Err(()));
+    };
+    let mut none = alone();
+    let held = hold(&none, MAIN);
+    let now = Availability::Unavailable(rejected.into());
+    assert!(none.hold_availability_changes(KEY, &now, Some(&held)));
+    none.handle(out(KEY, rejected)).expect("never stale");
+    refused(&mut none, &held, "no local model");
+
+    let mut other = core();
+    let held = hold(&other, MAIN);
+    serve(&mut other, "another");
+    other.handle(out(KEY, rejected)).expect("never stale");
+    refused(&mut other, &held, "another local model");
+
+    let mut task = core();
+    let held = hold(&task, ThreadId(2));
+    task.handle(out(KEY, rejected)).expect("never stale");
+    refused(&mut task, &held, "a task");
+
+    let mut fix = core();
+    let held = hold(&fix, MAIN);
+    fix.handle(out(KEY, ErrorKey::AnthropicRetention))
+        .expect("never stale");
+    refused(&mut fix, &held, "the person's to fix");
+
+    for (unread, moves) in [(None, false), (Some(FallbackReason::Unreachable), true)] {
+        let mut gone = core();
+        gone.handle(ready(KEY, 5, info("opal", "Opal")))
+            .expect("never stale");
+        gone.set_unread(KEY, unread);
+        let held = hold(&gone, MAIN);
+        assert_eq!(gone.admits_hold(&held), moves, "{unread:?}");
     }
 }
 

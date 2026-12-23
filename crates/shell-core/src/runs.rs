@@ -33,9 +33,9 @@ use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SavedChoice,
-    SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind,
-    ThreadRow, UserError, WorkingTask,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, ModelName, Phase, RunId, RunOrigin,
+    SavedChoice, SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId,
+    ThreadKind, ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -426,6 +426,8 @@ pub struct Runs {
     turns_sent: u32,
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
+    /// The newest run that moved to a model on this computer, and that model's name.
+    moved: Option<(RunId, ModelName)>,
     expression: Option<reply_mood::Expression>,
     /// The newest hold's run that a newer run replaced as the live one before both its endings
     /// were in. The screen watch may still show its marks or expect them, so its end is still
@@ -486,6 +488,7 @@ impl fmt::Debug for Runs {
             .field("hold", &self.hold)
             .field("turns_sent", &self.turns_sent)
             .field("live", &self.live)
+            .field("moved", &self.moved)
             .field("replaced", &self.replaced)
             .field("superseded", &self.superseded)
             .field("stopped_by", &self.stopped_by)
@@ -1006,6 +1009,19 @@ impl Runs {
 
     pub fn dismiss_retry(&mut self) {
         self.recovery = None;
+    }
+
+    /// The model on this computer now answers `run`.
+    pub fn moved_to_local(&mut self, run: RunId, model: ModelName) {
+        self.moved = Some((run, model));
+    }
+
+    /// The model on this computer that is answering, when the live run moved to it.
+    pub fn answering_locally(&self) -> Option<&str> {
+        let (run, model) = self.moved.as_ref()?;
+        self.live
+            .is_some_and(|live| live.run == *run && !live.state_ended && *run > self.fence)
+            .then(|| model.as_str())
     }
 
     /// The notice for a drawing `run` of `thread` that didn't come back. A typed run whose draw
@@ -1643,6 +1659,7 @@ impl Runs {
             shown.pacing.stopped();
         }
         self.live = None;
+        self.moved = None;
         self.replaced = None;
         self.superseded = None;
         self.stopped_by = None;

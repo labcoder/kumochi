@@ -1145,6 +1145,13 @@ pub enum ControlToShell {
     /// The saved model server on this computer and where it stands, on connect when one is saved
     /// and on every change; `None` once it's removed. Appended.
     LocalServer(Option<LocalServerView>),
+    /// A live run's message moved to the model on this computer, which now answers it. Appended.
+    MovedToLocal {
+        /// The run, still live when this was sent.
+        run: RunId,
+        /// The model's name.
+        model: ModelName,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a

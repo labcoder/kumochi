@@ -803,9 +803,19 @@ fn stopped_task(body: Option<&[u8]>) -> rusqlite::Result<PageEventKind> {
 }
 
 fn fell_back_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
-    let super::FellBack { why, from, model } = serde_json::from_slice(row.get_ref(5)?.as_blob()?)
+    let super::FellBack {
+        why,
+        from,
+        model,
+        without_screen,
+    } = serde_json::from_slice(row.get_ref(5)?.as_blob()?)
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    Ok(PageEventKind::FellBack { why, from, model })
+    Ok(PageEventKind::FellBack {
+        why,
+        from,
+        model,
+        without_screen,
+    })
 }
 
 fn issue_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {

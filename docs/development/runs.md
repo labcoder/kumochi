@@ -656,9 +656,9 @@ falls back.
 | Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
 
 All of this must hold too: the run is in Kumo's chat and hasn't moved before; it has no answer
-text, tool call or drawing; it wasn't held and carries no screen or image; and the local server
-that was ready when the message arrived is the same one, and ready now. Otherwise the run ends as it
-does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
+text, tool call or drawing; its picture, if it has one, is a hold's own screenshot; and the local
+server that was ready when the message arrived is the same one, and ready now. Otherwise the run ends
+as it does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
 
 ```mermaid
 sequenceDiagram
@@ -690,6 +690,16 @@ sequenceDiagram
   cause is certain. `Outage` means the message itself was turned away. `SignedOut` is a sign-in or
   saved key that can't be used, whatever the cause: the account may still show as signed in. A saved
   key that changed, or whose check never ran, gives no reason, so its message doesn't move.
+- **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
+  message can do without it, whether or not the cloud model had it. The run drops its copy, the local
+  model is told no picture came, and the line says "without your screenshot". History keeps the
+  record of one that may have been sent. A picture the person typed with or attached is part of what
+  they asked, and one they took back ends its message, so neither moves.
+- **A hold can begin with its model out.** When the hold's cloud model is known to be out for one of
+  the reasons above and the local server is ready (`hold_moves`), the hold is admitted without a
+  screenshot, and its message moves at its first build as a typed one does.
+- **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the local model for
+  the live run, and the peek says so until the run ends.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.

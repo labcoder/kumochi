@@ -445,15 +445,8 @@ impl Conversation {
                     .events
                     .iter()
                     .find(|e| e.id == id)
-                    .map_or_default(|e| match &e.kind {
-                        PageEventKind::FellBack { why, from, model } => (
-                            self.strings
-                                .with(|s| fell_back_line(s, *why, *from, model))
-                                .into(),
-                            false,
-                        ),
-                        _ => Default::default(),
-                    }),
+                    .and_then(|e| self.strings.with(|s| fell_back_line(s, &e.kind)))
+                    .map_or_default(|line| (line.into(), false)),
                 RowKey::Event(id) | RowKey::Notice(_, Some(id)) => threads
                     .events
                     .iter()

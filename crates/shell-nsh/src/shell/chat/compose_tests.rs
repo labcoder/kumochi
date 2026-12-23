@@ -3547,6 +3547,7 @@ next"
                 why: FallbackReason::Outage,
                 from: ChatGpt,
                 model: ModelName::new("Qwen").expect("name"),
+                without_screen: false,
             };
             opened.paged(vec![
                 event(2, line),

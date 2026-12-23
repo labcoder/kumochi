@@ -1341,6 +1341,9 @@ impl Shell {
                 m.threads.changed();
                 m.browse.changed();
             }
+            LinkEvent::MovedToLocal { run, model, .. } => {
+                m.runs.moved_to_local(*run, model.clone());
+            }
             LinkEvent::LinkPreview {
                 generation,
                 request,

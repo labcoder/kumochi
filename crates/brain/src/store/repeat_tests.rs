@@ -1031,6 +1031,7 @@ fn a_turn_that_fell_back_is_repeated_to_a_cloud_model_only_by_name() {
             why: FallbackReason::Outage,
             from: ConnectionKind::ChatGpt,
             model: ModelName::new("Local model").expect("name"),
+            without_screen: false,
         };
         let event = newest(&store, main);
         assert!(
