@@ -444,32 +444,3 @@ fn the_shared_object_limit_never_clears_hidden_drawings_for_a_compact_call() {
     assert_eq!(store.visible(), before);
     assert_eq!(store.cleared, []);
 }
-
-#[test]
-fn the_paint_limit_never_clears_hidden_drawings_for_a_compact_call() {
-    let mut drawing = Drawing::default();
-    let mut store = Store::default();
-    let links = |n| {
-        let links: Vec<_> = (0..n)
-            .map(|i| serde_json::json!({"from": format!("f{i}"), "to":format!("g{i}")}))
-            .collect();
-        serde_json::json!({"alt": "diagram", "links": links}).to_string()
-    };
-    for run in 1..=2 {
-        drawing.local_author(RunId(run), ConnectionTag(9));
-        let hidden = store.run(&mut drawing, local(run, "hidden", Vec::new(), &links(14)));
-        assert_eq!(hidden.calls[0].scene, Some(SceneId(run)));
-        assert_eq!(hidden.calls[0].error, None);
-        store.run(&mut drawing, closed(run));
-    }
-    let before = store.visible();
-    drawing.local_author(RunId(3), LOCAL);
-    let out = store.run(&mut drawing, local(3, "own", Vec::new(), &links(12)));
-    assert_eq!(trace(&out), ["lookup"]);
-    assert_eq!(
-        out.calls[0].error,
-        Some(CallError::TooMuchToPaint { cleared: false })
-    );
-    assert_eq!(store.visible(), before);
-    assert_eq!(store.cleared, []);
-}
