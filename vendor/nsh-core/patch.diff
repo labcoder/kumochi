@@ -1518,7 +1518,7 @@ index 6c63e63..88a42a0 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..549b999 100644
+index f7b1e56..3cc1c11 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -3011,7 +3011,7 @@ index f7b1e56..549b999 100644
 +                    2,
 +                    &[
 +                        ("height", StyleValue::Number(100.0)),
-+                        ("overflow", StyleValue::String("hidden".into())),
++                        ("overflow", StyleValue::Str("hidden")),
 +                    ],
 +                ),
 +                Op::Insert {
@@ -3044,7 +3044,7 @@ index f7b1e56..549b999 100644
 +            )],
 +        );
 +        c.commit().unwrap();
-+        c.set_states(id, state::FOCUSED);
++        c.set_states(id, crate::tailwind::state::FOCUSED);
 +        c.commit();
 +        c.nodes[c.key(id).unwrap() as usize].ring_inside
 +    };

@@ -50041,7 +50041,7 @@ fn a_ring_below_the_fold_stays_outside_unless_the_content_would_cut_it() {
                     2,
                     &[
                         ("height", StyleValue::Number(100.0)),
-                        ("overflow", StyleValue::String("hidden".into())),
+                        ("overflow", StyleValue::Str("hidden")),
                     ],
                 ),
                 Op::Insert {
@@ -50074,7 +50074,7 @@ fn a_ring_below_the_fold_stays_outside_unless_the_content_would_cut_it() {
             )],
         );
         c.commit().unwrap();
-        c.set_states(id, state::FOCUSED);
+        c.set_states(id, crate::tailwind::state::FOCUSED);
         c.commit();
         c.nodes[c.key(id).unwrap() as usize].ring_inside
     };
