@@ -5240,6 +5240,7 @@ fn a_turn_that_fell_back_shows_why_and_who_answered() {
         why: FallbackReason::PlanUsedUp,
         from: ConnectionKind::ChatGpt,
         model: ModelName::new("Qwen3 8B").expect("name"),
+        without_screen: false,
     };
     let m = stored(&[
         (PageEventKind::User, MINE),

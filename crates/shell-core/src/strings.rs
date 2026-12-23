@@ -541,6 +541,8 @@ texts! {
     ChatTurnsLeftOut => "chat-turns-left-out",
     ChatOlderLeftOut => "chat-older-left-out",
     ChatFellBack => "chat-fell-back",
+    ChatFellBackNoScreen => "chat-fell-back-no-screen",
+    PeekLocalAnswering => "peek-local-answering",
     FellBackSignInUnusable => "fell-back-sign-in-unusable",
     FellBackNoAnthropicKey => "fell-back-no-anthropic-key",
     FellBackPlanUnavailable => "fell-back-plan-unavailable",
@@ -1543,12 +1545,12 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    /// `why` a cloud model couldn't take a turn, and the `model` that did.
-    pub fn fell_back(&self, why: &str, model: &str) -> String {
+    /// `why` a cloud model couldn't take a turn and the `model` that did, in `text`'s words.
+    pub fn fell_back(&self, text: Text, why: &str, model: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("why", why);
         args.set("model", model);
-        self.format(Text::ChatFellBack.id(), Some(&args))
+        self.format(text.id(), Some(&args))
     }
 
     pub fn frame_rate(&self, fps: f64) -> String {
