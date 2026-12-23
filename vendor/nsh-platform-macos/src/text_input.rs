@@ -466,8 +466,8 @@ pub(crate) struct InputState {
     /// (`onChangeText`) or set from JS. A callback that sees another text
     /// comes before the change that reports it.
     known: RefCell<String>,
-    /// What the user's edits since `known` replaced, joined into one range of it: `None`
-    /// with no edit since, `Some(None)` when one of them said no range that joins
+    /// What the user's edit since `known` replaced: `None` with no edit since, `Some(None)`
+    /// when no range is sure, as for a composition's edits or more than one
     /// (Modified for Kumochi).
     replaced: Cell<Option<Option<InputSplice>>>,
     /// The text an input method is composing, while a composition is in
@@ -677,6 +677,9 @@ impl Ctx {
         let composing = marked.is_some();
         *input.composition.borrow_mut() = marked;
         if !composing {
+            // A composition says no range, and leaves none for the edit after it
+            // (Modified for Kumochi).
+            input.replaced.set(None);
             if let Some((value, count, stamp)) = input.pending_value.take() {
                 // Only if JS saw every edit (a commit that changed the text was
                 // reported before).
@@ -1165,7 +1168,7 @@ impl Ctx {
             if range.length > 0 {
                 self.key_press("Backspace");
             }
-            input.replacing(range, 0);
+            input.replacing(text_view, range, 0);
             return true;
         }
         // A single line never holds a line break: pasted ones become
@@ -1189,7 +1192,7 @@ impl Ctx {
             self.key_press(key_of(fit));
         }
         if fit.len() == text.len() && !flattened {
-            input.replacing(range, replacement.length());
+            input.replacing(text_view, range, replacement.length());
             return true;
         }
         // The edit as asked never happens (a clipped one, made here, is
@@ -1202,7 +1205,7 @@ impl Ctx {
             input.clipping.set(true);
             if text_view.shouldChangeTextInRange_replacementString(range, Some(&fit)) {
                 text_view.replaceCharactersInRange_withString(range, &fit);
-                input.replacing(range, fit.length());
+                input.replacing(text_view, range, fit.length());
                 text_view.didChangeText();
             }
             input.clipping.set(false);
@@ -1252,8 +1255,6 @@ impl Ctx {
                     text_view.unmarkText();
                     input.clipping.set(was);
                 }
-                // A cancelled composition committed nothing: what it leaves says no range.
-                input.replaced.set(None);
                 if input.editor.borrow().text() != *input.known.borrow() {
                     self.changed();
                 } else {
@@ -3226,21 +3227,20 @@ impl InputState {
         self.restyling.set(false);
     }
 
-    /// The user is replacing `range` of the editor's text with `inserted` UTF-16 units
-    /// (Modified for Kumochi).
-    fn replacing(&self, range: NSRange, inserted: usize) {
+    /// The user is replacing `range` of `editor`'s text with `inserted` UTF-16 units. One
+    /// edit of plain text since the last report says its range; a composition's edits, or a
+    /// second edit, say none (Modified for Kumochi).
+    fn replacing(&self, editor: &NSTextView, range: NSRange, inserted: usize) {
         let unit = |n: usize| u32::try_from(n).ok();
-        let edit = (|| {
+        let sure = self.replaced.get().is_none() && !self.marking.get() && !editor.hasMarkedText();
+        let edit = || {
             Some(InputSplice {
                 start: unit(range.location)?,
                 end: unit(range.location.checked_add(range.length)?)?,
                 inserted: unit(inserted)?,
             })
-        })();
-        self.replaced.set(Some(match self.replaced.get() {
-            Some(before) => before.zip(edit).and_then(|(a, b)| a.then(b)),
-            None => edit,
-        }));
+        };
+        self.replaced.set(Some(if sure { edit() } else { None }));
     }
 
     /// Sets the text without reporting it, keeping the caret where it was

@@ -5063,11 +5063,10 @@ both types prints the length, the stamp and an edit's range, never the text, as 
 (custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
 input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
 that covers both. The macOS backend reports the range its editor is asked to replace
-(`shouldChangeTextInRange`), joined over the edits since its last report, so a composition's
-marks and its commit are one range, and a letter typed over itself is reported though the text
-is the same. A change that reached the text another way says `None`, as do an undo, a redo and
-what a composition that Escape cancelled leaves; the app's own write is no edit, reports
-nothing and drops a range no edit followed. The Windows
+(`shouldChangeTextInRange`) for one edit of plain text since its last report, so a letter typed
+over itself is reported though the text is the same. A composition, committed or cancelled, an
+undo, a redo and a change that reached the text another way say `None`; the app's own write is
+no edit, reports nothing and drops a range no edit followed. The Windows
 backend reports none yet. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.

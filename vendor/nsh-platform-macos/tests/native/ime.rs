@@ -430,9 +430,9 @@ fn edits() -> Vec<Edit> {
 }
 
 /// Each edit says the range of the text before it that it replaced, in UTF-16 units, and how
-/// much it put there: typing, the same letter over a selection, a deletion, text outside the
-/// basic plane, and a composition as the one range all its marks and its commit replaced. The
-/// app's own write is no edit, and a cancelled composition, an undo and a redo say no range.
+/// much it put there: typing, the same letter over a selection, a deletion and text outside
+/// the basic plane. The app's own write is no edit, and a composition, committed or
+/// cancelled, an undo and a redo say no range.
 fn edit_ranges(window: &NSWindow, root: &NSView) {
     let field = editor(window);
     let edit = |text: &str, range| vec![(text.to_owned(), Some(range))];
@@ -453,14 +453,16 @@ fn edit_ranges(window: &NSWindow, root: &NSView) {
     assert_eq!(editor_text(window), "a");
     assert_eq!(edits(), edit("a", (1, 3, 0)), "a deleted selection");
 
-    // A composition over the sent word: its marks and its commit are one edit of one range.
+    // A composition over the sent word is one edit that says no range.
     shown(root, 21, "sent", None);
     edits();
     field.setSelectedRange(NSRange::new(0, 4));
     mark(window, &NSString::from_str("に"));
     mark(window, &NSString::from_str("にほ"));
     assert_eq!(commit(window, "日本"), "日本");
-    assert_eq!(edits(), edit("日本", (0, 4, 2)), "a composition over it all");
+    assert_eq!(edits(), [("日本".to_owned(), None)], "a composition over it all");
+    assert_eq!(commit(window, "語"), "日本語");
+    assert_eq!(edits(), edit("日本語", (2, 2, 1)), "the edit after a commit");
 
     // Escape during a composition over a selection commits nothing: what it leaves says no
     // range, and a composition cancelled at the caret is no edit at all.
@@ -603,7 +605,7 @@ pub fn run() {
         "ime: staged clears wait for conversion; joins preserve selection, undo and the caret"
     );
     edit_ranges(&window, &root);
-    println!("ime: each edit says the range it replaced; a cancelled composition says none");
+    println!("ime: each edit says the range it replaced; a composition and an undo say none");
 
     println!("ime: a composition is committed and reported when its input loses the focus");
     surface.stop();
