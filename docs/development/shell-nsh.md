@@ -2503,6 +2503,11 @@ sequenceDiagram
   still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
   second speaker stop. A refused send still seals the pair.
 
+  The next pump settle also ends a writing answer whose run is fenced, in Chat or a task.
+  It keeps the partial text, lays it out as finished Markdown, shows Stopped and changes
+  the scrolled-up reader's button to Latest. Waiting for `Interrupted` would leave the
+  caret running: a fenced run's later states no longer publish an answer.
+
   The speaker can move on before the pump applies `RunEnd` or names the next run. Each settle
   keeps coverage for a stoppable run, a retiring adoption and cuts ahead of the control stream.
   Those early cuts belong to outstanding inputs, not a history: fewer than `MAX_PENDING_TURNS`
@@ -4703,6 +4708,17 @@ JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`
 both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
+
+For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
+If the input is offscreen and has no native view yet, its first mount carries the pending
+stage and the edit count from when the write was requested.
+The field either shows that exact stamp or rejects it; a value received during composition
+is rejected after the final edit and composition end. The view can cancel a stage up to the
+native claim, even when a mount or its result is in transit. Only the composer decides whether
+to try again (custody.md, "The write handshake"). A late join includes an `InputSplice` in
+UTF-16 units. Both native editors map the live selection through it as part of the same edit,
+not in a later selection command. A join is one undoable edit; an ordinary replacement still
+resets history so Undo cannot reach another draft. Unstaged fields do not request results.
 
 The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
 held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a
