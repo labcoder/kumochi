@@ -678,6 +678,41 @@ fn a_press_names_the_image_it_was_drawn_for() {
     assert_eq!(asked, [AttachInput::Remove { slot, id }]);
 }
 
+/// The box's second row is as tall as its labels at every text size, and the words, the row and the
+/// box keep apart in the shortest box. Mutations: keep the row, or any one of its buttons, at 28 points.
+#[test]
+fn the_boxes_buttons_hold_their_labels_at_every_text_size() {
+    let strings = catalog();
+    for (font_scale, least) in [(1.0, 28.0), (1.5, 28.0), (2.25, 38.0)] {
+        for stops in [false, true] {
+            let shown = Composer {
+                working: stops,
+                ..composer(None)
+            };
+            let mounted = Mounted::sized(shown, "look", [360.0, 160.0], font_scale);
+            let field = (mounted.items.iter()).find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(mounted.edges(*id)),
+                _ => None,
+            });
+            let field = field.expect("the field");
+            let end = strings.get(if stops {
+                Text::MessageStop
+            } else {
+                Text::MessageSend
+            });
+            for words in ["Luna".to_owned(), end] {
+                let label = mounted.text_of(&words).expect("a label");
+                let button = mounted.button_reading(&words).expect("its button");
+                let [label, button] = [label, button].map(|id| mounted.edges(id));
+                let state = format!("{words} at {font_scale}: {label:?} in {button:?}, {field:?}");
+                assert!(label[1] >= button[1] && label[3] <= button[3], "{state}");
+                assert!(button[3] - button[1] >= least, "{state}");
+                assert!(field[3] <= button[1] && button[3] < 160.0, "{state}");
+            }
+        }
+    }
+}
+
 /// The field gets the focus back once the file window closes, however it closed. Mutation: leave
 /// the focus on the button.
 #[test]

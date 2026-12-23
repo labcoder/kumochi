@@ -12,7 +12,7 @@ use crate::platform::shell::chat::compose::{
     self, Composer, Said, Trailing, and_picture, kept_line,
 };
 use crate::ui::{
-    button::{COMPACT_ICON, FLOATING_HEIGHT, Kind, action_button, compact},
+    button::{COMPACT_ICON, FLOATING_HEIGHT, Kind, action_button, compact, compact_height},
     control::{Pressable, RING_REACH, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
@@ -535,7 +535,7 @@ pub(crate) struct BoxState {
 impl BoxState {
     /// The box's least height: its picture's row, a line of words and row two.
     fn composer_min(&self) -> Points {
-        self.image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+        self.image_height.get() + field_min() + compact_height() + px(ACTION_GAP_MIN + 2.0)
     }
 
     fn minimum_room(&self) -> Points {
@@ -597,7 +597,6 @@ pub(crate) struct BoxEvents<C, F, D, S> {
 const FIELD_PAD: f32 = 12.0;
 /// Six default-size lines and the field's padding: past that the text scrolls inside.
 const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * FIELD_PAD;
-const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
 /// What the talk keys leave the model chip at 100% text; past it their names are cut.
 const CHIP_MIN: f32 = 64.0;
@@ -1354,6 +1353,7 @@ fn send_row(
     let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
         !(shows(Trailing::Send)() && sendable())
     })
+    .h(compact_height)
     .accessibility_label(move || Some(catalog().get(off().unwrap_or(Text::MessageSend)).into()))
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
@@ -1364,6 +1364,7 @@ fn send_row(
     let stop = compact(strings.get(Text::MessageStop), Kind::Secondary, move || {
         !(shows(Trailing::Stop)() && admitted.get())
     })
+    .h(compact_height)
     .on_press(move || {
         if shows(Trailing::Stop)()
             && let Some(stop) = composer.with_untracked(|c| c.stop)
@@ -1401,7 +1402,7 @@ fn send_row(
         .flex_row()
         .justify_end()
         .gap(px(8.0))
-        .h(px(ACTION_HEIGHT))
+        .h(compact_height)
         .mx(px(8.0))
         .child(
             view()
