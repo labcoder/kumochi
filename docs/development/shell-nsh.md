@@ -2781,6 +2781,14 @@ image never makes the field again. Nothing shows while the pump offers no image.
   take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
   it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
+- **The line of a slow turn.** A turn that is still Thinking ten seconds after the shell knows the
+  model on this computer has it gets `chat-local-slow` under the last message. The choice the turn's
+  chat reads as (`Shell::reader`) says who has it, kept from the first answer, and a `FellBack` event
+  moves it here, its ten seconds counting from that event's arrival. `Shell::settle_wait` asks for
+  one wake, and a cloud turn asks for none. The line goes at the first word and however the turn
+  ends. It isn't a row: its text stands empty in the list's footer, in a polite live region, and
+  only changes, so it is heard once, keeps a reader at the end there and moves no one above it. Chat
+  opened after the ten seconds shows the line without announcing it.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
