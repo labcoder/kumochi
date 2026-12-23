@@ -13,9 +13,7 @@ use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Scenes, Shell};
 use crate::platform::erase::{Page, Press, Screen};
-use crate::platform::settings_view::{
-    Document, GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress,
-};
+use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::ui::theme::draws;
 
 impl Shell {
@@ -440,10 +438,8 @@ impl Shell {
             {
                 Save::SpokenLanguage(language)
             }
-            VoicePress::Model(intent) | VoicePress::Agreed(intent)
+            VoicePress::Model(intent)
                 if host.offers(intent.action)
-                    && intent.needs_license() == matches!(press, VoicePress::Agreed(_))
-                    && (!intent.needs_license() || self.about.offers(Document::Supertonic))
                     && [&section.hearing_you, &section.talking_back]
                         .into_iter()
                         .chain(section.languages.as_ref().map(|languages| &languages.model))

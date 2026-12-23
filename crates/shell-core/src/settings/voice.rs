@@ -46,13 +46,6 @@ impl VoiceIntent {
         }
     }
 
-    /// Whether the voice's license is agreed to first: its use restrictions bind the person, and
-    /// both of these can download it. A Retry checks what's on disk and fetches what's damaged.
-    pub fn needs_license(self) -> bool {
-        self.part == SpokenRepliesMultilingual
-            && matches!(self.action, VoiceAction::Install | VoiceAction::Retry)
-    }
-
     pub fn label(self) -> Text {
         match (self.part, self.action) {
             (

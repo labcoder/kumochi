@@ -288,7 +288,7 @@ pub(crate) enum NativeEvent {
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     /// Which of About's documents are there to open.
-    Documents([bool; crate::platform::settings_view::Document::ALL.len()]),
+    Documents([bool; 2]),
     /// The system didn't open a document.
     DocumentFailed,
     /// The sign-in entry as the system read it back, and whether it refused the change asked.

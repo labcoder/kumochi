@@ -9,10 +9,9 @@ use kumochi_shell_core::settings::{
 };
 use kumochi_shell_core::strings::Text;
 use nsh_base::{progress, theme};
-use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
-    Styled, computed, dynamic, effect, element_ref, font_scale, px, signal, view, when,
+    Styled, computed, dynamic, element_ref, font_scale, px, view, when,
 };
 
 use super::super::erase::Screen;
@@ -20,18 +19,15 @@ use super::super::shell::CheckView;
 use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
-use super::about::Document;
-use super::{Mode, PreferencePress, line};
+use super::{Mode, line};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::{dropdown, fitting_dropdown};
-use crate::ui::question::agreement;
 use crate::ui::setting::{
     Placement, action_strip, large_text, row, row_with_placement, saving_notes, title,
 };
 use crate::ui::switch::switch;
-use crate::ui::text::{body, caption, muted};
-use crate::ui::theme::{Size, length};
+use crate::ui::text::caption;
 use crate::words::catalog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +36,7 @@ pub(crate) enum VoicePress {
     SpeakAnswers(bool),
     Idle(SttUnload),
     Language(SpokenLanguage),
-    /// A model row's button. One that needs its license agreed to is refused.
     Model(VoiceIntent),
-    /// The license step's answer for the button it was asked for.
-    Agreed(VoiceIntent),
     RefreshMicrophone,
     Microphone {
         revision: u64,
@@ -138,11 +131,6 @@ impl VoiceDisplay {
         self.hearing_you.supported || self.talking_back.supported
     }
 
-    /// The setup button the other languages' row offers now.
-    fn other_setup(&self) -> Option<VoiceIntent> {
-        self.languages.as_ref()?.model.setup
-    }
-
     pub(crate) fn check(&self) -> CheckView {
         self.check
     }
@@ -196,32 +184,24 @@ impl VoiceDisplay {
         Self::with_models(bytes, PartState::NotInstalled)
     }
 
-    /// [`installed`](Self::installed), with the other languages' voice in `state`.
-    pub(crate) fn with_languages(state: PartState) -> Self {
+    /// [`installed`](Self::installed), with Spanish chosen and its voice not installed.
+    pub(crate) fn with_languages() -> Self {
         let part = VoicePart::SpokenRepliesMultilingual;
-        let action = match state {
-            PartState::NotInstalled => Some(VoiceAction::Install),
-            PartState::Loading => Some(VoiceAction::Cancel),
-            _ => None,
-        };
         let mut shown = Self::installed([670_478_772, 65_051_089]);
-        let mut model = shown.talking_back.clone();
-        model.bytes = part.files().map(|file| file.bytes).sum();
-        model.state = Some(state);
-        model.status = match state {
-            PartState::NotInstalled => Text::VoiceNotInstalled,
-            PartState::Loading => Text::SpokenRepliesLoading,
-            _ => Text::VoiceInstalled,
+        let model = Model {
+            bytes: part.files().map(|file| file.bytes).sum(),
+            state: Some(PartState::NotInstalled),
+            status: Text::VoiceNotInstalled,
+            setup: Some(VoiceIntent::for_tests(part, VoiceAction::Install)),
+            remove: None,
+            ..shown.talking_back.clone()
         };
-        model.setup = action.map(|action| VoiceIntent::for_tests(part, action));
-        model.remove =
-            (state == PartState::Ready).then(|| VoiceIntent::for_tests(part, VoiceAction::Remove));
         shown.languages = Some(Languages {
             choice: Preference {
                 choice: Some(SpokenLanguage::Spanish),
                 ..Preference::default()
             },
-            voice_missing: state == PartState::NotInstalled,
+            voice_missing: true,
             model,
         });
         shown
@@ -880,107 +860,6 @@ fn language(
         )
         .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
     })
-}
-
-/// The license step for a button that needs one: the first half opens it, the second shows it
-/// while its row still offers that button and `visible` holds. Only its last button sends
-/// anything, once, and nothing records that it was pressed.
-pub(super) fn license(
-    screen: Signal<Screen>,
-    visible: impl Fn() -> bool + Copy + 'static,
-    preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-) -> (impl Fn(VoiceIntent) + Copy + 'static, impl IntoElement) {
-    let asked = signal(None::<VoiceIntent>);
-    let shows = computed(move || {
-        let held = asked.get();
-        visible()
-            && held.is_some()
-            && held == screen.with(|s| s.voice.as_ref().and_then(|v| v.other_setup()))
-    });
-    // One that stopped showing was cancelled, so its button coming back doesn't bring it back.
-    effect(move || {
-        if !shows.get() && asked.get_untracked().is_some() {
-            asked.set(None);
-        }
-    });
-    let ask = move |intent| {
-        if visible() {
-            asked.set(Some(intent));
-        }
-    };
-    let step = move || {
-        let strings = catalog();
-        let bytes = screen.with_untracked(|s| {
-            let languages = s.voice.as_ref()?.languages.as_ref()?;
-            Some(languages.model.bytes)
-        });
-        let (send, read) = (preference.clone(), preference.clone());
-        agreement(
-            strings.get(Text::VoiceLicenseAsk),
-            license_summary(screen, move || {
-                if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
-                    read(generation, PreferencePress::Open(Document::Supertonic));
-                }
-            }),
-            (
-                strings.get(Text::VoiceLicenseCancel),
-                strings.voice_license_agree(bytes.unwrap_or_default()),
-            ),
-            // Nobody agrees to terms they can't open.
-            move || !screen.with(|s| s.about.offers(Document::Supertonic)),
-            move || asked.set(None),
-            move || {
-                // Taken before anything re-renders, so a second press finds nothing to send.
-                if let Some(intent) = asked.get_untracked() {
-                    asked.set(None);
-                    if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
-                        let press = VoicePress::Agreed(intent);
-                        send(generation, PreferencePress::Voice(press));
-                    }
-                }
-            },
-        )
-    };
-    (ask, when(move || shows.get(), step))
-}
-
-fn license_summary(screen: Signal<Screen>, read: impl Fn() + 'static) -> impl IntoElement {
-    let restrictions = [
-        Text::VoiceLicenseLaw,
-        Text::VoiceLicenseHarass,
-        Text::VoiceLicenseImpersonate,
-        Text::VoiceLicenseFalse,
-        Text::VoiceLicenseMedical,
-        Text::VoiceLicenseDecide,
-    ];
-    view()
-        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-        .child(body(local(Text::VoiceLicenseIntro)))
-        .child(body(local(Text::VoiceLicenseNotUse)))
-        .child(view().gap(px(4.0)).children(restrictions.map(|text| {
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .child(body("•".to_owned()).flex_shrink_0())
-                .child(body(local(text)).flex_1().min_w(px(0.0)))
-        })))
-        .child(body(local(Text::VoiceLicenseShare)))
-        .child(muted(local(Text::VoiceLicenseSummary)))
-        .child(view().flex_row().child(action(
-            local(Document::Supertonic.label()),
-            Kind::Link,
-            move || !screen.with(|s| s.about.offers(Document::Supertonic)),
-            read,
-        )))
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(line(move || {
-                    screen
-                        .with(|s| s.about.failed)
-                        .then(|| local(Text::AboutOpenFailed))
-                })),
-        )
 }
 
 fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) -> impl IntoElement {

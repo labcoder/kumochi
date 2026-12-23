@@ -546,8 +546,6 @@ fn an_unasked_listing_says_access_was_not_asked_and_only_a_failed_check_is_unkno
     );
 }
 
-const OTHERS: VoicePart = SpokenRepliesMultilingual;
-
 fn receive_languages(state: &mut Settings, english: PartState, others: Option<PartState>) {
     assert!(state.receive_voice(
         Some(7),
@@ -662,53 +660,6 @@ fn a_sample_plays_only_while_the_chosen_languages_voice_is_ready() {
             "{language:?} {english:?}"
         );
     }
-}
-
-#[test]
-fn every_button_that_can_download_the_other_voice_needs_its_license_agreed_to() {
-    for (part, observed, action, asks) in [
-        (OTHERS, PartState::NotInstalled, VoiceAction::Install, true),
-        (
-            OTHERS,
-            PartState::Failed {
-                key: ErrorKey::VoiceDownload,
-                installed: false,
-            },
-            VoiceAction::Retry,
-            true,
-        ),
-        (
-            OTHERS,
-            PartState::Failed {
-                key: ErrorKey::VoiceLoad,
-                installed: true,
-            },
-            VoiceAction::Retry,
-            true,
-        ),
-        (OTHERS, PartState::Loading, VoiceAction::Cancel, false),
-        (
-            SpokenReplies,
-            PartState::NotInstalled,
-            VoiceAction::Install,
-            false,
-        ),
-    ] {
-        let mut state = connected();
-        let other = PartState::Ready;
-        if part == OTHERS {
-            receive_languages(&mut state, other, Some(observed));
-        } else {
-            receive_languages(&mut state, observed, Some(other));
-        }
-        let intent = state.voice_setup_intent(part).expect("a button");
-        assert_eq!(intent.action, action);
-        assert_eq!(intent.needs_license(), asks, "{observed:?}");
-    }
-    let mut state = connected();
-    receive_languages(&mut state, PartState::NotInstalled, Some(PartState::Ready));
-    let remove = state.voice_remove_intent(OTHERS).expect("a button");
-    assert!(!remove.needs_license());
 }
 
 #[test]

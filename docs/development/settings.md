@@ -690,14 +690,6 @@ off. The language saves `SetSpokenLanguage`. While the chosen language's voice i
 help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
 language.
 
-That voice's license limits what anyone may use it for, so its Install and Retry open a license step
-first (`settings_view::voice::license`, over `ui::question::agreement`). Cancel has the focus and
-sends nothing, **Read the full license** opens the packaged copy, and only the last button sends the
-install. `VoiceIntent::needs_license` is the one rule: the shell refuses such an intent as an
-ordinary press and takes it only as `VoicePress::Agreed`. A Retry always asks, because it checks the
-files and downloads any that are damaged. Nothing records the answer. Without the packaged copy to
-open, the last button is disabled and the shell refuses the install.
-
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
 dispatch. Only a blocked microphone offers `OpenMicrophonePrivacy`; the Windows host

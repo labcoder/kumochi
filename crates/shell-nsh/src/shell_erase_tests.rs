@@ -2168,10 +2168,9 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
     );
 }
 
-/// The host refuses the other voice's Install without its license step's answer, sends one with
-/// it, and saves a language only where the brain offers the voice.
+/// The host installs the other voice and saves a language only where the brain offers that voice.
 #[test]
-fn the_other_voice_installs_only_from_its_license_step() {
+fn the_other_voice_and_its_language_are_taken_only_where_offered() {
     use crate::platform::settings_view::VoicePress;
     use kumochi_protocol::message::{PartState, SpokenLanguage, VoiceView};
     use kumochi_protocol::voice::VoicePart;
@@ -2202,19 +2201,10 @@ fn the_other_voice_installs_only_from_its_license_step() {
     assert_eq!(press(&mut shell, spanish), []);
     offer(&mut shell, Some(PartState::NotInstalled));
     let section = shell.prefs.voice_section(shell.voice_host());
-    let speech_input = section.hearing_you.setup.expect("install speech input");
     let install = section.languages.expect("offered").model.setup;
     let install = install.expect("install the voice");
-    assert_eq!(press(&mut shell, VoicePress::Model(install)), []);
-    assert_eq!(press(&mut shell, VoicePress::Agreed(speech_input)), []);
-    let agreed = VoicePress::Agreed(install);
-    assert_eq!(press(&mut shell, agreed), [], "its license can't be opened");
-    shell.native(
-        super::NativeEvent::Documents([true, true, true]),
-        Instant::now(),
-    );
     assert_eq!(
-        press(&mut shell, VoicePress::Agreed(install)),
+        press(&mut shell, VoicePress::Model(install)),
         [ControlToBrain::Settings(SettingsOp::InstallVoice(
             VoicePart::SpokenRepliesMultilingual
         ))]
@@ -2225,6 +2215,8 @@ fn the_other_voice_installs_only_from_its_license_step() {
             SpokenLanguage::Spanish
         ))]
     );
+    offer(&mut shell, None);
+    assert_eq!(press(&mut shell, VoicePress::Model(install)), []);
 }
 
 #[test]
