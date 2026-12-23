@@ -49977,8 +49977,7 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
     assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
 }
 
-#[test]
-fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
+fn form_with_nested_scroll(inner_first: bool) -> Core<FakeEngine> {
     let mut c = core();
     for (scroll, parent, wrapper, start) in [(2, ROOT_ID, 4, 10), (3, 4, 5, 200)] {
         apply(
@@ -49992,7 +49991,7 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
                 Op::Insert {
                     parent,
                     child: scroll,
-                    before: None,
+                    before: (scroll == 3 && inner_first).then_some(10),
                 },
             ],
         );
@@ -50001,6 +50000,12 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
             apply(&mut c, child_view(start + 2 * index, wrapper, 50.0, &[]));
         }
     }
+    c
+}
+
+#[test]
+fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
+    let mut c = form_with_nested_scroll(false);
     let made = |c: &Core<FakeEngine>, id| c.nodes[c.key(id).unwrap() as usize].created;
     c.commit().unwrap();
     assert!(!made(&c, 168));
@@ -50022,6 +50027,78 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
     assert!(made(&c, 10));
     assert!(!made(&c, 200));
     assert!(made(&c, 358));
+}
+
+#[test]
+fn an_outer_scroll_keeps_the_rows_of_a_newly_revealed_retained_scroll() {
+    let mut c = core();
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 2,
+                tag: Tag::Scroll,
+            },
+            style_op(2, &[("height", StyleValue::Number(100.0))]),
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 2,
+                before: None,
+            },
+        ],
+    );
+    apply(&mut c, child_view(4, 2, 4000.0, &[]));
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 3,
+                tag: Tag::Scroll,
+            },
+            Op::SetProp {
+                id: 3,
+                prop: Prop::Scroll(ScrollProp::KeepContentMounted),
+            },
+            style_op(3, &[("height", StyleValue::Number(100.0))]),
+            Op::Insert {
+                parent: 2,
+                child: 3,
+                before: None,
+            },
+        ],
+    );
+    for row in 10..50 {
+        apply(&mut c, child_view(row, 3, 50.0, &[]));
+    }
+    let made = |c: &Core<FakeEngine>, id| c.nodes[c.key(id).unwrap() as usize].created;
+    c.commit().unwrap();
+    assert!(!made(&c, 3));
+    c.set_scroll_offset(2, point(Points::ZERO, Points(4000.0)), 0);
+    c.commit().unwrap();
+    assert!(made(&c, 3));
+    assert!(made(&c, 49), "the inner scroll keeps even its farthest row");
+}
+
+#[test]
+fn retaining_a_form_leaves_far_rows_culled_in_an_already_mounted_nested_scroll() {
+    let mut c = form_with_nested_scroll(true);
+    let made = |c: &Core<FakeEngine>, id| c.nodes[c.key(id).unwrap() as usize].created;
+    c.commit().unwrap();
+    assert!(made(&c, 3));
+    assert!(!made(&c, 168));
+    assert!(!made(&c, 358));
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Scroll(ScrollProp::KeepContentMounted),
+    })
+    .unwrap();
+    let batch = c.commit().unwrap();
+    assert!(made(&c, 168));
+    assert!(
+        !created_in(&batch).contains(&358),
+        "retaining the outer form must not mount the inner scroll's far rows, even transiently"
+    );
+    assert!(!made(&c, 358));
 }
 
 /// A scroll view of height 100 holding `rows` rows of `height` points in a

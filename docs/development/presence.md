@@ -87,17 +87,59 @@ Quartz is live while AppKit's screens change only when its run loop delivers the
 screen-parameters notification, so the reader refuses as `Lagging` a primary screen whose frame
 isn't Quartz's primary display at the origin, and the dock reads again on that notification
 (`DisplayWatch`). One read gives the work area, the scale and the primary display's height in
-points, which flips the dock's frame back to AppKit's bottom-left points. The mapping takes Quartz
-displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It is
-one function, `kumochi_protocol::geometry::quartz::displays`, which the screen worker's
-`capture/layout.rs` calls too, so a physical point names the same pixel to both. It refuses a
-mirrored display, a fractional
-or mixed scale, a fractional or overflowing rectangle, or overlapping displays. The shell also refuses an
-arrangement with no display at the Quartz origin, and the worker one with no display. So the shell never places onto a desktop whose
-picture the worker would refuse. A pointer is given to its display in points, before scaling. The same mapping gives the
-NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) and the primary
-display with the desktop's scale (`primary_display`), each read from Quartz on any thread with no
-permission, and none on an arrangement it refuses. `TransparencyWatch` follows Reduce
+points, which flips the dock's frame back to AppKit's bottom-left points.
+
+**The Mac's physical pixels.** macOS has no desktop-wide pixel space, so Kumochi builds the one
+Windows gives it. `kumochi_protocol::geometry::quartz::displays` takes Quartz's displays
+(top-left global points, each mode's pixel size) and maps each at its own whole scale. The
+screen worker's `capture/layout.rs` calls the same function, so a physical point names the same
+pixel to both.
+
+- A display's pixels are its own: its points times its scale. A MacBook at 2× beside an
+  ordinary monitor at 1× maps both.
+- Quartz arranges displays in points, so pixel rectangles don't tile once scales differ. Each
+  origin is the Quartz origin times the **largest scale on the desktop**. Every pixel rectangle
+  then lies inside its point rectangle at that scale, and those don't overlap. The primary is at
+  the Quartz origin, so it is `[0, 0, pixels]` whatever sits beside it, and a desktop with one
+  scale maps as points times that scale everywhere.
+- A display below the largest scale leaves a gap beside and below it. A pixel there is on no
+  display, like one past the desktop's edge. Nothing produces one: a point is given to its
+  display in points, before scaling, and then to that display's pixels: the product is rounded
+  on the display's own scale first and `Display::offset`, whole pixels, moves it to its place
+  after, so a point at a display's edge can't round across it. The offset also holds for a
+  window hanging off its display.
+- A display that doesn't map is left out alone: a fractional scale, a mode that can't be read,
+  a fractional or overflowing rectangle, or points another display already covers. The last is
+  a software mirror's copy; the display at the Quartz origin is decided first, so a copy never
+  displaces it. With hardware mirroring Quartz lists the set's one display, which maps like any
+  other.
+- One left out because its origin doesn't fit decides nothing for the others: it neither sets
+  the largest scale nor wins an overlap. A display that does map at a scale so large that
+  another's origin no longer fits beside it still leaves that other out; no real desktop is
+  near those numbers.
+- Only a primary that doesn't map refuses the desktop (`UnsupportedLayout`). The primary is the
+  first display Quartz lists at its origin. The dock then has nowhere to go until the next
+  screen-parameters notification, as for `Lagging`; no other display is ever taken for the
+  primary, not even a mirror's copy over the same points while the primary's own mode can't be
+  read.
+
+```mermaid
+flowchart LR
+    Q[Quartz displays, in points] --> M[quartz::displays]
+    M --> D[shell-core Desktop: primary, work area, pointer]
+    M --> C[screen worker: display under a point, seal check]
+    D --> P[dock, peek, stage, marks: the primary only]
+    C --> X[capture at that display's own DPI]
+```
+
+The same mapping gives the
+NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) on its own display's
+pixels and the primary
+display with its scale (`primary_display`), each read from Quartz on any thread with no
+permission. The pointer has none on a display that doesn't map, and neither has one while the
+primary doesn't. Distances across two displays at different scales mean nothing, so a hold
+line's last segment can turn as the pointer leaves the primary; it is clipped at the edge.
+`TransparencyWatch` follows Reduce
 Transparency on the main thread for the dock's backdrop.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
 and rounded inwards to whole pixels; a frame that is empty or leaves the primary display has no work area.

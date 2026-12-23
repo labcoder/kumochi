@@ -115,8 +115,13 @@ recovery ends, and the pump with it, at the quit's retire, when the native route
 dock is destroyed. A destroyed dock also quits, because nothing would show the recovery and no
 deadline would be left. A dock that can't be placed quits too.
 
+That is the stopped link's rule only. On an ordinary connected start, a dock whose first place
+fails (on the Mac, a primary display that doesn't map: [presence.md](presence.md)) ends nothing.
+The shell stays up behind its tray, whose Settings still opens the window and whose Quit still
+quits, and the next display change places the dock where the settings asked.
+
 A dock the system hides is still bound, so the recovery waits for it: a display change can leave
-no desktop to place it on for a moment (mixed scales, or the primary screen read two ways), and
+no desktop to place it on for a moment (a primary that doesn't map, or the primary screen read two ways), and
 the next change places it again. The pump owns the bound. `DockPlaced(None)` during a held
 recovery records the instant the dock must show again by (`Recovery::Held(Some(until))`,
 `PLACED_BACK_BY` = 10 s later, a budget and not measured), asks one `Next::Wake` for it, and
@@ -204,7 +209,9 @@ the first bind counts, and a refusal counts too. The window stays the surface's 
 ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
 window:
 - **Place** reads the primary work area, display top and scale through shell-core's `platform::macos::desktop`,
-  builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. It
+  builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. The
+  scale is the primary's own; a display beside it at another scale, mirrored or not mappable
+  changes nothing here ([presence.md](presence.md)). It
   sets that frame, orders the window front without activating it, and applies the wanted picture.
   The top bar spans the full display for centring, preview and snapping, flush with the top
   even over the menu. A camera cutout moves an intersecting bar down, never sideways.
@@ -4261,11 +4268,17 @@ upgrade, re-vendor the packages and their Apache licence, then reapply or retire
 
 Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
 controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
-Welcome, the Settings body, confirmation and erase recovery, and the drawing dismissal choices
-use the Rust-only `Scroll::keep_content_mounted`. The scroll window still clips painting and
-hit testing, and hidden or disabled controls still take no Tab stop. The setting applies to
-one viewport: nested scrolls have their own policy, and chat history, Tasks and the model
-picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
+Welcome, both Settings columns, confirmation and erase recovery, and the drawing dismissal choices
+use the Rust-only `Scroll::keep_content_mounted`. The Settings section tabs scroll independently
+of the form so the selected tab and its focus ring can be revealed even at large text sizes.
+Confirmation bodies take a keyboard stop only while their copy overflows; Cancel still takes
+initial focus and both buttons stay outside the scroll. On Windows, a focused scroll view gets
+its scroll keys on its own axis before the pointer fallback; native text fields keep their keys.
+The scroll window still clips painting and hit testing, and hidden or disabled controls still
+take no Tab stop. The setting applies to one viewport: an outer culling walk doesn't enter
+a newly mounted retained scroll, and retaining an outer form doesn't keep an ordinary inner list.
+Chat history, Tasks and the model picker list keep their existing culling or virtualization.
+Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
