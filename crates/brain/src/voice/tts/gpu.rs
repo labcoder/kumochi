@@ -31,7 +31,7 @@ pub(super) fn frames<'a>(
                 if !voice.usable() {
                     return Some(Err(TtsError::Synthesis));
                 }
-                let Ok(speech) = voice.speak(next.to_owned()) else {
+                let Ok(speech) = voice.speak(speak.language, next.to_owned()) else {
                     voice.lost();
                     return Some(Err(TtsError::Synthesis));
                 };

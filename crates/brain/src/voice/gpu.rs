@@ -3,14 +3,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use kumochi_protocol::message::SpokenLanguage;
 use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
 use crate::supervise::Generation;
-use crate::voice_gpu::{
-    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Speech,
-};
+use crate::voice_gpu::{GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech};
 
 #[cfg(test)]
 mod tests;
@@ -48,9 +47,13 @@ impl Resident {
             && self.ended.borrow().is_none_or(|end| end < self.loaded)
     }
 
-    pub(crate) fn speak(&self, text: String) -> Result<Speech, GpuVoiceError> {
+    pub(crate) fn speak(
+        &self,
+        language: SpokenLanguage,
+        text: String,
+    ) -> Result<Speech, GpuVoiceError> {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        self.voice.speak_prepared(seq, Lang::English, text)
+        self.voice.speak_prepared(seq, language, text)
     }
 
     pub(crate) fn lost(&self) {

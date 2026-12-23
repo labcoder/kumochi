@@ -2453,7 +2453,8 @@ impl Brain {
                 if let Some(pump) = &mut self.pump {
                     pump.set_output(self.coordinator.output_mode());
                     let gpu = self.voice.as_ref().and_then(voice::Voice::gpu_ready);
-                    pump.speak(run, segment, rate, text.into_string(), gpu);
+                    let language = self.config.spoken_language();
+                    pump.speak(run, segment, rate, text.into_string(), language, gpu);
                 } else {
                     let made = Synthesized::Failed { run: true };
                     let failed = self.inputs_tx.send(Input::Tts { run, segment, made });
@@ -3202,14 +3203,17 @@ async fn next_tts(pump: &mut Option<Pump>) -> (RunId, TtsEvent) {
     }
 }
 
-/// A TTS event as the coordinator takes it. A model that isn't loaded, or failed to load, can't
-/// speak the rest of the run either.
+/// A TTS event as the coordinator takes it. A model that isn't loaded, failed to load or doesn't
+/// speak the language can't speak the rest of the run either.
 fn tts_input(run: RunId, event: TtsEvent) -> Input {
     let (segment, made) = match event {
         TtsEvent::Pcm { segment, samples } => (segment, Synthesized::Audio(samples)),
         TtsEvent::Done { segment, .. } => (segment, Synthesized::Done),
         TtsEvent::Failed { segment, error } => {
-            let run = matches!(error, TtsError::NotLoaded | TtsError::Load);
+            let run = matches!(
+                error,
+                TtsError::NotLoaded | TtsError::Load | TtsError::Language
+            );
             (segment, Synthesized::Failed { run })
         }
     };
