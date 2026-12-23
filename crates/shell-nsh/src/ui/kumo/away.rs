@@ -124,6 +124,8 @@ pub(super) fn off_the_peek(
 ) -> Memo<bool> {
     let shown = signal(Off::default());
     let live = signal(false);
+    // A window that couldn't open isn't asked for again before he is home.
+    let tried = Cell::new(false);
     let open: Rc<RefCell<Option<WindowRef>>> = Rc::default();
     let close = {
         let open = Rc::clone(&open);
@@ -138,6 +140,7 @@ pub(super) fn off_the_peek(
     cleanup(close.clone());
     effect(move || {
         let Some(at) = lifted.get() else {
+            tried.set(false);
             if open.borrow().is_some() {
                 let close = close.clone();
                 // He is on the peek again, and this one goes once that has shown. Another pull
@@ -151,7 +154,7 @@ pub(super) fn off_the_peek(
             return;
         };
         shown.set(at);
-        if open.borrow().is_some() {
+        if tried.get() || open.borrow().is_some() {
             return;
         }
         let Some(g) = geometry.get_untracked() else {
@@ -161,6 +164,7 @@ pub(super) fn off_the_peek(
             return;
         };
         live.set(false);
+        tried.set(true);
         let sheet = Sheet::new(home, g.scale);
         let opened = untracked(|| open_at(sheet, g.scale, shown, live, picture.clone()));
         if opened.is_some() {

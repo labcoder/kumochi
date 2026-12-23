@@ -200,7 +200,8 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   (`Dock::place_kumo`) in physical pixels. The peek goes on drawing him until this window has a
   drawn frame where he is. Then, in one commit, the peek leaves his body out and this window shows
   it. He lands on the pixels the peek draws him at, the peek takes him back, and the window closes
-  two frames later. If it can't open, the peek draws him throughout, cut off at the dock's edge.
+  two frames later. If it can't open, the peek draws him throughout, cut off at the dock's edge, and
+  only the next pull asks again.
   The label for the window under him hangs below his floor in the same window.
 - **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
   the peek or his window is still open (`KumoPull::away`), and refuses a pull while a capture may

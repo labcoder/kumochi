@@ -1,9 +1,9 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_shell_core::platform::host::fixture::sentinel;
 use kumochi_shell_core::presence::geometry::Position;
-use nsh_core::access::Access;
+use nsh_core::access::{Access, Capabilities};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
 use nsh_core::element::{Environment, Root};
 use nsh_core::geometry::Bounds;
@@ -15,6 +15,7 @@ use nsh_core::{
 
 use super::super::tests::{PULL, Peek, open as peek};
 use super::*;
+use crate::platform::app::app_capabilities;
 use crate::platform::shell::pointer::PullInput;
 use crate::platform::shell::pull::{Origin, offer};
 
@@ -85,6 +86,13 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
     }
 }
 
+fn access(declared: Capabilities) -> Arc<Access> {
+    Arc::new(Access {
+        declared,
+        ..Access::default()
+    })
+}
+
 /// The desktop as the renderer has it: which layer draws whom, and where.
 struct Desktop {
     core: Core<ApproxTextEngine>,
@@ -101,15 +109,16 @@ struct Desktop {
 impl Desktop {
     /// The peek mounted with whatever `PULL` holds.
     fn mounted(clock: Clock) -> Self {
+        Self::mounted_with(clock, access(app_capabilities()))
+    }
+
+    fn mounted_with(clock: Clock, access: Arc<Access>) -> Self {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
         core.set_environment(Environment {
             os: System::MacOs,
             ..Environment::default()
         });
-        core.set_access(Arc::new(Access {
-            declared: crate::platform::app::app_capabilities(),
-            ..Access::default()
-        }));
+        core.set_access(access);
         core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
         core.mount_root(&Root::new::<Peek>(|| ()));
         Self {
@@ -176,7 +185,7 @@ impl Desktop {
                 }
                 MountItem::Text { id, text, .. } => {
                     self.texts.retain(|(node, _)| *node != id);
-                    self.texts.push((id, text.text.to_string()));
+                    self.texts.push((id, text.text.clone()));
                 }
                 MountItem::Delete { id } => {
                     self.texts.retain(|(node, _)| *node != id);
@@ -325,6 +334,35 @@ fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {
     desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
     desktop.run(1);
     assert_eq!(desktop.draws_him(), [false, true]);
+}
+
+/// Mutation: ask for a window again on every move of a pull that was refused one.
+#[test]
+fn a_refused_window_is_asked_for_once_a_pull() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    let mut desktop = Desktop::mounted_with(clock, access(Capabilities::default()));
+    desktop.run(5);
+    assert!(desktop.window.is_none(), "refused");
+    desktop.core.set_access(access(app_capabilities()));
+    let pull: fn(&KumoPull, Instant) = |pulls, at| pulls.step(PullInput::Move([830, 360]), at);
+    tell.try_send(pull).expect("pumped");
+    desktop.run(20);
+    assert!(desktop.window.is_none(), "not again in this one");
+    assert_eq!(desktop.draws_him(), [true], "the peek draws him");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    desktop.run(90);
+    tell.try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [800, 60], at)))
+        .expect("pumped");
+    desktop.run(5);
+    assert!(desktop.window.is_some(), "the next one asks");
 }
 
 /// Mutations: name the window before his own shows; leave the name up over nothing.
