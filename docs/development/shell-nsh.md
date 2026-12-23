@@ -2035,8 +2035,9 @@ next display frame. Arrow keys move the message cursor without adding a Tab stop
 Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
 none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
 otherwise without giving up its height, so nothing under it moves; faded, it takes no pointer, so
-a tap under a message copies nothing. Only the cursor's Copy is a
-Tab stop, so Tab from the list reaches it. It copies the words as stored (an answer's Markdown,
+a tap under a message copies nothing. Of these links only the cursor's Copy is a
+Tab stop. A Copy code inside an earlier message can come first in Tab order.
+The message link copies the words as stored (an answer's Markdown,
 not its drawing) through Copy code's write and outcome. For 1.4 s the same button shows a muted,
 non-underlined Copied caption with a green tick when the clipboard took the words, or Couldn't
 copy when it didn't. The caption doesn't replace the focus or press target. The Copy action's
@@ -5212,6 +5213,12 @@ The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the view
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
+
+Finishing a reply replaces its own live controls. If one held focus, Chat asks
+`nsh-core` to return focus to the list with the cursor on the replacement message,
+without scrolling. `if_focus_unclaimed` runs at most once, when a batch starts with
+focus and ends without it. Another focus command in the batch wins. If focus already
+left before the update, Chat does nothing. Waiting a frame would race the next Tab.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three

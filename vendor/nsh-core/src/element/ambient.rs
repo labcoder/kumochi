@@ -1,4 +1,4 @@
-// Modified for Kumochi: revocable, single-consumer file selection.
+// Modified for Kumochi: revocable, single-consumer file selection; unclaimed focus.
 //! What components that run once read of the surface and ask of the
 //! platform, as free functions (TS: `nsh`'s accessors and modules).
 //!
@@ -703,6 +703,13 @@ pub fn dialog(dialog: AlertDialogRequest) -> DialogAnswer {
     let (answer, slot) = DialogAnswer::new();
     act(Action::Dialog(dialog, slot));
     answer
+}
+
+/// Run the last fallback once if this commit removed focus and nothing else took it.
+/// The callback must check that its destination still lives.
+#[doc(hidden)]
+pub fn if_focus_unclaimed(f: impl FnOnce() + 'static) {
+    executor().focus_fallback.set(Some(Box::new(f)));
 }
 
 /// Unfocuses the focused input, hiding the software keyboard.

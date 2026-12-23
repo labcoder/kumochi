@@ -19,9 +19,9 @@ use nsh_base::text_view::Document;
 use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
-    ElementRef, FontWeight, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement,
-    SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, computed, effect, element_ref,
-    px, relative, signal, text, view, when,
+    ElementRef, FluentBuilder, FontWeight, Interactive, IntoElement, IntoReactive, Memo, Painter,
+    ParentElement, SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, computed,
+    effect, element_ref, if_focus_unclaimed, px, relative, signal, text, view, when,
 };
 use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
@@ -245,7 +245,39 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
         content = content.child(actions(&strings, body, assistant, current, row));
     }
-    view().group_named(MESSAGE).child(content)
+    let group = view().group_named(MESSAGE).child(content);
+    group.when(speech.is_some(), |message| {
+        message.element_ref(&live_focus(list, key, row))
+    })
+}
+
+fn live_focus(list: List, key: RowKey, row: Row) -> ElementRef {
+    let visit = list.visit.get();
+    let group = element_ref();
+    let inside = signal(false);
+    group.on_focus_in(move || inside.set(true));
+    group.on_focus_out(move || inside.set(false));
+    cleanup(move || {
+        if !inside.get_untracked() {
+            return;
+        }
+        if_focus_unclaimed(move || {
+            if visit.is_none() || list.visit.try_get() != Some(visit) {
+                return;
+            }
+            list.conversation.page.with_untracked(|page| {
+                let next = page.stored_key(key);
+                if page.rows.iter().any(|&(id, other)| {
+                    id == next && (id != key || row != other) && matches!(other, Row::Kumo(_))
+                }) {
+                    // shortcut: Tab can reach an older control first until traversal follows the cursor.
+                    list.cursor.set(Some(next));
+                    list.element.focus();
+                }
+            });
+        });
+    });
+    group
 }
 
 /// What a message's name reads.
