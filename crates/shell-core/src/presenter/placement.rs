@@ -231,7 +231,9 @@ impl Presenter {
         Some((stage, kept_stage(stage, older, view, None)))
     }
 
-    pub(super) fn refresh_kept_after(&mut self, id: SceneId, shows: bool) {
+    pub(super) fn refresh_kept_after(&mut self, id: SceneId) {
+        let scene = self.scenes.get(&id);
+        let shows = scene.is_some_and(|scene| scene.view.card().is_some());
         if let Some(selected) = self
             .selected_cards
             .iter_mut()

@@ -52,6 +52,7 @@ impl CardBand {
     }
 
     /// The strip along the bottom edge that is just as high as `card`.
+    #[must_use]
     pub fn bottom(self, card: Self) -> Self {
         let top = self.max[1] - (card.max[1] - card.min[1]);
         Self {

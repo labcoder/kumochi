@@ -249,8 +249,7 @@ impl Presenter {
                 sum.max(ready.step.after.paint_work())
             });
         scene.pending_consumption = None;
-        let shows = scene.view.card().is_some();
-        self.refresh_kept_after(id, shows);
+        self.refresh_kept_after(id);
         self.returned.fetch_add(bytes, Ordering::Relaxed);
         let step = ConsumedStep {
             step,

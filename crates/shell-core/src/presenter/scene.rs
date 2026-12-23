@@ -256,8 +256,9 @@ impl Scene {
     /// Whether its first draw call is written but has a step neither on screen nor prepared, so
     /// what it will show isn't known yet.
     pub(super) fn unprepared(&self) -> bool {
-        let prepared = self.view.activated() as usize + self.ready.len();
-        self.drawn_at.is_some_and(|at| prepared < at as usize)
+        let last = self.ready.back().map(|ready| ready.step.index + 1);
+        let prepared = last.unwrap_or(self.view.activated());
+        self.drawn_at.is_some_and(|at| prepared < at)
     }
 
     /// Whether `run` drew what it shows last, or has a step waiting here.

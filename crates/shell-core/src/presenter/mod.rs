@@ -1163,8 +1163,7 @@ impl Presenter {
                 self.release(id);
                 self.forget(id, out);
             } else {
-                let shows = self.scenes[&id].view.card().is_some();
-                self.refresh_kept_after(id, shows);
+                self.refresh_kept_after(id);
             }
         } else {
             self.release(id);
@@ -1415,7 +1414,7 @@ impl Presenter {
             state.release(&mut self.global).expect(BOUND);
             let frame = self.frames.borrow_mut().take(id);
             drop(Deferred::new((rest, view, frame, activation), bytes));
-            self.refresh_kept_after(id, false);
+            self.refresh_kept_after(id);
         }
     }
 
