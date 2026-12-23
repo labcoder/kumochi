@@ -4110,6 +4110,52 @@ mod tests {
         destroyed(&surface);
     }
 
+    /// A draft whose caret is at its end, taken from one text size to another
+    /// and then to the box height the layout gives it. The box shows the end
+    /// of the draft down to its last line, with nothing blank below it.
+    fn check_filled_box(from: (f32, f32), to: (f32, f32)) {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        let end = words.len() as u32;
+        let text_size = |(scale, height): (f32, f32)| {
+            let mut cfg = input.config.borrow().clone();
+            cfg.style.font_size = Points(14.0 * scale);
+            cfg.style.line_height = Points(20.0 * scale);
+            config(&surface, &view, &cfg);
+            resize(&view, (460.0, height));
+        };
+        let filled = |line: i32, when: &str| {
+            let client = input.client();
+            let below = client.bottom - (editor(&input).position(end).y + line);
+            eprintln!("DBG {when}: client {client:?} endy {} scroll {} vscroll {:?} lines {}", editor(&input).position(end).y, scrolled(&input), editor(&input).vscroll(), line_count(&input));
+            assert!(scrolled(&input) > 0, "{when}");
+            assert!(
+                (0..line).contains(&below),
+                "{below} pixels blank below the last line {when}, scrolled {}",
+                scrolled(&input)
+            );
+        };
+        text_size(from);
+        filled((20.0 * from.0) as i32, "before");
+        text_size(to);
+        filled((20.0 * to.0) as i32, "after");
+        char_input(&surface, "x");
+        assert_eq!(input.text(), format!("{words}x"));
+        filled((20.0 * to.0) as i32, "after typing");
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_fills_its_box_when_text_shrinks() {
+        check_filled_box((1.5, 120.0), (1.0, 120.0));
+    }
+
+    #[test]
+    fn a_draft_fills_its_box_when_the_box_grows_with_its_text() {
+        check_filled_box((1.0, 80.0), (1.5, 120.0));
+    }
+
     #[test]
     fn a_draft_applies_the_latest_text_size_after_composition() {
         use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
