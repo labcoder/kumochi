@@ -395,6 +395,9 @@ const LIGHT: &str = "lfm3-vl:2b";
 const BALANCED: &str = "gemma4:12b";
 const STRONG: &str = "Inkling-2-Mini-UD-Q2_K_XL.gguf";
 
+/// A suggestion: its tier, whether it's the best, the model it picks and whether that's in use.
+type Suggested = (LocalTier, bool, Option<(String, bool)>);
+
 impl Host {
     /// Connected to a server that lists `models`, on a computer with `memory`.
     fn listing(models: &[&str], memory: Memory) -> Self {
@@ -417,8 +420,7 @@ impl Host {
         self.settings.set_local_models(address(AT), Ok(list));
     }
 
-    /// Each suggestion: its tier, whether it's the best, the model it picks and whether that's in use.
-    fn suggested(&self) -> Vec<(LocalTier, bool, Option<(String, bool)>)> {
+    fn suggested(&self) -> Vec<Suggested> {
         let suggested = self.section().suggested.into_iter();
         suggested
             .map(|it| {
