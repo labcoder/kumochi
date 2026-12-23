@@ -17,7 +17,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId, UserError,
+    ConnectionKind, Deleted, ErrorKey, HeldScreen, LocalModelId, ModelChoice, ModelSlug, RunId,
+    SceneId, ThreadId, UserError,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
@@ -26,13 +27,13 @@ use crate::config::DefaultIntent;
 use crate::connections::local::named;
 use crate::context::ConnectionTag;
 use crate::coordinator::{
-    ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
+    Audience, ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
 };
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
-    Begun, Cancel, Copied, Deletion, EventKind, LocalBind, LocalClaim, NewEvent, Side, Store,
-    StoreError, Swap, UnsentScreen, cleared_body,
+    Begun, Cancel, Claim, Copied, Deletion, EventKind, LocalBind, LocalClaim, NewEvent, Side,
+    Store, StoreError, Swap, UnsentScreen, cleared_body,
 };
 use attention::Attention;
 use page_reader::{Barrier, Checkpoints, Exit, Read};
@@ -1026,6 +1027,18 @@ fn serve_op(
             purger.op_arrived(store);
             false
         }
+        StoreOp::ReachedCloud { run, to } => {
+            purger.op_arriving();
+            if store
+                .reconnect()
+                .and_then(|()| store.reached_cloud(run, &to))
+                .is_err()
+            {
+                tracing::warn!("a sent turn's words weren't marked the cloud's; they stay local");
+            }
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::BeginTurn {
             thread,
             title,
@@ -1033,6 +1046,7 @@ fn serve_op(
             text,
             screen,
             local_default,
+            audience,
             local,
             replaced,
             generation,
@@ -1045,22 +1059,19 @@ fn serve_op(
                 });
             }
             Ok(
-                match turn_route(store, thread, local_default, local, screen)? {
+                match turn_route(store, thread, (local_default, &audience), local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
-                    Ok(Some(local)) => {
-                        let slug = named(local.endpoint, &local.model).slug;
-                        let (tag, endpoint, model) = (
-                            ConnectionTag(local.tag),
-                            local.endpoint.to_string(),
-                            local.model,
-                        );
-                        let claim = LocalClaim {
-                            tag,
-                            endpoint: &endpoint,
-                            model: &model,
-                            slug: &slug,
-                        };
-                        match store.begin_local_turn(thread, claim, run, &text, screen)? {
+                    Ok(local) => {
+                        let title = title.as_deref();
+                        let claim = claim(local.as_ref(), &audience);
+                        match store.begin_routed_turn(
+                            (thread, title),
+                            run,
+                            &text,
+                            screen,
+                            replaced,
+                            claim,
+                        )? {
                             LocalBind::Bound => Input::TurnStored { run },
                             LocalBind::Moved => Input::TurnRefused {
                                 run,
@@ -1076,11 +1087,6 @@ fn serve_op(
                             },
                         }
                     }
-                    Ok(None) => {
-                        let title = title.as_deref();
-                        store.begin_turn_replacing(thread, title, run, &text, screen, replaced)?;
-                        Input::TurnStored { run }
-                    }
                 },
             )
         }),
@@ -1089,31 +1095,18 @@ fn serve_op(
             run,
             repeats: (event, how),
             local_default,
+            audience,
             local,
             replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
-            let reason = match turn_route(store, thread, local_default, local, None)? {
+            let reason = match turn_route(store, thread, (local_default, &audience), local, None)? {
                 Err(reason) => reason,
                 Ok(local) => {
-                    let local = local.map(|local| {
-                        (
-                            ConnectionTag(local.tag),
-                            local.endpoint.to_string(),
-                            named(local.endpoint, &local.model).slug,
-                            local.model,
-                        )
-                    });
-                    let claim = local
-                        .as_ref()
-                        .map(|(tag, endpoint, slug, model)| LocalClaim {
-                            tag: *tag,
-                            endpoint,
-                            model,
-                            slug,
-                        });
+                    let claim = claim(local.as_ref(), &audience);
                     match store.begin_repeat(thread, run, event, how, claim, replaced)? {
                         Begun::Stored => return Ok(Input::TurnStored { run }),
                         Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                        Begun::Unasked => ErrorKey::LocalUnsent.into(),
                         Begun::LocalMoved => ErrorKey::LocalMoved.into(),
                         Begun::LocalUnlisted => ErrorKey::LocalModelGone.into(),
                         Begun::LocalRefused => crate::coordinator::model_unavailable(),
@@ -1257,29 +1250,78 @@ fn picture_unavailable(screen: Option<HeldScreen>) -> ErrorKey {
     }
 }
 
-/// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
-/// route, or refused. A local task's turn is kept only bound to the server it arrived under, and
-/// with a picture only when it was taken for that server, which takes pictures; a screen that
-/// went as not included is kept as it is. One that inherits a local default, or a default that
-/// can't be read and may name it, never.
+/// A turn for a model on this computer: the server it arrived under, and the local default a
+/// thread with no choice of its own follows.
+struct LocalTurn {
+    tag: ConnectionTag,
+    endpoint: String,
+    slug: ModelSlug,
+    model: LocalModelId,
+    default: Option<ModelChoice>,
+}
+
+impl LocalTurn {
+    fn claim(&self) -> LocalClaim<'_> {
+        LocalClaim {
+            tag: self.tag,
+            endpoint: &self.endpoint,
+            model: &self.model,
+            slug: &self.slug,
+            default: self.default.as_ref(),
+        }
+    }
+}
+
+/// Who a turn [`turn_route`] let through is stored for: the local server that answers it, else the
+/// cloud model its words were sent on to by name, else the cloud.
+fn claim<'a>(local: Option<&'a LocalTurn>, audience: &'a Audience) -> Claim<'a> {
+    match (local, audience) {
+        (Some(local), _) => Claim::Local(local.claim()),
+        (None, Audience::SentOn(to)) => Claim::SentOn(to),
+        (None, Audience::Any | Audience::Local) => Claim::Cloud,
+    }
+}
+
+/// Who a turn of `thread` is stored for: the local server `local` names, the cloud with none, or
+/// nobody, with why. The thread's own choice says which, else the default. A local turn is kept
+/// only for the server it arrived under, and with a picture only when it was taken for that
+/// server, which takes pictures; a screen that went as not included is kept as it is. Under a
+/// default that can't be used and may name a local model, no turn is stored, nor is one whose
+/// cloud model isn't in its `audience`.
 fn turn_route(
     store: &Store,
     thread: ThreadId,
-    local_default: DefaultIntent,
+    (local_default, audience): (DefaultIntent, &Audience),
     local: Result<LocalArrival, UserError>,
     screen: Option<HeldScreen>,
-) -> Result<Result<Option<LocalArrival>, UserError>, StoreError> {
-    Ok(match (store.saved_route(thread)?, local_default) {
-        (Some(ConnectionKind::LocalChat), _) => match local {
-            Err(reason) => Err(reason),
-            Ok(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
-                Err(picture_unavailable(screen).into())
-            }
-            Ok(local) => Ok(Some(local)),
-        },
-        (None, DefaultIntent::Local) => Err(ErrorKey::LocalOff.into()),
-        (None, DefaultIntent::Unknown) => Err(ErrorKey::ConfigUnreadable.into()),
-        _ => Ok(None),
+) -> Result<Result<Option<LocalTurn>, UserError>, StoreError> {
+    let default = match (store.saved_route(thread)?, local_default) {
+        (Some(ConnectionKind::LocalChat), _) => None,
+        (None, DefaultIntent::Local(choice)) => Some(choice),
+        (None, DefaultIntent::Unknown) => return Ok(Err(ErrorKey::ConfigUnreadable.into())),
+        (_, default) => {
+            let admitted = match audience {
+                Audience::Any => true,
+                Audience::Local => false,
+                Audience::SentOn(to) => store.runs_on(thread, default.choice().cloned(), to)?,
+            };
+            return Ok(admitted
+                .then_some(None)
+                .ok_or_else(|| ErrorKey::LocalUnsent.into()));
+        }
+    };
+    Ok(match local {
+        Err(reason) => Err(reason),
+        Ok(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
+            Err(picture_unavailable(screen).into())
+        }
+        Ok(local) => Ok(Some(LocalTurn {
+            tag: ConnectionTag(local.tag),
+            endpoint: local.endpoint.to_string(),
+            slug: named(local.endpoint, &local.model).slug,
+            model: local.model,
+            default,
+        })),
     })
 }
 

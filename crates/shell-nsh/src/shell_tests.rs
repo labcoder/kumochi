@@ -826,6 +826,30 @@ pub(super) fn profile(shell: &mut Shell, generation: u64) {
     shell.owed.clear();
 }
 
+#[cfg(windows)]
+pub(in crate::platform) fn shortcut_pump(
+    link: LinkHandle,
+    now: Instant,
+) -> (
+    kumochi_shell_core::input::shortcut::binding::Route,
+    impl FnMut(NativeEvent) -> bool,
+) {
+    let (mut shell, _) = placed(link, now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    profile(&mut shell, 1);
+    let route = shell.prefs.shortcut.route();
+    assert_eq!(route.target, ShortcutTarget::Default);
+    shell.native(
+        NativeEvent::Shortcut(ShortcutEvent::Checked(route.serial, Listener::Ready)),
+        now,
+    );
+    let open = move |event| {
+        assert!(shell.native(event, now).is_none());
+        shell.panel().is_some()
+    };
+    (route, open)
+}
+
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
 /// these and have their own tests, which read them with [`told`]; the Tasks overview, the
 /// sign-in entry and the kept window have their own tests too.

@@ -6,7 +6,7 @@ use kumochi_protocol::message::{LocalModelId, ModelSlug, RunId, ThreadId};
 use rusqlite::{Connection, params};
 
 use super::tests::store_at;
-use super::{LocalBind, LocalClaim, Store, StoreError};
+use super::{Claim, LocalBind, LocalClaim, Store, StoreError};
 use crate::context::ConnectionTag;
 use crate::test_support::Scratch;
 
@@ -45,6 +45,7 @@ fn claim(tag: ConnectionTag) -> LocalClaim<'static> {
         endpoint: "127.0.0.1:1",
         model: &MODEL,
         slug: &CHOSEN,
+        default: None,
     }
 }
 
@@ -143,9 +144,9 @@ fn the_largest_tag_round_trips() {
     assert_eq!(tag_of(store.conn_for_tests(), 2), Some(vec![0xff; 8]));
 }
 
-/// The zero tag, a cloud task, the main thread and a missing thread bind and store nothing.
+/// The zero tag, a cloud task, Kumo's chat with no local choice and a missing thread store nothing.
 #[test]
-fn only_a_local_task_and_a_real_tag_bind() {
+fn only_a_local_choice_and_a_real_tag_take_a_local_turn() {
     let scratch = Scratch::new("local-bind-refused");
     let mut store = opened(&scratch);
     fresh(store.conn_for_tests(), 2, "local_chat");
@@ -156,14 +157,6 @@ fn only_a_local_task_and_a_real_tag_bind() {
             row.get(0)
         })
         .expect("main");
-    store
-        .conn_for_tests()
-        .execute(
-            "UPDATE threads SET model = 'local-model', effort = 'low', connection = 'local_chat'
-             WHERE id = ?1",
-            [main],
-        )
-        .expect("a main thread saved local");
     let main = ThreadId(u64::try_from(main).expect("positive"));
     for (thread, tag) in [
         (ThreadId(2), ConnectionTag(0)),
@@ -325,6 +318,7 @@ fn claim_on(tag: ConnectionTag, endpoint: &'static str) -> LocalClaim<'static> {
         endpoint,
         model: &MODEL,
         slug: &CHOSEN,
+        default: None,
     }
 }
 
@@ -548,4 +542,250 @@ fn an_unreadable_tag_table_refuses_and_writes_nothing() {
     assert_eq!(tag_of(conn, 2), None);
     assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
     assert_eq!(count(conn, "SELECT count(*) FROM events"), 0);
+}
+
+/// A thread that follows a local default takes a turn for that model. A task is then that model's
+/// for good, choice and tag; Kumo's chat keeps following the default, and only its turn is marked.
+#[test]
+fn a_turn_under_a_local_default_keeps_a_task_and_only_marks_kumos_chat() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice};
+
+    let scratch = Scratch::new("local-bind-default");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let default = ModelChoice {
+        model: CHOSEN.clone(),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let own = LocalClaim {
+        default: Some(&default),
+        ..claim(ConnectionTag(7))
+    };
+    let elsewhere = ModelSlug::new("local-other").expect("slug");
+    let other = LocalClaim {
+        slug: &elsewhere,
+        ..own
+    };
+    let task = ThreadId(main.0 + 1);
+    let mut begin = |thread, title, run, local| {
+        store
+            .begin_routed_turn(
+                (thread, title),
+                RunId(run),
+                "said",
+                None,
+                None,
+                Claim::Local(local),
+            )
+            .expect("answered")
+    };
+    assert_eq!(begin(task, Some("new"), 1, other), LocalBind::Unlisted);
+    assert_eq!(
+        begin(task, Some("new"), 1, claim(ConnectionTag(7))),
+        LocalBind::Refused,
+        "nothing says it's local"
+    );
+    assert_eq!(begin(task, Some("new"), 1, own), LocalBind::Bound);
+    assert_eq!(begin(main, None, 2, own), LocalBind::Bound);
+    let conn = store.conn_for_tests();
+    let row = |id: ThreadId| -> (Option<String>, Option<String>, Option<Vec<u8>>, i64) {
+        conn.query_row(
+            "SELECT connection, model, local_tag, model_choice_rev FROM threads WHERE id = ?1",
+            [id.0.cast_signed()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("the thread")
+    };
+    let tag = 7_u64.to_be_bytes().to_vec();
+    assert_eq!(
+        row(task),
+        (
+            Some("local_chat".to_owned()),
+            Some("local-model".to_owned()),
+            Some(tag.clone()),
+            1
+        )
+    );
+    assert_eq!(row(main), (None, None, None, 0));
+    let marked: Vec<(bool, Option<Vec<u8>>)> = conn
+        .prepare("SELECT cloud, local_tag FROM runs ORDER BY id")
+        .expect("prepared")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("read")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(marked, [(false, Some(tag.clone())), (false, Some(tag))]);
+}
+
+/// A turn sent on to a cloud model by name is read by that model's requests for it alone, however
+/// its run ends, until [`Store::reached_cloud`] for that same model; then every cloud model reads
+/// it. A model on this computer reads its words throughout, and the task it's in stays a cloud
+/// one. Mutations: let the named model read it from another run; mark it for whichever model
+/// answered; tie its task.
+#[test]
+fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
+    use super::context::Snapshot;
+    use super::{Failure, Interruption, Reader, RunEnd};
+    use crate::context::Body;
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ScreenRecipient};
+
+    let on = |connection, slug| ModelChoice {
+        model: ModelSlug::new(slug).expect("slug"),
+        effort: Effort::Low,
+        connection,
+    };
+    let luna = on(ConnectionKind::ChatGpt, "luna");
+    let others = [
+        on(ConnectionKind::ChatGpt, "terra"),
+        on(ConnectionKind::ClaudeCode, "luna"),
+    ];
+    let named = |choice: &ModelChoice| ScreenRecipient {
+        connection: choice.connection,
+        slug: choice.model.clone(),
+    };
+    let refused = Failure::Connection(kumochi_protocol::message::HistoryFailure {
+        cause: kumochi_protocol::message::HistoryFailureCause::Refused,
+        delivery: kumochi_protocol::message::DeliveryProof::NotSent,
+    });
+    for (at, end) in [
+        None,
+        Some(RunEnd::Done),
+        Some(RunEnd::Interrupted(Interruption::Stop)),
+        Some(RunEnd::Interrupted(Interruption::Replaced)),
+        Some(RunEnd::Interrupted(Interruption::ReplacedUnsent)),
+        Some(RunEnd::Interrupted(Interruption::ShellLost)),
+        Some(RunEnd::Interrupted(Interruption::ViewStalled)),
+        Some(RunEnd::Failed(refused)),
+        Some(RunEnd::Failed(Failure::Budget)),
+        Some(RunEnd::Failed(Failure::Engine)),
+        Some(RunEnd::Failed(Failure::Store)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for reached in [false, true] {
+            let scratch = Scratch::new(&format!("local-sent-on-{at}-{reached}"));
+            let mut store = opened(&scratch);
+            let main = store.main_thread().expect("main");
+            let (task, run, later) = (ThreadId(main.0 + 1), RunId(1), RunId(2));
+            let to = named(&luna);
+            store
+                .begin_routed_turn(
+                    (task, Some("secret")),
+                    run,
+                    "secret",
+                    None,
+                    None,
+                    Claim::SentOn(&to),
+                )
+                .expect("stored");
+            for other in &others {
+                store
+                    .reached_cloud(run, &named(other))
+                    .expect("no such run");
+            }
+            if reached {
+                store.reached_cloud(run, &to).expect("marked");
+            }
+            if let Some(end) = end {
+                store.end_run(task, run, &[], end).expect("ended");
+            }
+            let snapshot = Snapshot::begin(store.conn_for_tests()).expect("read");
+            let reads = |reader| {
+                let items = snapshot.conversation(task, reader, None, 1024);
+                let secret = |body: &Body| matches!(body, Body::User(text) if text == "secret");
+                items.expect("read").iter().any(|item| secret(&item.body))
+            };
+            assert_eq!(reads(Reader::Cloud), reached, "{end:?}");
+            for model in others.iter().chain([&luna]) {
+                let reader = |run| Reader::Answering { run, model };
+                assert_eq!(reads(reader(later)), reached, "{end:?}");
+                let own = reached || *model == luna;
+                assert_eq!(reads(reader(run)), own, "{end:?} {model:?}");
+            }
+            assert!(reads(Reader::Local(ConnectionTag(7))), "{end:?}");
+            let ask = snapshot.first_ask(task).expect("read");
+            assert_eq!(ask.is_some(), reached, "{end:?}: a title's request");
+            let ended = end.is_some() && reached;
+            let covered = snapshot.uncovered(task, None).expect("read");
+            assert_eq!(!covered.is_empty(), ended, "{end:?}: a summary's runs");
+            let last = kumochi_protocol::message::EventId(99);
+            let (said, _) = snapshot.span(task, None, last, 1024).expect("read");
+            assert_eq!(!said.is_empty(), reached, "{end:?}: a summary's words");
+            let source = snapshot.source(task).expect("read").expect("live");
+            assert_eq!((source.local, source.tied), (!reached, false), "{end:?}");
+            drop(snapshot);
+            let set = store.set_model(task, Some(&others[0])).expect("set");
+            assert!(
+                matches!(set, kumochi_protocol::message::ChoiceRead::Found { .. }),
+                "{end:?}: {set:?}"
+            );
+        }
+    }
+}
+
+/// The chat says turns were left out once, where a model that isn't sent them first answers.
+#[test]
+fn the_chat_says_once_where_turns_were_left_out() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice};
+
+    let scratch = Scratch::new("local-left-out");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let default = ModelChoice {
+        model: CHOSEN.clone(),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let at = |tag, endpoint| LocalClaim {
+        default: Some(&default),
+        ..claim_on(ConnectionTag(tag), endpoint)
+    };
+    let (one, two) = (at(7, "127.0.0.1:1"), at(9, "127.0.0.1:2"));
+    for (run, local, line) in [
+        (1, None, false),
+        (2, Some(one), false),
+        (3, Some(one), false),
+        (4, None, true),
+        (5, None, false),
+        (6, Some(two), false),
+        (7, Some(one), true),
+        (8, None, true),
+    ] {
+        let lines = |store: &Store| {
+            count(
+                store.conn_for_tests(),
+                "SELECT count(*) FROM events WHERE kind = 'turns_left_out'",
+            )
+        };
+        let before = lines(&store);
+        assert_eq!(
+            store
+                .begin_routed_turn(
+                    (main, None),
+                    RunId(run),
+                    "said",
+                    None,
+                    None,
+                    local.map_or(Claim::Cloud, Claim::Local)
+                )
+                .expect("stored"),
+            LocalBind::Bound
+        );
+        assert_eq!(lines(&store) - before, i64::from(line), "run {run}");
+    }
+    let newest: Vec<String> = store
+        .conn_for_tests()
+        .prepare("SELECT kind FROM events ORDER BY id DESC LIMIT 2")
+        .expect("prepared")
+        .query_map([], |row| row.get(0))
+        .expect("read")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(
+        newest,
+        ["user", "turns_left_out"],
+        "it comes before the turn"
+    );
 }

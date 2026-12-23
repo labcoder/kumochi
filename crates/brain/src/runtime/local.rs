@@ -8,7 +8,7 @@
 
 use kumochi_protocol::message::{
     ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalServerState, LocalServerView,
-    LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
+    LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName, ModelSlug,
 };
 use tokio::task::JoinHandle;
 
@@ -115,6 +115,11 @@ struct LocalCheck {
 #[derive(Debug)]
 pub(super) struct Local {
     pub(super) server: Option<LocalServer>,
+    /// What a choice of the saved server names it by, whether or not it answers now; none while
+    /// no server is saved at an address this build allows.
+    pub(super) slug: Option<ModelSlug>,
+    /// The model the shell was last told stands in for a default none is saved for.
+    pub(super) implied: Option<ModelSlug>,
     check: Option<LocalCheck>,
     generation: u64,
     /// The settings write in flight saves or removes the server.
@@ -127,6 +132,8 @@ impl Default for Local {
     fn default() -> Self {
         Self {
             server: None,
+            slug: None,
+            implied: None,
             check: None,
             saving: false,
             generation: 0,
@@ -201,6 +208,7 @@ impl Brain {
             Ok(saved) => self.check_local_server(saved, link),
             Err(failure) => {
                 let failure: Failure = failure;
+                self.local.slug = None;
                 self.report_local(
                     Availability::Unavailable(failure.user_error()),
                     link.as_deref_mut(),
@@ -222,7 +230,8 @@ impl Brain {
     }
 
     /// Tells the shell which server is saved and where it stands.
-    pub(super) fn tell_local(&self, link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+    pub(super) fn tell_local(&mut self, mut link: Option<&mut Link<'_, '_>>) -> Result<(), Full> {
+        self.tell_implied_default(link.as_deref_mut())?;
         let Some(link) = link else {
             return Ok(());
         };
@@ -254,6 +263,9 @@ impl Brain {
     ) -> Result<(), Full> {
         self.local.cancel_check();
         self.local.generation += 1;
+        self.local.slug = saved
+            .as_ref()
+            .map(|saved| named(saved.endpoint, &saved.model).slug);
         let Some(saved) = saved else {
             self.local.retire();
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), link);
@@ -388,6 +400,9 @@ impl Brain {
         server: Option<(LoopbackEndpoint, LocalModelId)>,
     ) -> Result<(), Full> {
         self.local.retire();
+        self.local.slug = server
+            .as_ref()
+            .map(|(endpoint, model)| named(*endpoint, model).slug);
         let Some((endpoint, model)) = server else {
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), None);
         };
