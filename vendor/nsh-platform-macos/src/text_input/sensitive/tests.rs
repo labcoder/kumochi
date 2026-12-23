@@ -363,6 +363,7 @@ fn sensitive_only_plain_return_and_keypad_enter_submit() {
                         text: String::new(),
                         count: 0,
                         stamp: 0,
+                        splice: None,
                     }
                 ),
             ]
@@ -862,6 +863,7 @@ fn sensitive_held_return_submits_only_the_initial_press() {
                 text: String::new(),
                 count: 0,
                 stamp: 0,
+                splice: None,
             }
         )]
     );

@@ -241,6 +241,7 @@ fn a_rust_input_hears_its_selection_keys_and_text() {
             text: "Hello".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         },
     );
     seen.drain(&rx);
@@ -356,6 +357,7 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
             text: "sk-secret".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         },
     );
     let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
