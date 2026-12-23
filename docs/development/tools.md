@@ -140,7 +140,8 @@ flowchart TD
 `draw { records }` offers the scene v1 2D contract, with a 16 KiB complete-argument ceiling.
 The provider description comes from `crates/brain/prompts/draw.md`. It tells the model to call
 `draw` in the same answer when the user asks for a drawing, diagram, chart, graph or overlay,
-and without being asked when seeing it makes the answer clearer than hearing it. It marks the
+and without being asked when seeing it makes the answer clearer than hearing it, though steps
+the user carries out themselves stay in words unless they ask for a drawing. It marks the
 screen when asked, and unasked when finding something is part of the answer, never when the
 user can already see it and only needs it named, read, checked, explained or rewritten. Asked
 what is wrong, it checks the picture first, then names the cause, marks each piece of evidence
