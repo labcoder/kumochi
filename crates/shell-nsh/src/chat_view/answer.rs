@@ -912,9 +912,10 @@ mod tests {
         rich(
             document,
             strings,
-            super::super::Conversation::with_pictures(
+            super::super::Conversation::with_media(
                 Chat::default(),
                 super::super::Pictures::new(None),
+                None,
             ),
             RowKey::Answer(kumochi_protocol::message::RunId(0)),
             signal(BTreeMap::new()),
