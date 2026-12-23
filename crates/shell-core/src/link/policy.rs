@@ -37,6 +37,7 @@ impl LinkEvent {
             | Self::ScreenOfferAnswered { generation, .. }
             | Self::HoldScreen { generation, .. }
             | Self::DrawingNotice { generation, .. }
+            | Self::MovedToLocal { generation, .. }
             | Self::ModelChoice { generation, .. }
             | Self::MainChatCleared { generation, .. }
             | Self::LinkPreview { generation, .. }

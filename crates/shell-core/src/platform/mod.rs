@@ -6,6 +6,7 @@
     expect(dead_code, reason = "only macOS starts its brain as a child")
 )]
 mod child;
+pub(crate) mod clip;
 pub mod clipboard;
 mod connect;
 pub mod credential;

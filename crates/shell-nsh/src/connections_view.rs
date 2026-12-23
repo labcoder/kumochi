@@ -16,7 +16,7 @@ use crate::ui::theme::Size;
 
 use super::Settings;
 use crate::ui::button::{Kind, action, action_button, compact, growing};
-use crate::ui::dropdown::dropdown;
+use crate::ui::dropdown::fitting_dropdown;
 use crate::ui::question::question;
 use crate::ui::setting::{action_strip, title};
 use crate::ui::text::{body, muted};
@@ -332,7 +332,7 @@ fn github_details(
             view()
                 .gap(|| px(length(Size::GapCard, 6.0)))
                 .child(body(label.clone()))
-                .child(dropdown(
+                .child(fitting_dropdown(
                     label,
                     titles,
                     Some(strings.get(Text::GitHubChooseRepository)),
