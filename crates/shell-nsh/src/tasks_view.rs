@@ -338,8 +338,8 @@ pub(crate) fn content(
 }
 
 /// A task open's head: All tasks, and Next to the following task that needs you, over the task's
-/// name with Rename and Delete…, its state, and the app it was started from. A new task shows All tasks alone. Wide, the
-/// sidebar does what All tasks and Next do, so their bar goes.
+/// name with Rename and Delete…, its state, and the app it was started from. A new task shows All
+/// tasks alone. Wide, the sidebar does what All tasks and Next do, so their bar goes.
 #[expect(
     clippy::too_many_lines,
     reason = "the bar, the name row and the state, mounted together"

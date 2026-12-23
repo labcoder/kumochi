@@ -1690,7 +1690,7 @@ fn an_open_task_says_the_app_its_row_is_linked_to() {
         &visit,
         TasksInput::Open(Open::Task(ThreadId(4))),
     );
-    assert!(matches!(opened, Some(Opened::Task { app: Some(said), .. }) if said == app("Notes")));
+    assert!(matches!(opened, Some(Opened::Task { app: Some(said), .. }) if *said == app("Notes")));
 }
 
 /// Sends the tab's intent, and returns what the overview last said is open.
@@ -2948,7 +2948,7 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
                 by: StoppedBy::Task("sentinel name".into()),
                 refused: Some(Text::TurnBusy),
             }),
-            app: Some(app("sentinel app")),
+            app: Some(Box::new(app("sentinel app"))),
         }
     );
     assert!(!debug.contains("sentinel"), "{debug}");

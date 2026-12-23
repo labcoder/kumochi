@@ -1343,7 +1343,7 @@ impl Component for Headed {
                     title: "Clouds deck".into(),
                     group: Some(Group::Earlier),
                     stopped: None,
-                    app: Some(AppName::new("Notes").expect("a name")),
+                    app: Some(Box::new(AppName::new("Notes").expect("a name"))),
                 };
                 state.cards.set(earlier);
             }))

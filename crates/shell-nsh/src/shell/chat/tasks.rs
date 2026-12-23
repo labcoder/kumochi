@@ -214,8 +214,8 @@ pub(crate) enum Opened {
         group: Option<Group>,
         /// Its latest run was stopped, so it can carry on.
         stopped: Option<Stopped>,
-        /// The app it was started from.
-        app: Option<AppName>,
+        /// The app it was started from, boxed to keep the posted message small.
+        app: Option<Box<AppName>>,
     },
 }
 
@@ -517,7 +517,11 @@ impl Shell {
                         .find(|(_, cards)| cards.iter().any(|card| card.row.id == id))
                         .map(|(group, _)| *group),
                     stopped: m.stopped(id),
-                    app: m.browse.row(id).and_then(|row| row.app.clone()),
+                    app: m
+                        .browse
+                        .row(id)
+                        .and_then(|row| row.app.clone())
+                        .map(Box::new),
                 },
             },
             named: m.overview.named,
