@@ -827,7 +827,7 @@ impl Chat {
                     older: threads.before.is_some(),
                     newer: threads.has_newer_events(),
                 };
-                let edge = (m.wants.1).ask(*at, more, threads.reading());
+                let edge = (m.wants.1).ask(*at, (!threads.reading()).then_some(more));
                 if !(m.conversation()).chat_scrolled(*reading, edge.unwrap_or(HistoryEdge::Inside))
                 {
                     return;

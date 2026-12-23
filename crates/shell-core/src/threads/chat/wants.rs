@@ -28,15 +28,15 @@ pub enum Wants {
 
 impl Wants {
     /// The page to ask for after a settled look at the current list found the edges in `at` in
-    /// view, while `more` says which sides have more to load and `pending` that a read is in
-    /// flight. A list that fits loads older events first. The caller sets [`Wants::Nothing`] once
-    /// the page is admitted, and leaves a refused one wanted.
+    /// view. `more` says which sides have more to load, and is `None` while a read is in flight.
+    /// A list that fits loads older events first. The caller sets [`Wants::Nothing`] once the
+    /// page is admitted, and leaves a refused one wanted.
     #[must_use]
-    pub fn ask(self, at: Edges, more: Edges, pending: bool) -> Option<HistoryEdge> {
+    pub fn ask(self, at: Edges, more: Option<Edges>) -> Option<HistoryEdge> {
+        let more = more?;
         let older = (at.older && more.older).then_some(HistoryEdge::Older);
         let newer = (at.newer && more.newer).then_some(HistoryEdge::Newer);
         match self {
-            _ if pending => None,
             Self::Toward(HistoryEdge::Older) => older,
             Self::Toward(HistoryEdge::Newer) => newer,
             Self::Fitting if at.older && at.newer => older.or(newer),
@@ -102,7 +102,7 @@ mod tests {
                 Pending(at) => (at, true, true),
                 Refused(at) => (at, false, false),
             };
-            let page = wants.ask(at, more, pending);
+            let page = wants.ask(at, (!pending).then_some(more));
             if page.is_some() && admits {
                 wants = Wants::Nothing;
             }

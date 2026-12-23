@@ -145,11 +145,10 @@ for one, the same for both edges. It knows nothing about how the list is drawn.
 | --- | --- | --- |
 | `Wants` | The edge the reader is heading for, or `Fitting`, or nothing | Any reader motion sets the edge, and turning round replaces it. Opening the conversation sets `Fitting`. An admitted page sets nothing. |
 | `at` | The edges in view at the host's last settled look, for the current visit and `Mapping` | The host, each time the list settles |
-| `more` | Whether each side has more to load | `Threads` |
-| `pending` | Whether a read is in flight | `Threads` |
+| `more` | Whether each side has more to load, or `None` while a read is in flight | `Threads` |
 
 A page is asked for when the reader is heading for an edge, the look found that edge in view,
-that side has more and nothing is pending. A list that fits its viewport shows both edges and
+that side has more and no read is in flight. A list that fits its viewport shows both edges and
 no motion can reach either, so `Fitting` asks for one page, older first, each time the
 conversation is opened.
 
