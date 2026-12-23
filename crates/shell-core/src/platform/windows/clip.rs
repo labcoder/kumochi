@@ -27,11 +27,16 @@ pub(crate) fn open(path: &Path) -> Result<File, Unread> {
         return Err(Unread::NotHere);
     }
     real_folders(path, |_| Ok(()))?;
+    in_place(path, plain)
+}
+
+/// Opens `path`, and refuses a file that isn't where `plain` says: a folder swapped for a link since
+/// it was checked leads somewhere else.
+fn in_place(path: &Path, plain: &str) -> Result<File, Unread> {
     let (file, _) = picked::open(path).map_err(|error| match error {
         SealError::Unreadable(why) => why,
         _ => Unread::Failed,
     })?;
-    // The folders were checked by name before the open; this is where the open file really is.
     // shortcut: a short name such as `PROGRA~1` never matches, so it is refused; compare long names
     // if people paste those.
     match kumochi_storage::checked::same_final_path(&file, Path::new(plain)) {

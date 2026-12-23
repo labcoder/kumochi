@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use super::{LOCAL, open, stands_for};
+use super::{LOCAL, VERBATIM, in_place, open, stands_for};
 use crate::attach::Unread;
 use crate::platform::windows::picked::tests::Synced;
 use crate::scratch;
@@ -61,6 +61,13 @@ fn a_junction_on_the_way_is_refused_before_the_file() {
         let path = link.join("inner").join(name);
         refused(&path, Unread::NotAFile, "through a junction");
     }
+    // What the open itself finds when a folder became a junction after the check.
+    let swapped = link.join("inner").join("a.mp4");
+    let plain = swapped
+        .to_str()
+        .and_then(|path| path.strip_prefix(VERBATIM));
+    let found = in_place(&swapped, plain.expect("a verbatim path")).map(drop);
+    assert_eq!(found, Err(Unread::NotAFile), "swapped for a junction");
     std::fs::remove_dir(&link).expect("the junction goes, not what it names");
 }
 

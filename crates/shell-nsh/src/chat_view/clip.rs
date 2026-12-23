@@ -12,7 +12,7 @@ use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::{SliderValue, slider, theme};
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, IntoElement, Owner, ParentElement, Signal,
-    Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup, computed, dynamic, effect,
+    Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup, computed, dynamic,
     element_ref, px, relative, signal, spawn, stored, timer, untracked, use_context, video_file,
     view, watch_scroll, when,
 };
@@ -355,18 +355,13 @@ fn clock(seconds: f64) -> String {
     }
 }
 
-/// Ends the play in `frame` once its card is out of sight: scrolled fully off its list, on a host
-/// that hid, or unmounted.
+/// Ends the play in `frame` once its card is out of sight: scrolled fully off its list, or unmounted,
+/// as every row is when its host hides.
 fn stop_off_screen(frame: ElementRef, clips: Clips, row: RowKey) {
     cleanup(move || clips.stop(row));
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    effect(move || {
-        if !screen.active.get() {
-            clips.stop(row);
-        }
-    });
     let spot = Spot::new(frame, screen);
     let (owner, looking) = (Owner::current(), stored(false));
     watch_scroll(
