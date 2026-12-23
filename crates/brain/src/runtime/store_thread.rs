@@ -981,12 +981,13 @@ fn serve_op(
         }
         StoreOp::NoteTaskStopped { thread, task, run } => {
             purger.op_arriving();
-            if store
+            match store
                 .reconnect()
                 .and_then(|()| store.note_task_stopped(thread, task, run))
-                .is_err()
             {
-                tracing::warn!("Kumo's note that a task stopped wasn't stored");
+                Ok(true) => answer(acks, Input::LineNoted { thread }),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("Kumo's note that a task stopped wasn't stored"),
             }
             purger.op_arrived(store);
             false

@@ -168,6 +168,8 @@ pub struct LayoutState {
     /// What this drawing does with new things that cover something, for its later steps too.
     pub(super) unplaced: Unplaced,
     pub(super) content: Option<Rect>,
+    /// Everywhere ink can have painted: `content` with its strokes, halos, entrances and tracks.
+    pub(super) reach: Option<Rect>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
     /// Removed or cut `set.behind` anchors that live links still reach, directly or through
@@ -214,6 +216,7 @@ impl LayoutState {
             builtin_overlay: false,
             unplaced: Unplaced::Move,
             content: None,
+            reach: None,
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
         }
@@ -501,7 +504,8 @@ impl LayoutState {
             .map(|item| Ok((self.resting_transform(item.handle)?, item)))
             .collect()
     }
-    pub(super) fn resting_transform(&self, handle: Handle) -> Result<Affine, PrepareError> {
+    /// An object, then its ancestors up to its root.
+    pub(super) fn lineage(&self, handle: Handle) -> Result<Vec<&Placed>, PrepareError> {
         let mut chain = Vec::new();
         let mut next = Some(handle);
         while let Some(handle) = next {
@@ -516,7 +520,11 @@ impl LayoutState {
                 return Err(primitives::layout_error(ErrorCode::TooDeep));
             }
         }
-        Ok(chain
+        Ok(chain)
+    }
+    pub(super) fn resting_transform(&self, handle: Handle) -> Result<Affine, PrepareError> {
+        Ok(self
+            .lineage(handle)?
             .into_iter()
             .rev()
             .fold(Affine::default(), |transform, object| {
@@ -606,6 +614,7 @@ impl LayoutState {
             builtin_overlay: self.builtin_overlay,
             unplaced: self.unplaced,
             content: None,
+            reach: None,
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,
             held: BTreeMap::new(),

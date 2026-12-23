@@ -58,6 +58,10 @@ impl std::fmt::Debug for FrozenPicture {
 }
 
 impl FrozenPicture {
+    pub(super) fn card(&self) -> Option<CardRect> {
+        self.geometry.1.card()
+    }
+
     pub(super) fn card_geometry(&self) -> Option<(CardRect, CardBand)> {
         self.geometry.1.card_geometry()
     }

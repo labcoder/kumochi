@@ -845,6 +845,7 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
     // allocation): two in the kept Scene (rest and view) and four in the recovered-scenes buffer.
     // They also include the screen unit each step's preparation carries (8 bytes, never retained),
     // and each held LayoutState's halo paint (16 bytes, no allocation).
+    // Each held LayoutState's `reach` adds 16 more (no allocation): 96 in all, 32 of them retained.
     // SceneView's inline card placement adds 104 bytes to the existing deferred release.
     // Each held motion Frame's stable screen scale adds 8 bytes (no allocation): one Frame in
     // A, C and E, five in B and D.
@@ -855,10 +856,10 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
     #[cfg(windows)]
     let bound = match case {
         // No case opens a host: a closed one is replaced only by the next show.
-        Case::A => [150, 46_420, 21, 8_648],
-        Case::B => [159, 46_836, 30, 9_072],
-        Case::C | Case::E => [149, 46_388, 65, 19_610],
-        Case::D => [162, 47_900, 33, 10_136],
+        Case::A => [150, 46_516, 21, 8_680],
+        Case::B => [159, 46_932, 30, 9_104],
+        Case::C | Case::E => [149, 46_484, 65, 19_642],
+        Case::D => [162, 47_996, 33, 10_168],
     };
     #[cfg(windows)]
     assert!(
