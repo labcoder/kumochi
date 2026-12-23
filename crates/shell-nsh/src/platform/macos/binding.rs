@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::host::{HostId, place_above};
+use kumochi_shell_core::platform::host::HostId;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -20,6 +20,7 @@ use nsh_platform_macos::objc2_app_kit::{
     NSWindowOrderingMode,
 };
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_view};
+use objc2_quartz_core::CATransaction;
 
 use super::{dock, handle};
 use crate::platform::popout::visibility::{SAMPLE, Sight};
@@ -185,6 +186,8 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
     let Some(host) = host else {
         window.setLevel(NSStatusWindowLevel);
         window.orderFrontRegardless();
+        // Sent now, here and as he is hidden: the next order goes by what the system's list says.
+        CATransaction::flush();
         return Some(());
     };
     // On any other level he would show over every window.
@@ -198,12 +201,13 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
             return None;
         }
     }
-    place_above(&[own], host).ok()
+    handle::stack(&[own], host).then_some(())
 }
 
 pub(super) fn hide_kumo() {
     if let Some(window) = MainThreadMarker::new().and_then(kumo) {
         window.orderOut(None);
+        CATransaction::flush();
     }
     handle::retire();
 }

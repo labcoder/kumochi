@@ -30,13 +30,11 @@ impl Mask {
         local(self.bounds, self.dock.scale, rect)
     }
 
-    fn rows(self) -> impl Iterator<Item = NSRect> {
+    fn rows(&self) -> impl Iterator<Item = NSRect> {
         let [_, top, _, height] = self.bounds;
         (top..top + height).flat_map(move |y| {
-            let spans: Vec<_> = self.regions.spans(&self.dock, y).collect();
-            spans
-                .into_iter()
-                .map(move |[left, right]| self.local([left, y, right - left, 1]))
+            let spans = self.regions.spans(&self.dock, y);
+            spans.map(move |[left, right]| self.local([left, y, right - left, 1]))
         })
     }
 }
@@ -52,7 +50,7 @@ pub(super) fn local(bounds: [i32; 4], scale: f32, [x, y, w, h]: [i32; 4]) -> NSR
 }
 
 pub(super) fn draw(view: &NSView) {
-    fill(view, MASK.get().into_iter().flat_map(Mask::rows));
+    fill(view, MASK.get().iter().flat_map(Mask::rows));
 }
 
 /// Clears `view` but for `rows`, which get the faintest shade that takes a press.

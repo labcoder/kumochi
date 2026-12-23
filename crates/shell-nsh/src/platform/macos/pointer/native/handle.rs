@@ -98,33 +98,30 @@ pub(in crate::platform::macos) fn ready(body: Body) -> Option<usize> {
     usize::try_from(panel.windowNumber()).ok()
 }
 
-/// Puts our windows `own`, front to back, directly above `host`'s; whether they are there. Two are
-/// read again, since a press may land on the second only while the first shows him over it.
-pub(in crate::platform::macos) fn stack(own: &[usize], host: HostId) -> bool {
-    if own.len() == 1 {
-        return place_above(own, host).is_ok();
-    }
-    stands(own, host)
-        || place_above(own, host).is_ok() && {
-            // `AppKit` sends an order on with its next transaction, and the list has none of it
-            // before. The read then waits for the system to take it, about 5 ms.
-            CATransaction::flush();
-            stands(own, host)
-        }
+/// Puts our windows `own`, front to back, directly above `host`'s; whether `AppKit` took that. It
+/// sends an order on with its next transaction, so that goes now: a read of the order then waits
+/// for the system to take it, about 5 ms.
+pub(in crate::platform::macos) fn order(own: &[usize], host: HostId) -> bool {
+    let taken = place_above(own, host).is_ok();
+    CATransaction::flush();
+    taken
 }
 
-/// Whether `own` are there already, which moving them doesn't change.
+/// Whether `own` are there, which moving them doesn't change.
 pub(in crate::platform::macos) fn stands(own: &[usize], host: HostId) -> bool {
     stands_above(own, host)
 }
 
-/// Gives it the pixels of `body`, which make it take a press there.
+/// Gives it the pixels of `body`, which make it take a press there, if that is where it is.
 pub(in crate::platform::macos) fn paint(body: Body) -> bool {
-    display(Some(body));
     let frame = MainThreadMarker::new().and_then(|mtm| place(mtm, body));
-    panel().is_some_and(|panel| {
+    let there = panel().is_some_and(|panel| {
         panel.isVisible() && frame.is_some_and(|(_, frame)| panel.frame() == frame)
-    })
+    });
+    if there {
+        display(Some(body));
+    }
+    there
 }
 
 /// Leaves it no pixel to press.
@@ -140,6 +137,7 @@ pub(in crate::platform::macos) fn hide() -> bool {
         return true;
     };
     panel.orderOut(None);
+    CATransaction::flush();
     if !panel.isVisible() {
         return true;
     }

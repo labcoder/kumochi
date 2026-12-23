@@ -25,9 +25,14 @@ pub(super) fn shown() -> Option<usize> {
     SEAT.get().and_then(|_| native::number())
 }
 
-/// Puts our windows `own` directly above `host`'s; whether two of them are seen there.
+/// Puts our windows `own`, front to back, directly above `host`'s; whether they are seen there. An
+/// order that has to be made takes the handle's pixels first: it may not come up before him.
 pub(super) fn stack(own: &[usize], host: HostId) -> bool {
-    native::stack(own, host)
+    if native::stands(own, host) {
+        return true;
+    }
+    native::clear();
+    native::order(own, host) && native::stands(own, host)
 }
 
 /// Puts it under his window as `grip` has him sit, or takes it away; whether his window is still
@@ -77,11 +82,12 @@ pub(super) mod native {
     pub(super) const HANDLE: usize = 2;
 
     thread_local! {
-        /// The windows last put above the host's, front to back.
-        pub(super) static STACK: Cell<Option<(usize, Option<usize>)>> = const { Cell::new(None) };
-        /// The system leaves the pair out of order.
-        pub(super) static REFUSE_PAIR: Cell<bool> = const { Cell::new(false) };
-        static PAIRED: Cell<bool> = const { Cell::new(false) };
+        /// The windows last ordered above the host's, front to back.
+        pub(super) static ORDERED: Cell<Option<(usize, Option<usize>)>> = const { Cell::new(None) };
+        /// Those that stand there; none once the host comes forward.
+        pub(super) static STANDING: Cell<Option<(usize, Option<usize>)>> = const { Cell::new(None) };
+        /// The system says yes to an order of this many windows or more and leaves them be.
+        pub(super) static IGNORED: Cell<usize> = const { Cell::new(usize::MAX) };
         pub(in crate::platform::macos) static BODY: Cell<Option<Body>> = const { Cell::new(None) };
         pub(in crate::platform::macos) static UP: Cell<bool> = const { Cell::new(false) };
         /// His window is on screen.
@@ -103,16 +109,19 @@ pub(super) mod native {
         PICTURE.get().then_some(HANDLE)
     }
 
-    pub(super) fn stack(own: &[usize], host: HostId) -> bool {
-        let pair = own.get(1).copied();
-        UP.set(UP.get() || pair.is_some());
-        STACK.set(Some((own[0], pair)));
-        PAIRED.set(pair.is_some());
-        pair.is_none() || stands(own, host)
+    pub(super) fn order(own: &[usize], _: HostId) -> bool {
+        assert_eq!(BODY.get(), None, "nothing to press before he is seen there");
+        let own = (own[0], own.get(1).copied());
+        UP.set(UP.get() || own.1.is_some());
+        ORDERED.set(Some(own));
+        if 1 + usize::from(own.1.is_some()) < IGNORED.get() {
+            STANDING.set(Some(own));
+        }
+        true
     }
 
-    pub(super) fn stands(_: &[usize], _: HostId) -> bool {
-        PAIRED.get() && !REFUSE_PAIR.get()
+    pub(super) fn stands(own: &[usize], _: HostId) -> bool {
+        STANDING.get() == Some((own[0], own.get(1).copied()))
     }
 
     pub(super) fn paint(body: Body) -> bool {
@@ -126,7 +135,7 @@ pub(super) mod native {
 
     pub(super) fn hide() -> bool {
         clear();
-        PAIRED.set(false);
+        STANDING.set(STANDING.get().map(|(own, _)| (own, None)));
         UP.set(false);
         true
     }
@@ -136,7 +145,7 @@ pub(super) mod native {
 mod tests {
     use kumochi_shell_core::presence::kumo::Body;
 
-    use super::native::{BODY, HANDLE, KUMO, PICTURE, REFUSE_PAIR, STACK, UP};
+    use super::native::{BODY, HANDLE, IGNORED, KUMO, ORDERED, PICTURE, STANDING, UP};
     use super::*;
 
     const HOST: HostId = HostId {
@@ -153,30 +162,46 @@ mod tests {
         Perched { revision: 1, body }
     }
 
-    /// Mutations: give it pixels before the pair is confirmed, or keep them once it isn't; say he is
-    /// above his host when he may not be; put it under a window that isn't on the screen; order the two
-    /// again for each place he follows his host to; leave it up with no seat.
+    /// Mutations: give it pixels before the pair is confirmed, or keep them as the two are ordered
+    /// again or once they can't be; say he is above his host when nobody sees him there; put it under
+    /// a window that isn't on the screen; order the two again for each place he follows his host to;
+    /// leave it up with no seat.
     #[test]
     fn the_handle_has_pixels_only_under_a_kumo_confirmed_above_his_host() {
         let up = || (UP.get(), BODY.get(), shown());
         let gone = (false, None, None);
-        for (x, ordered) in [(300.0, Some((KUMO, Some(HANDLE)))), (340.0, None)] {
+        let (alone, pair) = ((KUMO, None), (KUMO, Some(HANDLE)));
+        for (x, ordered) in [(300.0, Some(pair)), (340.0, None)] {
             assert!(grip(Some((HOST, sat(x)))));
-            assert_eq!(STACK.take(), ordered);
+            assert_eq!(ORDERED.take(), ordered);
             assert_eq!(up(), (true, Some(sat(x).body), Some(HANDLE)));
         }
-        REFUSE_PAIR.set(true);
-        assert!(grip(Some((HOST, sat(340.0)))), "he keeps his seat");
-        assert_eq!(STACK.take(), Some((KUMO, None)), "alone");
-        assert_eq!(up(), gone);
+        let seat = Some((HOST, sat(340.0)));
+        STANDING.set(None);
+        assert!(stack(&[KUMO, HANDLE], HOST), "the host came forward");
+        assert_eq!((ORDERED.take(), BODY.get()), (Some(pair), None));
+        for ordered in [None, Some(pair)] {
+            assert!(grip(seat));
+            assert_eq!(ORDERED.take(), ordered);
+            assert_eq!(up(), (true, Some(sat(340.0).body), Some(HANDLE)));
+            STANDING.set(None);
+        }
 
-        REFUSE_PAIR.set(false);
+        for (ignored, kept) in [(2, true), (1, false)] {
+            STANDING.set(None);
+            IGNORED.set(ignored);
+            assert_eq!(grip(seat), kept, "he keeps his seat only where he is seen");
+            assert_eq!(ORDERED.take(), Some(alone));
+            assert_eq!(up(), gone);
+        }
+
+        IGNORED.set(usize::MAX);
         PICTURE.set(false);
-        assert!(!grip(Some((HOST, sat(340.0)))));
-        assert_eq!((STACK.take(), up()), (None, gone));
+        assert!(!grip(seat));
+        assert_eq!((ORDERED.take(), up()), (None, gone));
 
         PICTURE.set(true);
-        assert!(grip(Some((HOST, sat(340.0)))));
+        assert!(grip(seat));
         assert!(grip(None));
         assert_eq!(up(), gone);
     }
