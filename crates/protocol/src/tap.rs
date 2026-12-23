@@ -252,7 +252,8 @@ impl Tapped for ControlToShell {
                 // Part states, error keys and byte counts only.
                 | Self::Voice(VoiceView {
                     speech_input: _,
-                    spoken_replies: _
+                    spoken_replies: _,
+                    multilingual: _
                 })
                 | Self::TaskCounts(TaskCounts {
                     needs_you: _,

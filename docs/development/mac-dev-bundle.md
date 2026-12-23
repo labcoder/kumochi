@@ -145,8 +145,8 @@ flowchart LR
   `kumochi`, and its `Info.plist` sets `LSUIElement`. NativeShell Dev launches as a menu bar app,
   then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
-  `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`, next to `LICENSE.txt` and
-  `third-party.txt` from `constants::DOCUMENTS`, which NativeShell's About page opens. The
+  `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`, next to
+  `constants::DOCUMENTS`, the license files NativeShell's Settings opens. The
   background-only brain carries none of these resources. The task writes the `.icns` itself
   from `assets/icon/app-{16,32,64,128,256}.png`, as PNG
   entries in the slots `iconutil` names 16, 32, 128 and 256 pt at 1x and 16, 32 and 128 pt at 2x,

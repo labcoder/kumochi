@@ -430,15 +430,21 @@ impl Shell {
             {
                 Save::SttUnload(policy)
             }
-            VoicePress::Model(intent)
+            VoicePress::Language(language)
+                if section
+                    .languages
+                    .as_ref()
+                    .is_some_and(|languages| !languages.language.pending) =>
+            {
+                Save::SpokenLanguage(language)
+            }
+            VoicePress::Model(intent) | VoicePress::Agreed(intent)
                 if host.offers(intent.action)
-                    && [
-                        section.hearing_you.setup,
-                        section.hearing_you.remove,
-                        section.talking_back.setup,
-                        section.talking_back.remove,
-                    ]
-                    .contains(&Some(intent)) =>
+                    && intent.needs_license() == matches!(press, VoicePress::Agreed(_))
+                    && [&section.hearing_you, &section.talking_back]
+                        .into_iter()
+                        .chain(section.languages.as_ref().map(|languages| &languages.model))
+                        .any(|model| [model.setup, model.remove].contains(&Some(intent))) =>
             {
                 Save::Voice(intent)
             }

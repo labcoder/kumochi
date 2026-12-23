@@ -197,6 +197,11 @@ pub(super) fn content(
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
+    let (ask_license, license) = voice::license(
+        screen,
+        move || visible() && section() == Section::Voice,
+        preference.clone(),
+    );
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let recheck_microphone = preference.clone();
     effect(move || {
@@ -298,7 +303,15 @@ pub(super) fn content(
                                         && section() == Section::Voice
                                         && let Some(generation) = generation
                                     {
-                                        preference(generation, PreferencePress::Voice(press));
+                                        match press {
+                                            VoicePress::Model(intent) if intent.needs_license() => {
+                                                ask_license(intent);
+                                            }
+                                            press => preference(
+                                                generation,
+                                                PreferencePress::Voice(press),
+                                            ),
+                                        }
                                     }
                                 },
                                 Mode::Settings,
@@ -357,6 +370,7 @@ pub(super) fn content(
         .child(confirmation)
         .child(erase_confirmation)
         .child(clear_confirmation)
+        .child(license)
 }
 
 fn section_tabs(

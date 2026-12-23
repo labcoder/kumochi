@@ -19,7 +19,38 @@ use super::theme::{Size, length};
 pub(crate) fn question(
     title: String,
     body: impl IntoElement,
-    (cancel_label, answer): (String, String),
+    answers: (String, String),
+    held: impl Fn() -> bool + Clone + 'static,
+    close: impl Fn() + Clone + 'static,
+    confirm: impl Fn() + 'static,
+) -> impl IntoElement {
+    asking(
+        Kind::Destructive,
+        title,
+        body,
+        answers,
+        held,
+        close,
+        confirm,
+    )
+}
+
+/// [`question`] for something to agree to, whose answer destroys nothing.
+pub(crate) fn agreement(
+    title: String,
+    body: impl IntoElement,
+    answers: (String, String),
+    close: impl Fn() + Clone + 'static,
+    agree: impl Fn() + 'static,
+) -> impl IntoElement {
+    asking(Kind::Primary, title, body, answers, || false, close, agree)
+}
+
+fn asking(
+    kind: Kind,
+    title: String,
+    body: impl IntoElement,
+    answers: (String, String),
     held: impl Fn() -> bool + Clone + 'static,
     close: impl Fn() + Clone + 'static,
     confirm: impl Fn() + 'static,
@@ -48,22 +79,15 @@ pub(crate) fn question(
                 .bg(|| theme().background.opacity(0.6))
                 .child(
                     // At most the window's height, less that margin.
-                    content(
-                        title,
-                        body,
-                        (cancel_label, answer),
-                        held,
-                        (cancel, close),
-                        confirm,
-                    )
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .max_w(px(460.0))
-                    .max_h(relative(1.0))
-                    .rounded(|| px(length(Size::RadiusPopover, 14.0)))
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().popover),
+                    answered(kind, title, body, answers, held, (cancel, close), confirm)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .max_w(px(460.0))
+                        .max_h(relative(1.0))
+                        .rounded(|| px(length(Size::RadiusPopover, 14.0)))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().popover),
                 ),
         )
 }
@@ -71,6 +95,26 @@ pub(crate) fn question(
 /// What a question holds, for the caller to bound: the body scrolls once there isn't room, and the
 /// title and the buttons stay in reach however the copy wraps. The caller gives `cancel` the focus.
 pub(crate) fn content(
+    title: String,
+    body: impl IntoElement,
+    answers: (String, String),
+    held: impl Fn() -> bool + Clone + 'static,
+    cancel: (ElementRef, impl Fn() + 'static),
+    confirm: impl Fn() + 'static,
+) -> View {
+    answered(
+        Kind::Destructive,
+        title,
+        body,
+        answers,
+        held,
+        cancel,
+        confirm,
+    )
+}
+
+fn answered(
+    kind: Kind,
     title: String,
     body: impl IntoElement,
     (cancel_label, answer): (String, String),
@@ -116,9 +160,6 @@ pub(crate) fn content(
                         .accessibility_label(cancel_label)
                         .element_ref(&cancel),
                 )
-                .child(
-                    action(answer.clone(), Kind::Destructive, held, confirm)
-                        .accessibility_label(answer),
-                ),
+                .child(action(answer.clone(), kind, held, confirm).accessibility_label(answer)),
         )
 }

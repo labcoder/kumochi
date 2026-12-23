@@ -177,7 +177,7 @@ fn settings() -> Settings {
             ..PrivacyDisplay::default()
         }),
         about: AboutDisplay {
-            shipped: [true; 2],
+            shipped: [true; 3],
             failed: false,
         },
         grants: Arc::new(GrantsDisplay {

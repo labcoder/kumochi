@@ -261,7 +261,8 @@ flowchart LR
 ### Spanish, French and Brazilian Portuguese
 
 Phonon speaks only English. `VoicePart::speaking` is the one place that says which part's CPU voice
-speaks a language, and a run speaks only while that part is ready. For the other three it's
+speaks a language, and a run speaks only while that part is ready. The person chooses the language in
+[Settings](settings.md), and a change applies from the next answer. For the other three it's
 Supertonic 3. Its part is dormant: `SUPERTONIC_ENABLED` is off, so nothing can install or load it.
 
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside

@@ -1935,9 +1935,36 @@ fn the_spoken_language_reads_its_tag_and_falls_back_to_english() {
     ] {
         std::fs::write(&path, format!("[voice]\nspoken_language = {value}\n")).expect("seeded");
         let config = Config::load(Some(dir.clone()), ThreadId(1));
-        assert_eq!(config.spoken_language(), expected, "{value}");
+        assert_eq!(config.view().spoken_language, expected, "{value}");
     }
     std::fs::write(&path, "[voice]\n").expect("seeded");
     let config = Config::load(Some(dir), ThreadId(1));
-    assert_eq!(config.spoken_language(), SpokenLanguage::English);
+    assert_eq!(config.view().spoken_language, SpokenLanguage::English);
+}
+
+#[test]
+fn a_chosen_language_is_saved_by_its_tag_beside_the_other_voice_settings() {
+    let scratch = Scratch::new("config-set-spoken-language");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    std::fs::write(&path, "[voice]\ntalk_back = true\n").expect("seeded");
+    let mut config = Config::load(Some(dir.clone()), ThreadId(1));
+    for (language, tag) in [
+        (SpokenLanguage::BrazilianPortuguese, "pt-BR"),
+        (SpokenLanguage::Spanish, "es"),
+        (SpokenLanguage::French, "fr"),
+        (SpokenLanguage::English, "en"),
+    ] {
+        let pending = config
+            .stage(SettingsOp::SetSpokenLanguage(language))
+            .expect("staged");
+        pending.write().expect("written");
+        config.commit(pending);
+        assert_eq!(config.view().spoken_language, language);
+        let voice = &saved(&path)["voice"];
+        assert_eq!(voice["spoken_language"].as_str(), Some(tag));
+        assert_eq!(voice["talk_back"].as_bool(), Some(true));
+        let read = Config::load(Some(dir.clone()), ThreadId(1));
+        assert_eq!(read.view().spoken_language, language, "after a restart");
+    }
 }

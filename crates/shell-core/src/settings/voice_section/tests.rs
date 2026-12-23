@@ -24,10 +24,12 @@ fn receive(state: &mut Settings, part: VoicePart, observed: PartState) {
         SpeechInput => VoiceView {
             speech_input: observed,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
         },
         SpokenReplies => VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: observed,
+            multilingual: None,
         },
         SpokenRepliesGpu | SpokenRepliesMultilingual => panic!("not part of the section"),
     };
@@ -189,6 +191,7 @@ fn global_cancel_keeps_one_usable_button_when_hearing_you_is_pending() {
         VoiceView {
             speech_input: PartState::Verifying,
             spoken_replies: PartState::Downloading { done: 5, total: 10 },
+            multilingual: None,
         },
     ));
     let section = state.voice_section(OFFLINE);
@@ -541,4 +544,179 @@ fn an_unasked_listing_says_access_was_not_asked_and_only_a_failed_check_is_unkno
         crate::strings::Strings::english().get(Text::VoiceMicrophoneUnasked),
         "Kumochi hasn’t asked for microphone access yet."
     );
+}
+
+const OTHERS: VoicePart = SpokenRepliesMultilingual;
+
+fn receive_languages(state: &mut Settings, english: PartState, others: Option<PartState>) {
+    assert!(state.receive_voice(
+        Some(7),
+        7,
+        VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: english,
+            multilingual: others,
+        },
+    ));
+}
+
+#[test]
+fn languages_show_only_where_the_brain_offers_their_voice() {
+    let mut state = connected();
+    receive_languages(&mut state, PartState::Ready, None);
+    assert!(state.voice_section(ONLINE).languages.is_none());
+    receive_languages(&mut state, PartState::Ready, Some(PartState::NotInstalled));
+    let languages = state.voice_section(ONLINE).languages.expect("offered");
+    assert_eq!(languages.language.choice, Some(SpokenLanguage::English));
+    assert_eq!(languages.model.installed_bytes, 145_295_768);
+    assert!(!languages.voice_missing, "English has its voice");
+    let silent = VoiceHost {
+        models: VoiceModels::NONE,
+        ..ONLINE
+    };
+    assert!(state.voice_section(silent).languages.is_none());
+}
+
+#[test]
+fn a_language_is_saved_once_and_says_when_its_voice_is_missing() {
+    let mut state = connected();
+    receive_languages(&mut state, PartState::Ready, Some(PartState::NotInstalled));
+    assert!(!state.send_spoken_language(SpokenLanguage::English, |_| unreachable!()));
+    let mut sent = None;
+    assert!(state.send_spoken_language(SpokenLanguage::French, |op| {
+        sent = Some(op);
+        true
+    }));
+    assert_eq!(
+        sent,
+        Some(SettingsOp::SetSpokenLanguage(SpokenLanguage::French))
+    );
+    assert!(!state.send_spoken_language(SpokenLanguage::Spanish, |_| unreachable!()));
+    let languages = state.voice_section(ONLINE).languages.expect("offered");
+    assert_eq!(languages.language.choice, Some(SpokenLanguage::French));
+    assert!(languages.language.pending);
+    assert!(languages.voice_missing);
+
+    let mut view = saved(SttUnload::Kept);
+    view.spoken_language = SpokenLanguage::French;
+    state.set_view(view, Update::Answer);
+    let languages = state.voice_section(ONLINE).languages.expect("offered");
+    assert!(!languages.language.pending);
+    assert!(languages.voice_missing);
+    receive_languages(&mut state, PartState::NotInstalled, Some(PartState::Ready));
+    let languages = state.voice_section(ONLINE).languages.expect("offered");
+    assert!(!languages.voice_missing);
+
+    assert!(!state.send_spoken_language(SpokenLanguage::English, |_| false));
+    let languages = state.voice_section(ONLINE).languages.expect("offered");
+    assert_eq!(languages.language.choice, Some(SpokenLanguage::French));
+    assert_eq!(
+        languages.language.send_error,
+        Some(Text::SettingsUnavailable)
+    );
+}
+
+/// Play and the restart note follow the voice that speaks the chosen language.
+#[test]
+fn a_sample_plays_only_while_the_chosen_languages_voice_is_ready() {
+    let host = VoiceHost {
+        sample_available: true,
+        ..ONLINE
+    };
+    for (language, english, others, plays) in [
+        (
+            SpokenLanguage::English,
+            PartState::Ready,
+            PartState::NotInstalled,
+            true,
+        ),
+        (
+            SpokenLanguage::English,
+            PartState::NotInstalled,
+            PartState::Ready,
+            false,
+        ),
+        (
+            SpokenLanguage::Spanish,
+            PartState::Ready,
+            PartState::NotInstalled,
+            false,
+        ),
+        (
+            SpokenLanguage::Spanish,
+            PartState::NotInstalled,
+            PartState::Ready,
+            true,
+        ),
+    ] {
+        let mut state = connected();
+        let mut view = saved(SttUnload::Kept);
+        view.spoken_language = language;
+        view.talk_back = true;
+        state.set_view(view, Update::SpokenRepliesDefaulted);
+        receive_languages(&mut state, english, Some(others));
+        let section = state.voice_section(host);
+        assert_eq!(section.can_play, plays, "{language:?} {english:?}");
+        assert_eq!(
+            section.speak_restart_needed, plays,
+            "{language:?} {english:?}"
+        );
+    }
+}
+
+#[test]
+fn every_button_that_can_download_the_other_voice_needs_its_license_agreed_to() {
+    for (part, observed, action, asks) in [
+        (OTHERS, PartState::NotInstalled, VoiceAction::Install, true),
+        (
+            OTHERS,
+            PartState::Failed {
+                key: ErrorKey::VoiceDownload,
+                installed: false,
+            },
+            VoiceAction::Retry,
+            true,
+        ),
+        (
+            OTHERS,
+            PartState::Failed {
+                key: ErrorKey::VoiceLoad,
+                installed: true,
+            },
+            VoiceAction::Retry,
+            true,
+        ),
+        (OTHERS, PartState::Loading, VoiceAction::Cancel, false),
+        (
+            SpokenReplies,
+            PartState::NotInstalled,
+            VoiceAction::Install,
+            false,
+        ),
+    ] {
+        let mut state = connected();
+        let other = PartState::Ready;
+        if part == OTHERS {
+            receive_languages(&mut state, other, Some(observed));
+        } else {
+            receive_languages(&mut state, observed, Some(other));
+        }
+        let intent = state.voice_setup_intent(part).expect("a button");
+        assert_eq!(intent.action, action);
+        assert_eq!(intent.needs_license(), asks, "{observed:?}");
+    }
+    let mut state = connected();
+    receive_languages(&mut state, PartState::NotInstalled, Some(PartState::Ready));
+    let remove = state.voice_remove_intent(OTHERS).expect("a button");
+    assert!(!remove.needs_license());
+}
+
+#[test]
+fn one_cancel_shows_while_two_spoken_voices_are_set_up() {
+    let mut state = connected();
+    receive_languages(&mut state, PartState::Verifying, Some(PartState::Verifying));
+    let section = state.voice_section(ONLINE);
+    let action = |model: &VoiceModel<'_>| model.setup.map(|intent| intent.action);
+    assert_eq!(action(&section.talking_back), Some(VoiceAction::Cancel));
+    assert_eq!(action(&section.languages.expect("offered").model), None);
 }

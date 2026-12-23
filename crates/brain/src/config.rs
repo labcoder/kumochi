@@ -106,7 +106,6 @@ pub(crate) struct Config {
     github_tuning: GitHubTuning,
     model_tuning: ModelTuning,
     run_tuning: RunTuning,
-    spoken_language: SpokenLanguage,
     oauth_tuning: OAuthTuning,
     token_tuning: TokenTuning,
     drawing_tuning: DrawingTuning,
@@ -229,7 +228,6 @@ impl Config {
             github_tuning: GitHubTuning::from_table(&table),
             model_tuning: ModelTuning::from_table(&table),
             run_tuning: RunTuning::from_table(&table),
-            spoken_language: spoken_language_of(&table),
             oauth_tuning: OAuthTuning::from_table(&table),
             token_tuning: TokenTuning::from_table(&table),
             drawing_tuning: DrawingTuning::from_table(&table),
@@ -255,7 +253,6 @@ impl Config {
             github_tuning: GitHubTuning::default(),
             model_tuning: ModelTuning::default(),
             run_tuning: RunTuning::default(),
-            spoken_language: SpokenLanguage::default(),
             oauth_tuning: OAuthTuning::default(),
             token_tuning: TokenTuning::default(),
             drawing_tuning: DrawingTuning::default(),
@@ -367,11 +364,6 @@ impl Config {
 
     pub(crate) fn run_tuning(&self) -> RunTuning {
         self.run_tuning
-    }
-
-    // shortcut: read once at start; it joins `SettingsView` when a Settings row can change it.
-    pub(crate) fn spoken_language(&self) -> SpokenLanguage {
-        self.spoken_language
     }
 
     pub(crate) fn oauth_tuning(&self) -> OAuthTuning {
@@ -585,6 +577,10 @@ impl Config {
             }
             SettingsOp::SetSttUnload(unload) => {
                 voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), stt_unload_value(unload));
+            }
+            SettingsOp::SetSpokenLanguage(language) => {
+                let tag = Value::String(language.tag().to_owned());
+                voice_mut(&mut table).insert(SPOKEN_LANGUAGE.to_owned(), tag);
             }
             SettingsOp::InstallVoice(_)
             | SettingsOp::LoadSpeechInput
@@ -915,6 +911,7 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         microphone: microphone_of(table),
         warn_on_working_quit,
         help_instructions,
+        spoken_language: spoken_language_of(table),
     }
 }
 

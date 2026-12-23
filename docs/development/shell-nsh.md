@@ -674,8 +674,9 @@ code open their web addresses from the constants file, and License and Third-par
 two packaged files (`constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
 in the system's viewer. A press names a `Document`, never a path. The package puts those files
 beside the executable on Windows and under `Contents/Resources` in the Mac shell bundle.
-When the backend's `DOCUMENTS` says the package carries them, the root looks for both once at
-start on the blocking pool. A press opens the named file with NativeShell's `open_path`, off the
+When the backend's `DOCUMENTS` says the package carries them, the root looks for each once at
+start on the blocking pool. The third document, `supertonic-license.txt`, isn't in About: the
+[license step](settings.md) of the voice it covers opens it. A press opens the named file with NativeShell's `open_path`, off the
 UI thread. Missing documents aren't offered, so a loose build with no packaged documents shows
 neither; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell

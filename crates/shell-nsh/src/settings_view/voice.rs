@@ -1,15 +1,18 @@
 //! The Voice rows shared by the standalone Settings window and the panel.
 
-use kumochi_protocol::message::{PartState, SttUnload, UserError};
+use kumochi_protocol::message::{PartState, SpokenLanguage, SttUnload, UserError};
+use kumochi_protocol::voice::VoicePart;
 use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::settings::{
-    STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
+    SPOKEN_LANGUAGE_OPTIONS, STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel,
+    VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::Text;
 use nsh_base::{progress, theme};
+use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
-    Styled, computed, dynamic, element_ref, font_scale, px, view, when,
+    Styled, computed, dynamic, effect, element_ref, font_scale, px, signal, view, when,
 };
 
 use super::super::erase::Screen;
@@ -17,13 +20,16 @@ use super::super::shell::CheckView;
 use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
-use super::{Mode, line};
+use super::about::Document;
+use super::{Mode, PreferencePress, line};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::{dropdown, fitting_dropdown};
+use crate::ui::question::agreement;
 use crate::ui::setting::{Placement, action_strip, large_text, row, row_with_placement, title};
 use crate::ui::switch::switch;
-use crate::ui::text::caption;
+use crate::ui::text::{body, caption, muted};
+use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +37,11 @@ pub(crate) enum VoicePress {
     UseVoice(bool),
     SpeakAnswers(bool),
     Idle(SttUnload),
+    Language(SpokenLanguage),
+    /// A model row's button. One that needs its license agreed to is refused.
     Model(VoiceIntent),
+    /// The license step's answer for the button it was asked for.
+    Agreed(VoiceIntent),
     RefreshMicrophone,
     Microphone {
         revision: u64,
@@ -97,6 +107,14 @@ impl From<VoiceModel<'_>> for Model {
     }
 }
 
+/// The language choice, and the row of the voice for every language but English.
+#[derive(Clone, PartialEq, Eq)]
+struct Languages {
+    choice: Preference<SpokenLanguage>,
+    voice_missing: bool,
+    model: Model,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct VoiceDisplay {
     link_notice: Option<Text>,
@@ -106,6 +124,7 @@ pub(crate) struct VoiceDisplay {
     speak_answers: Preference<bool>,
     speak_restart_needed: bool,
     talking_back: Model,
+    languages: Option<Languages>,
     sample: SampleView,
     can_play: bool,
     idle: Preference<SttUnload>,
@@ -115,6 +134,11 @@ pub(crate) struct VoiceDisplay {
 impl VoiceDisplay {
     pub(crate) fn models_available(&self) -> bool {
         self.hearing_you.supported || self.talking_back.supported
+    }
+
+    /// The setup button the other languages' row offers now.
+    fn other_setup(&self) -> Option<VoiceIntent> {
+        self.languages.as_ref()?.model.setup
     }
 
     pub(crate) fn check(&self) -> CheckView {
@@ -142,6 +166,11 @@ impl VoiceDisplay {
             },
             speak_restart_needed: value.speak_restart_needed,
             talking_back: value.talking_back.into(),
+            languages: value.languages.map(|languages| Languages {
+                choice: languages.language.into(),
+                voice_missing: languages.voice_missing,
+                model: languages.model.into(),
+            }),
             sample,
             can_play: value.can_play,
             idle: Preference {
@@ -165,9 +194,39 @@ impl VoiceDisplay {
         Self::with_models(bytes, PartState::NotInstalled)
     }
 
+    /// [`installed`](Self::installed), with the other languages' voice in `state`.
+    pub(crate) fn with_languages(state: PartState) -> Self {
+        let part = VoicePart::SpokenRepliesMultilingual;
+        let action = match state {
+            PartState::NotInstalled => Some(VoiceAction::Install),
+            PartState::Loading => Some(VoiceAction::Cancel),
+            _ => None,
+        };
+        let mut shown = Self::installed([670_478_772, 65_051_089]);
+        let mut model = shown.talking_back.clone();
+        model.bytes = part.files().map(|file| file.bytes).sum();
+        model.state = Some(state);
+        model.status = match state {
+            PartState::NotInstalled => Text::VoiceNotInstalled,
+            PartState::Loading => Text::SpokenRepliesLoading,
+            _ => Text::VoiceInstalled,
+        };
+        model.setup = action.map(|action| VoiceIntent::for_tests(part, action));
+        model.remove =
+            (state == PartState::Ready).then(|| VoiceIntent::for_tests(part, VoiceAction::Remove));
+        shown.languages = Some(Languages {
+            choice: Preference {
+                choice: Some(SpokenLanguage::Spanish),
+                ..Preference::default()
+            },
+            voice_missing: state == PartState::NotInstalled,
+            model,
+        });
+        shown
+    }
+
     fn with_models(bytes: [u64; 2], state: PartState) -> Self {
         use kumochi_protocol::message::MicrophoneId;
-        use kumochi_protocol::voice::VoicePart;
         use kumochi_shell_core::settings::MicrophoneDevice;
         let ready = state == PartState::Ready;
         let model = |installed_bytes, part| {
@@ -227,6 +286,7 @@ impl VoiceDisplay {
             speak_answers: on(),
             speak_restart_needed: false,
             talking_back: model(bytes[1], VoicePart::SpokenReplies),
+            languages: None,
             sample: SampleView::default(),
             can_play: true,
             idle: Preference {
@@ -251,6 +311,11 @@ pub(super) fn content(
     let mic = press.clone();
     let check = press.clone();
     let sample = press.clone();
+    let (choosing, others) = (press.clone(), press.clone());
+    let offers_languages = computed(move || {
+        mode == Mode::Settings
+            && screen.with(|s| s.voice.as_ref().is_some_and(|v| v.languages.is_some()))
+    });
     let use_voice = move || {
         screen.with(|s| {
             s.voice
@@ -282,7 +347,7 @@ pub(super) fn content(
             Text::VoiceSpeechToText,
             Text::VoiceDefaultModel,
             screen,
-            |v| &v.hearing_you,
+            |v| Some(&v.hearing_you),
             hearing,
             mode,
         ))
@@ -306,14 +371,32 @@ pub(super) fn content(
             speak_answers,
             move |on| speak(VoicePress::SpeakAnswers(on)),
         ))
+        .child(when(
+            move || offers_languages.get(),
+            move || language(screen, choosing.clone()),
+        ))
         .child(model(
             Text::VoiceTalkingBack,
             Text::VoiceJuniperVoice,
             Text::VoiceSpokenRepliesName,
             screen,
-            |v| &v.talking_back,
+            |v| Some(&v.talking_back),
             talking,
             mode,
+        ))
+        .child(when(
+            move || offers_languages.get(),
+            move || {
+                model(
+                    Text::VoiceOtherLanguages,
+                    Text::VoiceOtherLanguagesSpoken,
+                    Text::VoiceSupertonicName,
+                    screen,
+                    |v| Some(&v.languages.as_ref()?.model),
+                    others.clone(),
+                    mode,
+                )
+            },
         ))
         .child(preview(screen, sample))
         .child(idle(screen, press))
@@ -368,15 +451,24 @@ fn preview(
             VoicePress::PlaySample
         });
     });
-    // shortcut: Juniper is the one voice, so its dropdown offers only itself until more ship.
-    let voice = dropdown(
-        local(Text::VoiceKumo),
-        vec![local(Text::VoiceJuniper)],
-        None,
-        || Some(0),
-        move || screen.with(|s| s.voice.as_ref().is_none_or(|v| !v.talking_back.supported)),
-        |_| {},
-    );
+    let named = computed(move || {
+        let language = screen.with(|s| s.voice.as_ref()?.languages.as_ref()?.choice.choice);
+        match VoicePart::speaking(language.unwrap_or_default()) {
+            VoicePart::SpokenRepliesMultilingual => Text::VoiceSupertonic,
+            _ => Text::VoiceJuniper,
+        }
+    });
+    // shortcut: each language has one voice, so the dropdown offers only that one until more ship.
+    let voice = dynamic(move || {
+        dropdown(
+            local(Text::VoiceKumo),
+            vec![local(named.get())],
+            None,
+            || Some(0),
+            move || screen.with(|s| s.voice.as_ref().is_none_or(|v| !v.talking_back.supported)),
+            |_| {},
+        )
+    });
     row_with_placement(
         local(Text::VoiceKumo),
         line(move || status().0.failed.then(|| local(Text::VoicePreviewFailed))),
@@ -591,11 +683,11 @@ fn model(
     does: Text,
     name: Text,
     screen: Signal<Screen>,
-    read: fn(&VoiceDisplay) -> &Model,
+    read: fn(&VoiceDisplay) -> Option<&Model>,
     press: impl Fn(VoicePress) + Clone + 'static,
     mode: Mode,
 ) -> impl IntoElement {
-    let read_model = move || screen.with(|s| s.voice.as_ref().map(|v| read(v).clone()));
+    let read_model = move || screen.with(|s| read(s.voice.as_deref()?).cloned());
     let downloading = computed(move || {
         read_model().is_some_and(|m| matches!(m.state, Some(PartState::Downloading { .. })))
     });
@@ -700,6 +792,153 @@ fn percent(state: Option<PartState>) -> f32 {
     f32::from(u8::try_from(progress).unwrap_or(100))
 }
 
+fn language(
+    screen: Signal<Screen>,
+    press: impl Fn(VoicePress) + Clone + 'static,
+) -> impl IntoElement {
+    let read = move || {
+        screen
+            .with(|s| s.voice.as_ref()?.languages.clone())
+            .map(|languages| (languages.choice, languages.voice_missing))
+            .unwrap_or_default()
+    };
+    let label = local(Text::VoiceLanguage);
+    let notes = view()
+        .child(line(move || {
+            Some(local(if read().1 {
+                Text::VoiceLanguageMissing
+            } else {
+                Text::VoiceLanguageHelp
+            }))
+        }))
+        .child(line(move || feedback(&read().0)));
+    row_with_placement(label.clone(), notes, Placement::Beside, |notes| {
+        dropdown(
+            label,
+            SPOKEN_LANGUAGE_OPTIONS
+                .into_iter()
+                .map(|(_, title)| local(title))
+                .collect(),
+            None,
+            move || {
+                let choice = read().0.choice?;
+                SPOKEN_LANGUAGE_OPTIONS
+                    .iter()
+                    .position(|(language, _)| *language == choice)
+            },
+            move || {
+                let (state, _) = read();
+                state.choice.is_none() || state.pending
+            },
+            move |place| {
+                if let Some((language, _)) = SPOKEN_LANGUAGE_OPTIONS.get(place) {
+                    press(VoicePress::Language(*language));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
+}
+
+/// The license step for a button that needs one: the first half opens it, the second shows it
+/// while its row still offers that button and `visible` holds. Only its last button sends
+/// anything, once, and nothing records that it was pressed.
+pub(super) fn license(
+    screen: Signal<Screen>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    preference: impl Fn(u64, PreferencePress) + Clone + 'static,
+) -> (impl Fn(VoiceIntent) + Copy + 'static, impl IntoElement) {
+    let asked = signal(None::<VoiceIntent>);
+    let shows = computed(move || {
+        let held = asked.get();
+        visible()
+            && held.is_some()
+            && held == screen.with(|s| s.voice.as_ref().and_then(|v| v.other_setup()))
+    });
+    // One that stopped showing was cancelled, so its button coming back doesn't bring it back.
+    effect(move || {
+        if !shows.get() && asked.get_untracked().is_some() {
+            asked.set(None);
+        }
+    });
+    let ask = move |intent| {
+        if visible() {
+            asked.set(Some(intent));
+        }
+    };
+    let step = move || {
+        let strings = catalog();
+        let bytes = screen.with_untracked(|s| {
+            let languages = s.voice.as_ref()?.languages.as_ref()?;
+            Some(languages.model.bytes)
+        });
+        let (send, read) = (preference.clone(), preference.clone());
+        agreement(
+            strings.get(Text::VoiceLicenseAsk),
+            license_summary(screen, move || {
+                if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
+                    read(generation, PreferencePress::Open(Document::Supertonic));
+                }
+            }),
+            (
+                strings.get(Text::VoiceLicenseCancel),
+                strings.voice_license_agree(bytes.unwrap_or_default()),
+            ),
+            move || asked.set(None),
+            move || {
+                // Taken before anything re-renders, so a second press finds nothing to send.
+                if let Some(intent) = asked.get_untracked() {
+                    asked.set(None);
+                    if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
+                        let press = VoicePress::Agreed(intent);
+                        send(generation, PreferencePress::Voice(press));
+                    }
+                }
+            },
+        )
+    };
+    (ask, when(move || shows.get(), step))
+}
+
+fn license_summary(screen: Signal<Screen>, read: impl Fn() + 'static) -> impl IntoElement {
+    let restrictions = [
+        Text::VoiceLicenseLaw,
+        Text::VoiceLicenseHarass,
+        Text::VoiceLicenseImpersonate,
+        Text::VoiceLicenseFalse,
+        Text::VoiceLicenseMedical,
+        Text::VoiceLicenseDecide,
+    ];
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(body(local(Text::VoiceLicenseIntro)))
+        .child(body(local(Text::VoiceLicenseNotUse)))
+        .child(view().gap(px(4.0)).children(restrictions.map(|text| {
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child(body("•".to_owned()).flex_shrink_0())
+                .child(body(local(text)).flex_1().min_w(px(0.0)))
+        })))
+        .child(body(local(Text::VoiceLicenseShare)))
+        .child(muted(local(Text::VoiceLicenseSummary)))
+        .child(view().flex_row().child(action(
+            local(Document::Supertonic.label()),
+            Kind::Link,
+            move || !screen.with(|s| s.about.offers(Document::Supertonic)),
+            read,
+        )))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(line(move || {
+                    screen
+                        .with(|s| s.about.failed)
+                        .then(|| local(Text::AboutOpenFailed))
+                })),
+        )
+}
+
 fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) -> impl IntoElement {
     let read = move || {
         screen.with(|s| {
@@ -794,6 +1033,7 @@ mod tests {
                 speak_answers: Preference::default(),
                 speak_restart_needed: false,
                 talking_back: model(),
+                languages: None,
                 sample: SampleView::default(),
                 can_play: false,
                 idle: Preference::default(),
@@ -1312,7 +1552,7 @@ mod tests {
                 Text::VoiceJuniperVoice,
                 Text::VoiceSpokenRepliesName,
                 screen,
-                |voice| &voice.talking_back,
+                |voice| Some(&voice.talking_back),
                 |_| {},
                 Mode::Settings,
             )

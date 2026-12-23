@@ -81,6 +81,7 @@ pub(in crate::platform::shell) fn ready_on(
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     shell.apply(settings);
@@ -443,6 +444,7 @@ pub(in crate::platform::shell) fn admitted(
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     warm(shell, gesture, now);

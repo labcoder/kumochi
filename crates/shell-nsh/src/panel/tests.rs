@@ -1177,6 +1177,181 @@ thread_local! {
     static PRIVACY_PRESSES: std::cell::RefCell<Vec<(u64, PrivacyPress)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    static VOICE_PRESSES: std::cell::RefCell<Vec<(u64, PreferencePress)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static VOICE_STATES: std::cell::RefCell<Option<async_channel::Sender<kumochi_protocol::message::PartState>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The shared Settings content on Voice, where the other languages' voice isn't installed,
+/// recording what it asks for.
+struct OfferedVoice;
+
+impl Component for OfferedVoice {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view::{self, AboutDisplay, VoiceDisplay};
+        let screen = signal(Screen {
+            appearance_generation: Some(1),
+            voice: Some(std::sync::Arc::new(VoiceDisplay::with_languages(
+                kumochi_protocol::message::PartState::NotInstalled,
+            ))),
+            about: AboutDisplay {
+                shipped: [true; 3],
+                failed: false,
+            },
+            ..Screen::default()
+        });
+        let (states, changes) = async_channel::unbounded();
+        VOICE_STATES.set(Some(states));
+        drop(nsh_core::element::spawn(async move {
+            while let Ok(state) = changes.recv().await {
+                screen.update(|screen| {
+                    screen.voice = Some(std::sync::Arc::new(VoiceDisplay::with_languages(state)));
+                });
+            }
+        }));
+        settings_view::content(
+            Settings {
+                screen,
+                ..Settings::new(crate::platform::shortcut_section)
+            },
+            || Section::Voice,
+            signal(None),
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |generation, press| {
+                VOICE_PRESSES.with(|all| all.borrow_mut().push((generation, press)));
+            },
+            |_, _| {},
+            (|| true, |_| {}),
+        )
+    }
+}
+
+/// The license question over the Voice page, opened by the other languages' Install.
+fn license_question(scale: f32, height: f32) -> (Core<TextEngine>, Vec<MountItem>, Vec<MountItem>) {
+    let (mut core, mut items) = mount_desktop_question::<OfferedVoice>(scale, height);
+    items.extend(turn(&mut core));
+    VOICE_PRESSES.take();
+    let row = items_text(&items, "Talking back in other languages");
+    let install = path_from_root(&items, row)
+        .into_iter()
+        .rev()
+        .find_map(|above| {
+            items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. }
+                    if text.text == "Install" && path_from_root(&items, *id).contains(&above) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+        })
+        .expect("the row's Install");
+    let button = path_from_root(&items, install)
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("Install is a button");
+    activate_tab(&mut core, button);
+    let asked = turn(&mut core);
+    items.extend(asked.iter().cloned());
+    (core, items, asked)
+}
+
+fn voice_asks() -> Vec<(u64, PreferencePress)> {
+    VOICE_PRESSES.take()
+}
+
+/// Install opens the license step and sends nothing. Cancel has the focus and sends nothing
+/// either; the full license opens from there; only the answer that names the download installs.
+#[test]
+fn the_other_voice_downloads_only_after_its_license_is_agreed_to() {
+    use crate::platform::settings_view::{Document, VoicePress};
+    use kumochi_protocol::voice::VoicePart;
+    use kumochi_shell_core::settings::{VoiceAction, VoiceIntent};
+
+    let agree = "Agree and download 145 MB";
+    let (mut core, items, asked) = license_question(1.0, 689.0);
+    let _title = items_text(&asked, "Agree to this voice's license");
+    assert!(voice_asks().is_empty(), "Install alone asks for nothing");
+    let cancel = question_button(&asked, "Cancel");
+    let focused: Vec<_> = asked
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused, [cancel]);
+    activate_tab(&mut core, question_button(&asked, "Read the full license"));
+    assert!(matches!(
+        voice_asks().as_slice(),
+        [(1, PreferencePress::Open(Document::Supertonic))]
+    ));
+    activate_tab(&mut core, cancel);
+    turn(&mut core);
+    assert!(voice_asks().is_empty(), "Cancel changes nothing");
+    drop(items);
+
+    let (mut core, _, asked) = license_question(1.0, 689.0);
+    let answer = question_button(&asked, agree);
+    activate_tab(&mut core, answer);
+    activate_tab(&mut core, answer);
+    let install =
+        VoiceIntent::for_tests(VoicePart::SpokenRepliesMultilingual, VoiceAction::Install);
+    let sent = voice_asks();
+    assert!(
+        matches!(sent.as_slice(),
+            [(1, PreferencePress::Voice(VoicePress::Agreed(intent)))] if *intent == install),
+        "one install: {}",
+        sent.len()
+    );
+}
+
+/// A question whose Install went away, such as on a lost connection, closes for good.
+#[test]
+fn the_license_question_closes_when_its_button_goes_and_stays_closed() {
+    use kumochi_protocol::message::PartState;
+
+    let (mut core, _, _) = license_question(1.0, 689.0);
+    let show = |core: &mut Core<TextEngine>, state| {
+        VOICE_STATES.with_borrow(|states| {
+            let states = states.as_ref().expect("mounted");
+            states.try_send(state).expect("the view listens");
+        });
+        core.run_component_tasks();
+        turn(core)
+    };
+    let opened = |items: &[MountItem]| {
+        items.iter().any(|item| {
+            matches!(item, MountItem::Text { text, .. } if text.text.starts_with("Agree and"))
+        })
+    };
+    assert!(!opened(&show(&mut core, PartState::Loading)));
+    assert!(!opened(&show(&mut core, PartState::NotInstalled)));
+    assert!(voice_asks().is_empty());
+}
+
+/// At the largest text the summary scrolls, by keyboard too, with both answers in reach.
+#[test]
+fn the_license_question_reads_to_its_end_at_the_largest_text() {
+    let (mut core, items, _) = license_question(2.25, 600.0);
+    let end = items_text(&items, "Read the full license");
+    assert_readable_question(&mut core, &items, end);
+}
+
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
 /// what the final button hands on; `OFFLINE` has no connection and no settings view, and `DEBT`
 /// is the brain's cleanup readout: 0 none, 1 old copies still on disk, 2 the purge is done.
@@ -5219,7 +5394,7 @@ impl Component for AboutPage {
             screen: signal(Screen {
                 appearance_generation: Some(3),
                 about: AboutDisplay {
-                    shipped: [true, false],
+                    shipped: [true, false, false],
                     failed: false,
                 },
                 ..Screen::default()

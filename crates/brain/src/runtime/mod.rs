@@ -2453,7 +2453,7 @@ impl Brain {
                 if let Some(pump) = &mut self.pump {
                     pump.set_output(self.coordinator.output_mode());
                     let gpu = self.voice.as_ref().and_then(voice::Voice::gpu_ready);
-                    let language = self.config.spoken_language();
+                    let language = self.config.view().spoken_language;
                     pump.speak(run, segment, rate, text.into_string(), language, gpu);
                 } else {
                     let made = Synthesized::Failed { run: true };

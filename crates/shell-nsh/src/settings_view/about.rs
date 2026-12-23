@@ -16,16 +16,18 @@ use crate::ui::text::{caption, heading, muted};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
-/// One of Kumochi's own packaged documents. It is the only way to name what About opens: no path
+/// One of Kumochi's own packaged documents. It is the only way to name what Settings opens: no path
 /// is ever passed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Document {
     License,
     Notices,
+    /// The license of the voice for Spanish, French and Portuguese, which its license step opens.
+    Supertonic,
 }
 
 impl Document {
-    pub(crate) const ALL: [Self; 2] = [Self::License, Self::Notices];
+    pub(crate) const ALL: [Self; 3] = [Self::License, Self::Notices, Self::Supertonic];
 
     /// The name the package gives it.
     fn shipped(self) -> &'static str {
@@ -46,21 +48,23 @@ impl Document {
         match self {
             Self::License => 0,
             Self::Notices => 1,
+            Self::Supertonic => 2,
         }
     }
 
-    fn label(self) -> Text {
+    pub(super) fn label(self) -> Text {
         match self {
             Self::License => Text::AboutLicense,
             Self::Notices => Text::AboutNotices,
+            Self::Supertonic => Text::VoiceLicenseRead,
         }
     }
 }
 
-/// What About shows: the documents this build can open, and whether the last one failed to.
+/// The documents this build can open, and whether the last one failed to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AboutDisplay {
-    pub(crate) shipped: [bool; 2],
+    pub(crate) shipped: [bool; Document::ALL.len()],
     pub(crate) failed: bool,
 }
 
@@ -94,7 +98,7 @@ pub(super) fn content(
             },
         )
     };
-    let documents = Document::ALL
+    let documents = [Document::License, Document::Notices]
         .into_iter()
         .filter(|document| about.offers(*document))
         .map(move |document| {
@@ -161,5 +165,6 @@ mod tests {
         }
         assert_eq!(Document::Notices.shipped(), "third-party.txt");
         assert_eq!(Document::License.shipped(), "LICENSE.txt");
+        assert_eq!(Document::Supertonic.shipped(), "supertonic-license.txt");
     }
 }

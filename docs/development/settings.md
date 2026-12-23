@@ -472,7 +472,7 @@ than growing the window with the text. The existing Settings content region owns
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
-| `[voice] spoken_language` | `en`, `es`, `fr` or `pt-BR`; read once at start, and nothing in Settings changes it yet | `en` |
+| `[voice] spoken_language` | `en`, `es`, `fr` or `pt-BR`; Settings changes it from the next answer | `en` |
 | `[voice] hold_to_talk` | boolean | `true` |
 | `[voice] show_screen` | boolean | `true`, or `false` when `screen_holds` was refused |
 | `help_instructions` | free text, 1–2000 characters, several lines | absent (none) |
@@ -669,7 +669,7 @@ Hearing you and Talking back read their exact installed model-file sizes from th
 catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
 downloading. The view passes the offered intent to `Save::Voice`; install and retry use
 `InstallVoice` so the existing downloader can reuse verified files and resume a partial.
-Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+Cancel remains one **global** setup action; when several parts can offer it, the first row
 gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
 it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
 Neither waits on the shell thread, and the row never infers completion from a request answer.
@@ -679,6 +679,19 @@ host-reported loss of Internet suppresses install and retry but not inspecting p
 cancelling, loading installed speech input, or removing an installed part. If reachability
 is unknown, an explicit install can still try and report the brain's actual failure. The
 host can use OS reachability; it never probes a remote endpoint for this section.
+
+**Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
+present, so nowhere while [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) is switched
+off. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
+language.
+
+That voice's license limits what anyone may use it for, so its Install and Retry open a license step
+first (`settings_view::voice::license`, over `ui::question::agreement`). Cancel has the focus and
+sends nothing, **Read the full license** opens the packaged copy, and only the last button sends the
+install. `VoiceIntent::needs_license` is the one rule: the shell refuses such an intent as an
+ordinary press and takes it only as `VoicePress::Agreed`. A Retry always asks, because it checks the
+files and downloads any that are damaged. Nothing records the answer.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
@@ -693,7 +706,7 @@ a failed check says access couldn't be checked. On the Mac, a permission macOS c
 macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
 where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
 Welcome's Check microphone needs a listed microphone and a system whose capture runs
-(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
+(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off

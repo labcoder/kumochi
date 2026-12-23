@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use kumochi_protocol::message::{
-    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SttUnload, VoicePreviewAction, VoiceView,
+    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SpokenLanguage, SttUnload,
+    VoicePreviewAction, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -650,7 +651,7 @@ impl Brain {
                 SttUnload::Kept
             });
         }
-        let part = VoicePart::speaking(self.config.spoken_language());
+        let part = VoicePart::speaking(self.config.view().spoken_language);
         let loaded = voice.installer.ready(part)
             && self.config.view().talk_back
             && !voice.deferred_talk_back;
@@ -678,15 +679,23 @@ impl Brain {
     }
 
     fn preview_sentence(&self) -> Option<String> {
+        let language = self.config.view().spoken_language;
+        let part = VoicePart::speaking(language);
         if self.pump.is_none()
             || !self
                 .voice
                 .as_ref()
-                .is_some_and(|voice| voice.installer.ready(VoicePart::SpokenReplies))
+                .is_some_and(|voice| voice.installer.ready(part))
         {
             return None;
         }
-        crate::context::localized_line("voice-preview", None)
+        let line = match language {
+            SpokenLanguage::English => "voice-preview",
+            SpokenLanguage::Spanish => "voice-preview-spanish",
+            SpokenLanguage::French => "voice-preview-french",
+            SpokenLanguage::BrazilianPortuguese => "voice-preview-portuguese",
+        };
+        crate::context::localized_line(line, None)
     }
 
     /// A connection's voice view, after the reports that came while no shell was connected, then

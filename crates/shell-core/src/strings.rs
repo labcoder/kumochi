@@ -550,6 +550,30 @@ texts! {
     VoiceMicrophoneUnasked => "voice-microphone-unasked",
     VoiceKumo => "voice-kumo",
     VoiceJuniper => "voice-juniper",
+    VoiceSupertonic => "voice-supertonic",
+    VoiceLanguage => "voice-language",
+    VoiceLanguageHelp => "voice-language-help",
+    VoiceLanguageMissing => "voice-language-missing",
+    VoiceEnglish => "voice-language-english",
+    VoiceSpanish => "voice-language-spanish",
+    VoiceFrench => "voice-language-french",
+    VoiceBrazilianPortuguese => "voice-language-brazilian-portuguese",
+    VoiceOtherLanguages => "voice-other-languages",
+    VoiceOtherLanguagesSpoken => "voice-other-languages-spoken",
+    VoiceSupertonicName => "voice-supertonic-name",
+    VoiceLicenseAsk => "voice-license-ask",
+    VoiceLicenseIntro => "voice-license-intro",
+    VoiceLicenseNotUse => "voice-license-not-use",
+    VoiceLicenseLaw => "voice-license-law",
+    VoiceLicenseHarass => "voice-license-harass",
+    VoiceLicenseImpersonate => "voice-license-impersonate",
+    VoiceLicenseFalse => "voice-license-false",
+    VoiceLicenseMedical => "voice-license-medical",
+    VoiceLicenseDecide => "voice-license-decide",
+    VoiceLicenseShare => "voice-license-share",
+    VoiceLicenseSummary => "voice-license-summary",
+    VoiceLicenseRead => "voice-license-read",
+    VoiceLicenseCancel => "voice-license-cancel",
     VoicePlay => "voice-play",
     VoiceStopPreview => "voice-stop-preview",
     VoicePreviewFailed => "voice-preview-failed",
@@ -1078,6 +1102,13 @@ impl Strings {
         args.set("status", self.get(status));
         args.set("megabytes", bytes.saturating_add(500_000) / 1_000_000);
         self.format("voice-model-line", Some(&args))
+    }
+
+    /// The license step's answer, which names the size it downloads.
+    pub fn voice_license_agree(&self, bytes: u64) -> String {
+        let mut args = FluentArgs::new();
+        args.set("megabytes", bytes.saturating_add(500_000) / 1_000_000);
+        self.format("voice-license-agree", Some(&args))
     }
 
     pub fn dock_tooltip(&self, state: Text) -> String {

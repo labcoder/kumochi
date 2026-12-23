@@ -386,11 +386,12 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: crate::message::SpokenLanguage::English,
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);
-    round_trip(&message, Pipe::Control, 39);
-    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 39);
+    round_trip(&message, Pipe::Control, 40);
+    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 40);
     let debug = format!("{message:?}");
     assert!(!debug.contains(name));
     assert!(!debug.contains(&format!("{:?}", name.as_bytes())));

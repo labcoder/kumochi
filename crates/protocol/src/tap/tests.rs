@@ -238,6 +238,7 @@ fn view() -> ControlToShell {
             microphone: None,
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: crate::message::SpokenLanguage::English,
         },
         answer: true,
     }
