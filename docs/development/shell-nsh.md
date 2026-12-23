@@ -758,6 +758,12 @@ the panel and pop-out and reads the confirmed [working quit warning](settings.md
 Changing it never quits the app or cancels a question already waiting for capture retirement.
 A fresh Quit uses the latest confirmed setting.
 
+The working-task quit question holds what `ui::question` does (`question::content`) in a window of
+its own. It opens at 380 by 272 points times the text size. On Windows, NativeShell keeps an opening
+window inside its display's work area; it doesn't on macOS, where the text size is always 100%.
+Where there is too little room, or the text grows while it is open, its body scrolls and its title
+and buttons stay in view.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -2693,7 +2699,8 @@ sequenceDiagram
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
-  centred caption before the turn it's about: `chat-turns-left-out`.
+  centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
+  the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3271,7 +3278,7 @@ sequenceDiagram
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
-Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
+Disconnect requires a Cancel-first confirmation, asked through `ui::question`. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
 Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
 asks the Windows clipboard to write the code. The shell starts that deadline when the link receives

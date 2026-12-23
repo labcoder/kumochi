@@ -26,6 +26,7 @@ const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
 const KUMO_LOCAL_ROLE: &str = include_str!("../../prompts/kumo-local.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
+const NO_DRAWING: &str = include_str!("../../prompts/no-drawing.md");
 const HELP: &str = include_str!("../../prompts/help.md");
 
 /// The round being built.
@@ -112,10 +113,7 @@ fn assemble(
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
     let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
     if total > bound {
-        let room = summary
-            .is_some()
-            .then(|| bound.checked_sub(unsummarized))
-            .flatten();
+        let room = summary.and_then(|_| bound.checked_sub(unsummarized));
         return Err(BuildError::TooLarge { room });
     }
     // A deletion note follows the last run that began before it, never splitting one, and is
@@ -164,6 +162,7 @@ fn assemble(
         .chain(current)
         .collect();
     Ok(Built {
+        left_out: false,
         request: ModelRequest {
             choice: run.choice.clone(),
             instructions,
@@ -693,6 +692,16 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
     if let Some(help) = &run.help_instructions {
         instructions.push_str("\n\n");
         instructions.push_str(fill(HELP, &[("{help}", help.as_str())]).trim_end());
+    }
+    instructions
+}
+
+/// [`instructions`] for a local `run`, which says so when it isn't offered a tool to `draw` with.
+pub(super) fn local_instructions(run: &RunSnapshot, draw: Option<&super::ToolSchema>) -> String {
+    let mut instructions = instructions(run);
+    if draw.is_none() {
+        instructions.push_str("\n\n");
+        instructions.push_str(NO_DRAWING.trim_end());
     }
     instructions
 }

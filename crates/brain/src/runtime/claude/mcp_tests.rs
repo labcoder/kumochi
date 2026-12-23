@@ -107,6 +107,7 @@ fn running(brain: &mut Brain) -> BuildKey {
             key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: ModelRequest {
                     choice: None,
                     instructions: "built".to_owned(),
