@@ -414,21 +414,14 @@ impl Coordinator {
         }
         let screen = if let Some(screen) = screen {
             let choice = snapshot.defaults.choice.as_ref();
-            // An admitted hold whose model is out has no route: no picture goes, and it moves.
-            let (screen, route) = match self.route_for(&snapshot.arrived, choice) {
-                Ok(route) => (screen, route),
-                Err(_) => (
-                    if screen.is_picture() {
-                        Screen::PictureNotIncluded(ScreenClass::ModelCantSee)
-                    } else {
-                        screen
-                    },
-                    crate::context::Route {
-                        kind: snapshot.kind(),
-                        tag: snapshot.arrived.replay(choice),
-                    },
-                ),
-            };
+            // An admitted hold whose model was out when it began has no route, now or later: it
+            // moves without its picture, or ends.
+            let route = self
+                .route_for(&snapshot.arrived, choice)
+                .unwrap_or_else(|_| crate::context::Route {
+                    kind: snapshot.kind(),
+                    tag: snapshot.arrived.replay(choice),
+                });
             Some(RunScreen {
                 screen,
                 origin: PictureOrigin::Hold(snapshot.key),

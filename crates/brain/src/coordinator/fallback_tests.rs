@@ -788,7 +788,7 @@ fn a_spoken_message_leaves_its_screenshot_behind() {
 
 /// A hold in Kumo's chat starts while its cloud model is known to be out, or goes out under it, and
 /// its message moves before anything is sent. Mutations: admit only a model that answers; let the
-/// change cancel the hold; keep a screenshot for a model with no sign-in.
+/// change cancel the hold; leave the screenshot out of what the line is told.
 #[test]
 fn a_hold_whose_model_is_out_is_answered_by_the_local_one() {
     let reason = ErrorKey::AnthropicKeyRejected;
