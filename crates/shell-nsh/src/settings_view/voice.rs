@@ -312,7 +312,7 @@ pub(super) fn content(
     let check = press.clone();
     let sample = press.clone();
     let (choosing, others) = (press.clone(), press.clone());
-    let offers_languages = computed(move || {
+    let offered = computed(move || {
         mode == Mode::Settings
             && screen.with(|s| s.voice.as_ref().is_some_and(|v| v.languages.is_some()))
     });
@@ -372,7 +372,7 @@ pub(super) fn content(
             move |on| speak(VoicePress::SpeakAnswers(on)),
         ))
         .child(when(
-            move || offers_languages.get(),
+            move || offered.get(),
             move || language(screen, choosing.clone()),
         ))
         .child(model(
@@ -385,18 +385,8 @@ pub(super) fn content(
             mode,
         ))
         .child(when(
-            move || offers_languages.get(),
-            move || {
-                model(
-                    Text::VoiceOtherLanguages,
-                    Text::VoiceOtherLanguagesSpoken,
-                    Text::VoiceSupertonicName,
-                    screen,
-                    |v| Some(&v.languages.as_ref()?.model),
-                    others.clone(),
-                    mode,
-                )
-            },
+            move || offered.get(),
+            move || other_languages(screen, others.clone()),
         ))
         .child(preview(screen, sample))
         .child(idle(screen, press))
@@ -792,6 +782,22 @@ fn percent(state: Option<PartState>) -> f32 {
     f32::from(u8::try_from(progress).unwrap_or(100))
 }
 
+/// The model row for the languages the English voice doesn't speak.
+fn other_languages(
+    screen: Signal<Screen>,
+    press: impl Fn(VoicePress) + Clone + 'static,
+) -> impl IntoElement {
+    model(
+        Text::VoiceOtherLanguages,
+        Text::VoiceOtherLanguagesSpoken,
+        Text::VoiceSupertonicName,
+        screen,
+        |v| Some(&v.languages.as_ref()?.model),
+        press,
+        Mode::Settings,
+    )
+}
+
 fn language(
     screen: Signal<Screen>,
     press: impl Fn(VoicePress) + Clone + 'static,
@@ -799,8 +805,7 @@ fn language(
     let read = move || {
         screen
             .with(|s| s.voice.as_ref()?.languages.clone())
-            .map(|languages| (languages.choice, languages.voice_missing))
-            .unwrap_or_default()
+            .map_or_else(Default::default, |v| (v.choice, v.voice_missing))
     };
     let label = local(Text::VoiceLanguage);
     let notes = view()

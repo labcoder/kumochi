@@ -590,10 +590,7 @@ impl Config {
             SettingsOp::SetSttUnload(unload) => {
                 voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), stt_unload_value(unload));
             }
-            SettingsOp::SetSpokenLanguage(language) => {
-                let tag = Value::String(language.tag().to_owned());
-                voice_mut(&mut table).insert(SPOKEN_LANGUAGE.to_owned(), tag);
-            }
+            SettingsOp::SetSpokenLanguage(language) => set_spoken_language(&mut table, language),
             SettingsOp::InstallVoice(_)
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
@@ -972,6 +969,11 @@ fn stored_bool<const DEFAULT: bool>(table: &Table, key: &str) -> bool {
         Some(Value::Boolean(value)) => *value,
         Some(_) => invalid(key).unwrap_or(DEFAULT),
     }
+}
+
+fn set_spoken_language(table: &mut Table, language: SpokenLanguage) {
+    let tag = Value::String(language.tag().to_owned());
+    voice_mut(table).insert(SPOKEN_LANGUAGE.to_owned(), tag);
 }
 
 fn set_microphone(table: &mut Table, id: Option<MicrophoneId>) {
