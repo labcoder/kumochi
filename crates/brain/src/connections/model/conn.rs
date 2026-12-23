@@ -263,12 +263,11 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> ModelConn<Io> {
         Ok(None)
     }
 
-    /// What a refusal under the final head just read proves, when its body was the provider's
-    /// `whole` error or not.
-    pub(in crate::connections) fn rejection(&self, whole: bool) -> RejectionOrigin {
+    /// The most a refusal under the final head just read can prove, which its body may still lower.
+    pub(in crate::connections) fn rejection(&self) -> RejectionOrigin {
         match self.early {
             None => RejectionOrigin::Unproven,
-            Some(0) if whole => RejectionOrigin::Whole,
+            Some(0) => RejectionOrigin::Whole,
             Some(_) => RejectionOrigin::AfterUpload,
         }
     }

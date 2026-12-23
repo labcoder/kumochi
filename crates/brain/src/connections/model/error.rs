@@ -83,7 +83,7 @@ impl Param {
 }
 
 /// What a refusal's transport saw of it, from the least evidence to the most.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RejectionOrigin {
     /// A response before upload completed, or an error inside an event stream.
     Unproven,
@@ -106,6 +106,14 @@ pub struct ProviderError {
     pub param: Option<Param>,
     /// What the HTTP transport proved about this request's upload.
     pub origin: RejectionOrigin,
+}
+
+impl RejectionOrigin {
+    /// This, for a refusal whose body wasn't the provider's whole error.
+    #[must_use]
+    pub(in crate::connections) fn cut(self) -> Self {
+        self.min(Self::AfterUpload)
+    }
 }
 
 impl ProviderError {

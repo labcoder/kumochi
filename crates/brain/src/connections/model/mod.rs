@@ -393,10 +393,12 @@ where
             bytes.extend_from_slice(&conn.buf[..length]);
             conn.buf.drain(..length);
         }
-        Ok(ProviderError {
-            origin: conn.rejection(ProviderError::is_whole(&bytes)),
-            ..ProviderError::answered(head.status, &bytes)
-        })
+        let mut refused = ProviderError::answered(head.status, &bytes);
+        refused.origin = conn.rejection();
+        if !ProviderError::is_whole(&bytes) {
+            refused.origin = refused.origin.cut();
+        }
+        Ok(refused)
     })
     .await
     .map_err(|_| Failure::Transport)?

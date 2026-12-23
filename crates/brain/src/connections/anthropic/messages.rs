@@ -215,7 +215,7 @@ where
         return Err(Failure::Protocol);
     }
     let key_refused = head.status == 401;
-    let by = match conn.rejection(true) {
+    let by = match conn.rejection() {
         RejectionOrigin::Unproven if key_refused => Duration::ZERO,
         _ if key_refused => tuning.drain,
         _ => tuning.error_body,
@@ -239,7 +239,10 @@ where
         read => read?,
     };
     let mut refused = ProviderFailure::answered(head.status, Secret::new(bytes))?;
-    refused.origin = conn.rejection(refused.is_whole());
+    refused.origin = conn.rejection();
+    if !refused.is_whole() {
+        refused.origin = refused.origin.cut();
+    }
     Ok(refused)
 }
 
