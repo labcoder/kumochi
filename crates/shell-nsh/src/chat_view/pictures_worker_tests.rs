@@ -58,8 +58,10 @@ fn the_real_worker_turns_an_svg_and_a_chart_into_pictures() {
     assert!(!m.says("<rect") && !m.says("flowchart"));
 }
 
-/// Windows refuses a worker's start inside a job that restricts the desktop itself, and nothing
-/// draws in its place.
+/// Windows refuses the worker's start inside a job that restricts the desktop itself, and nothing
+/// draws in its place. It refuses only because the worker's own job restricts the desktop too, so
+/// this also shows that chat's worker runs in such a job.
+/// Mutation: the worker's job is `Job::limited`, and both are drawn.
 #[test]
 #[ignore = "needs kumochid built; see the top of this file"]
 fn the_real_worker_refused_its_start_leaves_the_code() {
