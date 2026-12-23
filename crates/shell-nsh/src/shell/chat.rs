@@ -357,6 +357,12 @@ impl Model {
         self.project = true;
         self.changed |= self.visit.is_some();
         self.requests = true;
+        // A conversation opened since its answer ended reads its page after that end, so the page
+        // holds the saved answer.
+        if let Some(live) = self.answer().filter(|live| live.answer == Answer::Done) {
+            self.threads.settled(live.thread, live.run);
+            self.browse.settled(live.thread, live.run);
+        }
         // Every change retires previews of a reading it replaced, whichever event moved it.
         let reading = self.reading();
         let cancels = self.previews.sync(reading);

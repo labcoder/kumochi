@@ -2348,8 +2348,8 @@ fn a_card_drafted_after_live_text_waits_for_the_saved_answer() {
 }
 
 /// What was stored during an answer waits only while its preview is to hand over. One that was cut
-/// short never does, nor one that finished before its conversation was opened again, so it follows
-/// those. Mutation: wait whatever became of the answer.
+/// short never does, nor a finished one this history wasn't told of, so it follows those. Mutation:
+/// wait whatever became of the answer.
 #[test]
 fn what_was_stored_during_an_answer_follows_a_preview_that_never_hands_over() {
     let run = RunId(9);
