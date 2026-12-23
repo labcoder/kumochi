@@ -4,26 +4,12 @@
 
 use super::caption::{WindowTarget, drop_target};
 use super::place::{Spot, stand};
-use crate::platform::host::{HostChange, HostFacts, HostId, WatchGen};
+use crate::platform::host::{HostChange, HostFacts, HostId, Reading, WatchGen};
 use crate::presence::kumo::Body;
 
 /// The drop target `facts` describe under `point`, when Kumo has somewhere to stand on it.
 pub fn seat_target(facts: &HostFacts, point: [i32; 2]) -> Option<WindowTarget> {
     drop_target(facts, point).filter(|_| matches!(stand(facts), Spot::At(_)))
-}
-
-/// What a fresh read of the window he sits on found.
-#[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one read lives on the stack for one look"
-)]
-pub enum Reading {
-    /// He can show on it, if the facts have room.
-    Seen(HostFacts),
-    /// Nothing of him should show for now, but the window is still that window: it's on a space
-    /// that isn't showing, or others hide his place.
-    Covered,
 }
 
 /// What a look at his window asks of Kumo.
