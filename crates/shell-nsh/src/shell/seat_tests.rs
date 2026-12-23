@@ -405,6 +405,7 @@ fn a_press_can_take_him_only_as_he_sits_still_where_he_is() {
     assert_eq!(grip(&rig), Some((HOST, moved)));
     rig.windows.clings.set(true);
     rig.changed(watch, Some(Reading::Covered));
+    assert!(!rig.windows.clings.get(), "asked at once");
     assert!(grip(&rig).is_some(), "the system kept it");
     rig.ask(Ask::Still);
     assert_eq!(grip(&rig), None, "hidden");

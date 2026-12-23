@@ -88,6 +88,8 @@ impl Hosts for Fake {
     }
 
     fn stand(&self, host: Option<HostId>) -> bool {
+        let left = host.is_none() && self.0.grip.get().is_some();
+        assert!(!left, "raised off a grip that is still there");
         self.0.own.borrow_mut().push(Own::Stand(host));
         if self.0.slides.take() {
             self.0.reading.set(Some(Reading::Covered));
