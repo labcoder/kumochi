@@ -10,9 +10,10 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{ConnectionKind, EventId};
+use kumochi_protocol::message::{ConnectionKind, DeliveryProof, EventId};
 
 use super::admission::{Build, BuildKey, origin};
+use super::fallback::Proof;
 use super::{Coordinator, Effect, JobAsk, SendKey, Stale, StoreOp, SummaryText, Unbuilt};
 use crate::context::RunSnapshot;
 use crate::context::compact::fit_summary;
@@ -254,6 +255,16 @@ impl Coordinator {
                     current.error = reason;
                     super::history_failure::from_finish(key, current, &finish)
                 })?;
+                // Whatever became of the rewrite, a run with no other grant never sent its turn.
+                let unsent = (self.current(run)?.progress.first_grant.is_none())
+                    .then_some(DeliveryProof::NotSent);
+                let proof = match &finish {
+                    Finish::Failed(failed) => Proof::of(unsent, failed),
+                    _ => unsent.map(|_| Proof::Unsent),
+                };
+                if self.fall_back(failure, proof, effects) {
+                    return Ok(());
+                }
                 return self.fail(run, failure, effects);
             }
             _ => return self.fail(run, Failure::Engine, effects),

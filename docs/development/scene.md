@@ -2294,7 +2294,9 @@ Series draw in by default, without an explicit `enter`.
 Log ticks use whole decades. Automatic log domains round out to decades; an explicit
 window containing no whole decade has no tick labels.
 Stacks accumulate positive and negative bar values separately. Pie normalization
-includes every attached series, not only the first. Empty/zero-range/zero-total
+includes every attached series, not only the first. A slice's arc takes its share of a full
+circle's 120 pieces, at least one, so a pie with 40 slices stays within the paint limit; admission
+still reserves 120 for each slice. Empty/zero-range/zero-total
 data is valid; admission rejects nonpositive log values and negative pie values.
 Series and pie slices take theme colors in order and repeat after eight; an explicit
 pie series color affects its first slice. Grouped bars with numeric x coordinates

@@ -126,10 +126,7 @@ fn start_voice(
             tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");
         })
         .ok();
-    if !models
-        .join(kumochi_protocol::voice::VoicePart::SpokenRepliesGpu.dir())
-        .exists()
-    {
+    if brain.gpu_container_unowned(&models) {
         drop(tokio::task::spawn_blocking(
             crate::voice_gpu::forget_container,
         ));
