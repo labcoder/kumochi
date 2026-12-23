@@ -515,6 +515,60 @@ fn the_shared_object_limit_never_clears_hidden_drawings_for_a_compact_call() {
 }
 
 #[test]
+fn a_later_call_goes_on_with_the_stages_of_this_answers_drawing() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    store.run(&mut drawing, local(1, "one", Vec::new(), TEA));
+
+    let mut call = |run, id: &str, args: &str| {
+        let targets = drawing.small_targets(THREAD, LOCAL);
+        let out = store.run(&mut drawing, local(run, id, targets, args));
+        let error = out.calls[0].error.clone();
+        (trace(&out), out.calls[0].scene, error)
+    };
+    let (steps, scene, error) = call(
+        1,
+        "two",
+        r#"{"alt":"More","links":[{"from":"Kettle","to":"Pour","stage":2},{"from":"Pour","to":"Mug","stage":3}]}"#,
+    );
+    assert_eq!(error, None);
+    assert_eq!(scene, Some(SceneId(1)));
+    assert_eq!(
+        steps,
+        [
+            "write step 2",
+            "step 1#1",
+            "write step 3",
+            "step 1#2",
+            "end 1 true"
+        ]
+    );
+
+    let refused = Some(super::super::small::SmallError::Stage.call_error());
+    for (id, args) in [
+        (
+            "skips",
+            r#"{"alt":"Skips","links":[{"from":"Pour","to":"Cup","stage":4},{"from":"Cup","to":"Sip","stage":6}]}"#,
+        ),
+        (
+            "falls",
+            r#"{"alt":"Falls","links":[{"from":"Pour","to":"Cup","stage":4},{"from":"Cup","to":"Sip"}]}"#,
+        ),
+        (
+            "new",
+            r#"{"alt":"New","links":[{"from":"Moon","to":"Tide","stage":2}]}"#,
+        ),
+    ] {
+        assert_eq!(
+            call(1, id, args),
+            (Vec::new(), None, refused.clone()),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn a_later_answer_cannot_append_an_arrow_by_matching_earlier_box_names() {
     const BEFORE: &str = r#"{"alt":"Ferry diagram","links":[{"from":"Beacon","to":"Ferry"},{"from":"Ferry","to":"Wharf"},{"from":"Wharf","to":"Raft"}]}"#;
     const REPLACE: &str = r#"{"alt":"Replace one arrow","redraw":true,"links":[{"from":"Beacon","to":"Raft"},{"from":"Ferry","to":"Wharf"},{"from":"Wharf","to":"Raft"}]}"#;

@@ -192,9 +192,11 @@ The local route, gated by `LOCAL_CHAT`, offers compact creation as `draw`, whate
 model's context size, and never the full `records` tool. Only a complete compact call from
 a finished round runs. The adapter expands
 one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
-same checked records. Labels match exactly; numbered stages become ordinary steps. Empty lists
-are ignored; when both lists contain items, links win and the result says so. Adding a link
-already in the diagram writes nothing. A text shape merges only with one identical shape label
+same checked records. Labels match exactly; numbered stages become ordinary steps. A new drawing's
+stages start at 1; an addition's may start at any number and go on in order from there. Empty lists
+are ignored; when the links contain items they win, the shapes are never read and the result says
+so. The schema asks for each shape's color and position; the color `default` is none, and the reader
+still takes a shape without either. Adding a link already in the diagram writes nothing. A text shape merges only with one identical shape label
 at the same position.
 
 Links with no matching box names start a new drawing. Additions are only to a diagram whose first

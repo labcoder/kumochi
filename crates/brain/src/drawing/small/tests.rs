@@ -116,6 +116,43 @@ fn empty_lists_and_a_mixed_call_have_explicit_feedback() {
 }
 
 #[test]
+fn shapes_that_links_replace_are_never_read() {
+    const LINKS: &str = r#""alt":"Diagram","links":[{"from":"A","to":"B"}]"#;
+    for shapes in [
+        r#"[{"kind":"square","position":"far_right"}]"#,
+        r#"[{"kind":"hexagon"}]"#,
+        "null",
+    ] {
+        let raw = format!(r#"{{{LINKS},"shapes":{shapes}}}"#);
+        let expansion = new(&raw).expect("links win");
+        assert_eq!(expansion.notes, ["Used links and skipped the shapes."]);
+        let (_, steps) = records(expansion);
+        assert!(matches!(
+            &*steps[0].put,
+            [Op::Node(_), Op::Node(_), Op::Edge(_)]
+        ));
+        assert!(!screen_safe(raw.as_bytes()), "{shapes}");
+        let raw = format!(r#"{{"alt":"Marks","links":[],"shapes":{shapes}}}"#);
+        assert_eq!(new(&raw).unwrap_err(), SmallError::Invalid);
+    }
+    let raw = format!(r#"{{{LINKS},"shapes":[]}}"#);
+    assert_eq!(new(&raw).expect("links").notes, ["Ignored empty shapes."]);
+    assert!(screen_safe(raw.as_bytes()));
+}
+
+#[test]
+fn a_shape_in_the_default_color_is_drawn_as_one_with_none() {
+    let steps = |color: &str| {
+        let raw = format!(
+            r#"{{"alt":"Marks","shapes":[{{"kind":"circle"{color}}},{{"kind":"text","text":"Hi"{color}}}]}}"#
+        );
+        records(new(&raw).expect("two marks")).1
+    };
+    assert_eq!(steps(r#","color":"default""#), steps(""));
+    assert_ne!(steps(r#","color":"red""#), steps(""));
+}
+
+#[test]
 fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
     let expansion = new(
         r#"{"alt":"Badge","shapes":[{"kind":"circle","color":"blue","size":"large","text":"OK"},
