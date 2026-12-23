@@ -216,7 +216,7 @@ mod tests {
         use super::super::binding::tests::kumo_under;
         use super::super::binding::{hide_kumo, stand_kumo};
         use kumochi_shell_core::platform::host::HostId;
-        use kumochi_shell_core::platform::presence::shown;
+        use kumochi_shell_core::platform::presence::{shown, shown_topmost};
         use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 
         // Windows can leave him where he was when he is raised; he then goes right behind the dock.
@@ -241,8 +241,9 @@ mod tests {
         assert_eq!(answer(Slot::Kumo, Op::Exclude, Some(held)), Reply::Done);
         // Windows may refuse the order above a hidden host.
         let _above = stand_kumo(Some(host));
+        assert!(!shown_topmost(first.0), "with an ordinary window");
         assert!(stand_kumo(None));
-        assert!(shown(first.0), "still there");
+        assert!(shown_topmost(first.0), "still there, and raised");
         assert_eq!(affinity(first.0), WDA_EXCLUDEFROMCAPTURE.0);
         hide_kumo();
         assert!(stand_kumo(Some(host)));

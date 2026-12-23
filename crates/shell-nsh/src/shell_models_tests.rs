@@ -3,16 +3,21 @@
 
 use std::time::Instant;
 
+use kumochi_protocol::local_tier::Memory;
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ConnectionKind::ChatGpt, ControlToBrain, DataToShell, Effort::Low,
-    EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SettingsOp,
+    ChoiceRead, ChoiceRev, ConnectionKind::ChatGpt, ControlToBrain, DataToShell, DockPosition,
+    Effort::Low, EffortSet, LocalModelId, LocalModelList, LocalModelRow, LocalServer,
+    LocalServerState, LocalServerView, LoopbackAddress, ModelChoice, ModelInfo, ModelName,
+    ModelSlug, SavedChoice, SettingsOp,
 };
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::picker::Click;
 use kumochi_shell_core::presence::wanted::Front;
+use kumochi_shell_core::settings::{LocalPress, LocalSection};
 
 use super::erase_tests::sent;
 use super::general_tests::active_panel;
+use super::tests::settings_at;
 use super::{NativeEvent, SettingsPress, Shell, TypingEvent};
 use crate::platform::shell::chat::pick::{ModelRow, ModelShown, PickAt, PickInput};
 
@@ -153,4 +158,79 @@ fn opening_the_chat_picker_closes_the_settings_one() {
     shell.pick(PickAt::Chat, PickInput::Open);
     shell.erase_screen();
     assert_eq!(shell.screen.models.picker, None);
+}
+
+fn local(shell: &mut Shell, generation: u64, press: LocalPress, now: Instant) -> LocalSection {
+    let press = SettingsPress::Local { generation, press };
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
+    shell.erase_screen();
+    shell.screen.local.as_deref().cloned().unwrap_or_default()
+}
+
+/// The server's section finds, picks and shows over the connection it was opened on, and another
+/// connection's list or server says nothing. A build without local models shows and sends nothing.
+#[test]
+fn a_local_server_is_found_and_saved_only_where_the_build_has_one() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let address = LoopbackAddress::new("127.0.0.1:11434").expect("an address");
+    let model = LocalModelId::new("gemma4:12b").expect("an id");
+    let typed = || LocalPress::Address("127.0.0.1:11434".to_owned());
+    local(&mut shell, 1, typed(), now);
+    local(&mut shell, 1, LocalPress::Find, now);
+    assert_eq!((shell.screen.local.clone(), sent(&heard)), (None, vec![]));
+
+    shell.local_chat = true;
+    assert_eq!(local(&mut shell, 2, typed(), now), LocalSection::default());
+    assert_eq!(local(&mut shell, 1, typed(), now).typed, "127.0.0.1:11434");
+    assert!(local(&mut shell, 1, LocalPress::Find, now).busy);
+    let list = SettingsOp::ListLocalModels(address);
+    assert_eq!(sent(&heard), [ControlToBrain::Settings(list)]);
+    let mut answered = settings_at(1, DockPosition::TopLeft);
+    if let LinkEvent::Settings { answer, .. } = &mut answered {
+        *answer = true;
+    }
+    shell.apply(answered);
+    let listed = |generation| LinkEvent::LocalModels {
+        generation,
+        address,
+        result: Ok(LocalModelList {
+            rows: vec![LocalModelRow {
+                model: model.clone(),
+                name: model.shown(),
+                text_only: false,
+                remote: false,
+                tier: None,
+            }],
+            more: false,
+            memory: Memory::Unknown,
+        }),
+    };
+    for (generation, rows) in [(2, 0), (1, 1)] {
+        shell.apply(listed(generation));
+        shell.erase_screen();
+        let shown = shell.screen.local.as_ref().expect("offered");
+        assert_eq!(shown.rows.len(), rows, "connection {generation}");
+    }
+
+    let server = LocalServer {
+        address,
+        model: model.clone(),
+        pictures: false,
+    };
+    local(&mut shell, 1, LocalPress::Pick(address, model.clone()), now);
+    let save = SettingsOp::SetLocalServer(Some(server.clone()));
+    assert_eq!(sent(&heard), [ControlToBrain::Settings(save)]);
+    for (generation, saved) in [(2, None), (1, Some(&server))] {
+        shell.apply(LinkEvent::LocalServer {
+            generation,
+            saved: Some(LocalServerView {
+                server: server.clone(),
+                state: LocalServerState::Checking,
+            }),
+        });
+        shell.erase_screen();
+        let shown = shell.screen.local.as_ref().expect("offered");
+        assert_eq!(shown.saved.as_ref(), saved, "connection {generation}");
+    }
 }

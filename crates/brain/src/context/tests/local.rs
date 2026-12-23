@@ -152,6 +152,25 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
 /// Stores a run of `task` whose local round on server 7 made draw call `call_0` and answered it
 /// with `output`, then the task's next turn; returns that turn's run.
 fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) -> RunId {
+    let drawn = local_round(world, task, output);
+    world
+        .store
+        .end_run(
+            task,
+            drawn,
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("Done."),
+                body: None,
+            }],
+            RunEnd::Done,
+        )
+        .expect("ended");
+    local_run(world, task, "next", None).1
+}
+
+/// Stores that run up to its round's result and leaves it running.
+fn local_round(world: &mut World, task: ThreadId, output: ToolOutput) -> RunId {
     let (_, high) = world.store.high_water().expect("ids");
     let drawn = RunId(high.0 + 1);
     world
@@ -173,20 +192,81 @@ fn after_a_local_round(world: &mut World, task: ThreadId, output: ToolOutput) ->
             &[(CallId::new("call_0").expect("call"), output)],
         )
         .expect("a local round");
-    world
-        .store
-        .end_run(
-            task,
-            drawn,
-            &[NewEvent {
-                kind: EventKind::AssistantText,
-                text: Some("Done."),
-                body: None,
-            }],
-            RunEnd::Done,
-        )
-        .expect("ended");
-    local_run(world, task, "next", None).1
+    drawn
+}
+
+/// Who each item of `built`'s request is from, in order.
+fn roles(built: &Built) -> Vec<&'static str> {
+    let role = |item: &InputItem| match item {
+        InputItem::Message {
+            role: Role::User, ..
+        } => "user",
+        InputItem::Message {
+            role: Role::Assistant,
+            text,
+        } if text == "[No final reply was recorded.]" => "no reply",
+        InputItem::Message {
+            role: Role::Assistant,
+            ..
+        } => "assistant",
+        InputItem::Native(_) => "call",
+        InputItem::FunctionOutput { .. } => "result",
+        _ => "other",
+    };
+    built.request.input.iter().map(role).collect()
+}
+
+/// An older turn stopped or failed before the model's last words, with a drawing's result or with
+/// nothing at all, is closed by one line that says so, since some models' templates refuse a user's
+/// message there. The active turn's own follow-up and an answered turn get none, and the line counts
+/// toward the request's size. Mutations: close only a turn that drew; close the active one; add the
+/// line after the size is checked.
+#[test]
+fn an_older_turn_with_no_last_words_is_closed_by_a_line_that_says_so() {
+    let drawn = || ToolOutput::Text("drawn".to_owned());
+    for end in [
+        RunEnd::Interrupted(crate::store::Interruption::Stop),
+        RunEnd::Failed(crate::store::Failure::Engine),
+    ] {
+        let mut world = world("ctx-local-no-reply");
+        let (task, _) = world.run(None, "first ask", Some("first answer"));
+        on_local(&mut world, task);
+        let run = local_snapshot(task);
+        let round = local_round(&mut world, task, drawn());
+        let follow_up = built(&world, &run, (task, round), BOUND).expect("built");
+        assert_eq!(
+            roles(&follow_up),
+            ["user", "assistant", "user", "assistant", "call", "result"],
+            "the active turn is left as it is"
+        );
+        world.store.end_run(task, round, &[], end).expect("ended");
+        let (_, silent) = local_run(&mut world, task, "second ask", None);
+        let after_result = built(&world, &run, (task, silent), BOUND).expect("built");
+        let closed = [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "call",
+            "result",
+            "no reply",
+            "user",
+        ];
+        assert_eq!(roles(&after_result), closed);
+        let (_, current) = local_run(&mut world, task, "third ask", None);
+        let after_silence = built(&world, &run, (task, current), BOUND).expect("built");
+        assert_eq!(
+            roles(&after_silence),
+            [&closed[..], &["no reply", "user"]].concat()
+        );
+
+        let whole = crate::context::bound::request_bytes(&after_silence.request);
+        let fits = built(&world, &run, (task, current), whole).expect("built");
+        assert!(!fits.left_out);
+        let short = built(&world, &run, (task, current), whole - 1).expect("built");
+        assert!(short.left_out);
+        assert!(crate::context::bound::request_bytes(&short.request) < whole);
+    }
 }
 
 /// A local task's own stored round replays as its call and result between the round's text, and
@@ -201,7 +281,7 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     // The store keeps the call's members in serde_json's map order, which a feature elsewhere
     // in the workspace can change, so the call is compared as the encoder reads it back.
     let mut input = built.request.input;
-    let InputItem::Native(item) = input.remove(3) else {
+    let InputItem::Native(item) = input.remove(4) else {
         panic!("the round's call follows its text");
     };
     let call = crate::connections::chat::request::Call::stored(item.bytes()).expect("a call");
@@ -214,6 +294,7 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
         input,
         vec![
             message(Role::User, "first ask"),
+            message(Role::Assistant, "[No final reply was recorded.]"),
             message(Role::User, "draw a box"),
             message(Role::Assistant, "Drawing."),
             InputItem::FunctionOutput {

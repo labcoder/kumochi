@@ -194,9 +194,11 @@ model's context size, and never the full `records` tool. Only a complete compact
 a finished round runs. The adapter expands
 one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
 same checked records. Labels match exactly; numbered stages become ordinary steps. A new drawing's
-stages start at 1; an addition's may start at any number and go on in order from there. Empty lists
-are ignored; when the links contain items they win, the shapes are never read and the result says
-so. The schema asks for each shape's color and position; the color `default` is none, and the reader
+stages start at 1 and an addition's at any number. Links are grouped by stage number, whatever order
+they came in; a gap, or a link with no number after a later stage, is refused. Empty lists
+are ignored. When the links contain items they win and the result says the shapes were skipped,
+unless a shape has words that no link names: that call is refused and asks for every box in `links`.
+Shapes that don't read never refuse the links. The schema asks for each shape's color and position; the color `default` is none, and the reader
 still takes a shape without either. Adding a link already in the diagram writes nothing. A text shape merges only with one identical shape label
 at the same position.
 
@@ -210,12 +212,14 @@ target set and revisions captured by the build; stale targets are refused.
 New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
 New overlays require room without evicting another drawing. Shapes create a separate overlay.
 Compact writes do not release an earlier cloud redraw's original before its successor paints.
-At the four-drawing limit the tool asks the person to make room, not the model to retry. If a
-later compact call in the same round was busy, its round result says an earlier one worked only
-after that drawing was confirmed.
+At the four-drawing limit the tool asks the person to make room, not the model to retry.
 A refusal can reveal that something is taking up room, not whose drawing it is or what it contains.
 A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
-captured targets. Closing the waiting run or withdrawing its build drops the unexpanded call.
+captured targets. Later compact calls of one round wait the same way, in the order sent and within
+the run's call limit. Each has its own result and may add to what the round's earlier calls drew;
+any other change to a drawing leaves it stale. So does an earlier diagram of the round in a turn that
+carried a picture, which no compact call can add to. Closing the waiting run or withdrawing its build
+drops every unexpanded call.
 The offer and active parser do not accept `redraw`. Omission never removes anything. When asked
 to change an earlier drawing, the model must say it cannot and offer a new drawing instead.
 The dormant replacement planner is

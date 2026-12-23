@@ -79,7 +79,6 @@ impl Coordinator {
                 build: current.build.as_ref().map(super::admission::Build::key),
                 provider: None,
                 clean: false,
-                compact_busy: false,
             });
             call
         } else {
