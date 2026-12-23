@@ -293,6 +293,8 @@ pub enum HistoryFailureCause {
     AnthropicRetention,
     /// A newer turn replaced the turn before any request could carry it. Appended.
     Replaced,
+    /// The user stopped the turn before any request could carry it. Appended.
+    Stopped,
 }
 
 /// What is known about a saved failure's delivery.
@@ -597,6 +599,16 @@ mod tests {
                     screen: None,
                 },
                 &[9, 8, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Stopped,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 9, 0, 0],
             ),
         ];
         let events = kinds
