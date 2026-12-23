@@ -123,6 +123,16 @@ struct Out {
     local: bool,
 }
 
+impl Out {
+    /// Its words, still whose they were.
+    fn home(self) -> Draft {
+        Draft {
+            words: self.words,
+            local: self.local,
+        }
+    }
+}
+
 /// A permit out for this slot: no other send may start until Link takes or refuses it.
 #[derive(Clone)]
 struct Reserved {
@@ -428,12 +438,7 @@ impl Slot {
                     && source.basis != out.generation
                     && !(source == out.cond && words.is_empty()) =>
             {
-                let (spoken, local) = (out.words, out.local);
-                let draft = Draft {
-                    words: spoken,
-                    local,
-                };
-                self.keep(Why::NotSent, draft);
+                self.keep(Why::NotSent, out.home());
                 own = true;
                 words
             }

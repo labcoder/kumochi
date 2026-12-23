@@ -2620,7 +2620,6 @@ mod tests {
     fn words_that_came_back_unsent_say_so_beside_the_field_and_are_announced_once() {
         use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, SlotKey};
-        use nsh_core::{EventKind, EventPayload};
 
         let on = |slot, given_back, held| compose::Composer {
             slot: Some((slot, Custody::default().pane())),
@@ -2694,8 +2693,10 @@ mod tests {
             assert!(notice.page.y + notice.frame.size.height <= place(input).page.y);
 
             let task = SlotKey::Task(ThreadId(9));
-            let away = project(&mut core, on(task, None, None));
-            assert_eq!(text_of(&away, node), None);
+            assert_eq!(
+                text_of(&project(&mut core, on(task, None, None)), node),
+                None
+            );
             let back = project(&mut core, on(SlotKey::Kumo, given_back, held));
             let said = text_of(&back, node).expect("it stands again");
             let (at, region) = region_of(&back, node).expect("its region changed");
@@ -2703,13 +2704,7 @@ mod tests {
             assert!(at < said, "{copy}: silent before its words come");
 
             if given_back.is_some() {
-                let typed = EventPayload::Text {
-                    text: "spoken on".into(),
-                    count: 1,
-                    stamp: core.input_stamp(input),
-                };
-                core.component_event(input, EventKind::ChangeText, &typed);
-                core.run_component_tasks();
+                first_edit(&mut core, input, "spoken on");
                 let edited = core.commit().expect("the line goes").items;
                 let gone = edited.iter().any(|item| {
                     matches!(item, MountItem::Text { id, text, .. }
@@ -3149,7 +3144,6 @@ mod tests {
         use crate::platform::shell::chat::boxed::BoxTold;
         use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, EditorId, SlotKey};
-        use nsh_core::{EventKind, EventPayload};
 
         const LOST: &str = "Not sent. Your words are in the box.";
         const AGAIN: &str =
@@ -3160,7 +3154,7 @@ mod tests {
         let mut regions = std::collections::BTreeMap::new();
         let mut fresh = Some(mounted);
         let mut says = |core: &mut Core<TextEngine>| {
-            let changed = core.commit().map(|batch| batch.items).unwrap_or_default();
+            let changed = core.commit().map_or_default(|batch| batch.items);
             for item in fresh.take().unwrap_or_default().into_iter().chain(changed) {
                 match item {
                     MountItem::Text { id, text, .. } => {
@@ -3230,13 +3224,7 @@ mod tests {
         assert_eq!(says(&mut core), lost, "the words still came back unsent");
 
         remind(&mut core);
-        let typed = EventPayload::Text {
-            text: "mine too".into(),
-            count: 1,
-            stamp: core.input_stamp(input),
-        };
-        core.component_event(input, EventKind::ChangeText, &typed);
-        core.run_component_tasks();
+        first_edit(&mut core, input, "mine too");
         assert_eq!(says(&mut core), again, "an edit leaves whose they were");
     }
 
@@ -3279,6 +3267,19 @@ mod tests {
             Pressed::Reminded(line) => line,
             other => panic!("the line: {other:?}"),
         }
+    }
+
+    /// The person makes the field's first edit, on the words it shows.
+    fn first_edit(core: &mut Core<TextEngine>, input: nsh_core::NodeId, text: &str) {
+        use nsh_core::{EventKind, EventPayload};
+
+        let typed = EventPayload::Text {
+            text: text.into(),
+            count: 1,
+            stamp: core.input_stamp(input),
+        };
+        core.component_event(input, EventKind::ChangeText, &typed);
+        core.run_component_tasks();
     }
 
     /// Custody moves the box to Task 3's slot; then, before its takeover lands, the read-only
