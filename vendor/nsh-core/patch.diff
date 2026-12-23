@@ -6368,7 +6368,7 @@ index 3548b43..a67fbe1 100644
 +    dispose(Test, reader);
 +}
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 63aed7a..794c00b 100644
+index 63aed7a..5ce2d36 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -7002,12 +7002,36 @@ index 63aed7a..794c00b 100644
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it. The key's own move,
      // as the backends with a key scroll of their own report it.
-@@ -2560,9 +2864,14 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+@@ -2511,6 +2815,23 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
+ /// Room kept around a view scrolled into view.
+ const REVEAL_MARGIN: f32 = 16.0;
+ 
++/// The part of a `viewport` along an axis that is clear of the bars floating
++/// over it ([`crate::ScrollBehavior::scrollbar_inset`]), where a view that gets
++/// the focus shows: how far in it starts, and its length.
++pub fn clear_of_bars(
++    behavior: &crate::ScrollBehavior,
++    viewport: f32,
++    horizontal: bool,
++) -> (f32, f32) {
++    let bar = behavior.scrollbar_inset.map(|v| v.0.max(0.0));
++    let (before, after) = if horizontal {
++        (bar.left, bar.right)
++    } else {
++        (bar.top, bar.bottom)
++    };
++    (before, (viewport - before - after).max(0.0))
++}
++
+ /// How far a scroll view must move along an axis so that the span
+ /// `[start, end)` (viewport coordinates) shows in `[0, viewport)`, with
+ /// a margin; the start wins when the span does not fit.
+@@ -2560,21 +2881,33 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
          return Points(0.0);
      }
      let (start, len) = (start.0, len.0);
 -    let Some((base, pos, dim, min, max)) = host.scroll(|s, size| {
-+    let Some((base, pos, dim, min, max, motion)) = host.scroll(|s, size| {
++    let Some((base, pos, (before, dim), min, max, motion)) = host.scroll(|s, size| {
          let (min, max) = s.limits(size);
 -        (s.goal(), s.offset(), s.viewport(size), min, max)
 +        let motion = if s.behavior.reader_focus {
@@ -7015,11 +7039,23 @@ index 63aed7a..794c00b 100644
 +        } else {
 +            Motion::Other
 +        };
-+        (s.goal(), s.offset(), s.viewport(size), min, max, motion)
++        (
++            s.goal(),
++            s.offset(),
++            clear_of_bars(&s.behavior, s.viewport(size), s.horizontal),
++            min,
++            max,
++            motion,
++        )
      }) else {
          return Points(0.0);
      };
-@@ -2574,7 +2883,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+     // Pending animations count from where they are headed.
+-    let start = start - (base - pos);
++    let start = start - (base - pos) - before;
+     let delta = reveal_focus_by(start, start + len, dim);
+     let to = (base + delta).clamp(min, max.max(min));
+     if (to - base).abs() < 0.5 {
          return Points(0.0);
      }
      interrupt(host);
@@ -7028,7 +7064,7 @@ index 63aed7a..794c00b 100644
      Points(to - base)
  }
  
-@@ -2854,6 +3163,7 @@ mod tests {
+@@ -2854,6 +3187,7 @@ mod tests {
              to: y(100.0),
              start: 1.0,
              duration: 300.0,
@@ -7036,7 +7072,7 @@ index 63aed7a..794c00b 100644
              momentum: false,
              end: true,
          };
-@@ -3279,6 +3589,7 @@ mod tests {
+@@ -3279,6 +3613,7 @@ mod tests {
          /// The key moves it was told of, in order.
          key_moves: std::cell::RefCell<Vec<KeyMove>>,
          events: std::cell::RefCell<Vec<EventKind>>,
@@ -7044,7 +7080,7 @@ index 63aed7a..794c00b 100644
      }
  
      impl TestHost {
-@@ -3294,6 +3605,7 @@ mod tests {
+@@ -3294,6 +3629,7 @@ mod tests {
                  reports: Default::default(),
                  key_moves: Default::default(),
                  events: Default::default(),
@@ -7052,7 +7088,7 @@ index 63aed7a..794c00b 100644
              }
          }
  
-@@ -3330,6 +3642,9 @@ mod tests {
+@@ -3330,6 +3666,9 @@ mod tests {
              self.key_moves.borrow_mut().push(key_move);
          }
          fn moved(&self, _: Point<Points>) {}
@@ -7062,7 +7098,25 @@ index 63aed7a..794c00b 100644
          fn pulled(&self, _: Points) {}
          fn relayout(&self) {}
          fn redraw(&self) {
-@@ -3504,6 +3819,22 @@ mod tests {
+@@ -3477,6 +3816,17 @@ mod tests {
+         assert!(host.state.borrow().goal() > y);
+     }
+ 
++    #[test]
++    fn a_reveal_keeps_clear_of_a_bar_over_the_end() {
++        let reveal_under = |bottom: f32| {
++            let mut state = scroll_state((300.0, 10_000.0), false);
++            state.behavior.scrollbar_inset.bottom = Points(bottom);
++            let host = TestHost::new(state);
++            reveal(&host, Points(490.0), Points(32.0)).0
++        };
++        assert_eq!(reveal_under(42.0), reveal_under(0.0) + 42.0);
++    }
++
+     #[test]
+     fn the_thumb_stays_under_the_pointer_when_the_content_grows_mid_drag() {
+         // A list measures the rows a thumb drag reaches taller than it
+@@ -3504,6 +3854,22 @@ mod tests {
          thumb_end(&host);
      }
  
@@ -7085,7 +7139,7 @@ index 63aed7a..794c00b 100644
      #[test]
      fn a_key_scroll_tells_the_host_every_key_move() {
          let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
-@@ -3668,6 +3999,7 @@ mod tests {
+@@ -3668,6 +4034,7 @@ mod tests {
                  to: Offset::new(0.0, 400.0),
                  start: 0.0,
                  duration: ANIMATION,

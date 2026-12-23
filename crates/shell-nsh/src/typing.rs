@@ -695,6 +695,16 @@ impl Room {
         Self::new(&BoxState::fixture("", signal(true)), || false, || false)
     }
 
+    /// Three lines beside the box, with Latest over the conversation's end.
+    #[cfg(test)]
+    pub(crate) fn fixture_short() -> Self {
+        let state = BoxState::fixture("", signal(true));
+        let room = Self::new(&state, || false, || false);
+        room.height
+            .set(Some(state.minimum_room() + reading_min() + px(1.0)));
+        room
+    }
+
     /// Whether a recovery card has no room of its own, so it scrolls with the box.
     pub(crate) fn shares_footer(self) -> bool {
         self.shares_footer.get()
@@ -1082,7 +1092,7 @@ fn field_min() -> nsh_core::Points {
 }
 
 /// Three lines of the conversation, the least that reads, and what the newest message has under it.
-fn reading_min() -> nsh_core::Points {
+pub(crate) fn reading_min() -> nsh_core::Points {
     leading() * (3.0 * font_scale()) + chat_view::under_newest()
 }
 

@@ -2145,9 +2145,13 @@ The Latest slot still keeps its height while its control comes and goes, except 
 is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
 moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
 under anything else, such as words still being written, the list adds as much itself. Further up,
-the rows fade out above Latest while it shows, so it covers none of them. A list too short for three
-lines keeps its words under Latest. What stands over the box, such as a reminder or a kept message,
-is counted before the split, so the card gives way to it before the conversation does.
+the rows end above Latest while it shows, and a strip under it takes the pointer, so nothing it hides
+can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
+beside. The list's top fade is off at that least height, so all three show at full strength. The
+strip isn't inside the list, so it passes the wheel on (`List::wheel_over`). It is also the list's
+`scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too short for
+three lines keeps its words under Latest. What stands over the box, such as a reminder or a kept
+message, is counted before the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -4610,6 +4614,10 @@ the same rule when a scroll view's own frame changes size: an offset past the en
 the next frame, after the rest of the batch. An offset within the range doesn't move, so a reader
 stays in place while a page hides and returns. The Mac case opens a small window, so it's a
 main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
+
+Upstream, a control that gets the focus is scrolled to within 16 points of its scroll view's edge,
+even where a bar floats over that edge. With the patches, both backends keep it clear of the view's
+`scrollbar_inset` too (`scroll::clear_of_bars`), so Chat's Latest never covers what Tab reaches.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these

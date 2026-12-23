@@ -63,9 +63,9 @@ use nsh_core::{
     element::ReaderScrollEvent,
     geometry::{point, size},
     scroll::{
-        ReaderCell, ease_out, indicator_alpha, indicator_hold_left, indicator_span_within,
-        projected, rate, reveal_focus_delta, snap_duration, sticky_shift, thumb_place,
-        thumb_scroll, wheel_glide::Glide,
+        ReaderCell, clear_of_bars, ease_out, indicator_alpha, indicator_hold_left,
+        indicator_span_within, projected, rate, reveal_focus_delta, snap_duration, sticky_shift,
+        thumb_place, thumb_scroll, wheel_glide::Glide,
     },
 };
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
@@ -3906,7 +3906,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
             continue;
         }
         let bounds = rect_in(&view);
-        let (base, p, lims, dims, cause) = {
+        let (base, p, lims, clear, cause) = {
             let state = view.state();
             let Some(s) = &state.scroll else { continue };
             let base = match s.live.phase {
@@ -3914,21 +3914,23 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
                 Phase::Coast { x, y, .. } => Offset::new(x.target(), y.target()),
                 _ => pos(s),
             };
-            let dims = Offset::new(viewport(&state, true), viewport(&state, false));
+            let clear = [true, false]
+                .map(|along| clear_of_bars(&s.behavior, viewport(&state, along), along));
             let cause = if s.behavior.reader_focus {
                 Cause::Reader
             } else {
                 Cause::Other
             };
-            (base, pos(s), limits(&state), dims, cause)
+            (base, pos(s), limits(&state), clear, cause)
         };
         // Along both axes: the limits keep a view where it does not move.
         let reveal = |start: f64, len: f64, moved: f32, horizontal: bool| {
             // Pending animations count from where they are headed.
-            let start = start as f32 - moved - (base.along(horizontal) - p.along(horizontal));
+            let (before, dim) = clear[usize::from(!horizontal)];
+            let start =
+                start as f32 - moved - (base.along(horizontal) - p.along(horizontal)) - before;
             let end = Points(start + len as f32);
-            let dim = Points(dims.along(horizontal));
-            base.along(horizontal) + reveal_focus_delta(Points(start), end, dim).0
+            base.along(horizontal) + reveal_focus_delta(Points(start), end, Points(dim)).0
         };
         let (o, size) = (bounds.origin, bounds.size);
         let to = clamp(

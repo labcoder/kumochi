@@ -2815,6 +2815,23 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
 /// Room kept around a view scrolled into view.
 const REVEAL_MARGIN: f32 = 16.0;
 
+/// The part of a `viewport` along an axis that is clear of the bars floating
+/// over it ([`crate::ScrollBehavior::scrollbar_inset`]), where a view that gets
+/// the focus shows: how far in it starts, and its length.
+pub fn clear_of_bars(
+    behavior: &crate::ScrollBehavior,
+    viewport: f32,
+    horizontal: bool,
+) -> (f32, f32) {
+    let bar = behavior.scrollbar_inset.map(|v| v.0.max(0.0));
+    let (before, after) = if horizontal {
+        (bar.left, bar.right)
+    } else {
+        (bar.top, bar.bottom)
+    };
+    (before, (viewport - before - after).max(0.0))
+}
+
 /// How far a scroll view must move along an axis so that the span
 /// `[start, end)` (viewport coordinates) shows in `[0, viewport)`, with
 /// a margin; the start wins when the span does not fit.
@@ -2864,19 +2881,26 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     }
     let (start, len) = (start.0, len.0);
-    let Some((base, pos, dim, min, max, motion)) = host.scroll(|s, size| {
+    let Some((base, pos, (before, dim), min, max, motion)) = host.scroll(|s, size| {
         let (min, max) = s.limits(size);
         let motion = if s.behavior.reader_focus {
             Motion::Reader
         } else {
             Motion::Other
         };
-        (s.goal(), s.offset(), s.viewport(size), min, max, motion)
+        (
+            s.goal(),
+            s.offset(),
+            clear_of_bars(&s.behavior, s.viewport(size), s.horizontal),
+            min,
+            max,
+            motion,
+        )
     }) else {
         return Points(0.0);
     };
     // Pending animations count from where they are headed.
-    let start = start - (base - pos);
+    let start = start - (base - pos) - before;
     let delta = reveal_focus_by(start, start + len, dim);
     let to = (base + delta).clamp(min, max.max(min));
     if (to - base).abs() < 0.5 {
@@ -3790,6 +3814,17 @@ mod tests {
         let y = host.state.borrow().y.0;
         assert!(reveal(&host, Points(490.0), Points(32.0)).0 > 0.0);
         assert!(host.state.borrow().goal() > y);
+    }
+
+    #[test]
+    fn a_reveal_keeps_clear_of_a_bar_over_the_end() {
+        let reveal_under = |bottom: f32| {
+            let mut state = scroll_state((300.0, 10_000.0), false);
+            state.behavior.scrollbar_inset.bottom = Points(bottom);
+            let host = TestHost::new(state);
+            reveal(&host, Points(490.0), Points(32.0)).0
+        };
+        assert_eq!(reveal_under(42.0), reveal_under(0.0) + 42.0);
     }
 
     #[test]

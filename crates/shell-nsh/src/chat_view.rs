@@ -20,7 +20,7 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
-    KeyCapture, KeyEvent,
+    EdgeInsets, KeyCapture, KeyEvent,
     keymap::{Key, Keystroke, Modifiers},
 };
 use time::{Date, UtcDateTime, macros::format_description};
@@ -29,7 +29,7 @@ use super::shell::chat::{
     Chat, Input, PreviewShown, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
-use super::typing_view::Room;
+use super::typing_view::{self, Room};
 use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::focus::keep_focus;
@@ -563,14 +563,59 @@ enum Viewport {
     OffsetNotInstalled,
 }
 
+/// The list's end.
+#[derive(Clone, Copy)]
+struct Bottom {
+    /// The empty space under the last row, and its height.
+    end: ElementRef,
+    blank: Memo<Points>,
+    /// How much of Latest's slot lies over the list.
+    over: Memo<Points>,
+    /// Latest shows there, and rows end above it.
+    cleared: Memo<bool>,
+    /// How far wheels over Latest still have to move the list.
+    turned: Stored<Points>,
+}
+
+impl Bottom {
+    fn new(conversation: Conversation, room: Room) -> Self {
+        let over = computed(move || {
+            if room.shares_footer() {
+                under_newest()
+            } else {
+                px(LIST_BOTTOM)
+            }
+        });
+        // A settled message brings Copy's height under it, and nothing else has any.
+        let copied = move || {
+            conversation.page.with(|p| match p.rows.last() {
+                Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
+                row => matches!(row, Some((_, Row::Mine(_)))),
+            })
+        };
+        Self {
+            end: element_ref(),
+            blank: computed(move || {
+                if copied() {
+                    px(LIST_BOTTOM)
+                } else {
+                    over.get()
+                }
+            }),
+            over,
+            cleared: computed(move || room.clears_latest() && conversation.shows_latest()),
+            turned: stored(px(0.0)),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct List {
     conversation: Conversation,
     /// The message box, which takes the focus from a repeat its press turns to Sending….
     field: ElementRef,
     element: ElementRef,
-    /// The empty space under the last row, and its height.
-    bottom: Stored<(ElementRef, Memo<f32>)>,
+    bottom: Stored<Bottom>,
     width: Signal<Points>,
     height: Signal<Points>,
     active: Memo<bool>,
@@ -770,32 +815,46 @@ impl List {
         view.child(row::row(self, &cell.assistant, key, row))
     }
 
-    /// Rows scrolled under the top fade out over its inset; at rest the fade covers no row. With the
-    /// end `cleared` for Latest they fade out above it too.
-    fn faded(self, list: impl IntoElement, cleared: Memo<bool>) -> impl IntoElement {
+    /// What Latest hides of the list.
+    fn hidden(self) -> EdgeInsets {
+        let bottom = if self.bottom.get().cleared.get() {
+            under_newest()
+        } else {
+            px(0.0)
+        };
+        EdgeInsets {
+            bottom,
+            ..EdgeInsets::default()
+        }
+    }
+
+    /// Rows scrolled under the top fade out over its inset; at rest the fade covers no row. A list
+    /// at its least height has no line to spare for it. Where Latest lies over the list, the rows
+    /// end above it.
+    fn faded(self, list: impl IntoElement) -> impl IntoElement {
         view()
             .size_full()
             .child(list)
             .mask_linear(deg(180.0), move || {
-                let mut stops = vec![
-                    (transparent_black(), px(0.0)).into(),
-                    (black(), px(LIST_TOP)).into(),
-                ];
-                if cleared.get() {
-                    let height = self.height.get();
-                    let end = height - px(LIST_BOTTOM + FLOATING_HEIGHT);
-                    stops.push((black(), height - under_newest()).into());
+                let height = self.height.get();
+                let top = if height < typing_view::reading_min() + px(LIST_TOP) {
+                    px(0.0)
+                } else {
+                    px(LIST_TOP)
+                };
+                let mut stops = vec![(transparent_black(), px(0.0)).into(), (black(), top).into()];
+                let end = height - self.hidden().bottom;
+                if end < height {
+                    stops.push((black(), end).into());
                     stops.push((transparent_black(), end).into());
                 }
                 stops
             })
     }
 
-    /// The conversation's rows. While Latest lies over the list and `clears` it, they end above it.
-    fn rows(self, clears: impl Fn() -> bool + 'static) -> impl IntoElement {
+    fn rows(self) -> impl IntoElement {
         let c = self.conversation;
-        let cleared = computed(move || clears() && c.shows_latest());
-        let (bottom, blank) = self.bottom.get();
+        let Bottom { end, blank, .. } = self.bottom.get();
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
@@ -838,7 +897,8 @@ impl List {
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
-            .footer(view().h(move || px(blank.get())).element_ref(&bottom))
+            .scrollbar_inset(move || self.hidden())
+            .footer(view().h(move || blank.get()).element_ref(&end))
             .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
@@ -889,7 +949,7 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            self.faded(list, cleared)
+            self.faded(list)
         })
     }
     fn observe_cursor(self) {
@@ -914,18 +974,6 @@ impl List {
             });
         });
     }
-}
-
-/// The empty height under the last row, where Latest lies in a shared footer. A settled message
-/// brings Copy's, and nothing else has any.
-fn blank_under(conversation: Conversation, shared: impl Fn() -> bool + 'static) -> Memo<f32> {
-    computed(move || {
-        let copied = conversation.page.with(|p| match p.rows.last() {
-            Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
-            row => matches!(row, Some((_, Row::Mine(_)))),
-        });
-        LIST_BOTTOM + f32::from(shared() && !copied) * FLOATING_HEIGHT
-    })
 }
 
 pub(crate) fn content(
@@ -963,7 +1011,7 @@ pub(crate) fn content(
         conversation,
         field,
         element: element_ref(),
-        bottom: stored((element_ref(), blank_under(conversation, shares_footer))),
+        bottom: stored(Bottom::new(conversation, room)),
         width: signal(px(0.0)),
         height: signal(px(0.0)),
         active,
@@ -998,7 +1046,6 @@ pub(crate) fn content(
             .then(|| conversation.page.with(|p| p.card))
             .flatten()
     });
-    let raised = move || LIST_BOTTOM + f32::from(shares_footer()) * FLOATING_HEIGHT;
     let history = view()
         .flex_grow(1.0)
         .flex_shrink_0()
@@ -1007,11 +1054,11 @@ pub(crate) fn content(
             view()
                 .flex_1()
                 .min_h(move || room.list_min())
-                .child(list.rows(move || room.clears_latest())),
+                .child(list.rows()),
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),
-            move || latest(list, raised),
+            move || latest(list, move || list.bottom.get().over.get()),
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
@@ -1026,7 +1073,10 @@ pub(crate) fn content(
                     view()
                         .flex_col()
                         .flex_shrink(0.0)
-                        .child(when(move || !shares_footer(), move || latest(list, || 0.0)))
+                        .child(when(
+                            move || !shares_footer(),
+                            move || latest(list, || px(0.0)),
+                        ))
                         .child(card::card(list, shown, shares_footer)),
                 )
         })
@@ -1039,13 +1089,31 @@ pub(crate) fn content(
 /// reader's thumb, and an overlay would cover the last line (OSC-1735). It lies `over` the list's
 /// blank end, so its ring and a label taller than it don't make the page longer. A page with
 /// no height to spare for a slot has all of it over the list, and Latest still moves nothing.
-fn latest(list: List, over: impl Fn() -> f32 + 'static) -> impl IntoElement {
+fn latest(list: List, over: impl Fn() -> Points + 'static) -> impl IntoElement {
     let conversation = list.conversation;
     let shown = computed(move || conversation.shows_latest());
+    // All of it over the list, it is as tall as the blank there, which holds a taller label.
     let slot = view()
-        .h(px(FLOATING_HEIGHT))
-        .style_with(move |s| s.mt(px(-over())).mb(px(over().min(LIST_BOTTOM))))
-        .pointer_events(nsh_core::PointerEvents::BoxNone);
+        .style_with(move |s| {
+            let (over, own) = (over(), px(FLOATING_HEIGHT));
+            let under = if over < own { over } else { px(0.0) };
+            s.h(over.max(own)).mt(-over).mb(under)
+        })
+        .justify_center()
+        .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .on_wheel(move |event: &nsh_core::WheelEvent| list.wheel_over(event))
+        .child(when(
+            move || list.bottom.get().cleared.get(),
+            // Rows end above Latest, so what is behind it takes no press.
+            || {
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .on_press(|| {})
+                    .focusable(false)
+                    .accessibility_elements_hidden(true)
+            },
+        ));
     slot.items_center().child(when(
         move || shown.get(),
         move || {

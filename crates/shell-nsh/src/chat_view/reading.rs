@@ -4,7 +4,9 @@ use kumochi_shell_core::threads::{
     HistoryEdge,
     chat::{Edges, Mapping, Reading, Row, RowKey, Tail},
 };
-use nsh_core::element::{ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn};
+use nsh_core::element::{
+    ElementRef, ReaderScrollEvent, px, request_animation_frame, spawn, untracked,
+};
 use nsh_core::geometry::{Points, Size, percentage};
 use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
@@ -126,7 +128,7 @@ impl List {
                 return None;
             }
             self.sizes.with(|sizes| {
-                let mut left = from_end.0 - self.bottom.get().1.get_untracked();
+                let mut left = (from_end - self.bottom.get().blank.get_untracked()).0;
                 for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
                     let size = *sizes.get(&key).filter(|s| s.width == width)?;
                     left -= size.height.0;
@@ -291,6 +293,27 @@ impl List {
                 }
             });
         }
+    }
+
+    /// A wheel over Latest, which lies over the list, moves the list as one beside it does.
+    // shortcut: it moves at once instead of gliding, and at either end the page around it stays;
+    // hand the native wheel on once the vendored backends can.
+    pub(super) fn wheel_over(self, event: &WheelEvent) {
+        let by = event.delta.points(px(16.0));
+        if event.modifiers.ctrl || event.modifiers.shift || by.y.0.abs() <= by.x.0.abs() {
+            return;
+        }
+        self.press(None);
+        let turned = self.bottom.get().turned;
+        turned.with(|turned| *turned += by.y);
+        self.at_viewport(HistoryEdge::Inside, move |_, position, _, _| {
+            let by = turned.replace(px(0.0));
+            if let Some(at) = position.filter(|_| by.0 != 0.0) {
+                self.keyboard_scroll(ScrollIntent::for_motion(by), move |list| {
+                    list.scroll_to_index(at.index, percentage(0.0), -at.offset - by, false);
+                });
+            }
+        });
     }
 
     /// Looks at where the list has settled, moving nothing, and reports an edge in view that has
@@ -511,7 +534,7 @@ impl List {
         let measured = self.element.measure_scroll_position();
         let must = toward == HistoryEdge::Newer;
         let end = (must || c.page.with_untracked(|p| p.older || p.newer))
-            .then(|| (self.element.measure(), self.bottom.get().0.measure()));
+            .then(|| (self.element.measure(), self.bottom.get().end.measure()));
         spawn(async move {
             let position = measured.await;
             let mut at = Edges {
@@ -670,8 +693,9 @@ impl List {
                 return;
             }
             let top = buttons.page.y - list.page.y - px(LIST_TOP + RING_REACH);
+            let hidden = untracked(|| self.hidden().bottom);
             let below = buttons.page.y + buttons.frame.size.height + px(RING_REACH)
-                - (list.page.y + list.frame.size.height);
+                - (list.page.y + list.frame.size.height - hidden);
             let distance = if below.0 > 0.0 {
                 below
             } else {

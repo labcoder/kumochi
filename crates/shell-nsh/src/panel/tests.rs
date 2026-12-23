@@ -3249,12 +3249,35 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
     }
 }
 
-/// Words still being written have no Copy under them, and further up the rows end above Latest.
-/// Mutations: end the list right after the words; let rows show under Latest.
+/// Where the list's rows show at full strength, from its top.
+fn opaque(items: &[MountItem]) -> [Points; 2] {
+    let stops = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewStyle { style, .. } => {
+            Some(&style.effects.as_ref()?.mask_images.first()?.stops)
+        }
+        _ => None,
+    });
+    let full = stops.expect("the list's mask").iter();
+    let full = full.filter(|stop| stop.color == nsh_core::color::black().into());
+    let places: Vec<_> = full
+        .map(|stop| {
+            let at = stop.position.expect("a place");
+            at.to_points(px(0.0).into(), px(16.0))
+        })
+        .collect();
+    places.try_into().expect("where it starts and ends")
+}
+
+/// Three lines of an answer still being written show at full strength above Latest, whose label
+/// and the strip under it cover none of them, at the end and a little further up.
+/// Mutations: fade the top of a list at its least height; end the rows lower than the strip's top;
+/// end the list right after the words.
 #[test]
-fn latest_leaves_the_last_line_being_written_clear_in_a_short_dock() {
+fn three_opaque_lines_stay_clear_of_latest_in_a_short_dock() {
     let title = "Focus check task";
-    let words = "The river bends twice before the old mill, then runs straight to the harbour.";
+    let words =
+        "The river bends twice before the old mill, then runs straight to the harbour. ".repeat(8);
+    let words: &'static str = words.leak();
     for (height, scale, card) in [
         (444.0, 2.25, false),
         (444.0, 2.25, true),
@@ -3271,52 +3294,69 @@ fn latest_leaves_the_last_line_being_written_clear_in_a_short_dock() {
         let (mut core, mut items) =
             mount_panel_without_model::<false, true>(&environment, (Some(title), card));
         let redock = REDOCK.take().expect("mounted dock");
-        for step in [Redock::Write(words), Redock::ReadOlder] {
-            redock.try_send(step).expect("a live answer, then a pause");
-            items.extend(settle_recovery_panel(&mut core));
-            items.extend(next_frame(&mut core));
-            follow_scrolls(&mut core, &mut items, 0);
-        }
+        redock
+            .try_send(Redock::Write(words))
+            .expect("a live answer");
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        follow_scrolls(&mut core, &mut items, 0);
         let list = shared_parts(&items, title).list;
-        let mut scroll = |items: &mut Vec<MountItem>, back: f32| {
-            let end = recovery_scroll_chain(items, &[list])[0].1;
+        let host = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == list => props.native_id.clone(),
+            _ => None,
+        });
+        let host = host.expect("the list's mark");
+        let scope = items.iter().rev().find_map(|item| match item {
+            MountItem::ScrollBehavior { id, behavior } if *id == list => behavior.reader_scope,
+            _ => None,
+        });
+        for back in [12.0, 30.0] {
+            let end = recovery_scroll_chain(&items, &[list])[0].1;
             let moves = items.iter().filter(|item| {
                 matches!(item, MountItem::ScrollBy { id, .. } | MountItem::Command {
                         id, command: Command::ScrollTo { .. },
                     } if *id == list)
             });
             let applied = u32::try_from(moves.count()).expect("few moves");
-            core.set_scroll_offset(list, point(px(0.0), end - px(back)), applied);
+            let view = visible_frame(&core, list).size;
+            let older = nsh_core::element::ReaderScrollEvent {
+                scope: scope.expect("the list's reader"),
+                offset_installed: true,
+                geometry_available: true,
+                host: host.to_string(),
+                row: None,
+                inset: px(0.0),
+                row_size: Size::default(),
+                size: view,
+                content_size: size(view.width, view.height + end),
+                offset: point(px(0.0), end - px(back)),
+                delta: point(px(0.0), px(-12.0)),
+            };
+            assert!(core.reader_scrolled(list, applied, older));
             items.extend(settle_recovery_panel(&mut core));
             items.extend(next_frame(&mut core));
-            let line = items_text(items, &format!("{words}\u{fffc}"));
-            let latest = pressable(items, "Kumo is answering ↓");
-            [line, latest, list].map(|part| visible_frame(&core, part))
-        };
-        for _ in 0..2 {
-            scroll(&mut items, 0.0);
-        }
-        let [line, latest, _] = scroll(&mut items, 0.0);
-        assert!(
-            line.bottom() <= latest.top(),
-            "{case}: {latest:?} covers {line:?} at the end"
-        );
-        for back in [12.0, 30.0] {
-            let [line, latest, view] = scroll(&mut items, back);
-            assert!(line.bottom() > latest.top(), "{case}: {back} back");
-            let rows_end = items.iter().rev().find_map(|item| match item {
-                MountItem::ViewStyle { style, .. } => {
-                    let mask = style.effects.as_ref()?.mask_images.first()?;
-                    Some(*mask.stops.last().expect("the fade's end"))
+
+            let label = items_text(&items, "Kumo is answering ↓");
+            let path = path_from_root(&items, label);
+            let [slot, button] = [path[path.len() - 3], path[path.len() - 2]];
+            let strip = items.iter().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *parent == slot && *child != button => {
+                    Some(*child)
                 }
                 _ => None,
             });
-            let clear = (
-                nsh_core::color::transparent_black(),
-                latest.top() - view.top(),
-            )
-                .into();
-            assert_eq!(rows_end, Some(clear), "{case}: rows end above Latest");
+            let strip = strip.unwrap_or_else(|| panic!("{case}: no strip under Latest"));
+            let line = items_text(&items, &format!("{words}\u{fffc}"));
+            let [line, label, button, strip, view] =
+                [line, label, button, strip, list].map(|part| visible_frame(&core, part));
+            let [from, to] = opaque(&items).map(|at| view.top() + at);
+            let clear = line.bottom().min(to) - line.top().max(from);
+            assert!(
+                clear >= px(3.0 * 20.0 * scale),
+                "{case}: {clear:?} of the words show at {back} back"
+            );
+            let covers = strip.top().min(label.top()).min(button.top());
+            assert!(to <= covers, "{case}: rows end at {to:?}, under {covers:?}");
         }
     }
 }
