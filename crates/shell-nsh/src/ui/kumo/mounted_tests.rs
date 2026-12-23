@@ -172,6 +172,7 @@ impl Component for Peek {
             state_end: None,
             hint: None,
             second: "Retry".into(),
+            drawing_notice: false,
             dot: false,
             model: String::new(),
             action: Some(Action::Retry(7)),

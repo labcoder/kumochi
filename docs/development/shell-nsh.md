@@ -2548,6 +2548,13 @@ sequenceDiagram
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
+  A redraw that lost the old drawing uses this same line and the peek's glance, only on
+  the connection and task that received the failure. When the presenter rejects saved stills
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
+  priority refusals, questions and Stop or Retry controls still take their places. Ordinary
+  reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -4929,7 +4936,12 @@ runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
-no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
+no newer command superseded it. If the current list's offset was installed but row geometry
+was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
+Only that measurement can confirm an edge and ask for an older or newer page. A stale
+mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
+measured older edge; further motion at a native clamp need not produce another sample.
+The ordinary coalesced `on_scroll` is unchanged.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three
