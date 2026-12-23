@@ -51,7 +51,7 @@ fn read(core: &Coordinator, thread: Option<ThreadId>) -> HoldRead {
     read
 }
 
-fn prepared(core: &Coordinator, thread: Option<ThreadId>) -> HoldSnapshot {
+pub(super) fn prepared(core: &Coordinator, thread: Option<ThreadId>) -> HoldSnapshot {
     let mut snapshot = read(core, thread).snapshot;
     snapshot.generation = thread.map(|_| Generation(0));
     snapshot

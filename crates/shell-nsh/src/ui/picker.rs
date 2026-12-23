@@ -18,7 +18,7 @@ use nsh_core::{AccessibilityState, RevealOptions, ScrollAlignment};
 
 use kumochi_shell_core::button::Size as ButtonSize;
 
-use super::button::{Kind, compact, growing};
+use super::button::{Kind, compact, cut_to_fit, growing};
 use super::control::{clear, focus_ring, pressable_view};
 use super::setting::{field_height, large_text};
 use super::text::{caption, muted};
@@ -54,7 +54,7 @@ fn chip_label(model: &ModelShown) -> String {
 /// The chip's height at larger text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChipHeight {
-    /// Its row's, as in the message box.
+    /// Its row's, as in the message box, where the label is cut to fit.
     Row,
     /// What its label takes.
     Label,
@@ -73,11 +73,8 @@ pub(crate) fn model_chip(
     let (changed, keys) = (pick.clone(), pick.clone());
     let search_field = element_ref();
     let open = move || admitted() && chip.with(|c| c.picker.is_some());
-    let trigger = compact(
-        move || SharedString::from(chip.with(|c| chip_text(&c.model))),
-        Kind::Quiet,
-        move || !admitted() || chip.with(|c| c.read_only),
-    );
+    let words = move || SharedString::from(chip.with(|c| chip_text(&c.model)));
+    let off = move || !admitted() || chip.with(|c| c.read_only);
     let picker = popover()
         .open(move || Some(open()))
         .on_open_change(move |event: &PopoverEvent| {
@@ -93,9 +90,9 @@ pub(crate) fn model_chip(
         .placement(placement)
         .trigger(
             if height == ChipHeight::Label {
-                growing(trigger, ButtonSize::Compact)
+                growing(compact(words, Kind::Quiet, off), ButtonSize::Compact)
             } else {
-                trigger
+                cut_to_fit(words, Kind::Quiet, ButtonSize::Compact, off)
             }
             .accessibility_label(move || {
                 Some(SharedString::from(chip.with(|c| chip_label(&c.model))))
