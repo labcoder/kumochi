@@ -554,7 +554,8 @@ on no named thing prints `thing=none`. The summary gives the first-call count be
 `instructions=short-fixed effort=low`, since the product's longer instructions may lower it, and
 `found` over the 180 named things. Accepted means the call parses with
 `parse_screen_draw_record`, stamps with `screen::stamp` and every step admits in a `SceneState`.
-As in the product, a written highlight `pad` and a highlight or callout `opacity` are ignored.
+As in the product, a written highlight `pad`, a highlight or callout `opacity` and a callout `at`
+or `in` are ignored.
 The model's text, labels and boxes are never printed. xtask keeps the brain's lines that start
 with `marks-check`, `request=`, `mark=` and `summary`, then prints one line from the exit code,
 counting the request lines that carry a status:

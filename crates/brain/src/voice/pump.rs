@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId};
+use kumochi_protocol::message::{RunId, SegmentId, SpokenLanguage};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -52,6 +52,8 @@ pub(crate) struct Pump {
     output: OutputMode,
     /// The run whose speech the pump serves; only a Speak changes it.
     run: Option<RunId>,
+    /// The language the run speaks, kept if the setting changes during it.
+    language: SpokenLanguage,
     /// The GPU voice the run speaks with, or `None` for the CPU's. Weak: only the voice's owner
     /// keeps it, and its container, alive.
     gpu: Option<Weak<Resident>>,
@@ -84,6 +86,7 @@ impl Pump {
             tts,
             output: OutputMode::Legacy,
             run: None,
+            language: SpokenLanguage::default(),
             gpu: None,
             heard: false,
             credit: 0,
@@ -101,17 +104,19 @@ impl Pump {
         &self.tts
     }
 
-    /// Hands TTS one segment of `run` at the output `rate`, ending any Speak still held.
+    /// Hands TTS one segment of `run` at the output `rate`, ending any Speak still held. A run's
+    /// first segment sets its language and its voice.
     pub(crate) fn speak(
         &mut self,
         run: RunId,
         segment: SegmentId,
         rate: u32,
         text: String,
+        language: SpokenLanguage,
         available_gpu: Option<Arc<Resident>>,
     ) {
         let available_gpu = available_gpu.filter(|gpu| gpu.usable());
-        self.serve(run, available_gpu.as_ref());
+        self.serve(run, language, available_gpu.as_ref());
         self.stop();
         self.dispatch(segment, rate, text);
     }
@@ -133,6 +138,7 @@ impl Pump {
                     generation,
                     rate,
                     text,
+                    language: self.language,
                     out,
                     gpu: gpu.flatten(),
                 };
@@ -262,10 +268,16 @@ impl Pump {
         }
     }
 
-    fn serve(&mut self, run: RunId, available_gpu: Option<&Arc<Resident>>) {
+    fn serve(
+        &mut self,
+        run: RunId,
+        language: SpokenLanguage,
+        available_gpu: Option<&Arc<Resident>>,
+    ) {
         if self.run != Some(run) {
             self.stop();
             self.run = Some(run);
+            self.language = language;
             self.gpu = available_gpu.map(Arc::downgrade);
             self.heard = false;
             self.credit = 0;

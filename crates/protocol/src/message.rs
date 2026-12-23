@@ -91,8 +91,8 @@ pub use voice::{
     MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN, MAX_SPEECH_SAMPLES,
     MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration, OutputGeneration,
     PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
-    SpeechPcm, SpeechPromise, SpeechRetirement, StepRef, Transcript, VoiceBound, VoiceView,
-    check_rate,
+    SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef, Transcript, VoiceBound,
+    VoiceView, check_rate,
 };
 pub use work::{CallOutcome, Tool, Work};
 
