@@ -7,7 +7,7 @@ use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use super::{
     CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, Offered, listed, lists, offers,
@@ -62,7 +62,7 @@ async fn listing(response: Vec<u8>) -> Result<Vec<Entry>, Failure> {
         endpoint,
         &Fence::default(),
         &Budget::default(),
-        CATALOG_DEADLINE,
+        Instant::now() + CATALOG_DEADLINE,
     )
     .await;
     timeout(BOUND, server)
@@ -98,7 +98,7 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
         endpoint,
         &Fence::default(),
         &Budget::default(),
-        CATALOG_DEADLINE,
+        Instant::now() + CATALOG_DEADLINE,
     )
     .await;
     assert_eq!(
@@ -881,8 +881,14 @@ async fn a_silent_server_ends_the_check_at_its_deadline() {
         stream.read(&mut rest).await.unwrap_or(0)
     });
     let deadline = Duration::from_millis(300);
-    let started = tokio::time::Instant::now();
-    let ids = listed(endpoint, &Fence::default(), &Budget::default(), deadline).await;
+    let started = Instant::now();
+    let ids = listed(
+        endpoint,
+        &Fence::default(),
+        &Budget::default(),
+        started + deadline,
+    )
+    .await;
     assert_eq!(ids, Err(Failure::Deadline));
     assert!(
         started.elapsed() < deadline + QUIET,
@@ -913,7 +919,7 @@ async fn a_spent_budget_or_a_retired_server_checks_nothing() {
     ] {
         let (listener, endpoint) = listener().await;
         assert_eq!(
-            listed(endpoint, &fence, &budget, CATALOG_DEADLINE).await,
+            listed(endpoint, &fence, &budget, Instant::now() + CATALOG_DEADLINE).await,
             Err(failure)
         );
         assert!(
@@ -942,7 +948,15 @@ async fn a_server_retired_mid_list_is_closed() {
     let fence = Fence::default();
     let check = tokio::spawn({
         let fence = fence.clone();
-        async move { listed(endpoint, &fence, &Budget::default(), CATALOG_DEADLINE).await }
+        async move {
+            listed(
+                endpoint,
+                &fence,
+                &Budget::default(),
+                Instant::now() + CATALOG_DEADLINE,
+            )
+            .await
+        }
     });
     timeout(BOUND, wrote).await.expect("wrote").expect("server");
     fence.revoke();

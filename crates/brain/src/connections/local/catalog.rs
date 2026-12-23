@@ -62,7 +62,7 @@ pub(crate) async fn lists(
     model: &LocalModelId,
 ) -> Result<(Listed, Option<u32>), Failure> {
     let by = Instant::now() + CATALOG_DEADLINE;
-    let entries = listed(endpoint, fence, budget, CATALOG_DEADLINE).await?;
+    let entries = listed(endpoint, fence, budget, by).await?;
     let Some(entry) = entries.iter().find(|entry| entry.id == model.as_str()) else {
         return Ok((Listed::No, None));
     };
@@ -305,9 +305,8 @@ async fn listed(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
-    deadline: Duration,
+    by: Instant,
 ) -> Result<Vec<Entry>, Failure> {
-    let by = Instant::now() + deadline;
     let listing: Listing = asked(endpoint, fence, budget, by, Ask::Get("/v1/models")).await?;
     Ok(listing.data.0)
 }

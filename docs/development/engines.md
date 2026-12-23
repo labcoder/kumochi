@@ -1158,7 +1158,9 @@ sequenceDiagram
   - Only a listed model whose entry gives no context size leads to the question. `llama-server` gives
     one, so it isn't asked.
   - Some other servers answer Ollama's paths with an old version they made up, as KoboldCpp does with
-    `0.7.0`. So an old version counts only when `GET /` answers `Ollama is running` too.
+    `0.7.0`. So an old version counts only when `GET /` answers `Ollama is running` too. A server that
+    copies both, as Applerum does, is refused in the same words though it isn't Ollama. By its source it
+    couldn't answer anyway: its `/api/tags` names a model differently from its own list.
   - Anything but three numbers, a development build's `0.0.0`, and a server that refuses the path or
     doesn't answer it all count as new enough.
 - **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then
