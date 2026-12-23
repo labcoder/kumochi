@@ -8,8 +8,8 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Pending;
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, Element, FluentBuilder, IntoElement, ParentElement, Styled, effect, element_ref,
-    px, request_animation_frame, signal, use_context, view, when,
+    Accessible, Element, FluentBuilder, Interactive, IntoElement, ParentElement, Styled, effect,
+    element_ref, px, request_animation_frame, signal, use_context, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
