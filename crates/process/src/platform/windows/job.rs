@@ -428,7 +428,8 @@ impl Job {
     }
 
     /// As [`Job::spawn_piped`], in `container` with no capabilities, so the OS refuses it every
-    /// connection, and with only [`contained_environment`].
+    /// connection, and with only [`contained_environment`]. It also inherits the container's use,
+    /// so [`Container::delete`] refuses until it has ended, even if this process ends first.
     ///
     /// # Errors
     /// As [`Job::spawn_piped`].
@@ -467,17 +468,20 @@ impl Job {
     ) -> io::Result<(Helper, ChildPipes)> {
         let (child_stdin, stdin) = anonymous_pipe()?;
         let (stdout, child_stdout) = anonymous_pipe()?;
-        let inherited = [child_stdin.as_raw_handle(), child_stdout.as_raw_handle()];
-        for handle in inherited {
-            // SAFETY: each handle is an open child pipe end owned until after process creation.
+        let used = container.map(Container::share_use).transpose()?;
+        let mut inherited = vec![child_stdin.as_raw_handle(), child_stdout.as_raw_handle()];
+        inherited.extend(used.as_ref().map(File::as_raw_handle));
+        for &handle in &inherited {
+            // SAFETY: each handle is an open child pipe end, or the child's use of its container,
+            // owned until after process creation.
             if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
                 == FALSE
             {
                 return Err(io::Error::last_os_error());
             }
         }
-        let helper = Self::spawn_inner(exe, arg, jobs, Some(inherited), container)?;
-        drop((child_stdin, child_stdout));
+        let helper = Self::spawn_inner(exe, arg, jobs, &inherited, container)?;
+        drop((child_stdin, child_stdout, used));
         drop(spawning);
         Ok((helper, ChildPipes { stdin, stdout }))
     }
@@ -486,7 +490,7 @@ impl Job {
         exe: &Path,
         arg: &str,
         jobs: &[&Self],
-        stdio: Option<[HANDLE; 2]>,
+        inherited: &[HANDLE],
         container: Option<&Container>,
     ) -> io::Result<Helper> {
         Self::admit(jobs)?;
@@ -505,7 +509,6 @@ impl Job {
             .chain(Some(0))
             .collect();
         let handles: Vec<HANDLE> = jobs.iter().map(|job| job.raw()).collect();
-        let inherited = stdio.as_ref().map_or(&[][..], |handles| handles.as_slice());
         let attributes = AttributeList::with_jobs(&handles, inherited, capabilities.as_ref())?;
         let mut startup = STARTUPINFOEXW {
             StartupInfo: STARTUPINFOW {
@@ -514,7 +517,7 @@ impl Job {
             },
             lpAttributeList: attributes.as_ptr(),
         };
-        if let Some([stdin, stdout]) = stdio {
+        if let [stdin, stdout, ..] = *inherited {
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             startup.StartupInfo.hStdInput = stdin;
             startup.StartupInfo.hStdOutput = stdout;
@@ -531,14 +534,14 @@ impl Job {
                 });
         // SAFETY: both strings are NUL-terminated and writable as CreateProcessW requires; the
         // attribute list, its handles and capabilities, the environment and the NUL-terminated
-        // folder outlive the call; only the listed pipe ends inherit.
+        // folder outlive the call; only the listed handles inherit.
         let created = unsafe {
             CreateProcessW(
                 application.as_mut_ptr(),
                 command_line.as_mut_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
-                if stdio.is_some() { TRUE } else { FALSE },
+                TRUE,
                 EXTENDED_STARTUPINFO_PRESENT | flags,
                 block,
                 folder.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
