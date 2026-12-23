@@ -294,7 +294,7 @@ fn with_arguments(value: &mut serde_json::Value, arguments: &str, args: String) 
 /// `begin`, and none names the screen. Arguments that don't read or parse whole keep nothing, text
 /// after the records array included, and so does any other envelope that isn't a screen `begin`,
 /// steps the screen surface admits for new model output and an optional `end` last; those steps lose
-/// their boxes and the style Kumochi chooses.
+/// their boxes and the style and label places Kumochi chooses.
 fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     let mut tokenizer = Tokenizer::new();
     let mut input = args;
@@ -323,12 +323,13 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
         let record = &input.record;
         let value = match record {
             Record::Begin(_) if index == 0 && screen(input) => serde_json::to_value(record),
-            Record::Step(step)
-                if index > 0 && admit(step, [f32::INFINITY; 2], ScreenSeen::default()).is_ok() =>
-            {
-                let mut step = without_boxes(step);
+            Record::Step(step) if index > 0 => {
+                let mut step = step.clone();
                 drop_authored_style(&mut step);
-                serde_json::to_value(Record::Step(step))
+                if admit(&step, [f32::INFINITY; 2], ScreenSeen::default()).is_err() {
+                    return Some(Vec::new());
+                }
+                serde_json::to_value(Record::Step(without_boxes(&step)))
             }
             Record::End(_) if index > 0 && index == last => serde_json::to_value(record),
             _ => return Some(Vec::new()),

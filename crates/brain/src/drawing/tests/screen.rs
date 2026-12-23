@@ -141,40 +141,104 @@ fn styled(step: &str, label: &str, pad: f32, opacity: f32) -> String {
     step.to_string()
 }
 
+/// The second step `s2` as the shell gets it, as it is stored and as the call's item is kept, in a
+/// complete call and streamed into the scene as `s3`.
+fn drawn_twice(second: &str) -> ([(Step, Step); 2], Opaque) {
+    let mut drawing = told(Ok(Geometry::FIXTURE));
+    let mut store = Store::default();
+    let begin = screen_begin("marks", "");
+    let args = envelope(&begin, &[marked("s1", "Open"), second.to_owned()]);
+    let records = crate::dispatch::validate_draw(&args)
+        .expect("preflight")
+        .records;
+    let checked = Input::CheckedCall {
+        thread: THREAD,
+        run: RunId(1),
+        call: CallId::new("a").expect("call id"),
+        records,
+    };
+    let out = store.run(&mut drawing, checked);
+    assert_eq!(out.calls[0].drawn, [wire("s1"), wire("s2")]);
+    assert!(out.calls[0].complete());
+
+    store.run(&mut drawing, record_of(1, "b", 0, &begin));
+    let streamed = second.replace("s2", "s3");
+    store.run(&mut drawing, record_of(1, "b", 1, &step(&streamed)));
+    let steps = [(1, 1), (2, 2)].map(|(held, stored)| {
+        let held = drawing.scenes[0].state.step(held).expect("the step");
+        (held.clone(), stored_step(&store, 0, stored))
+    });
+    let item = stored_item(draw_item(std::str::from_utf8(&args).expect("JSON")));
+    (steps, item)
+}
+
 #[test]
 fn a_new_screen_mark_is_drawn_and_kept_without_its_written_pad_or_opacity() {
-    let drawn = |second: String| {
-        let mut drawing = told(Ok(Geometry::FIXTURE));
-        let mut store = Store::default();
-        let begin = screen_begin("marks", "");
-        let args = envelope(&begin, &[marked("s1", "Open"), second.clone()]);
-        let records = crate::dispatch::validate_draw(&args)
-            .expect("preflight")
-            .records;
-        let checked = Input::CheckedCall {
-            thread: THREAD,
-            run: RunId(1),
-            call: CallId::new("a").expect("call id"),
-            records,
-        };
-        let out = store.run(&mut drawing, checked);
-        assert_eq!(out.calls[0].drawn, [wire("s1"), wire("s2")]);
-        assert!(out.calls[0].complete());
-
-        store.run(&mut drawing, record_of(1, "b", 0, &begin));
-        let streamed = second.replace("s2", "s3");
-        store.run(&mut drawing, record_of(1, "b", 1, &step(&streamed)));
-        let steps = [(1, 1), (2, 2)].map(|(held, stored)| {
-            let held = drawing.scenes[0].state.step(held).expect("the step");
-            (held.clone(), stored_step(&store, 0, stored))
-        });
-        let item = stored_item(draw_item(std::str::from_utf8(&args).expect("JSON")));
-        (steps, item)
-    };
-    let plain = drawn(marked("s2", "Other"));
+    let plain = drawn_twice(&marked("s2", "Other"));
     for (pad, opacity) in [(12.0, 0.5), (0.0, 0.0), (-1.0, 1.5)] {
-        let written = drawn(styled("s2", "Other", pad, opacity));
+        let written = drawn_twice(&styled("s2", "Other", pad, opacity));
         assert_eq!(written, plain, "pad {pad}, opacity {opacity}");
+    }
+}
+
+/// A label's place is Kumochi's to choose, so one the model wrote is dropped before anything
+/// checks it, whatever it says: outside the picture, or inside a thing that isn't there.
+#[test]
+fn a_new_screen_label_is_drawn_and_kept_without_its_written_place() {
+    let plain = drawn_twice(&marked("s2", "Other"));
+    for place in [
+        json!({"at": [455, 256]}),
+        json!({"in": "s1-mark"}),
+        json!({"at": [-9000, 9000], "in": "nothing"}),
+    ] {
+        let mut step: Value = serde_json::from_str(&marked("s2", "Other")).expect("step");
+        let label = step["put"][1]["callout"].as_object_mut().expect("a label");
+        label.extend(place.as_object().expect("fields").clone());
+        assert_eq!(drawn_twice(&step.to_string()), plain, "{place}");
+    }
+}
+
+/// A live answer of 23 December 2026, as the model sent it: its label names a target and a place.
+#[test]
+fn a_recorded_mark_whose_label_names_its_place_is_drawn() {
+    let recorded = r#"{"records":[{"begin":{"scene":"total-check","surface":"screen","alt":"The displayed total is incorrect; 400 plus 540 plus 340 equals 1,280"}},{"step":{"say":"The three line items total 1,280, so the shown 900 is short by 380.","put":[{"highlight":{"id":"shown-total","target":{"box":[298,246,113,25]},"style":"box"}},{"callout":{"id":"correct-total","target":{"box":[298,246,113,25]},"at":[455,256],"side":"right","text":"Should be 1,280"}}]}},{"end":{}}]}"#;
+    let mut drawing = told(Ok(Geometry::FIXTURE));
+    let mut store = Store::default();
+    let out = store.run(&mut drawing, call(1, "c", recorded.into()));
+    assert!(out.calls[0].complete());
+    assert_eq!(shown(&out), 2);
+    let held = drawing.scenes[0].state.step(0).expect("the step");
+    assert_eq!(boxes(held), [[298.0, 246.0, 113.0, 25.0]; 2]);
+    assert_eq!(labels(held), ["Should be 1,280"]);
+
+    let kept = &store.scenes[0];
+    let reopened = SceneState::replay(kept.header.begin.clone(), &kept.log).expect("it reopens");
+    assert_eq!(reopened.step(0), Some(&stored_step(&store, 0, 0)));
+    let item = arguments(&stored_item(draw_item(recorded)));
+    let label = &item["records"][1]["step"]["put"][1]["callout"];
+    assert_eq!(label["text"], "Should be 1,280");
+    assert!(!item.to_string().contains("455"), "a place on the screen");
+}
+
+#[test]
+fn a_screen_label_without_a_box_or_mark_to_point_at_is_still_refused() {
+    let begin = screen_begin("marks", "");
+    for (target, code) in [
+        (None, ErrorCode::MissingField),
+        (Some(json!([455, 256])), ErrorCode::Unsupported),
+    ] {
+        let mut label = json!({"id": "l", "at": [455, 256], "text": "Open"});
+        if let Some(target) = target {
+            label["target"] = target;
+        }
+        let step = json!({"id": "s1", "put": [{"callout": label}]}).to_string();
+        let mut drawing = told(Ok(Geometry::FIXTURE));
+        let out = Store::default().run(&mut drawing, screen_call(1, "c", &begin, &[step]));
+        let Some(CallError::Step(refusal)) = &out.calls[0].error else {
+            panic!("expected a refusal");
+        };
+        assert_eq!((refusal.code, shown(&out)), (code, 0));
+        assert!(refusal.path.as_str().ends_with("target"));
     }
 }
 
@@ -1093,9 +1157,7 @@ fn a_mixed_or_forbidden_screen_call_is_stored_with_no_records() {
     let forbidden = [
         one(r##"{"shape":{"id":"m","kind":"rect","box":[917.375,300,50,40],"fill":"#ffffff"}}"##),
         one(r#"{"highlight":{"id":"m","target":[917.375,300],"style":"box"}}"#),
-        one(
-            r#"{"callout":{"id":"l","target":{"box":[10,10,20,20]},"text":"here","at":[917.375,300]}}"#,
-        ),
+        one(r#"{"callout":{"id":"l","target":[917.375,300],"text":"here","at":[917.375,300]}}"#),
     ];
     for step in &forbidden {
         assert!(
