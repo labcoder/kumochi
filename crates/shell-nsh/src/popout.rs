@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::Intent;
 use kumochi_shell_core::presence::wanted::{Generation, Landing, Tab, WindowReport};
 use nsh_base::theme;
 use nsh_core::JsonValue;
@@ -526,10 +525,7 @@ impl Popout {
             }
             mounted
                 .header
-                .navigate(Some(mounted.field), self.view, |n| match request.landing {
-                    Landing::Settings(target) => n.settings(Some(target)),
-                    Landing::Tab(tab) => n.choose(tab, Intent::Activated),
-                });
+                .navigate(Some(mounted.field), self.view, |n| n.land(request.landing));
         }
     }
 
@@ -678,10 +674,7 @@ impl Popout {
         if let Some(landing) = self.take_ready_landing() {
             mounted
                 .header
-                .navigate(Some(mounted.field), self.view, |n| match landing {
-                    Landing::Settings(target) => n.settings(Some(target)),
-                    Landing::Tab(tab) => n.choose(tab, Intent::Activated),
-                });
+                .navigate(Some(mounted.field), self.view, |n| n.land(landing));
         }
     }
 

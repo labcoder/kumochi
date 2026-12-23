@@ -614,10 +614,34 @@ impl List {
         });
     }
 
-    /// Notes a press that changes the height of the diagram's card at `place`.
-    pub(super) fn pressed(self, place: Place) {
-        let rows = self.conversation.page.with_untracked(|p| p.mapping);
+    /// Notes a press that changes the height of the diagram's `card` at `place`, in the row `key`.
+    /// One that shrinks to more than a list's height above the list is taken off screen before it
+    /// has a layout. Its row is then scrolled to, and [`Self::keep_in_view`] does the rest.
+    pub(super) fn pressed(self, place: Place, key: RowKey, card: ElementRef) {
+        let page = self.conversation.page;
+        let rows = page.with_untracked(|p| p.mapping);
         self.press(Some((place, rows)));
+        let noted = self.serial.get();
+        let (card, list) = (card.measure(), self.element.measure());
+        spawn(async move {
+            let (card, Some(list)) = (card.await, list.await) else {
+                return;
+            };
+            let near = list.page.y - list.frame.size.height;
+            let gone = card.is_none_or(|card| card.page.y + card.frame.size.height < near);
+            let index = page.with_untracked(|p| p.rows.iter().position(|(k, _)| *k == key));
+            if gone
+                && self.serial.get() == noted
+                && self.current_mapping() == Some(rows)
+                && self.active.get_untracked()
+                && let Some(index) = index.and_then(|i| u32::try_from(i).ok())
+            {
+                self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Older), move |list| {
+                    list.scroll_to_index(index, percentage(0.0), px(0.0), false);
+                });
+                self.press(Some((place, rows)));
+            }
+        });
     }
 
     /// Drops what an earlier press still had to scroll, at once: a page key measures first, and a

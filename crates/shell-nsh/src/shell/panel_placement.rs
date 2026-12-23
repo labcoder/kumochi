@@ -39,6 +39,9 @@ impl Shell {
             }
             | TypingAsk::OpenShortcut {
                 opening, position, ..
+            }
+            | TypingAsk::NewTask {
+                opening, position, ..
             } => (*opening, *position),
             TypingAsk::Hide { .. } => unreachable!("only an opening asks for placement"),
         };
@@ -109,7 +112,11 @@ impl Shell {
         if !pending.wait.held() {
             return None;
         }
-        if matches!(&pending.ask, TypingAsk::OpenShortcut { shortcut, .. } if !shortcut.current()) {
+        if matches!(
+            &pending.ask,
+            TypingAsk::OpenShortcut { shortcut, .. }
+            | TypingAsk::NewTask { shortcut: Some(shortcut), .. } if !shortcut.current()
+        ) {
             self.typed(TypingEvent::Refused(opening), now);
             return None;
         }

@@ -1068,3 +1068,40 @@ fn a_window_asked_while_a_panel_arrives_waits_for_its_activation() {
         ),
     ]);
 }
+
+/// Mutations: ask for Chat; land an open window on the Tasks tab alone; open over a fullscreen app.
+#[test]
+fn a_double_tap_from_a_seat_asks_for_a_new_task_wherever_the_box_is() {
+    let mut run = Run::new();
+    let ask = Ask {
+        tab: Tab::Tasks,
+        from: Asker::Seated,
+    };
+    let opening = O1;
+    run.play(&[(
+        0,
+        Event::SeatedDoubleTap,
+        Some(Effect::AskPanel { opening, ask }),
+        None,
+        REST,
+    )]);
+
+    let mut surfaces = Surfaces::default();
+    let now = Instant::now();
+    let mut step = |event| surfaces.step(now, event)[0];
+    step(Event::OpenWindow(Tab::Chat));
+    assert_eq!(step(Event::SeatedDoubleTap), None, "not shown yet");
+    step(window(G1, WindowReport::Shown));
+    let landing = Landing::NewTask;
+    let shown = Effect::ShowWindow {
+        generation: G1,
+        landing,
+    };
+    assert_eq!(step(Event::SeatedDoubleTap), Some(shown));
+    step(Event::Fullscreen(Primary::Fullscreen));
+    assert_eq!(step(Event::SeatedDoubleTap), None, "over a fullscreen app");
+
+    let mut covered = Surfaces::default();
+    covered.step(now, Event::Fullscreen(Primary::Fullscreen));
+    assert_eq!(covered.step(now, Event::SeatedDoubleTap)[0], None);
+}

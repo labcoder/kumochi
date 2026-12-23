@@ -1058,3 +1058,61 @@ fn a_turn_that_fell_back_is_repeated_to_a_cloud_model_only_by_name() {
         assert_eq!(stored, mark, "{name}");
     }
 }
+
+/// The user turns on the thread's page, newest first: whether the person wrote each.
+fn written(store: &Store, thread: ThreadId) -> Vec<bool> {
+    let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+    rows.into_iter().map(|row| row.written).collect()
+}
+
+#[test]
+fn a_repeat_is_the_persons_words_only_when_the_turn_it_repeats_was() {
+    let scratch = Scratch::new("repeat-written");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    for said in [true, false] {
+        let (thread, run) = next(&store);
+        store
+            .begin_linked_turn(
+                (thread, Some("t"), None),
+                run,
+                (WORDS, said),
+                None,
+                None,
+                Claim::Cloud,
+            )
+            .expect("turn");
+        let event = newest(&store, thread);
+        store
+            .end_run(thread, run, &[], failure(DeliveryProof::NotSent))
+            .expect("ended");
+        assert_eq!(
+            repeat(&mut store, thread, event, RepeatHow::TryAgain),
+            Begun::Stored
+        );
+        assert_eq!(written(&store, thread), [said, said]);
+    }
+}
+
+#[test]
+fn a_turn_from_before_v23_is_not_the_persons_words_and_neither_is_its_repeat() {
+    let scratch = Scratch::new("written-upgrade");
+    std::fs::create_dir_all(scratch.db().parent().expect("a folder")).expect("folder");
+    let mut conn = Connection::open(scratch.db()).expect("file");
+    schema::migrate_to(&mut conn, 22).expect("V22");
+    conn.execute_batch(
+        "INSERT INTO threads (id, title, created_ms, updated_ms) VALUES (5, 'kept', 1, 1);
+         INSERT INTO runs (id, thread, state, reason, started_ms, ended_ms, cloud)
+             VALUES (7, 5, 'failed', 'engine', 1, 2, 1);
+         INSERT INTO events (id, thread, run, kind, text, created_ms)
+             VALUES (9, 5, 7, 'user', 'words', 3);",
+    )
+    .expect("V22 rows");
+    drop(conn);
+    let mut store = Store::open(&scratch.db()).expect("opens at the current schema");
+    assert_eq!(written(&store, ThreadId(5)), [false]);
+    assert_eq!(
+        repeat(&mut store, ThreadId(5), EventId(9), RepeatHow::AskAgain),
+        Begun::Stored
+    );
+    assert_eq!(written(&store, ThreadId(5)), [false, false]);
+}
