@@ -3,9 +3,8 @@
 //! how large its context is. Before each run also Ollama's `GET /api/tags`, which says whether a model
 //! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
 //! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. Settings
-//! reads the first two lists for the user to pick from. No
-//! credential or word of the user's is sent, and no id, byte or status text is logged or kept.
-//! See docs/development/engines.md, "The local server's check".
+//! reads the first two lists for the user to pick from. No credential or word of the user's is sent,
+//! and no id, byte or status text is logged or kept. See docs/development/engines.md, "The local server's check".
 
 use std::collections::HashSet;
 use std::fmt;

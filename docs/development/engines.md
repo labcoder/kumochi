@@ -1143,8 +1143,8 @@ sequenceDiagram
   deeper than 128 levels or malformed JSON is `Protocol`. The model counts as listed only by its
   exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
   The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`). Server ids
-  reach an event only in the list Settings asks for (below), and never a log or an error. `llama-server` lists `["text","image","video"]`
-  with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
+  reach an event only in the list Settings asks for (below), and never a log or an error.
+  `llama-server` lists `["text","image","video"]` with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
 - **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then
@@ -1157,7 +1157,8 @@ sequenceDiagram
     ([The local tiers](#the-local-tiers)). An id or a name prints only its length.
   - A model runs on Ollama's servers when any `/api/tags` entry of its exact name has a `remote_host`
     or `remote_model`, or when its tag is `cloud` or ends in `-cloud`. The tag counts only on a server
-    that answers `/api/tags`. This is what was true when it was read; each run still asks again.
+    that answers `/api/tags`; one that refuses it with a 4xx, or whose answer isn't that list, marks
+    no model. This is what was true when it was read, and each run still asks again.
   - At most 64 rows are sent, and fewer when long ids would fill the control pipe's 64 KiB frame. When
     some are left out, `more` says so and the saved and suggested models come first.
 - **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds

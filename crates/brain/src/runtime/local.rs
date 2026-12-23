@@ -84,8 +84,8 @@ impl LocalServer {
     }
 }
 
-/// What the picker and Settings show for `model`: its id, or only the file's name when the id is a path, cut to
-/// fit a [`ModelName`].
+/// What the picker and Settings show for `model`: its id, or only the file's name when the id is a
+/// path, cut to fit a [`ModelName`].
 fn shown(model: &LocalModelId) -> ModelName {
     let id = model.as_str();
     let name = id
