@@ -158,8 +158,8 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 ## The pull
 
 NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` is
-`false`, so Kumo takes no press on the peek and the pump admits none, and no input surface asks
-for one yet.
+`false`, so Kumo takes no press on the peek and the pump admits none. Only the Windows dock can ask
+for one so far.
 
 - **One owner.** `KumoPull` holds the press's stamp, the perch it took Kumo from (`Origin`) and
   his pose. The pump decides it and the peek's view draws it, so a view that goes ends nothing
@@ -171,6 +171,13 @@ for one yet.
   for anything else. A step with another stamp does nothing.
 - **Shutdown.** `Dock::cancel_pull` gives back the pointer and Esc before the quit waits on
   anything, and the pump drops the picture at the next step it hears.
+- **On Windows** the dock's proxy takes the bar drag's capture, watch on the button and plain Esc
+  lease ([the bar's drag](shell-nsh.md#the-dock)). Only a mouse pulls: a touch or pen tap reaches
+  what Kumo stands on. The peek's leave is held back while the pull has the pointer and told as it
+  ends. A new opening of the peek, a panel over it, a moved dock and a display change each end the
+  pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
+  is stuck. An Esc still queued behind the release wins over it. `Up` can drop him, so it is told
+  only once capture and Esc are both given back, and a give-back that fails is `Lost`.
 - **Esc.** `Hold::pull_escape` runs before the ending is told: it ends a hold under way, or revokes
   a released one's audio tail, and wants a fresh chord either way.
 - **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
@@ -255,7 +262,51 @@ the carry without changing the usual handlers for other presence events.
 - **The drop.** On `Released` after the snap, `decide` runs §10.4's sequence once: the first check against a fresh read under the release point, a drain of the presence channel, the second check, which places the perch, a second drain, and `publish`. Each drain handles every queued event through its usual handler, and an Esc or a Quit in it ends the drop. shortcut: a published placement still returns Kumo to the line until C2b-3's perch takes it, so every ending creates nothing.
 - **Endings.** Every end of the drag, and Quit, ends the carry: `Targeting` forgets the drag, the watch unhooks and the label clears.
 
-Core tests drive `decide` with a host gone in the first drain and in the final one, a stale generation in the final drain, and cancellation in either drain. The shell tests that Esc and Quit both map to cancellation and that named and untitled hosts get their localized labels. Each mutation fails one: skipping either drain, publishing before the final drain, and ignoring the Esc or the Quit. `drop_target` is tested at 150% on a monitor at negative coordinates: the caption's interior, corner and last pixel are drops, and the client area, the right and bottom edges, a caption button and a point left of the frame aren't. The candidate reads are tested with a title going from one to another to empty on one watch, and with a still pointer whose host moves away, closes with another window beneath, or gets a stale generation's event. The interval is tested with a move inside it and then rest, which reads exactly once, at the deadline, and with a release-style stale read inside it, which reads at once.
+GPUI's core tests drive `decide` with a host gone in the first drain and in the final one, a stale generation in the final drain, and cancellation in either drain. The shell tests that Esc and Quit both map to cancellation and that named and untitled hosts get their localized labels. Each mutation fails one: skipping either drain, publishing before the final drain, and ignoring the Esc or the Quit. `drop_target` is tested at 150% on a monitor at negative coordinates: the caption's interior, corner and last pixel are drops, and the client area, the right and bottom edges, a caption button and a point left of the frame aren't. The candidate reads are tested with a title going from one to another to empty on one watch, and with a still pointer whose host moves away, closes with another window beneath, or gets a stale generation's event. The interval is tested with a move inside it and then rest, which reads exactly once, at the deadline, and with a release-style stale read inside it, which reads at once.
+
+## The seat
+
+A NativeShell drop seats Kumo on the window: 32 points wide, no card. The rules are in shell-core
+(`presence/perch/seat.rs`, `place.rs`'s `stand` and `carry.rs`'s `land`). Nothing calls them yet.
+GPUI keeps `decide`, `place` and its own sizes.
+
+- **The offer.** `seat_target` is `drop_target` for a window he can stand on, so the label never
+  names one that would refuse him.
+- **The drop.** `land` takes the generation whose label was showing. It drains the queue, reads the
+  release point once and drains again. Another window under the point, a label for another
+  generation, a window that went, or an Esc or Quit in either drain ends in no seat. It never arms a
+  window, so closing the named one can't drop him on what was behind it. That carry is over either
+  way. Drag generations only grow, so a late read or drop of an earlier one changes nothing.
+- **Cancelling.** `Event::Cancel` names no drag: it ends whatever carry is under way. The pull's
+  owner checks a stamped Esc against the live drag when it delivers it, inside `land`'s drains too,
+  and only then sends `Cancel`. A late Esc from an earlier drag must never reach the carry.
+- **The watch.** The `Seat` keeps the carry's generation, and the caller keeps that watch running
+  for as long as the seat lasts. A move the last drain found makes the first look read again.
+- **Where he stands.** On the middle of the window's top edge. With no room above, as in a maximized
+  window, he stands inside the title bar on its bottom edge. Beside the buttons, on whichever side
+  they are, he keeps 4 points clear, and he stays inside the work area. With room in neither place
+  the window isn't offered. Every size uses the DPI of the display the facts name.
+- **A look.** After any number of changes, `look` reads the window at most once and gives one answer:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Shown: land
+    Shown --> Shown: Stay, or Move to the new place
+    Shown --> Hidden: Covered
+    Hidden --> Shown: Move
+    Shown --> [*]: Home
+    Hidden --> [*]: Home
+```
+
+  - **Covered** hides him and keeps the seat: the window is on another space, other windows hide his
+    place, or the screen cuts off the part of its title bar he needs.
+  - **Home** is final: the window closed or minimized, can't be read or isn't the same window, went
+    full screen, or its whole title bar is too small for him. `call_home`, for the dock opening, ends
+    the same way.
+- shortcut: a window without a caption that fills the work area reads as full screen, so a borderless
+  app gets no Kumo while maximized. By their toolkits' source, on Windows that is a WPF window with
+  `WindowStyle="None"` and a frameless Electron one with `transparent` or `thickFrame: false`. Chromium
+  windows and Electron's ordinary frameless ones keep the caption style, so they aren't affected.
 
 ## The native bridge
 

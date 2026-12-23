@@ -78,6 +78,8 @@ pub struct AttachedTurn {
     pub(crate) thread: Option<ThreadId>,
     pub(crate) text: Content,
     pub(crate) to: ScreenRecipient,
+    /// Its words were for a local model, and the user sent them on to `to`.
+    pub(crate) sent_on: bool,
     pub(crate) image: Result<(), NoImage>,
 }
 
@@ -110,6 +112,7 @@ mod tests {
                 connection: ConnectionKind::AnthropicKey,
                 slug: ModelSlug::new("synthetic-model").expect("a slug"),
             },
+            sent_on: true,
             image: Ok(()),
         });
         let bytes = format!("{:?}", words.as_bytes()).replace(' ', "");

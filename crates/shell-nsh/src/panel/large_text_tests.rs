@@ -282,6 +282,18 @@ impl Page {
             .collect()
     }
 
+    /// Whether `id` ends in an ellipsis once its lines run out, instead of wrapping.
+    fn keeps_to_lines(&self, id: NodeId) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Text { id: of, text, .. } if *of == id => Some(text.max_lines > 0),
+                _ => None,
+            })
+            .is_some_and(|limited| limited)
+    }
+
     /// Every control a person can press or type in, and where it is.
     fn controls(&self) -> Vec<(NodeId, Bounds<Points>)> {
         let mut seen = BTreeSet::new();
@@ -427,6 +439,9 @@ impl Page {
         assert!(!texts.is_empty(), "the section shows words");
         let mut faults = Vec::new();
         for (place, (id, at, words)) in texts.iter().enumerate() {
+            if self.keeps_to_lines(*id) {
+                faults.push(format!("{words:?} is shortened where it doesn't fit"));
+            }
             if !beside(*at, viewport) {
                 faults.push(format!("{words:?} is cut: {at:?} in {viewport:?}"));
             }
