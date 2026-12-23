@@ -111,15 +111,16 @@ impl Desk {
         }
     }
 
-    /// Moves the pull `stamp` past the read interval; the offer now, if it changed.
-    fn moved(&mut self, stamp: u64, at: [i32; 2]) -> Option<Option<Offer>> {
+    /// Moves the pull `stamp` past the read interval; whether what it offers changed.
+    fn moved(&mut self, stamp: u64, at: [i32; 2]) -> bool {
         self.now += Duration::from_millis(60);
         self.perch.moved(stamp, at, self.now)
     }
 
     /// Carries him over `HOST` in the pull `stamp` with its label on screen.
     fn named(&mut self, stamp: u64) -> WatchGen {
-        let watch = self.moved(stamp, BAR).expect("new").expect("offered").watch;
+        assert!(self.moved(stamp, BAR), "new");
+        let watch = self.perch.offer().expect("offered").watch;
         self.perch.shown(stamp, watch);
         watch
     }
@@ -133,9 +134,11 @@ impl Desk {
 #[test]
 fn only_the_window_whose_label_is_on_screen_takes_him() {
     let mut desk = Desk::new(&[facts(HOST, 0)]);
-    let offer = desk.moved(1, BAR).expect("new").expect("offered");
+    assert!(desk.moved(1, BAR));
+    let offer = desk.perch.offer().expect("offered");
     assert_eq!(desk.perch.released(1, BAR), None, "not on screen yet");
     assert_eq!(desk.system.watches.get(), 0);
+    assert_eq!(desk.perch.candidates.watching(), None, "and it's over");
     desk.perch.shown(1, offer.watch);
 
     desk.named(2);
@@ -159,22 +162,34 @@ fn only_the_window_whose_label_is_on_screen_takes_him() {
 fn the_offer_follows_what_is_under_him_even_at_rest() {
     let mut desk = Desk::new(&[facts(HOST, 0)]);
     let first = desk.named(1);
-    assert_eq!(desk.moved(1, AWAY), Some(None), "over nothing");
+    assert!(desk.moved(1, AWAY));
+    assert_eq!(desk.perch.offer(), None, "over nothing");
     assert_eq!(desk.system.watches.get(), 0);
     let again = desk.named(1);
     assert!(again > first);
 
     desk.system.windows.replace(vec![facts(OTHER, 0)]);
     desk.told(again, HostChange::Moved);
-    let offer = desk.perch.sample(desk.now).expect("read again at rest");
-    assert_ne!(offer.expect("the one behind").watch, again);
+    assert!(desk.perch.sample(desk.now), "read again at rest");
+    let behind = desk.perch.offer().expect("the one behind").watch;
+    assert_ne!(behind, again);
     assert_eq!(desk.system.most.get(), 1, "one watch at a time");
     assert_eq!(desk.perch.released(1, BAR), None, "its label isn't shown");
 
     desk.moved(2, BAR);
-    assert_eq!(desk.perch.moved(2, AWAY, desk.now), None, "held back");
+    assert!(!desk.perch.moved(2, AWAY, desk.now), "held back");
     let later = desk.now + Duration::from_millis(60);
-    assert_eq!(desk.perch.sample(later), Some(None), "read later");
+    assert!(desk.perch.sample(later), "read later");
+    assert_eq!(desk.perch.offer(), None);
+
+    let old = desk.named(3);
+    desk.moved(3, AWAY);
+    desk.named(3);
+    desk.perch.shown(3, old);
+    assert!(
+        desk.perch.released(3, BAR).is_some(),
+        "a late label is no news"
+    );
 }
 
 /// Mutation: offer a window nobody watches.
@@ -182,7 +197,8 @@ fn the_offer_follows_what_is_under_him_even_at_rest() {
 fn a_window_that_can_t_be_watched_is_not_offered() {
     let mut desk = Desk::new(&[facts(HOST, 0)]);
     desk.system.refuses.set(true);
-    assert_eq!(desk.moved(1, BAR), None);
+    assert!(!desk.moved(1, BAR));
+    assert_eq!(desk.perch.offer(), None);
     assert_eq!(desk.perch.released(1, BAR), None);
 }
 

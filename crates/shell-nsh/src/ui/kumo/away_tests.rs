@@ -351,7 +351,7 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
         him[0] > 0.0 && (him[1] * BODY - 32.0).abs() < 0.3,
         "{him:?}"
     );
-    assert!(LABELLED.take().is_empty());
+    assert_eq!(LABELLED.take(), [0_u64; 0]);
 
     tell.try_send(|pulls, at| pulls.perched(None, at))
         .expect("pumped");

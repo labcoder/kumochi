@@ -137,13 +137,8 @@ impl<H: Hosts> Perch<H> {
         }
     }
 
-    /// The pull `stamp` moved to `at`: the offer now, if it changed.
-    pub(crate) fn moved(
-        &mut self,
-        stamp: u64,
-        at: [i32; 2],
-        now: Instant,
-    ) -> Option<Option<Offer>> {
+    /// The pull `stamp` moved to `at`; whether what it offers changed.
+    pub(crate) fn moved(&mut self, stamp: u64, at: [i32; 2], now: Instant) -> bool {
         match &mut self.carry {
             Some(carry) if carry.stamp == stamp => carry.at = at,
             carry => {
@@ -159,11 +154,18 @@ impl<H: Hosts> Perch<H> {
         self.sample(now)
     }
 
-    /// Reads again under a still pointer when a watch spoke up or a move was held back: the offer
-    /// now, if it changed. For the held button's own checks.
-    pub(crate) fn sample(&mut self, now: Instant) -> Option<Option<Offer>> {
+    /// The window the pull under way would drop him on.
+    pub(crate) fn offer(&self) -> Option<Offer> {
+        self.carry.as_ref()?.offer
+    }
+
+    /// Reads again under a still pointer when a watch spoke up or a move was held back; whether
+    /// the offer changed. For the held button's own checks.
+    pub(crate) fn sample(&mut self, now: Instant) -> bool {
         self.drain();
-        let carry = self.carry.as_mut()?;
+        let Some(carry) = &mut self.carry else {
+            return false;
+        };
         let hosts = self.hosts.clone();
         let sample = self
             .candidates
@@ -191,7 +193,7 @@ impl<H: Hosts> Perch<H> {
             }
             Sample::Same => {}
         }
-        (carry.offer != before).then_some(carry.offer)
+        carry.offer != before
     }
 
     /// The label for `watch` is on screen in the pull `stamp`.

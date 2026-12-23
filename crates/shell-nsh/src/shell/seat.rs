@@ -35,6 +35,7 @@ pub(crate) struct Pose {
     pub(crate) seat: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
 enum Ask {
     Step(u64, PullInput),
     /// The held button's own check, with the pointer still.
@@ -91,8 +92,8 @@ impl<H: Hosts> Desk<H> {
     fn step(&mut self, stamp: u64, input: PullInput, now: Instant) -> [Option<NativeEvent>; 2] {
         match input {
             PullInput::Move(at) => {
-                let offer = self.perch.moved(stamp, at, now);
-                let offer = offer.map(|offer| NativeEvent::KumoOffer(stamp, offer));
+                let changed = self.perch.moved(stamp, at, now);
+                let offer = changed.then(|| NativeEvent::KumoOffer(stamp, self.perch.offer()));
                 [Some(NativeEvent::Pull(stamp, input)), offer]
             }
             PullInput::Up(at) => {
@@ -117,8 +118,8 @@ impl<H: Hosts> Desk<H> {
 
     fn sample(&mut self, now: Instant) -> Option<NativeEvent> {
         let stamp = self.perch.carried()?;
-        let offer = self.perch.sample(now)?;
-        Some(NativeEvent::KumoOffer(stamp, offer))
+        let changed = self.perch.sample(now);
+        changed.then(|| NativeEvent::KumoOffer(stamp, self.perch.offer()))
     }
 
     /// Answers what the watches told.
