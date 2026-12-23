@@ -25,6 +25,11 @@ mod keys_conformance_tests;
 mod mac_focused;
 #[cfg_attr(
     not(any(test, target_os = "macos")),
+    expect(dead_code, reason = "only the Mac's window list is read through it")
+)]
+mod mac_host;
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
     expect(dead_code, reason = "only the Mac's event tap decodes through it")
 )]
 mod mac_keys;
