@@ -18,7 +18,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
-use super::attach::{AttachInput, ImageShown};
+use super::attach::{AttachInput, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
@@ -155,6 +155,11 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
+    /// The image this shows, as a press made on it carries it.
+    pub(crate) fn seen(&self) -> Seen {
+        self.image.as_ref().map_or_default(ImageShown::seen)
+    }
+
     /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
     pub(crate) fn trailing(&self, draft: &str) -> Trailing {
         if self.working {
@@ -243,6 +248,8 @@ pub(super) struct Compose {
     /// The canned press waiting for its pair's `TextReady`, and once custody resumed it.
     pub(super) canned: Option<Canned>,
     pub(super) resumed: Option<(Canned, custody::Ticket)>,
+    /// The repeat a row holds back until the user sends its words on.
+    pub(super) repeat_line: Option<super::canned::RepeatLine>,
     /// Why the last Carry on wasn't sent, for the control that pressed it.
     pub(super) carried: Option<(Issuer, Text)>,
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
@@ -605,8 +612,7 @@ impl Shell {
         if m.visit.is_none() {
             m.compose.picker = None;
         }
-        let open = self.open_session().map(|session| session.generation());
-        m.box_settle(open);
+        m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();
     }
 

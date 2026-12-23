@@ -77,6 +77,16 @@ impl Profile {
     }
 }
 
+impl Profile {
+    /// Deletes the profile off this thread, so the supervisor's task can run out meanwhile and let
+    /// go of the container it starts replacements in.
+    async fn gone(self) {
+        tokio::task::spawn_blocking(move || drop(self))
+            .await
+            .expect("the profile is deleted");
+    }
+}
+
 impl Drop for Profile {
     fn drop(&mut self) {
         let deleted = self.delete();
@@ -177,6 +187,7 @@ async fn a_supervised_worker_is_confined_and_needs_its_natives() {
     );
     drop(voice);
     job.terminate().expect("the worker exits");
+    profile.gone().await;
 }
 
 /// Started outside a container, the worker refuses at once, while its stdin is still open.
@@ -252,6 +263,7 @@ async fn a_worker_whose_grant_is_refused_still_starts_contained() {
         drop(voice);
         job.terminate().expect("the worker exits");
     }
+    profile.gone().await;
 }
 
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
@@ -343,6 +355,6 @@ async fn measure_real_voice() {
             listing(&folder)
         );
     }
-    profile.delete().expect("the profile is deleted");
+    profile.gone().await;
     assert!(!folder.exists(), "the profile's folder goes with it");
 }

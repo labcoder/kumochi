@@ -4075,7 +4075,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
         m.press(label);
         let pressed = m.inputs.try_recv().expect("the press asks the core");
         assert!(
-            matches!(pressed, Input::Repeat(EventId(2), asked) if asked == how),
+            matches!(pressed, Input::Repeat(EventId(2), asked, None) if asked == how),
             "{label}"
         );
         assert!(m.inputs.is_empty());
@@ -4107,6 +4107,41 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(!m.props[&again].accessibility.state.disabled);
     assert!(m.words().contains(&"This one can't be sent again."));
     assert!(m.words().contains(&MINE), "the message itself is unchanged");
+}
+
+/// A held-back repeat's row shows its line and stays pressable, and the press says which model that
+/// line named; a message that was never the local model's shows none.
+#[test]
+fn a_repeat_pressed_under_its_line_names_the_model_it_showed() {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, RepeatHow, ScreenRecipient};
+
+    let line = "You wrote this for the model on this computer. Press Ask again to send it to Luna.";
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("valid"),
+    };
+    for local in [true, false] {
+        let kind = if local {
+            PageEventKind::FailedLocal { failure: None }
+        } else {
+            PageEventKind::FailedUser
+        };
+        let mut m = stored(&[(kind, MINE)]);
+        assert!(!m.words().contains(&line));
+        m.press("Ask again");
+        let first = m.inputs.try_recv().expect("the press asks the core");
+        assert!(matches!(
+            first,
+            Input::Repeat(EventId(1), RepeatHow::AskAgain, None)
+        ));
+        m.chat.fixture_repeat_line(EventId(1), to.clone(), "Luna");
+        m.change(Change::Publish);
+        assert_eq!(m.words().contains(&line), local);
+        m.press("Ask again");
+        let second = m.inputs.try_recv().expect("the press asks the core");
+        let named = local.then(|| to.clone());
+        assert!(matches!(second, Input::Repeat(EventId(1), _, under) if under == named));
+    }
 }
 
 #[test]

@@ -181,6 +181,36 @@ pub fn draw_in_worker(
     drawn
 }
 
+/// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
+/// ended: only the end, once `worker`'s time has run out, returns this call. That time counts from
+/// after the start, so a slow start can't pass for a worker the end stopped.
+///
+/// # Errors
+/// As [`draw_in_worker`]; `TimedOut` when the end stopped it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn draw_unsent(worker: SvgWorker<'_>, fit: Fit) -> Result<Picture, DrawError> {
+    if !worker.slot.take() {
+        return Err(DrawError::Busy);
+    }
+    let started = contained::start(&worker.contained(), &|| Some(Duration::MAX));
+    let Ok(ContainedChild {
+        stdin: _unsent,
+        stdout,
+        end,
+    }) = started
+    else {
+        worker.slot.free();
+        return Err(DrawError::Unavailable);
+    };
+    let stop = Stop {
+        deadline: Instant::now() + worker.time,
+        cancel: Cancel::new(),
+    };
+    let drawn = exchange(io::sink(), stdout, &end, "x", fit, &stop);
+    retire(worker.slot, end);
+    drawn
+}
+
 /// A worker whose exit status can be read.
 trait Exit: End {
     /// Whether the worker, which has exited, said it succeeded.

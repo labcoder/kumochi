@@ -49977,6 +49977,53 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
     assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
 }
 
+#[test]
+fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
+    let mut c = core();
+    for (scroll, parent, wrapper, start) in [(2, ROOT_ID, 4, 10), (3, 4, 5, 200)] {
+        apply(
+            &mut c,
+            vec![
+                Op::Create {
+                    id: scroll,
+                    tag: Tag::Scroll,
+                },
+                style_op(scroll, &[("height", StyleValue::Number(100.0))]),
+                Op::Insert {
+                    parent,
+                    child: scroll,
+                    before: None,
+                },
+            ],
+        );
+        apply(&mut c, child_view(wrapper, scroll, 4000.0, &[]));
+        for index in 0..80 {
+            apply(&mut c, child_view(start + 2 * index, wrapper, 50.0, &[]));
+        }
+    }
+    let made = |c: &Core<FakeEngine>, id| c.nodes[c.key(id).unwrap() as usize].created;
+    c.commit().unwrap();
+    assert!(!made(&c, 168));
+    assert!(!made(&c, 3));
+    assert!(!made(&c, 358));
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Scroll(ScrollProp::KeepContentMounted),
+    })
+    .unwrap();
+    c.commit().unwrap();
+    assert!(made(&c, 168));
+    assert!(made(&c, 3));
+    assert!(!made(&c, 358));
+    for scroll in [2, 3] {
+        c.set_scroll_offset(scroll, point(Points::ZERO, Points(3900.0)), 0);
+    }
+    c.commit().unwrap();
+    assert!(made(&c, 10));
+    assert!(!made(&c, 200));
+    assert!(made(&c, 358));
+}
+
 /// A scroll view of height 100 holding `rows` rows of `height` points in a
 /// wrapper (id 4), the rows' ids `10 + 2 * i`, committed (and what waits
 /// made) at the top.

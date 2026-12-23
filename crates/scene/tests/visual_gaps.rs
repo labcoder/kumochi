@@ -1,7 +1,7 @@
 //! Literal geometry for alignment, initial fitting and incremental diagram views.
 use kumochi_scene::{
     GlobalBudget, StopCut,
-    display::{Item, Prim, TextMeasure},
+    display::{Item, Prim, TextMeasure, WideMeasure},
     geom::{Affine, Rect, Vec2},
     layout::{LayoutState, SurfaceGeometry},
     record::Align,
@@ -374,6 +374,133 @@ fn labelled_skipped_ranks_leave_room_for_separate_chips() {
     }
 }
 
+struct Proportional;
+impl TextMeasure for Proportional {
+    fn measure(
+        &mut self,
+        text: &str,
+        style: kumochi_scene::display::TextStyle,
+        max_width: Option<f32>,
+    ) -> Result<[f32; 2], kumochi_scene::display::MeasureError> {
+        let width = f32::from(u16::try_from(text.chars().count()).expect("fixture text"))
+            * 0.55
+            * style.size;
+        let limit = max_width.unwrap_or(width.max(1.0));
+        Ok([
+            width.min(limit),
+            (width / limit).ceil().max(1.0) * style.size * 1.3,
+        ])
+    }
+}
+
+#[test]
+fn a_request_and_response_keep_distinct_curves_past_a_skipped_rank() {
+    let mut scene = new_scene("request_response");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &before,
+        json!({"id":"request_response","put":[
+            {"diagram":{"id":"g","dir":"right"}},
+            {"node":{"id":"n0","label":"Check","in":"g"}},
+            {"node":{"id":"n1","label":"Store results in the archive","in":"g"}},
+            {"node":{"id":"n2","label":"Browser","in":"g"}},
+            {"node":{"id":"n3","label":"Check","in":"g"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n1","to":"n2","in":"g"}},
+            {"edge":{"id":"e2","from":"n1","to":"n3","in":"g"}},
+            {"edge":{"id":"e3","from":"n0","to":"n2","in":"g","label":"request"}},
+            {"edge":{"id":"e4","from":"n2","to":"n0","in":"g","label":"response"}}
+        ]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    let request = item(&picture.after, "e3");
+    let response = item(&picture.after, "e4");
+    let (Prim::Line { points: a, .. }, Prim::Line { points: b, .. }) =
+        (&request.primitives[0], &response.primitives[0])
+    else {
+        panic!("edge strokes");
+    };
+    assert_eq!(a.first(), b.last());
+    assert_eq!(a.last(), b.first());
+    let separation = a
+        .iter()
+        .zip(b.iter().rev())
+        .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y))
+        .fold(0.0, f32::max);
+    assert!(separation >= 4.0, "the strokes share a lane: {separation}");
+    let obstacle = item(&picture.after, "n1").bounds;
+    assert!(a[8].y < obstacle.origin.y);
+    assert!(b[8].y > obstacle.max().y);
+    for (edge, points, label) in [(&request, a, "request"), (&response, b, "response")] {
+        let Prim::Fill { points: head, .. } = &edge.primitives[1] else {
+            panic!("arrowhead");
+        };
+        assert_eq!(Some(&head[0]), points.last());
+        let center = chip(&picture.after, edge.handle).center();
+        let ink_center = ink(edge, label, &mut Proportional).center();
+        near(center.x, points[8].x);
+        near(center.y, points[8].y);
+        near(ink_center.x, center.x);
+        near(ink_center.y, center.y);
+    }
+    let next = scene_support::prepared_with(
+        &mut scene,
+        &mut budget,
+        &picture.after,
+        json!({"id":"caption","put":[{"text":{"id":"t","text":"Done","at":[0,0]}}]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    assert_eq!(next.display.items.len(), 1);
+    assert_eq!(item(&next.after, "e3"), request);
+    assert_eq!(item(&next.after, "e4"), response);
+}
+
+#[test]
+fn a_return_keeps_its_clear_detour_when_it_cannot_have_a_separate_lane() {
+    let mut scene = new_scene("shared_clear_return");
+    let before = LayoutState::new(&scene);
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"return","put":[
+            {"diagram":{"id":"g","dir":"down"}},
+            {"node":{"id":"n0","label":"Cache lookup","in":"g"}},
+            {"node":{"id":"n1","label":"API gateway","in":"g"}},
+            {"node":{"id":"n2","label":"Ship it","in":"g"}},
+            {"node":{"id":"n3","label":"Review the plan","in":"g"}},
+            {"node":{"id":"n4","label":"Check","in":"g"}},
+            {"node":{"id":"n5","label":"Check","in":"g"}},
+            {"edge":{"id":"e0","from":"n0","to":"n1","in":"g"}},
+            {"edge":{"id":"e1","from":"n0","to":"n2","in":"g"}},
+            {"edge":{"id":"e2","from":"n1","to":"n3","in":"g"}},
+            {"edge":{"id":"e3","from":"n2","to":"n4","in":"g"}},
+            {"edge":{"id":"e4","from":"n4","to":"n5","in":"g"}},
+            {"edge":{"id":"e5","from":"n0","to":"n5","in":"g","label":"yes"}},
+            {"edge":{"id":"e6","from":"n5","to":"n0","in":"g"}}
+        ]}),
+        SurfaceGeometry::default(),
+        &mut Proportional,
+    );
+    let edge = item(&picture.after, "e6");
+    let Prim::Line { points, .. } = &edge.primitives[0] else {
+        panic!("return stroke");
+    };
+    near(points[8].x, 210.963_58);
+    for name in ["n2", "n4"] {
+        let node = item(&picture.after, name).bounds;
+        assert!(
+            points.iter().all(|p| p.x < node.origin.x),
+            "return stays left of {name}"
+        );
+    }
+}
+
 fn rightward_chain() -> serde_json::Value {
     json!({"id":"chain","put":[
         {"diagram":{"id":"diagram","dir":"right"}},
@@ -444,12 +571,13 @@ fn a_long_horizontal_edge_label_widens_the_second_rank_origin() {
 }
 
 #[test]
-fn a_long_diamond_label_enlarges_both_square_dimensions() {
+fn a_long_diamond_label_needs_width_not_height() {
     let mut scene = new_scene("diamond_size");
     let before = LayoutState::new(&scene);
     let mut fixture = json!({"id":"diamond","put":[
         {"diagram":{"id":"diagram","box":[0,0,360,300]}},
-        {"node":{"id":"diamond","in":"diagram","label":"abcdefghij","shape":"diamond"}}
+        {"node":{"id":"diamond","in":"diagram","label":"abcdefghij","shape":"diamond"}},
+        {"shape":{"id":"authored","kind":"polygon","points":[[80,5],[110,15],[80,25],[50,15]]}}
     ]});
     let long = prepared(
         &mut scene,
@@ -460,19 +588,117 @@ fn a_long_diamond_label_enlarges_both_square_dimensions() {
     let mut scene = new_scene("short_diamond");
     let before = LayoutState::new(&scene);
     fixture["put"][1]["node"]["label"] = json!("A");
-    let short = prepared(&mut scene, &mut GlobalBudget::default(), &before, fixture);
+    let short = prepared(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        fixture.clone(),
+    );
+    let mut scene = new_scene("wide_diamond");
+    let before = LayoutState::new(&scene);
+    let wide_label = "abcdefghijklmnopqr";
+    fixture["put"][1]["node"]["label"] = json!(wide_label);
+    let wide = prepared(&mut scene, &mut GlobalBudget::default(), &before, fixture);
     let long_node = item(&long.after, "diamond");
     let short_node = item(&short.after, "diamond");
-    assert!(long_node.bounds.size.x > short_node.bounds.size.x);
-    assert!(long_node.bounds.size.y > short_node.bounds.size.y);
-    near(long_node.bounds.size.x, long_node.bounds.size.y);
-    let label = ink(&long_node, "abcdefghij", &mut scene_support::Measure);
-    let center = long_node.bounds.center();
-    for x in [label.origin.x - 12.0, label.max().x + 12.0] {
-        for y in [label.origin.y - 10.0, label.max().y + 10.0] {
-            assert!((x - center.x).abs() + (y - center.y).abs() <= long_node.bounds.size.x * 0.5);
+    let wide_node = item(&wide.after, "diamond");
+    assert_eq!(short_node.bounds.size, Vec2::new(80.0, 80.0));
+    near(long_node.bounds.size.x, 166.4);
+    near(long_node.bounds.size.y, 80.0);
+    near(wide_node.bounds.size.x / wide_node.bounds.size.y, 2.2);
+    assert_eq!(
+        item(&long.after, "authored").bounds,
+        Rect {
+            origin: Vec2::new(50.0, 5.0),
+            size: Vec2::new(60.0, 20.0),
+        }
+    );
+    for (node, text) in [(long_node, "abcdefghij"), (wide_node, wide_label)] {
+        let label = ink(&node, text, &mut scene_support::Measure);
+        let center = node.bounds.center();
+        for x in [label.origin.x - 12.0, label.max().x + 12.0] {
+            for y in [label.origin.y - 10.0, label.max().y + 10.0] {
+                near(
+                    (x - center.x).abs() / (node.bounds.size.x * 0.5)
+                        + (y - center.y).abs() / (node.bounds.size.y * 0.5),
+                    1.0,
+                );
+            }
         }
     }
+}
+
+#[test]
+fn a_wrapped_diamond_keeps_a_gap_to_a_hand_placed_box() {
+    let mut scene = new_scene("diamond_neighbor");
+    let before = LayoutState::new(&scene);
+    let text = "Recording has already started now";
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"diamond","put":[
+            {"diagram":{"id":"diagram","box":[180,150,600,400]}},
+            {"node":{"id":"decision","in":"diagram","label":text,"shape":"diamond"}},
+            {"shape":{"id":"hand","kind":"rect","box":[644.5,235.5,80,80]}}
+        ]}),
+        SurfaceGeometry::Inline { width: 960.0 },
+        &mut WideMeasure,
+    );
+    let decision = item(&picture.after, "decision");
+    let hand = item(&picture.after, "hand");
+    assert_eq!(
+        hand.bounds,
+        Rect {
+            origin: Vec2::new(644.5, 235.5),
+            size: Vec2::new(80.0, 80.0),
+        },
+    );
+    near(hand.bounds.origin.x - decision.bounds.max().x, 4.0);
+    let label = ink(&decision, text, &mut WideMeasure);
+    near(label.size.y, 45.0);
+    let half = decision.bounds.size * 0.5;
+    near(
+        (label.size.x * 0.5 + 12.0) / half.x + (label.size.y * 0.5 + 10.0) / half.y,
+        1.0,
+    );
+}
+
+#[test]
+fn a_two_line_diamond_keeps_its_diagonal_port_on_the_outline() {
+    let mut scene = new_scene("diamond_lines");
+    let before = LayoutState::new(&scene);
+    let label = "Needs the\nscreen?";
+    let picture = scene_support::prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"diamond","put":[
+            {"diagram":{"id":"diagram","dir":"down","box":[0,0,400,400]}},
+            {"node":{"id":"decision","in":"diagram","label":label,"shape":"diamond"}},
+            {"node":{"id":"done","in":"diagram","label":"Done"}},
+            {"edge":{"id":"arrow","in":"diagram","from":"decision","to":"done"}},
+            {"anim":{"target":"done","track":"pos","keys":[[0,[80,0]]]}}
+        ]}),
+        SurfaceGeometry::Inline { width: 4000.0 },
+        &mut WideMeasure,
+    );
+    let decision = item(&picture.after, "decision");
+    let label = ink(&decision, label, &mut WideMeasure);
+    assert_eq!(label.size.y.to_bits(), 45.0_f32.to_bits());
+    let half = decision.bounds.size * 0.5;
+    assert!(half.x > half.y);
+    near(
+        (label.size.x * 0.5 + 12.0) / half.x + (label.size.y * 0.5 + 10.0) / half.y,
+        1.0,
+    );
+    let arrow = item(&picture.after, "arrow");
+    let Prim::Line { points, .. } = &arrow.primitives[0] else {
+        panic!("arrow stroke");
+    };
+    let delta = points[0] - decision.bounds.center();
+    assert!(delta.x > 0.0 && delta.y > 0.0);
+    near(delta.x / half.x + delta.y / half.y, 1.0);
 }
 
 #[test]

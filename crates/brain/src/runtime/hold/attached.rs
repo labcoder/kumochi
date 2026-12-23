@@ -451,6 +451,7 @@ impl Brain {
                     screen: Screen::Image(image),
                     recipient,
                     picked: Picked::File,
+                    sent_on: attached.sent_on.then_some(attached.to),
                 }))
             }
             Err(no) => self.attached_refused(&attached, no),

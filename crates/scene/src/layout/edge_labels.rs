@@ -23,11 +23,11 @@ const _: () = assert!(
 pub(super) fn separate(
     state: &mut LayoutState,
     before: &LayoutState,
-    mut labels: Vec<Label>,
+    labels: &mut [Label],
     build: &Build<'_>,
-) -> Result<(), PrepareError> {
+) -> Result<Vec<Rect>, PrepareError> {
     if labels.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // A larger chip has fewer legal samples, so it claims its place before smaller ones can
     // crowd it out.
@@ -35,10 +35,10 @@ pub(super) fn separate(
     let ink = obstacles(state)?;
     let mut chips = Vec::<Rect>::new();
     // shortcut: revisiting every label makes placement quadratic in label count; add a spatial index if any legal scene's measured preparation exceeds 50 ms or preparation is on the M2 or B9 critical path.
-    let mut labels = labels.into_iter().peekable();
+    let mut labels = labels.iter().peekable();
     while let Some(Label { id, opposite }) = labels.next() {
         build.check_cancel()?;
-        let object = &state.objects[&id];
+        let object = &state.objects[id];
         let Some(old) = label_rect(&object.item) else {
             continue;
         };
@@ -49,21 +49,21 @@ pub(super) fn separate(
             chips: &mut chips,
         };
         let split = line(&object.item)[0] != object.anchors[0];
-        let protected: &[&Item] = match (split, opposite) {
+        let protected: &[&Item] = match (split, *opposite) {
             (false, None) => &[],
             (true, None) => &[&object.item],
             (_, Some(other)) => &[&object.item, &state.objects[&state.handles[&other]].item],
         };
         let placement = space.choose(&object.item, old.size, protected)?;
         let chip = if split
-            && let Some(other) = opposite
+            && let Some(other) = *opposite
             && (!placement.clear || placement.chip != midpoint(&object.item, old.size))
         {
             space.choose_ports(
                 state,
                 before,
-                (&id, other),
-                labels.peek(),
+                (id, other),
+                labels.peek().copied(),
                 &placement,
                 build,
             )?
@@ -71,29 +71,85 @@ pub(super) fn separate(
             placement.chip
         };
         chips.push(world.bounds(chip));
-        let object = &state.objects[&id];
-        let mut bounds = point_bounds(line(&object.item))?.union(chip);
-        for primitive in &*object.item.primitives {
-            if let Prim::Fill { points, .. } = primitive {
-                bounds = bounds.union(point_bounds(points)?);
-            }
-        }
-        if chip == old && bounds == object.item.bounds {
-            continue;
-        }
-        let object = state.objects.get_mut(&id).expect("labelled edge exists");
-        let delta = chip.origin - old.origin;
-        if chip != old {
-            for primitive in Arc::make_mut(&mut object.item.primitives) {
-                match primitive {
-                    Prim::Rect { rect, .. } => *rect = chip,
-                    Prim::Text { origin, .. } => *origin = *origin + delta,
-                    _ => {}
-                }
-            }
-        }
-        object.item.bounds = bounds;
+        place_chip(state, id, old, chip)?;
     }
+    Ok(ink)
+}
+
+pub(super) fn follow_detours(
+    state: &mut LayoutState,
+    labels: &[Label],
+    ink: &[Rect],
+    original: &[(WireId, Item)],
+    build: &Build<'_>,
+) -> Result<(), PrepareError> {
+    if labels.is_empty() || !original.iter().any(|(_, item)| label_rect(item).is_some()) {
+        return Ok(());
+    }
+    let mut chips = Vec::new();
+    let mut moved = Vec::new();
+    for label in labels {
+        let object = &state.objects[&label.id];
+        let Some(chip) = label_rect(&object.item) else {
+            continue;
+        };
+        let world = state.resting_transform(object.item.handle)?;
+        if original
+            .binary_search_by(|(id, _)| id.cmp(&label.id))
+            .is_ok()
+        {
+            moved.push((label, world, chip));
+        } else {
+            chips.push(world.bounds(chip));
+        }
+    }
+    for (Label { id, opposite }, world, old) in moved {
+        build.check_cancel()?;
+        let item = &state.objects[id].item;
+        let space = Space {
+            world,
+            ink,
+            chips: &mut chips,
+        };
+        let protected: &[&Item] = match opposite {
+            None => &[item],
+            Some(other) => &[item, &state.objects[&state.handles[other]].item],
+        };
+        let chip = space.choose(item, old.size, protected)?.chip;
+        chips.push(world.bounds(chip));
+        place_chip(state, id, old, chip)?;
+    }
+    Ok(())
+}
+
+fn place_chip(
+    state: &mut LayoutState,
+    id: &WireId,
+    old: Rect,
+    chip: Rect,
+) -> Result<(), PrepareError> {
+    let item = &mut state
+        .objects
+        .get_mut(id)
+        .expect("labelled edge exists")
+        .item;
+    let mut bounds = point_bounds(line(item))?.union(chip);
+    for primitive in &*item.primitives {
+        if let Prim::Fill { points, .. } = primitive {
+            bounds = bounds.union(point_bounds(points)?);
+        }
+    }
+    if chip != old {
+        let delta = chip.origin - old.origin;
+        for primitive in Arc::make_mut(&mut item.primitives) {
+            match primitive {
+                Prim::Rect { rect, .. } => *rect = chip,
+                Prim::Text { origin, .. } => *origin = *origin + delta,
+                _ => {}
+            }
+        }
+    }
+    item.bounds = bounds;
     Ok(())
 }
 

@@ -413,10 +413,14 @@ impl Drawing {
         self.answered(scene, index, out);
     }
 
+    /// The scenes a new one replaces: the thread's, when it says so, and one more past
+    /// [`MAX_VISIBLE_SCENES`]: the oldest a run with `author` may learn nothing of, so it can't
+    /// tell there was one from its own going, else the oldest.
     pub(super) fn replacement_victims(
         &self,
         thread: ThreadId,
         others: kumochi_scene::Others,
+        author: &Author,
     ) -> Vec<SceneId> {
         let replaces =
             |held: &&Held| others == kumochi_scene::Others::Clear && held.thread == thread;
@@ -426,7 +430,13 @@ impl Drawing {
             .filter(|held| !held.gone)
             .filter(|held| !replaces(held))
             .collect();
-        let evict = (survivors.len() >= MAX_VISIBLE_SCENES).then(|| survivors[0].scene);
+        let evict = (survivors.len() >= MAX_VISIBLE_SCENES).then(|| {
+            survivors
+                .iter()
+                .find(|held| held.author.hides_from(author))
+                .unwrap_or(&survivors[0])
+                .scene
+        });
         self.scenes
             .iter()
             .filter(|held| !held.gone)

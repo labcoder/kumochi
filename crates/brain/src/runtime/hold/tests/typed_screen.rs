@@ -71,6 +71,7 @@ impl Desk {
                 pointer: ReleasePointer(PhysicalPoint([0, 0])),
                 notice: self.brain.holds.notice.unwrap(),
             }),
+            sent_on: None,
         }
     }
 
@@ -456,6 +457,29 @@ async fn a_typed_capture_hands_its_sealed_picture_to_the_pinned_recipient() {
         crate::context::Screen::Picture(..)
     ));
     assert!(!desk.brain.holds.typed_waiting());
+    desk.brain.close().await;
+}
+
+/// Words for a local model sent on with the screen keep the one model they may go to through the
+/// capture. Mutation: hand them over as anyone's.
+#[tokio::test]
+async fn a_typed_screen_s_words_stay_only_for_the_model_they_were_sent_on_to() {
+    let scratch = Scratch::new("typed-screen-sent-on");
+    let mut desk = Desk::new(&scratch);
+    let to = kumochi_protocol::message::ScreenRecipient {
+        connection: sol().connection,
+        slug: sol().model,
+    };
+    let mut typed = desk.typed(1, "words", 1, FRESH);
+    typed.sent_on = Some(to.clone());
+    assert_eq!(desk.turn(typed), None);
+    assert_eq!(desk.read(1, Some(sol())), None);
+    drop(desk.rig.next().await);
+    assert_eq!(desk.answer(1, HELD, Outcome::Held), None);
+    let Some(Input::TypedPicture(picture)) = desk.answer(1, HELD, sealed()) else {
+        panic!("no picture");
+    };
+    assert_eq!(picture.sent_on, Some(to));
     desk.brain.close().await;
 }
 

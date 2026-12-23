@@ -779,8 +779,8 @@ pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
     thinking_in(shell, ThreadId(1));
 }
 
-/// As `thinking_in_chat`, with the hold's run named on `thread`.
-pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadId) {
+/// Hold 1 listened, was released and is sent, with no run named for it yet.
+pub(in crate::platform::shell) fn sent(shell: &mut Shell) {
     let now = Instant::now();
     let Join { mut mic, token, .. } = listening(shell, G1, now);
     shell.link.microphone_gate().release(G1);
@@ -808,6 +808,12 @@ pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadI
         }),
         now,
     );
+    assert!(shell.link.input_is(G1));
+}
+
+/// As `thinking_in_chat`, with the hold's run named on `thread`.
+pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadId) {
+    sent(shell);
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RunId(5),

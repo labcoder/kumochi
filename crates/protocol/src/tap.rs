@@ -282,6 +282,8 @@ impl Tapped for DataToBrain {
             Self::ImageBegin { .. } => "ImageBegin",
             Self::ImageChunk { .. } => "ImageChunk",
             Self::ImageAbort { .. } => "ImageAbort",
+            Self::LocalText { .. } => "LocalText",
+            Self::RepeatSentOn { .. } => "RepeatSentOn",
         }
     }
 
