@@ -83,8 +83,8 @@ Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host han
 are a separate, opaque `u32` identity.
 
 At draw-tool intake, a node whose `shape` is a name the format doesn't have is a plain box, so
-a made-up name such as `cloud` doesn't cost another model call. A `shape` that isn't a string is
-still refused, and the stored record reader refuses an unknown name.
+a made-up name such as `cloud` doesn't cost another model call. A number there is still refused,
+and the stored record reader refuses an unknown name.
 
 Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
