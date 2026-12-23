@@ -743,6 +743,19 @@ stateDiagram-v2
   so with no list a yes can still be given; the brain then sends no pictures. A saved yes can always
   be taken back.
 - **The saved model always has a row,** even when its server is away or no longer lists it.
+- **The models that fit this computer come first** (`LocalSection::suggested`), strongest first, and
+  the strongest is marked as recommended. The shell calls `fitting` ([the local
+  tiers](engines.md#the-local-tiers)) with the memory that came with the list, so nothing is suggested
+  before a list is read. Nothing is picked for the user. A suggestion the server doesn't list shows, but
+  can't be picked.
+- **A suggested model above what the memory holds can't be picked.** One already saved stays in use and
+  says it's too big: the memory check never changes a saved choice. Memory that couldn't be read
+  suggests the lightest and rules nothing out. The server's other models aren't measured, so they stay
+  open to pick.
+- **A pick moves no row.** When a server lists one suggested model under two names, the suggestion
+  takes the same one whichever is in use.
+- **What was never tried is said.** `LocalTier::tried` knows that both graphics-card models ran only on
+  a 24 GiB card and that none ran on a Mac.
 - **Ready means a turn can be sent.** The server's check doesn't ask where a model runs, so a saved
   model whose list says it runs on Ollama's servers says that instead.
 - **No answer moves what's under it.** The address's row keeps room for every status it can show
