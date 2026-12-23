@@ -117,7 +117,6 @@ unsafe impl Send for Request {}
 
 impl Request {
     fn answer(&self, file: &VideoFile, closed: &AtomicBool) {
-        self.describe(file);
         let ended = || {
             // SAFETY: `AVAssetResourceLoadingRequest`'s documented property.
             let cancelled: Bool = unsafe { msg_send![&self.0, isCancelled] };
@@ -128,7 +127,11 @@ impl Request {
                 closed.then(|| End::Failed(io::ErrorKind::Interrupted.into()))
             }
         };
-        match self.send(file, ended) {
+        let end = ended().unwrap_or_else(|| {
+            self.describe(file);
+            self.send(file, ended)
+        });
+        match end {
             // AVFoundation has let go of a request it cancelled: nothing may finish it.
             End::Cancelled => {}
             End::Sent => {
@@ -213,15 +216,16 @@ fn send(
             return End::Sent;
         }
         let want = chunk.len().min(usize::try_from(end - at).unwrap_or(CHUNK));
-        let read = match file.read_at(&mut chunk[..want], at) {
+        let read = file.read_at(&mut chunk[..want], at);
+        // The read may have taken a while, and how it went no longer matters if the request ended.
+        if let Some(ended) = ended() {
+            return ended;
+        }
+        let read = match read {
             Ok(0) => return End::Failed(io::ErrorKind::UnexpectedEof.into()),
             Ok(read) => read,
             Err(error) => return End::Failed(error),
         };
-        // The read may have taken a while.
-        if let Some(ended) = ended() {
-            return ended;
-        }
         give(&chunk[..read]);
         at += read as u64;
     }
@@ -317,6 +321,10 @@ mod tests {
             assert!(matches!(end, End::Cancelled), "{question}: {end:?}");
             assert_eq!(got, given, "{question}");
         }
+        // A read that fails after the request was cancelled doesn't make it a failure.
+        let (got, end) = sent(|n| (n == 2).then_some(End::Cancelled), Some(4));
+        assert!(matches!(end, End::Cancelled), "{end:?}");
+        assert_eq!(got, 0);
         let (got, end) = sent(|_| None, Some(4 + CHUNK as u64));
         assert_eq!(got, CHUNK);
         let End::Failed(error) = end else {
