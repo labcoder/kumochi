@@ -31,6 +31,10 @@ use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
 
+#[cfg(windows)]
+#[path = "pictures_worker_tests.rs"]
+mod worker;
+
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
 const CHART: &str = "flowchart LR\nA --> B";
 const MAIN: ThreadId = ThreadId(1);
@@ -107,6 +111,8 @@ struct Mounted {
     images: HashMap<NodeId, [u32; 2]>,
     fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
+    /// Each time a view was told whether the focus can be on it.
+    focusable: Vec<(NodeId, bool)>,
 }
 
 impl Mounted {
@@ -178,6 +184,7 @@ impl Mounted {
             images: HashMap::new(),
             fills: HashMap::new(),
             applied: HashMap::new(),
+            focusable: Vec::new(),
         };
         mounted.settle();
         mounted
@@ -200,6 +207,7 @@ impl Mounted {
             for item in batch.into_iter().flat_map(|batch| batch.items) {
                 match item {
                     MountItem::ViewProps { id, props } => {
+                        self.focusable.extend(props.focusable.map(|can| (id, can)));
                         self.props.insert(id, props);
                     }
                     MountItem::ViewStyle { id, style, .. } => {
@@ -346,6 +354,24 @@ impl Mounted {
         let press = EventPayload::Press(PressEvent::default());
         assert!(self.core.component_event(id, EventKind::Press, &press));
         self.settle();
+    }
+
+    /// The scroll view of the one picture made larger, which is that picture to a screen reader.
+    fn larger(&self) -> NodeId {
+        let mut named = self.props.iter().filter_map(|(&id, props)| {
+            let seen = &props.accessibility;
+            let within = seen.label.is_some() && !self.images.contains_key(&id);
+            (within && seen.role == AccessibilityRole::Image).then_some(id)
+        });
+        let (Some(area), None) = (named.next(), named.next()) else {
+            panic!("one larger picture");
+        };
+        area
+    }
+
+    /// Whether Tab stops at it, for the arrow keys to move.
+    fn moves_by_keys(&self) -> bool {
+        self.props[&self.larger()].focus_stop(false)
     }
 
     /// Where the text holding `words` starts.
@@ -961,6 +987,15 @@ fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
     let around = std::iter::successors(Some(image), |id| m.parents.get(id).copied());
     let within = around.skip(1).map(wide).find(|width| width.0 < 880.0);
     assert!(within.is_some_and(|width| width.0 <= 480.0), "{within:?}");
+    let named = m.props.values().filter(|props| {
+        let name = props.accessibility.label.as_deref();
+        name == Some("Diagram")
+    });
+    assert_eq!(named.count(), 2, "each picture is named once");
+    assert!(
+        m.moves_by_keys(),
+        "Tab stops at a picture wider than its card"
+    );
 
     m.press("Smaller");
     assert!(m.images.values().all(|size| *size == [440, 100]));
@@ -994,6 +1029,7 @@ fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
         heights
     };
     assert_eq!(heights(&m), [560.0, 1_050.0]);
+    assert!(!m.moves_by_keys(), "Tab passes one that fits its card");
 
     m.core.set_viewport(Size::new(Points(470.0), Points(300.0)));
     m.settle();
@@ -1006,6 +1042,30 @@ fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
     m.answer(asked, Drawn::Refused);
     assert_eq!(heights(&m), [560.0, 560.0], "and when it can't be");
     assert!(m.button("Larger").is_none() && m.button("Smaller").is_none());
+}
+
+/// A Mac takes the focus off a view told it can't have it, even when it can again at once.
+#[test]
+fn a_wide_picture_drawn_again_never_stops_taking_the_focus() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    m.press("Larger");
+    let asked = m.next();
+    m.answer(asked, limited([880, 200]));
+    let area = m.larger();
+    assert!(m.moves_by_keys());
+
+    m.focusable.clear();
+    m.core.set_viewport(Size::new(Points(440.0), Points(300.0)));
+    m.settle();
+    let asked = m.next();
+    m.answer(asked, limited([760, 172]));
+    assert!(m.images.values().any(|size| *size == [760, 172]));
+    assert_eq!(m.larger(), area, "the same view");
+    let told = m.focusable.iter().filter(|(id, _)| *id == area);
+    assert!(told.clone().all(|(_, can)| *can), "{told:?}");
+    assert!(m.moves_by_keys());
 }
 
 #[test]

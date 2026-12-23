@@ -287,6 +287,7 @@ events! {
     Ready = "onReady": "A shader fill or effect drew its first frame for the current source (no payload; reported by the backend, once per source).",
     SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`; never its text).",
     PasteRequest = "onPasteRequest" as "": "The user pasted into an input whose `pasteBehavior` is `Request` (no payload; nothing was read).",
+    InputWrite = "onInputWrite" as "": "A staged input write finished (payload: `stamp`, `shown`).",
 }
 
 /// What an input holds, for the system's autofill and suggestions
@@ -3711,6 +3712,109 @@ pub struct StampedValue {
     pub text: String,
     /// The write the text is from: a new stamp is a new write.
     pub stamp: u64,
+    /// Only staged writes ask the native field for a result.
+    pub stage: Option<InputStage>,
+}
+
+/// A replacement in UTF-16 units, relative to the input before a join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputSplice {
+    /// First replaced position.
+    pub start: u32,
+    /// Position just past the replacement.
+    pub end: u32,
+    /// Length inserted.
+    pub inserted: u32,
+}
+
+impl InputSplice {
+    /// An insertion at a caret or the far edge stays outside the selection.
+    pub fn selection(self, (a, b): (u32, u32)) -> (u32, u32) {
+        let map = |p: u32, other| {
+            if p < self.start || p == self.start && p >= other {
+                p
+            } else {
+                self.start + self.inserted + p.saturating_sub(self.end)
+            }
+        };
+        (map(a, b), map(b, a))
+    }
+}
+
+/// One native delivery. A field that leaves before receiving the result can
+/// still distinguish an accepted write from one it must cancel.
+#[derive(Clone, Debug)]
+pub struct InputStage {
+    /// A join keeps the selection and is undoable; other writes reset the field.
+    pub join: Option<InputSplice>,
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl PartialEq for InputStage {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+}
+
+impl Eq for InputStage {}
+
+impl InputStage {
+    /// A new, undecided delivery.
+    pub fn new(join: Option<InputSplice>) -> Self {
+        Self {
+            join,
+            state: Arc::default(),
+        }
+    }
+
+    /// Claim immediately before applying, unless the owner already left.
+    pub fn claim(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.state.compare_exchange(0, 1, Relaxed, Relaxed).is_ok()
+    }
+
+    /// Cancel while possible, returning whether the field already accepted it.
+    pub fn cancel(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.state.compare_exchange(0, 2, Relaxed, Relaxed) == Err(1)
+    }
+
+    pub(crate) fn shown(&self) -> bool {
+        self.state.load(std::sync::atomic::Ordering::Relaxed) == 1
+    }
+
+    /// The native editor refused the replacement after it was claimed.
+    pub fn failed(&self) {
+        self.state.store(2, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Report a failed delivery.
+    pub fn rejected(&self, stamp: u64) -> EventPayload {
+        InputWrite {
+            stamp,
+            shown: self.cancel(),
+        }
+        .payload()
+    }
+}
+
+/// The result of one staged value, in native edit order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputWrite {
+    /// The value's stamp.
+    pub stamp: u64,
+    /// Whether the field accepted the value.
+    pub shown: bool,
+}
+
+impl InputWrite {
+    /// Preserves all 64 bits of the stamp through the event map.
+    pub fn payload(self) -> EventPayload {
+        EventPayload::Map(vec![
+            ("stamp", PayloadValue::Str(self.stamp.to_string())),
+            ("shown", PayloadValue::Bool(self.shown)),
+        ])
+    }
 }
 
 /// What an app's value does to an input, on every platform.
@@ -4765,8 +4869,12 @@ mod tests {
                 Some((name, value.parse().ok()?))
             })
             .collect();
-        // Kumochi's sensitive input appends these; Android has no sensitive editors to send them.
-        let kumochi = [EventKind::SensitiveChange, EventKind::PasteRequest];
+        // Kumochi's desktop input events have no Android equivalents.
+        let kumochi = [
+            EventKind::SensitiveChange,
+            EventKind::PasteRequest,
+            EventKind::InputWrite,
+        ];
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             if kumochi.contains(kind) {
                 continue;

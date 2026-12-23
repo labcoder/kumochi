@@ -81,6 +81,22 @@ fn the_line_answers_only_for_the_model_it_named() {
 }
 
 #[test]
+fn restoring_a_late_local_version_still_requires_the_line_after_the_taker_erases() {
+    let mut c = Custody::default();
+    let first = came_home(&mut c, &Reader::Local);
+    assert_eq!(c.leave(first, "one".into()), None);
+    let window = boxed(&mut c, 2, SlotKey::Kumo);
+    c.emptied(typed(window, 1));
+    let edited = typed(window, 2);
+    let late = c.late(typed(first, 1), "One".into()).unwrap();
+    assert_eq!(c.answered(late.id, Answer::Conflict(edited)), None);
+    let restore = c.restore(edited, "new").unwrap();
+    assert_eq!(restore.words, "One\n\nnew");
+    let restored = apply(&mut c, &restore);
+    reminded(press(&mut c, restored, cloud("a")));
+}
+
+#[test]
 fn an_emptied_field_forgets_whose_its_words_were() {
     let mut c = Custody::default();
     let home = came_home(&mut c, &Reader::Local);

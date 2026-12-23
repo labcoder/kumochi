@@ -62,6 +62,28 @@ fn reply_speech_hint_tags_are_pinned() {
     }
 }
 
+#[test]
+fn a_silent_reply_range_round_trips_without_a_recorded_payload() {
+    let message = DataToShell::ReplyUnsegmented {
+        run: RunId(7),
+        text_start: 127,
+        text_end: 258,
+    };
+    let bytes = frame::encode(&message, Pipe::Data).unwrap();
+    assert_eq!(&bytes[HEADER_LEN..], &[31, 7, 127, 0x82, 2]);
+    assert_eq!(
+        frame::read(&mut bytes.as_slice(), Pipe::Data).unwrap(),
+        Some(message.clone())
+    );
+    assert!(matches!(
+        frame::read::<DataToShell>(&mut &bytes[..bytes.len() - 1], Pipe::Data),
+        Err(FrameError::Truncated)
+    ));
+    let tap = Record::of(Pipe::Data, Direction::ToShell, &message, 5).unwrap();
+    assert_eq!(tap.payload, None);
+    assert_eq!(tap.describe(), "ReplyUnsegmented (5 bytes)");
+}
+
 /// The tags travel between builds, so moving a variant must fail here.
 #[test]
 fn voice_tags_are_pinned() {

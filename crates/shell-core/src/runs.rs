@@ -269,6 +269,27 @@ impl Shown {
         let reached = self.pacing.revealed() >= self.text.len();
         (text, self.cut && reached && range.end > self.text.len())
     }
+
+    /// The part-relative ranges of visible silent text while the run is paced. Empty once pacing
+    /// opens, when the whole part is named. Final edges stay inside the retained UTF-8 text.
+    pub fn unspoken(&self, part: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let range = self.turn.part(part);
+        let (text, _) = self.part(part);
+        self.pacing.unspoken().filter_map(move |silent| {
+            let start = silent.start.saturating_sub(range.start);
+            let end = silent
+                .end
+                .min(range.end)
+                .saturating_sub(range.start)
+                .min(text.len());
+            if start >= end {
+                return None;
+            }
+            let start = text.ceil_char_boundary(start);
+            let end = text.floor_char_boundary(end);
+            (start < end).then_some(start..end)
+        })
+    }
 }
 
 impl fmt::Debug for Shown {
@@ -1923,13 +1944,7 @@ impl Runs {
                     self.answered_from(run);
                 }
             }
-            DataToShell::RunEnd { run } => {
-                self.end_expression_data(run);
-                self.end(run, |live| live.data_ended = true);
-                if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
-                    shown.pacing.ended();
-                }
-            }
+            DataToShell::RunEnd { run } => self.end_data(run),
             DataToShell::ReplySpeech { run, spoken } => {
                 if let Some(shown) = self.view(run) {
                     if spoken {
@@ -1949,6 +1964,11 @@ impl Runs {
                     shown.pacing.segment(segment, text_end, Instant::now());
                 }
             }
+            DataToShell::ReplyUnsegmented {
+                run,
+                text_start,
+                text_end,
+            } => self.reply_unsegmented(run, text_start..text_end),
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
             DataToShell::Work { run, work } => {
                 if let Some(shown) = self.view(run) {
@@ -1984,6 +2004,23 @@ impl Runs {
                 // Presence hands the catalog to Settings, so it never reaches here.
                 // shortcut: voice frames are credited and dropped until slice 7's PR 6 plays them.
             }
+        }
+    }
+
+    fn end_data(&mut self, run: RunId) {
+        self.end_expression_data(run);
+        self.end(run, |live| live.data_ended = true);
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+            shown.pacing.ended();
+        }
+    }
+
+    fn reply_unsegmented(&mut self, run: RunId, range: std::ops::Range<u32>) {
+        if matches!(self.answer_text, AnswerText::HistoryPrefix)
+            && self.shown.as_ref().is_some_and(|shown| shown.run == run)
+            && let Some(shown) = self.view(run)
+        {
+            shown.pacing.unsegmented(range, &shown.text);
         }
     }
 
@@ -2051,6 +2088,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::Work { run, .. }
         | DataToShell::ReplySpeech { run, .. }
         | DataToShell::ReplySegment { run, .. }
+        | DataToShell::ReplyUnsegmented { run, .. }
         | DataToShell::ReplyMood { run, .. }
         | DataToShell::StepCommit { run, .. }
         | DataToShell::RunEnd { run }
