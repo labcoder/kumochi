@@ -104,6 +104,7 @@ impl IMFMediaEngineExtension_Impl for Mp4Reader_Impl {
         if kind != MF_OBJECT_MEDIASOURCE {
             return Err(E_NOTIMPL.into());
         }
+        let bytes = bytes.ok()?;
         // Without `MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE`, a file
         // its type's reader refuses is refused.
         let flags = MF_RESOLUTION_MEDIASOURCE.0
@@ -115,7 +116,7 @@ impl IMFMediaEngineExtension_Impl for Mp4Reader_Impl {
         // to.
         let begun = unsafe {
             self.resolver.BeginCreateObjectFromByteStream(
-                bytes.ok()?,
+                bytes,
                 name,
                 flags as u32,
                 None,

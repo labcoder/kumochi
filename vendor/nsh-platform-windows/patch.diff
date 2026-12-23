@@ -20474,10 +20474,10 @@ index 0000000..ccfbae9
 +}
 diff --git a/src/native/video/open_file.rs b/src/native/video/open_file.rs
 new file mode 100644
-index 0000000..aed2f0d
+index 0000000..5315c9a
 --- /dev/null
 +++ b/src/native/video/open_file.rs
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,264 @@
 +// Added for Kumochi: playing one open file (docs/development/shell-nsh.md).
 +//! Plays a [`VideoFile`]: the engine gets its bytes as a stream, with no path or address to open
 +//! anything by, and only the reader Windows has for MP4s gets to read them.
@@ -20584,6 +20584,7 @@ index 0000000..aed2f0d
 +        if kind != MF_OBJECT_MEDIASOURCE {
 +            return Err(E_NOTIMPL.into());
 +        }
++        let bytes = bytes.ok()?;
 +        // Without `MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE`, a file
 +        // its type's reader refuses is refused.
 +        let flags = MF_RESOLUTION_MEDIASOURCE.0
@@ -20595,7 +20596,7 @@ index 0000000..aed2f0d
 +        // to.
 +        let begun = unsafe {
 +            self.resolver.BeginCreateObjectFromByteStream(
-+                bytes.ok()?,
++                bytes,
 +                name,
 +                flags as u32,
 +                None,
