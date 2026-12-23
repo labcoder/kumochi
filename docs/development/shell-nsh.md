@@ -2580,7 +2580,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
 `screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
 pill: the screen button right of the picture button, and in the same row above the words the chip while
 the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
-screen: where the system can't capture one, as on macOS today, or with `TYPED_SCREEN` off.
+screen: where the system can't capture one, as on macOS today (`CAPTURES_DISPLAYS`, or the brain's
+answer), or with `TYPED_SCREEN` off.
 
 - **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
   included, even if nothing could be offered now. It takes no picture, and gives the field the focus.

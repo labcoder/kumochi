@@ -20,6 +20,9 @@ use super::super::{Admission, Scenes, Shell};
 use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 use super::{Model, Visit};
 
+/// Whether this build's box ever offers the screen.
+const SHIPPED: bool = TYPED_SCREEN && kumochi_shell_core::platform::CAPTURES_DISPLAYS;
+
 /// What the box asks about including the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScreenInput {
@@ -156,9 +159,9 @@ impl Shell {
         &self,
     ) -> Option<Result<ScreenCheck, ScreenWhy>> {
         #[cfg(test)]
-        let on = (self.chat.0.borrow().compose.typed_screen).unwrap_or(TYPED_SCREEN);
+        let on = (self.chat.0.borrow().compose.typed_screen).unwrap_or(SHIPPED);
         #[cfg(not(test))]
-        let on = TYPED_SCREEN;
+        let on = SHIPPED;
         if !on {
             return None;
         }
@@ -445,7 +448,7 @@ use kumochi_shell_core::attach::NoPick;
 
 #[cfg(test)]
 impl Shell {
-    /// Offers typed messages the screen or not, whatever `TYPED_SCREEN` says.
+    /// Offers typed messages the screen or not, whatever [`SHIPPED`] says.
     #[expect(clippy::fn_params_excessive_bools, reason = "the switch it stands for")]
     pub(crate) fn offer_typed_screen_for_tests(&self, on: bool) {
         self.chat.0.borrow_mut().compose.typed_screen = Some(on);

@@ -4202,12 +4202,26 @@ fn the_screen_button_ticks_only_the_offer_it_was_drawn_for() {
     assert_eq!(off.screen(now), None);
 }
 
-/// Where no screen can be captured, as on a Mac today, there is no button. Mutations:
-/// `TYPED_SCREEN` is off; give a reason for a system that can't capture.
+/// A box as shipped offers the screen on a system that can capture one, connected or not. Elsewhere,
+/// as on a Mac today, there is never a button, even before the brain says so. Mutations:
+/// `TYPED_SCREEN` is off; leave the system to the brain's answer.
 #[test]
 fn a_shipped_box_offers_the_screen_only_where_one_can_be_captured() {
+    use kumochi_shell_core::platform::CAPTURES_DISPLAYS;
+    let now = Instant::now();
+    let (shell, _stage, _heard) = screen_ready(now);
+    assert_eq!(shell.screen_offered().is_some(), CAPTURES_DISPLAYS);
+    let (link, _sent) = LinkHandle::recording();
+    let (offline, _) = super::super::tests::placed(link, now);
+    assert_eq!(offline.screen_offered().is_some(), CAPTURES_DISPLAYS);
+}
+
+/// A brain that finds it can't capture takes the button away. Mutation: give that a reason.
+#[test]
+fn a_brain_that_cannot_capture_leaves_no_screen_button() {
     let now = Instant::now();
     let (mut shell, _stage, _heard) = screen_ready(now);
+    shell.offer_typed_screen_for_tests(true);
     assert!(matches!(shell.screen_offered(), Some(Ok(_))));
     let state = ScreenHolds::Off(ScreenOff::Unsupported);
     let generation = 1;

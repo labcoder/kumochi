@@ -2942,7 +2942,14 @@ async fn the_gate_is_sent_once_per_connection_and_again_only_when_it_changes() {
     assert!(output.is_empty(), "an unchanged gate isn't resent");
     set(&mut brain, SettingsOp::SetShowScreen(false));
     brain.screen_holds_changed(&mut link).unwrap();
-    assert_eq!(control(&mut output), off(ScreenOff::TurnedOff));
+    let typed = ScreenHolds::TypedOnly {
+        model: ModelName::new("GPT-6 Sol").unwrap(),
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap(),
+        revision: kumochi_protocol::message::NoticeRevision::FIRST.next(),
+    };
+    assert_eq!(typed.for_hold(), Err(ScreenOff::TurnedOff));
+    assert_eq!(control(&mut output), ControlToShell::ScreenHolds(typed));
     set(&mut brain, SettingsOp::SetShowScreen(true));
     set(&mut brain, SettingsOp::SetDefaultModel(luna));
     brain.screen_holds_changed(&mut link).unwrap();

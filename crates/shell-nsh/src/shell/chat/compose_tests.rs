@@ -512,6 +512,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
     let (mut link, _sent) = LinkHandle::recording();
     let _controls = link.record_controls();
     let (mut shell, _) = placed(link, Instant::now());
+    shell.offer_typed_screen_for_tests(false);
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     open(&mut shell);
@@ -992,6 +993,7 @@ fn esc_closes_the_question_first_and_stops_only_on_the_next_press() {
 #[test]
 fn another_tasks_run_keeps_send_so_a_send_can_ask() {
     let mut chat = chat_open();
+    chat.shell.offer_typed_screen_for_tests(false);
     let _ = chat
         .shell
         .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));

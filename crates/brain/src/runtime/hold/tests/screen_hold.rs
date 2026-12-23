@@ -718,10 +718,9 @@ async fn a_screen_hold_captures_the_display_under_its_checks() {
         off(ScreenOff::ModelCantSee)
     );
     set(&mut brain, SettingsOp::SetShowScreen(false));
-    assert_eq!(
-        brain.display_gate(Some((sol.connection, &sol.model))),
-        off(ScreenOff::TurnedOff)
-    );
+    let gate = brain.display_gate(Some((sol.connection, &sol.model)));
+    assert!(matches!(gate, ScreenHolds::TypedOnly { .. }), "{gate:?}");
+    assert_eq!(gate.for_hold(), Err(ScreenOff::TurnedOff));
     set(&mut brain, SettingsOp::SetShowScreen(true));
     let client = brain.holds.screen.take();
     assert_eq!(
