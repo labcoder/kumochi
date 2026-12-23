@@ -4975,6 +4975,11 @@ end and stays a line short. And a reported offset at either end of the range is 
 within its 2 pt rounding slack (`PIN_SLACK`) upstream keeps the core's own offset, so a reader's
 last 2 pt to the end left the list 2 pt short of it, and a 1 pt threshold unmet.
 
+When a row returns in its own spare cell, the list needs no new render. The core checks that
+cell's current size against its last measurement. If it changed while out of view, the normal
+measurement and anchoring pass runs again in the same batch. Otherwise Latest can stop at
+the end of a partial answer even though the full answer is already drawn (OSC-1932).
+
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
 such as the spell checker for the whole process; without that hold, when the last apartment

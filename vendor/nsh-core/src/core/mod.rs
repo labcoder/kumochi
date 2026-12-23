@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells; a video's open file (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -1787,7 +1787,7 @@ pub struct Core<M: TextEngine> {
     parent_lists: Vec<Key>,
     /// Views moved in a tree with such lists: their views are found again.
     outer_moved: bool,
-    /// Such a list changed length: the commit lays the page out again.
+    /// A parent-viewport list changed length or a reclaimed cell changed size.
     extent_changed: bool,
     /// Scroll views cull their content ([`Core::set_content_culling`]).
     culls_content: bool,
@@ -4472,10 +4472,11 @@ impl<M: TextEngine> Core<M> {
         // round moved, and what they change goes out in this batch too.
         for _ in 0..MAX_VIRTUAL_ROUNDS {
             let watched = self.sync_watches();
+            let extent_changed = std::mem::take(&mut self.extent_changed);
             // A built-in bar asked for while this round rendered (the app
             // set its theme) is made in this batch too.
             if !self.bind_virtual_lists()
-                && !std::mem::take(&mut self.extent_changed)
+                && !extent_changed
                 && !watched
                 && !std::mem::take(&mut self.cull_made)
                 && !std::mem::take(&mut self.placeholders_resized)
@@ -14802,7 +14803,8 @@ impl<M: TextEngine> Core<M> {
         let list = self.nodes[key as usize].list.as_mut().expect("list");
         list.paced = paced;
         let mut binds = Vec::new();
-        let edges = list.update_window(&mut binds);
+        ready.clear();
+        let edges = list.update_window_and_reclaim(&mut binds, &mut ready);
         if edges.end {
             self.events.push(crate::element::JsEvent::Event(
                 id,
@@ -14839,32 +14841,26 @@ impl<M: TextEngine> Core<M> {
             }
         }
 
-        // Position cells that show their item (the window may have
-        // changed which ones). Descendant frames only change when the
-        // cell was laid out again.
-        let list = self.nodes[key as usize].list.as_ref().expect("list");
-        let sticky = list.sticky_enabled();
-        ready.clear();
-        ready.extend(
-            list.slots
-                .iter()
-                .filter_map(|s| s.ready().map(|i| (i, s.cell))),
-        );
-        // A cell bound just now to the row it already shows (it took it
-        // back after the items changed) gets no render to lay it out
-        // again, and was not ready when the list measured above: measured
-        // now, the rows after it are placed after its real size.
-        for &(index, cell) in &ready {
+        for (index, cell) in ready.drain(..) {
             if self.awaiting_renders.binary_search(&cell).is_ok() {
                 continue;
             }
             if let Some(cell_layout) = self.nodes.get(cell as usize).and_then(|c| c.layout) {
                 let size = main_of(self.rounded_layout(cell_layout).size);
                 let list = self.nodes[key as usize].list.as_mut().expect("list");
-                list.measured_unknown(index, size);
+                self.extent_changed |= list.measure_reclaimed(index, size);
             }
         }
+        // Position cells that show their item (the window may have
+        // changed which ones). Descendant frames only change when the
+        // cell was laid out again.
         let list = self.nodes[key as usize].list.as_ref().expect("list");
+        let sticky = list.sticky_enabled();
+        ready.extend(
+            list.slots
+                .iter()
+                .filter_map(|s| s.ready().map(|i| (i, s.cell))),
+        );
         let content_len = list.content_len();
         let blocks = list.blocks();
         // Cells left without an item, or not showing theirs yet (a paced

@@ -3328,6 +3328,56 @@ fn retiring_hidden_chat_drops_mounted_history_and_live_text_without_a_display_fr
     );
 }
 
+fn store_answer(m: &mut Mounted, run: RunId, id: u64, text: &str) {
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: text.into(),
+            cut: false,
+        }];
+        events.extend(threads.events.iter().cloned());
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next: None,
+            },
+            1,
+        );
+    });
+}
+
+#[test]
+fn latest_reaches_the_bottom_of_an_answer_that_finished_out_of_view() {
+    let mut m = stored(&[(PageEventKind::User, &"A line to read.\n".repeat(50))]);
+    m.core.set_viewport(Size::new(px(480.0), px(1800.0)));
+    stream(&mut m, "First line.");
+    m.change(Change::Publish);
+    m.core.set_viewport(Size::new(px(480.0), px(240.0)));
+    m.settle();
+    m.scroll(160.0);
+    let at = m.reading(HistoryEdge::Inside);
+    let answer = format!("First line.{}", "\nMore lines.".repeat(40));
+    store_answer(&mut m, RunId(7), 2, &answer);
+    m.change(Change::Publish);
+    m.assert_at(at);
+    m.press("Latest ↓");
+    let list = m.core.measure(m.list()).unwrap();
+    let copy = m.core.measure(m.control(COPY_ANSWER).unwrap()).unwrap();
+    assert_eq!(
+        copy.page.y + copy.frame.size.height + px(super::LIST_BOTTOM),
+        list.page.y + list.frame.size.height
+    );
+}
+
 #[test]
 fn finishing_an_answer_never_shrinks_the_list_past_the_older_passage_being_read() {
     let mut m = Mounted::new(0);
@@ -3347,35 +3397,9 @@ fn finishing_an_answer_never_shrinks_the_list_past_the_older_passage_being_read(
         });
         m.change(Change::Publish);
     };
-    let store = |m: &mut Mounted, run, id, text: &str| {
-        m.chat.fixture_update(|threads, runs| {
-            runs.apply_state(run, MAIN, Phase::Done, None);
-            threads.settled(MAIN, run);
-            threads.run_state(MAIN);
-            let request = request(threads, &older(None));
-            let mut events = vec![PageEvent {
-                id: EventId(id),
-                created_ms: 0,
-                run: Some(run),
-                kind: PageEventKind::AssistantText,
-                text: text.into(),
-                cut: false,
-            }];
-            events.extend(threads.events.iter().cloned());
-            threads.receive(
-                DataToShell::Page {
-                    request,
-                    thread: MAIN,
-                    events,
-                    next: None,
-                },
-                1,
-            );
-        });
-    };
     let answer = "A long answer with several lines. ".repeat(60);
     start(&mut m, RunId(7), &answer);
-    store(&mut m, RunId(7), 2, &answer);
+    store_answer(&mut m, RunId(7), 2, &answer);
     m.change(Change::Publish);
     start(&mut m, RunId(8), "Later answer");
     m.scroll(m.end() - 180.0);
@@ -3389,7 +3413,7 @@ fn finishing_an_answer_never_shrinks_the_list_past_the_older_passage_being_read(
     let list = m.list();
     let sample = m.physical_sample();
     let bottom = sample.offset.y + sample.size.height;
-    store(&mut m, RunId(8), 3, "Later answer");
+    store_answer(&mut m, RunId(8), 3, "Later answer");
     m.changes.try_send(Change::Publish).expect("mounted list");
     m.flush_with_mounts(Frames::Advance, |item| {
         if let MountItem::ScrollContent { id, size } = item
