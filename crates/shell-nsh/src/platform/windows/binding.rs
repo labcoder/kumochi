@@ -40,6 +40,9 @@ use crate::platform::{
     DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, QUIT_MARKER, WINDOW_MARKER,
 };
 
+/// The most windows a walk down the z-order reads.
+const Z_WALK_LIMIT: usize = 4096;
+
 /// The marker's window class, registered in this process only.
 const CLASS: PCWSTR = w!("ShellPresenceMarker");
 
@@ -269,13 +272,7 @@ fn moved(kind: Kind, under: Option<HWND>, frame: [i32; 4]) -> bool {
     } else {
         SWP_NOZORDER
     };
-    let there = || {
-        bounds(window) == Some(frame)
-            && under.is_none_or(|above| {
-                // SAFETY: a read of the z-order below this thread's own live window.
-                unsafe { GetWindow(above, GW_HWNDNEXT) }.ok() == Some(window)
-            })
-    };
+    let there = || bounds(window) == Some(frame) && under.is_none_or(|above| below(window, above));
     for _ in 0..2 {
         if under.is_none() && there() {
             return true;
@@ -285,6 +282,18 @@ fn moved(kind: Kind, under: Option<HWND>, frame: [i32; 4]) -> bool {
         unsafe { SetWindowPos(window, under, x, y, width, height, flags) }.ok();
     }
     there()
+}
+
+/// Whether `window` is under `above` in the z-order. Not only directly under: the system keeps
+/// helper windows of its own, such as an input method's, which may come between.
+fn below(window: HWND, above: HWND) -> bool {
+    std::iter::successors(Some(above), |&at| {
+        // SAFETY: a read of the z-order below a window; one gone by now only ends the walk.
+        unsafe { GetWindow(at, GW_HWNDNEXT) }.ok()
+    })
+    .take(Z_WALK_LIMIT)
+    .skip(1)
+    .any(|at| at == window)
 }
 
 fn panel_like(kind: Kind) -> Option<HWND> {
