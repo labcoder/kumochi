@@ -1246,25 +1246,85 @@ a loss before that shows the plain notice.
 The perch (C2b) drops Kumo on another app's title bar. C2b-1 adds the reads and the geometry.
 C2b-2's carry calls them; kumo.md, "The carry", says how.
 
-- `platform::host` holds the plain data: `PhysicalRect`, `HostId`, `WatchGen`, `HostChange`,
-  the raw caption `Facts` and `Label`. A `Label` is another app's window title, so it's screen
-  text. It sits in an inline buffer of 64 UTF-16 units, cut at a unit boundary without half of a
-  surrogate pair, and its `Debug` prints only its length. Nothing logs it or sends it to the brain.
+- `platform::host` in shell-core holds the plain data and the three calls both shells make, with
+  one meaning on Windows and the Mac: `host_at(point)` is the window of another app under a
+  point, `read(id)` is that same window again, and `watch_host(id, w, heard)` tells `heard` each
+  `HostChange`, tagged `w`, until the watch drops. Every call is the UI thread's, and nothing
+  runs while no watch is alive. The data is `PhysicalRect`, `HostId`, `WatchGen`, `HostChange`,
+  the raw caption `Facts`, `Reading` and `Label`. A `Label` is another app's window title on
+  Windows and the app's name on the Mac, so it's screen text. It sits in an inline buffer of 64
+  UTF-16 units, cut at a unit boundary without half of a surrogate pair, and its `Debug` prints
+  only its length. Nothing logs it or sends it to the brain.
+- `read` answers `Seen` with fresh facts, `Covered` while the window is still that window but
+  isn't on screen here, or nothing once it's gone or can't be proved to be that window. A
+  `Moved` follows under the watch when `Covered` ends, so a reader only reads after a change.
+  A `HostId` alone can be reused by the system; the watch, which hears the window go, is what
+  proves a later read is of the same one.
 - `platform::windows::host::host_at` walks the z-order under a point, skipping Kumochi's own
   windows and any hidden, minimized, cloaked or click-through ones. The desktop and the
   taskbars end the walk with no host. It reads the window rectangle, the DWM frame, the
-  monitor's work area and effective DPI, the host's own DPI, the title bar, DWM's caption-button
-  bounds, and the standard top inset and button width. A host without `WS_CAPTION` gets a
+  work area and effective DPI of the monitor under the frame's top row, the host's own DPI, the
+  title bar, DWM's caption-button bounds, and the standard top inset and button width. The top
+  row picks the monitor because a window across two monitors, one above the other, sits on
+  the one its title bar is on, wherever most of it is. A host without `WS_CAPTION` gets a
   standard resizable window's metrics at its DPI instead of its own zero inset. The title comes
   from `GetWindowTextW`, which for another process's window reads the copy the system keeps
   and sends no message into that app's thread.
-- `watch_host` installs five out-of-context `SetWinEventHook`s (location change, minimize,
-  hide, cloak and destroy), filtered to the host's process and thread. They deliver
-  `PresenceEvent::HostChanged { w, change }` on the UI thread's message loop. If any hook fails,
+- On Windows `read` checks that the handle is still that process's and thread's and that the
+  window is shown, and never answers `Covered`: a hidden, minimized or cloaked host is gone.
+- On Windows `watch_host` installs five out-of-context `SetWinEventHook`s (location change,
+  minimize, hide, cloak and destroy), filtered to the host's process and thread. They call
+  `heard` on the UI thread's message loop, and a listener may drop its own watch there. The GPUI
+  shell's listener queues `PresenceEvent::HostChanged { w, change }`. If any hook fails,
   the ones before it are removed in reverse order. Dropping the watch unhooks every hook before
-  its route is cleared. A hook that `UnhookWinEvent` refuses stays in its route, marked no
-  longer live so its callback sends nothing, and keeps that slot taken; the next `watch_host`
-  retries it, and the slot frees only once every hook is gone.
+  its route is cleared. Its listener leaves the route at once and is released only after the
+  routes are free again, so a listener that owns another watch can be dropped with it. A hook
+  that `UnhookWinEvent` refuses stays in its route, which holds no listener by then, so its
+  callback sends nothing; it keeps that slot taken, the next `watch_host` retries it, and the
+  slot frees only once every hook is gone.
+- `platform::macos::host` reads the system's window list, which asks for no permission: each
+  window's number, owner's process, layer, bounds and on-screen flag, and no other field. It
+  never reads a window's title, the owner's name from the list, or pixels, and a test fails if
+  an entry is asked for any other key. The label is the app's own name, as the Dock shows it.
+  The rules are plain functions in `platform/mac_host.rs`, so every system's tests run them.
+  `host_at` takes the frontmost window on layer 0 that isn't Kumochi's; the menu bar, the Dock
+  and overlays sit on higher layers and are passed over. The list says nothing of a window's
+  own title bar, so the facts describe a standard one: a 28-point bar across the top with the
+  three buttons in its left 80 points, all on the display's physical pixels, with the work area
+  and scale of the display under the title bar. A window that fills its display is full screen
+  and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
+  so it has no facts and gets no drop; the bar and buttons told are always inside the frame.
+  A watched host resized that small reads as gone, not `Covered`: it's the window's own size,
+  not something in its way. A desktop that doesn't map onto physical pixels with one scale
+  (`presence::desktop`) has no hosts at all. shortcut: an app that draws its own title bar is
+  read as a standard one, so on such an app Kumo may sit a little high or low, or be offered
+  where the app has its own controls; and a drop can be offered on a title bar under a system
+  banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
+- The Mac's list has no notices, so its `watch_host` looks at its one window on a run-loop
+  timer and tells `Moved` when its bounds change and `Gone` once it's unlisted or another
+  process's. A perch can last hours, so a still window is looked at four times a second: one
+  look costs about 0.2 ms on macOS 26.5 (measured), under 0.1% of a core. The watch looks at the
+  main screen's rate only while the window may be changing: while a mouse button is down, and
+  for half a second after a mouse button goes down anywhere, the front app changes, the active
+  Space changes, or a look tells a change. The press monitor needs no permission and hears only
+  that a button went down, never where, and never a key. shortcut: a window moved or raised by
+  the keyboard or by another app is seen up to a quarter of a second late.
+- A closed Mac window leaves the list, and on macOS 26.5 so do a minimized one and the windows
+  of an app hidden with Command-H, within 20 ms (measured), so each is `Gone` at the next look.
+  While a Space slides away its windows are still on screen for a moment with their title
+  bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
+  gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
+  `Covered`: on macOS 26.5 that is a window left on another Space, and the workspace's Space
+  notice arrives in the same millisecond (measured with a window going full screen). The list
+  alone doesn't promise that on every macOS, so the watch hears that notice: with one inside
+  750 ms either side, the window is on another Space and the watch waits for it, telling
+  `Moved` when it's back; with none, it's told as `Gone` when the 750 ms end, and a notice that
+  comes later changes nothing. A watch that starts on a window already off screen waits the
+  same 750 ms for its notice. shortcut: a Space change inside the 750 ms for any other reason
+  keeps the window too; the list can't tell the two apart. A change of the displays is told as
+  `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
+  once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
+  its process, with no thread.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
   buttons agree, the caption is the bar's widest run clear of every exclusion, so buttons can be on
   either side. Otherwise it's the
