@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
     DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
-    HistoryFailure, HistoryFailureCause, KeyView, MicrophoneId, PageEvent, PageEventKind, PageOf,
-    Permille, SettingsView, SttUnload, ThreadId, UserError,
+    HistoryFailure, HistoryFailureCause, KeyView, LocalModelId, LocalServer, LoopbackAddress,
+    MicrophoneId, ModelName, PageEvent, PageEventKind, PageOf, Permille, SettingsView, SttUnload,
+    ThreadId, UserError,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
@@ -21,7 +22,8 @@ use kumochi_shell_core::presence::navigation::{
 };
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{
-    Field, MicrophoneAccess, MicrophoneDevice, Settings as Prefs, TaskbarChoice, Update,
+    Field, LocalPress, LocalRow, LocalSection, LocalStatus, MicrophoneAccess, MicrophoneDevice,
+    Settings as Prefs, TaskbarChoice, Update,
 };
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{Group, List, Pending};
@@ -31,8 +33,8 @@ use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOpti
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, EventPayload, MountItem,
-    NodeId, Points, Size, ViewKind,
+    Accessibility, AccessibilityRole, Bounds, Checked, Command, Core, EdgeInsets, EventKind,
+    EventPayload, MountItem, NodeId, Points, Size, ViewKind,
 };
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
@@ -45,6 +47,7 @@ use crate::platform::settings_view::{
     AboutDisplay, Document, GeneralDisplay, LoginBusy, LoginDisplay, NameDisplay, Preference,
     PrivacyDisplay, TaskbarDisplay, TaskbarSaveNotice, VoiceDisplay,
 };
+use crate::platform::shell::SettingsPress;
 use crate::platform::shell::chat::compose::{Asking, Composer};
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickerShown};
 use crate::platform::shell::chat::tasks::{Card, CardQuestion, Cards, Opened};
@@ -79,6 +82,8 @@ thread_local! {
     static KEYED: Cell<bool> = const { Cell::new(false) };
     /// What the test changes in the next Settings mounted, as the shell would.
     static CHANGES: Cell<Option<async_channel::Receiver<Change>>> = const { Cell::new(None) };
+    /// What the last panel mounted sends the shell.
+    static SENT: Cell<Option<async_channel::Receiver<NativeEvent>>> = const { Cell::new(None) };
 }
 
 type Change = Box<dyn FnOnce(&mut Screen)>;
@@ -112,7 +117,8 @@ impl Component for FullSettings {
 
 /// The bodies of a panel opened on `state` where `to` goes.
 fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl IntoElement {
-    let (send, _reports) = async_channel::unbounded();
+    let (send, heard) = async_channel::unbounded();
+    SENT.set(Some(heard));
     let panel = Panel::make(send, Owner::current(), None, None, Some(settings()), state);
     panel.window_life.set(Some(1));
     let field = element_ref();
@@ -161,6 +167,11 @@ fn settings() -> Settings {
             picker: other.then(open_picker),
             ..ChipShown::default()
         }),
+        local: Some(Arc::new(if other {
+            local_server(Some(LocalStatus::Text(Text::LocalReady)))
+        } else {
+            LocalSection::default()
+        })),
         assistant: "Kumo".to_owned(),
         general: Arc::new(GeneralDisplay {
             assistant: name("Kumo"),
@@ -219,6 +230,43 @@ fn settings() -> Settings {
         });
     }
     settings
+}
+
+/// A saved server that lists every kind of model, and more than fit.
+fn local_server(status: Option<LocalStatus>) -> LocalSection {
+    LocalSection {
+        saved: Some(LocalServer {
+            address: local_address(),
+            model: LocalModelId::new("gemma4:12b").expect("an id"),
+            pictures: false,
+        }),
+        status,
+        rows: local_rows(Some(0)),
+        more: true,
+        ..LocalSection::default()
+    }
+}
+
+fn local_address() -> LoopbackAddress {
+    LoopbackAddress::new("127.0.0.1:11434").expect("an address")
+}
+
+fn local_rows(chosen: Option<usize>) -> Vec<LocalRow> {
+    let kinds = [
+        ("gemma4:12b", false, false),
+        ("inkling-2-mini-UD-Q2_K_XL-00001-of-00002.gguf", false, true),
+        ("gpt-oss:120b-cloud", true, false),
+    ];
+    let rows = kinds.into_iter().enumerate();
+    rows.map(|(place, (name, remote, text_only))| LocalRow {
+        address: local_address(),
+        model: LocalModelId::new(name).expect("an id"),
+        name: ModelName::new(name).expect("a name"),
+        chosen: chosen == Some(place),
+        remote,
+        text_only,
+    })
+    .collect()
 }
 
 /// The model picker open on a model with every level.
@@ -453,10 +501,12 @@ impl Page {
             .rev()
             .find_map(|item| match item {
                 MountItem::ViewProps { id: of, props } if *of == id => Some(
-                    matches!(
-                        props.accessibility.role,
-                        AccessibilityRole::Radio | AccessibilityRole::Tab
-                    ) || props.focus_stop(self.core.listens(id, EventKind::Press)),
+                    !props.accessibility.state.disabled
+                        && matches!(
+                            props.accessibility.role,
+                            AccessibilityRole::Radio | AccessibilityRole::Tab
+                        )
+                        || props.focus_stop(self.core.listens(id, EventKind::Press)),
                 ),
                 MountItem::Input { id: of, .. } if *of == id => Some(true),
                 _ => None,
@@ -1482,6 +1532,37 @@ impl Saving {
         texts.map(|(.., text)| text).collect()
     }
 
+    /// The newest control of this role and name, and what screen readers hear of it.
+    fn named(&self, role: AccessibilityRole, name: &str) -> (NodeId, &Accessibility) {
+        let mut props = self.page.items.iter().rev().filter_map(|item| match item {
+            MountItem::ViewProps { id, props } => Some((*id, &props.accessibility)),
+            _ => None,
+        });
+        let found = props.find(|(_, a)| a.role == role && a.label.as_deref() == Some(name));
+        found.unwrap_or_else(|| panic!("no {name:?}"))
+    }
+
+    /// Presses the control `id`, and gives what that asks of the model server.
+    fn press_local(&mut self, id: NodeId) -> Vec<LocalPress> {
+        let sent = SENT.take().expect("a mounted panel");
+        while sent.try_recv().is_ok() {}
+        self.page
+            .core
+            .component_event(id, EventKind::Press, &EventPayload::None);
+        self.page.settle();
+        let presses = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::Typing(TypingEvent::Settings(
+                    _,
+                    SettingsPress::Local { press, .. },
+                )) => Some(press),
+                _ => None,
+            })
+            .collect();
+        SENT.set(Some(sent));
+        presses
+    }
+
     /// What screen readers hear of the control named `label` after its name.
     fn description(&self, label: &str) -> Option<String> {
         let mut props = self.page.items.iter().rev().filter_map(|item| match item {
@@ -1912,6 +1993,196 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         for shown in [None, Some(VoiceDisplay::with_languages())] {
             let mut page = Saving::open(Section::Voice, width, scale);
             voice_saves(&mut page, shown);
+            found.append(&mut page.faults);
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// Each model says what is written under it, which for one that can't be picked is why.
+#[test]
+fn a_screen_reader_hears_the_notes_under_a_local_model() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    page.show(|s| s.local = Some(Arc::new(local_server(None))));
+    for (row, notes) in
+        local_rows(None)
+            .iter()
+            .zip([None, Some(Text::LocalTextOnly), Some(Text::LocalRemote)])
+    {
+        let (_, radio) = page.named(AccessibilityRole::Radio, row.name.as_str());
+        assert_eq!(
+            radio.description.as_deref().map(str::to_owned),
+            notes.map(|text| catalog().get(text))
+        );
+        assert_eq!(radio.state.disabled, row.remote);
+    }
+}
+
+/// A model keeps its radio, and so the focus, when it's picked, when the list changes order and when
+/// a saved model that was no longer listed goes.
+#[test]
+fn a_local_model_keeps_its_radio_while_it_is_listed() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    let gone = LocalModelId::new("gone:1b").expect("an id");
+    let mut before = local_server(None);
+    let mut missing = before.rows[0].clone();
+    (missing.model, missing.name) = (gone.clone(), gone.shown());
+    before.rows[0].chosen = false;
+    before.rows.insert(0, missing);
+    before.saved.as_mut().expect("saved").model = gone;
+    page.show(move |s| s.local = Some(Arc::new(before)));
+    let (radio, _) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+    let model = LocalModelId::new("gemma4:12b").expect("an id");
+    let pick = LocalPress::Pick(local_address(), model);
+    assert_eq!(page.press_local(radio), [pick]);
+    let mut after = local_server(None);
+    after.rows.reverse();
+    page.show(move |s| s.local = Some(Arc::new(after)));
+    let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+    assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+}
+
+/// The screenshots switch asks of the server and model it was shown for. Another gets a switch of
+/// its own, and a press on the old one asks nothing. A yes can be taken back whatever the model reads.
+#[test]
+fn a_screenshots_switch_answers_only_for_its_own_model() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    let name = catalog().get(Text::LocalPictures);
+    let elsewhere = LoopbackAddress::new("127.0.0.1:8080").expect("an address");
+    let other = LocalModelId::new("other:1b").expect("an id");
+    let mut old = None;
+    for (address, model) in [
+        (local_address(), "gemma4:12b"),
+        (local_address(), other.as_str()),
+        (elsewhere, other.as_str()),
+    ] {
+        let model = LocalModelId::new(model).expect("an id");
+        let mut mine = None;
+        for (pictures, text_only, disabled) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, true, true),
+        ] {
+            let saved = LocalServer {
+                address,
+                model: model.clone(),
+                pictures,
+            };
+            let shown = saved.clone();
+            page.show(move |s| {
+                s.local = Some(Arc::new(LocalSection {
+                    saved: Some(shown),
+                    text_only,
+                    ..local_server(None)
+                }));
+            });
+            let (switch, now) = page.named(AccessibilityRole::Switch, &name);
+            assert_eq!(now.state.checked == Some(Checked::True), pictures);
+            assert_eq!(now.state.disabled, disabled);
+            assert_eq!(*mine.get_or_insert(switch), switch, "its own answer");
+            if let Some(old) = old.take() {
+                assert_eq!(page.press_local(old), [], "asked of the model before");
+            }
+            // An event sent straight to it passes over its disabled state, which the page keeps.
+            if !disabled {
+                let asks = LocalPress::Pictures(LocalServer {
+                    pictures: !pictures,
+                    ..saved
+                });
+                assert_eq!(page.press_local(switch), [asks]);
+            }
+        }
+        old = mine;
+    }
+}
+
+/// Whatever the server on this computer answers, its address and buttons stay where they were, and
+/// so does everything under them until a list of models opens.
+#[test]
+fn a_local_server_s_status_moves_nothing() {
+    use ErrorKey::{
+        LocalNotAnswering, LocalOff, LocalOllamaOld, LocalRefused, LocalUnfinished, LocalUnreadable,
+    };
+    let finding = [
+        Text::LocalFinding,
+        Text::LocalAddressWrong,
+        Text::LocalNoModels,
+        Text::LocalPick,
+    ];
+    let kept = [
+        Text::LocalChecking,
+        Text::LocalReady,
+        Text::LocalGone,
+        Text::LocalRemote,
+    ];
+    let reasons = [
+        LocalOff,
+        LocalNotAnswering,
+        LocalUnfinished,
+        LocalRefused,
+        LocalUnreadable,
+    ];
+    let mut found = Vec::new();
+    for (width, scale) in [
+        (426.0, 1.0),
+        (426.0, 2.25),
+        (520.0, 1.0),
+        (520.0, 2.25),
+        (920.0, 1.0),
+    ] {
+        for saved in [false, true] {
+            let mut page = Saving::open(Section::Models, width, scale);
+            let show = move |status| {
+                Some(Arc::new(if saved {
+                    local_server(status)
+                } else {
+                    LocalSection {
+                        typed: "127.0.0.1:11434".to_owned(),
+                        status,
+                        ..LocalSection::default()
+                    }
+                }))
+            };
+            page.show(move |s| s.local = show(None));
+            page.rest = page.places();
+            let texts = if saved { &kept[..] } else { &finding };
+            let old = saved.then_some(LocalOllamaOld);
+            let reasons = reasons.into_iter().chain(old);
+            let statuses = texts.iter().map(|text| LocalStatus::Text(*text));
+            for status in statuses.chain(reasons.map(|key| LocalStatus::Error(key.into()))) {
+                let words = match &status {
+                    LocalStatus::Text(text) => catalog().get(*text),
+                    LocalStatus::Error(error) => catalog().error(error),
+                };
+                page.check_said(&words, move |s| s.local = show(Some(status)));
+                assert!(
+                    !page.words().iter().any(|text| text == REFUSED),
+                    "{words:?} isn't a save"
+                );
+            }
+            page.check_said(SAVING, move |s| {
+                s.local = show(Some(LocalStatus::Text(Text::SettingsSaving)));
+            });
+            page.check_said(REFUSED, move |s| {
+                s.local = show(Some(LocalStatus::Error(ErrorKey::SettingsRefused.into())));
+            });
+            if !saved {
+                page.rest.retain(|_, (_, what)| what == "a control");
+                assert!(page.rest.len() > 2, "the address and its button");
+                page.check_said("gemma4:12b", |s| {
+                    s.local = Some(Arc::new(LocalSection {
+                        rows: local_rows(None),
+                        status: Some(LocalStatus::Text(Text::LocalPick)),
+                        ..LocalSection::default()
+                    }));
+                });
+            }
             found.append(&mut page.faults);
         }
     }

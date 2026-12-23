@@ -46,6 +46,11 @@ fn ready(core: &mut Coordinator, name: &str, bytes: &str) -> Vec<Effect> {
     )
 }
 
+fn whole_call(core: &mut Coordinator, name: &str, args: &str) {
+    start(core, name);
+    ready(core, name, args);
+}
+
 fn drain(core: &mut Coordinator, store: &mut Store, mut effects: Vec<Effect>) -> Vec<Effect> {
     let mut all = Vec::new();
     loop {
@@ -5693,8 +5698,9 @@ fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
     assert!(matches!(pending(&cut), Some((_, Write::Cut { .. }))));
 
     let args = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
-    start(&mut core, "reused");
-    ready(&mut core, "reused", args);
+    for name in ["reused", "later"] {
+        whole_call(&mut core, name, args);
+    }
     let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
     assert!(pending(&effects).is_none() && core.drawing.has_queued_small(old));
 
@@ -5745,8 +5751,7 @@ fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
     built.result.as_mut().expect("built").request.tools = vec![tool];
     core.handle(Input::ContextBuilt(built))
         .expect("admit the new attempt");
-    start(&mut core, "reused");
-    ready(&mut core, "reused", args);
+    whole_call(&mut core, "reused", args);
     let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
     assert!(
         matches!(pending(&effects), Some((_, Write::Lookup { .. }))),
@@ -5794,7 +5799,7 @@ fn a_pictured_compact_round_keeps_only_compact_draw_arguments_in_history() {
 }
 
 #[test]
-fn a_busy_second_compact_call_is_told_the_first_drawing_worked() {
+fn a_second_compact_call_of_the_round_draws_after_the_first() {
     use crate::drawing::Input as DrawInput;
     use kumochi_protocol::message::ConnectionKind;
 
@@ -5820,17 +5825,18 @@ fn a_busy_second_compact_call_is_told_the_first_drawing_worked() {
     }
     let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
     let mut effects = drain(&mut core, &mut store, finished);
-    let [scene] = saved_scene_ids(&store)[..] else {
-        panic!("only the first drawing committed");
-    };
-    effects.extend(
-        core.handle(Input::Drawing(DrawInput::StepReady {
-            run: R,
-            scene,
-            index: 0,
-        }))
-        .expect("prepared the first drawing"),
-    );
+    let scenes = saved_scene_ids(&store);
+    assert_eq!(scenes.len(), 2);
+    for scene in scenes {
+        effects.extend(
+            core.handle(Input::Drawing(DrawInput::StepReady {
+                run: R,
+                scene,
+                index: 0,
+            }))
+            .expect("prepared the drawing"),
+        );
+    }
     let mut round = None;
     for effect in effects {
         if let Effect::Store(StoreOp::CommitCall(call)) = effect {
@@ -5853,18 +5859,16 @@ fn a_busy_second_compact_call_is_told_the_first_drawing_worked() {
     }
     let round = round.expect("paired native results");
     let [
-        (first, ToolOutput::Text(drawn)),
-        (second, ToolOutput::Text(skipped)),
+        (first, ToolOutput::Text(one)),
+        (second, ToolOutput::Text(two)),
     ] = round.calls.as_slice()
     else {
         panic!("one result per call");
     };
     assert_eq!((first, second), (&id("first"), &id("second")));
-    assert!(drawn.starts_with("drawn: [small-4]; complete"));
-    assert_eq!(
-        skipped,
-        "An earlier drawing call in this reply worked. This call did not draw anything."
-    );
+    for drawn in [one, two] {
+        assert!(drawn.starts_with("drawn: [small-4]; complete"), "{drawn}");
+    }
 }
 
 #[test]
