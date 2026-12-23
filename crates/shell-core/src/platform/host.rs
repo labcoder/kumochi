@@ -101,6 +101,12 @@ pub struct Facts {
 }
 
 /// The window under the pointer, as read. Its `Debug` never prints the title.
+///
+/// On Windows every rectangle is in physical screen pixels. On the Mac they are in the Mac
+/// dock's units, desktop points times the primary display's scale on every display, and both
+/// DPIs are 96 times that scale: the units [`host_at`] takes its point in. On a display of
+/// another scale those aren't its pixels, so Mac facts are never compared with
+/// `Desktop::physical`, the pointer read from it, or the screen worker's pixels.
 #[derive(Clone, Copy)]
 pub struct HostFacts {
     pub id: HostId,
@@ -155,7 +161,8 @@ pub use native::HostWatch;
 #[derive(Debug)]
 pub struct HostWatch(std::convert::Infallible);
 
-/// The topmost window of another app under `point`, in physical screen pixels; none over the
+/// The topmost window of another app under `point`, which is in the units [`HostFacts`] are
+/// given in: physical screen pixels on Windows, the Mac dock's units on the Mac. None over the
 /// desktop, the system's own bars, or a window whose facts can't be read.
 #[must_use]
 pub fn host_at(point: [i32; 2]) -> Option<HostFacts> {

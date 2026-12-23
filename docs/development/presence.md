@@ -1335,15 +1335,21 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   `host_at` takes the frontmost window on layer 0 that isn't Kumochi's; the menu bar, the Dock
   and overlays sit on higher layers and are passed over. The list says nothing of a window's
   own title bar, so the facts describe a standard one: a 28-point bar across the top with the
-  three buttons in its left 80 points, all on the display's physical pixels, with the work area
-  and scale of the display under the title bar. A window that fills its display is full screen
+  three buttons in its left 80 points, with the work area of the display under the title bar.
+  A window that fills its display is full screen
   and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
   so it has no facts and gets no drop; the bar and buttons told are always inside the frame.
   A watched host resized that small reads as gone, not `Covered`: it's the window's own size,
-  not something in its way. A window on a display of another scale than the primary's reads on
-  that display's own pixels (`presence::desktop`); only a desktop whose primary doesn't map
-  onto physical pixels has no hosts at all. `host_at` takes its point as the Mac dock's pointer
-  gives it, desktop points times the primary's scale on every display. shortcut: an app that
+  not something in its way. The Mac's facts are in the Mac dock's units, not display pixels:
+  desktop points times the primary's scale on every display, with both DPIs at 96 times that
+  scale. `host_at` takes its point in the same units, as the Mac dock gives its pointer, and
+  the Mac seat, their only user, ends in `AppKit` points, so one division by the primary's
+  scale places him and he is the same size in points on every display. On a display of
+  another scale these aren't its pixels: they are never compared with `Desktop::physical`,
+  the pointer read from it, or the screen worker's pixels. An edge between two units, as on a
+  2x display beside a 1x primary, goes inward for the window and the work area alike, so a
+  window zoomed to its work area is exactly that area. Only a desktop whose primary doesn't
+  map (`presence::desktop`) has no hosts at all. shortcut: an app that
   draws its own title bar is read as a standard one, so on such an app Kumo may sit a little
   high or low, or be offered
   where the app has its own controls; and a drop can be offered on a title bar under a system
@@ -1405,7 +1411,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   the calling thread's own, and the order is read again after the call: when it can't be
   confirmed `place_above` fails, and ours may have moved. The watch's foreground hook tells the
   host coming forward. shortcut: a host raised without becoming the foreground window isn't
-  heard.
+  heard. shortcut: for a host with nothing ordinary above it ours is sent to the top of the
+  ordinary windows, and Windows doesn't always put a window there for a thread that isn't in
+  front (seen with hidden test windows only); `place_above` then fails and ours isn't placed.
 - On the Mac `place_above` is `orderWindow(.above, relativeTo:)` with the host's window number
   (`platform/macos/above.rs`), which works across apps with no permission and changes neither
   the front app nor the key window (measured on macOS 26.5). The watch's look reads the
