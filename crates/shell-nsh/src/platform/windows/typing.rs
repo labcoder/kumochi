@@ -144,7 +144,7 @@ impl crate::platform::Panels for super::Windows {
     }
 
     fn depart(opening: u64) -> Option<Location> {
-        serving::departure(opening)
+        serving::departure(opening, focus::foreground(), focus::activate)
     }
 
     fn hide(ask: &TypingAsk) -> Option<bool> {

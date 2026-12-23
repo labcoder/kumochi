@@ -5406,7 +5406,7 @@ impl Component for AboutPage {
             screen: signal(Screen {
                 appearance_generation: Some(3),
                 about: AboutDisplay {
-                    shipped: [true, false],
+                    shipped: [true, false, false, false, true],
                     failed: false,
                 },
                 ..Screen::default()
@@ -5430,12 +5430,34 @@ impl Component for AboutPage {
     }
 }
 
-/// About names the app and this build's version, links Help and the source, and offers only the
-/// documents the platform found; pressing one asks for it under the settings view shown.
+/// About names the app and this build's version and links Help and the source. The licenses stay
+/// closed until asked for, then offer only the documents the platform found, and pressing one asks
+/// for it under the settings view shown.
 #[test]
-fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
+fn about_opens_to_the_documents_found_and_asks_for_them_by_name() {
+    fn says(items: &[MountItem], words: &str) -> bool {
+        let said =
+            |item: &MountItem| matches!(item, MountItem::Text { text, .. } if text.text == words);
+        items.iter().any(said)
+    }
+    fn button(items: &[MountItem], words: &str) -> (NodeId, Option<bool>) {
+        let path = path_from_root(items, items_text(items, words));
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if path.contains(id)
+                        && props.accessibility.role == AccessibilityRole::Button =>
+                {
+                    Some((*id, props.accessibility.state.expanded))
+                }
+                _ => None,
+            })
+            .expect("a button")
+    }
     OPENED.with(|all| all.borrow_mut().clear());
-    let (mut core, items) = mount::<AboutPage>();
+    let (mut core, mut items) = mount::<AboutPage>();
     for text in [
         "Kumochi",
         &format!("Version {}", env!("CARGO_PKG_VERSION")),
@@ -5444,32 +5466,33 @@ fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
     ] {
         items_text(&items, text);
     }
-    assert!(
-        !items.iter().any(|item| matches!(
-            item,
-            MountItem::Text { text, .. } if &*text.text == "Third-party notices"
-        )),
-        "the notices weren't found"
-    );
-    let license = path_from_root(&items, items_text(&items, "License"))
-        .into_iter()
-        .rev()
-        .find(|node| {
-            items.iter().any(|item| {
-                matches!(item, MountItem::ViewProps { id, props }
-                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+    let mut press = |items: &mut Vec<MountItem>, id| {
+        assert!(core.component_event(
+            id,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
             })
-        })
-        .expect("License is a button");
-    assert!(core.component_event(
-        license,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent {
-            clicks: 1,
-            ..PressEvent::default()
-        })
-    ));
-    assert_eq!(OPENED.take(), [(3, Document::License)]);
+        ));
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+    };
+    let supertonic = "Supertonic voice";
+    let (line, expanded) = button(&items, "Licenses and notices");
+    assert_eq!(expanded, Some(false));
+    assert!(!says(&items, supertonic), "closed until asked for");
+
+    press(&mut items, line);
+    assert_eq!(button(&items, "Licenses and notices"), (line, Some(true)));
+    for missing in ["Third-party notices", "Parakeet speech input"] {
+        assert!(!says(&items, missing), "{missing} wasn't found");
+    }
+    let (document, _) = button(&items, supertonic);
+    press(&mut items, document);
+    assert_eq!(OPENED.take(), [(3, Document::Supertonic)]);
+
+    press(&mut items, line);
+    assert_eq!(button(&items, "Licenses and notices"), (line, Some(false)));
 }
 
 /// Every place the Delete everything help shows: the Settings row's refusal, the app window's

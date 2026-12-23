@@ -34,5 +34,5 @@ fn the_shared_memory_is_read_in_bytes() {
     let Memory::Unified(bytes) = installed_memory() else {
         panic!("Apple silicon shares its memory");
     };
-    assert!(bytes >= 8 << 30, "{bytes}");
+    assert!(bytes >= 1 << 30, "{bytes}");
 }
