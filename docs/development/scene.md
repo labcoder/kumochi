@@ -227,7 +227,8 @@ overlap older ones; its backing is then left out when it would draw over an olde
 picture's own card, so a forced overlap never hides the older drawing. The presenter never
 shrinks the new drawing or moves an older one to make room. Recovery and stage changes place up to four drawings in scene order.
 An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
-if the set of cards selected to draw changes. A drawing with no ink yet, or a successor hidden
+if the set of cards selected to draw changes, and the drawing about to show for the first time,
+since an older one can have finished after it was placed. A drawing with no ink yet, or a successor hidden
 by a replacement, reserves no space until it appears. An already selected card reserves
 space across an edit only if the newly installed view can supply ink at that time. Surviving
 drawings avoid older live and selected frozen cards in scene order. Only the incoming

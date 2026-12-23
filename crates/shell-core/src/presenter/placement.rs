@@ -1,5 +1,5 @@
 //! Host geometry changes re-place existing views without restarting their clocks or preparing.
-use std::ops::Bound::{Excluded, Unbounded};
+use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
@@ -228,7 +228,7 @@ impl Presenter {
                 !still_selected
             });
         if lost_ink || before != after {
-            self.reflow_after(id, self.selected_cards);
+            self.reflow(Excluded(id), self.selected_cards);
         }
     }
 
@@ -252,19 +252,20 @@ impl Presenter {
             .flatten()
             .min();
         if let Some(&id) = earliest {
-            self.reflow_after(id, before);
+            self.reflow(Included(id), before);
         }
     }
 
-    /// Finds room again for each kept drawing after `id`; those in `screen` are already shown.
-    fn reflow_after(&mut self, id: SceneId, screen: [Option<SceneId>; MAX_VISIBLE_SCENES]) {
-        let mut last = id;
+    /// Finds room again for each kept drawing `from` one on; those in `screen` are already shown.
+    /// One about to show for the first time counts, as the older ones can have finished since it
+    /// was placed.
+    fn reflow(&mut self, mut from: Bound<SceneId>, screen: [Option<SceneId>; MAX_VISIBLE_SCENES]) {
         while let Some((&peer, scene)) = self
             .scenes
-            .range((Excluded(last), Unbounded))
+            .range((from, Unbounded))
             .find(|(_, scene)| scene.view.card().is_some())
         {
-            last = peer;
+            from = Excluded(peer);
             let begin = scene.state.view().header();
             let Some((stage, band)) = self.stage_for(peer, begin, &scene.view, &screen) else {
                 continue;

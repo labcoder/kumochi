@@ -2059,6 +2059,18 @@ fn a_drawing_shown_while_the_first_is_still_drawn_never_jumps() {
     );
 }
 
+/// Mutation: place again only the drawings after the one about to show.
+#[test]
+fn a_drawing_not_yet_shown_when_the_first_finishes_goes_beside_it() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(DISPLAY);
+    begin_row(&mut presenter, RUN, LIVE, Others::Clear, now);
+    assert_eq!(settled(&mut presenter), [CENTRED]);
+    begin_row(&mut presenter, RUN, SceneId(LIVE.0 + 1), Others::Keep, now);
+    end(&mut presenter, LIVE, now);
+    assert_eq!(settled(&mut presenter), [CENTRED, BELOW]);
+}
+
 /// Mutation: count a stopped or a reopened drawing as still being drawn.
 #[test]
 fn a_stopped_or_reopened_drawing_counts_as_finished() {
