@@ -5087,7 +5087,7 @@ viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
 
 Chat's list never decides to load history. It tells the shell two things, and
-`Wants::ask` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
+`Wants::look` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
 place a page is asked for:
 
 - `Input::Heading`: the reader moved toward an edge. Every reader sample, each key that

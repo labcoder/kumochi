@@ -119,7 +119,7 @@ infer a run outcome from a saved assistant segment.
 
 `Tail` says whether the window reaches the newest event, or is not yet known.
 `Reading` is the user's intent.
-Follow only when both say to follow. Pass the reader's place and the page `Wants::ask` chose
+Follow only when both say to follow. Pass the reader's place and the page `Wants::look` chose
 to `Threads::chat_scrolled`; a reader near the last loaded row is still reading. Latest
 sets the caller's intent back to following and calls `Threads::latest_chat`. If the newest
 page is loaded, it stays loaded; an incompatible older read is retired without freeing its
@@ -138,7 +138,7 @@ evicted, there is no anchor to restore.
 
 ## Asking for a page
 
-`Wants` is the page of history a reader is owed, and `Wants::ask` is the only rule that asks
+`Wants` is the page of history a reader is owed, and `Wants::look` is the only rule that asks
 for one, the same for both edges. It knows nothing about how the list is drawn.
 
 | Part | What it is | Who changes it |
@@ -152,7 +152,7 @@ that side has more and no read is in flight. A list that fits its viewport shows
 no motion can reach either, so `Fitting` asks for one page, older first, each time the
 conversation is opened.
 
-The caller clears `Wants` only when `Threads::chat_scrolled` admits the page. So a page that
+`Wants::look` spends the want only when `Threads::chat_scrolled` admits the page. So a page that
 arrives never asks for the next by itself, however the list settles, and a refused page or a
 move made while another read was in flight is still owed at the next look.
 

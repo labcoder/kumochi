@@ -827,12 +827,15 @@ impl Chat {
                     older: threads.before.is_some(),
                     newer: threads.has_newer_events(),
                 };
-                let edge = (m.wants.1).ask(*at, (!threads.reading()).then_some(more));
-                if !(m.conversation()).chat_scrolled(*reading, edge.unwrap_or(HistoryEdge::Inside))
-                {
+                let (more, mut wants) = ((!threads.reading()).then_some(more), m.wants.1);
+                let admitted = wants.look(*at, more, |edge| {
+                    let edge = edge.unwrap_or(HistoryEdge::Inside);
+                    m.conversation().chat_scrolled(*reading, edge)
+                });
+                m.wants.1 = wants;
+                if !admitted {
                     return;
                 }
-                m.wants.1 = Wants::Nothing;
             }
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),

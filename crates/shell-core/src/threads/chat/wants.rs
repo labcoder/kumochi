@@ -27,12 +27,25 @@ pub enum Wants {
 }
 
 impl Wants {
-    /// The page to ask for after a settled look at the current list found the edges in `at` in
-    /// view. `more` says which sides have more to load, and is `None` while a read is in flight.
-    /// A list that fits loads older events first. The caller sets [`Wants::Nothing`] once the
-    /// page is admitted, and leaves a refused one wanted.
-    #[must_use]
-    pub fn ask(self, at: Edges, more: Option<Edges>) -> Option<HistoryEdge> {
+    /// Asks for the page owed after a settled look at the current list found the edges in `at`
+    /// in view. `more` says which sides have more to load, and is `None` while a read is in
+    /// flight. `admit` is offered the page and says whether it was taken: an admitted page
+    /// spends the want, and a refused one stays wanted.
+    pub fn look(
+        &mut self,
+        at: Edges,
+        more: Option<Edges>,
+        admit: impl FnOnce(Option<HistoryEdge>) -> bool,
+    ) -> bool {
+        let admitted = admit(self.ask(at, more));
+        if admitted {
+            *self = Self::Nothing;
+        }
+        admitted
+    }
+
+    /// A list that fits loads older events first.
+    fn ask(self, at: Edges, more: Option<Edges>) -> Option<HistoryEdge> {
         let more = more?;
         let older = (at.older && more.older).then_some(HistoryEdge::Older);
         let newer = (at.newer && more.newer).then_some(HistoryEdge::Newer);
@@ -102,11 +115,10 @@ mod tests {
                 Pending(at) => (at, true, true),
                 Refused(at) => (at, false, false),
             };
-            let page = wants.ask(at, (!pending).then_some(more));
-            if page.is_some() && admits {
-                wants = Wants::Nothing;
-            }
-            asked.push(page);
+            wants.look(at, (!pending).then_some(more), |page| {
+                asked.push(page);
+                page.is_some() && admits
+            });
         }
         asked
     }
