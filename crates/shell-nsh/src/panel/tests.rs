@@ -2269,6 +2269,7 @@ thread_local! {
 enum Redock {
     Arrive(Option<Tab>),
     Admit,
+    ShowRecovery,
 }
 
 impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
@@ -2295,8 +2296,12 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
             threads.show_for(Some(thread));
         });
         chat.fixture_input(&Input::Enter);
-        chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
-        let state = ViewState::with_chat(crate::platform::chat_view::Conversation::new(chat), None);
+        let starts_with_card = !REDOCK || task.is_some();
+        if starts_with_card {
+            chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
+        }
+        let conversation = crate::platform::chat_view::Conversation::new(chat.clone());
+        let state = ViewState::with_chat(conversation, None);
         state.composer(crate::platform::shell::chat::compose::Composer {
             online: true,
             slot: LOCAL_DRAFT.then(|| {
@@ -2307,7 +2312,7 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
             }),
             ..Default::default()
         });
-        if let Some(title) = task.clone() {
+        if let Some(title) = task {
             state.show_tasks(Cards {
                 open: Opened::Task {
                     id: thread,
@@ -2333,7 +2338,7 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
         let now = Instant::now();
         let (_, stopped) = panel.begin(1, now);
         let bodies = panel.bodies(1, field);
-        if !REDOCK || task.is_some() {
+        if starts_with_card {
             panel.finish(1, TypingEvent::Activated(1), now);
         }
         if LOCAL_DRAFT {
@@ -2367,6 +2372,12 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
                         }
                         Redock::Admit => {
                             panel.finish(opening, TypingEvent::Activated(opening), now);
+                        }
+                        Redock::ShowRecovery => {
+                            chat.set_connected(
+                                kumochi_shell_core::threads::chat::Connected::Nothing,
+                            );
+                            conversation.changed();
                         }
                     }
                 }
@@ -2528,7 +2539,11 @@ fn assert_focused_redock(
     if !matches!(opening, OpeningPath::First) {
         if task.is_none() {
             redock.try_send(Redock::Admit).expect("open Chat");
+            redock
+                .try_send(Redock::ShowRecovery)
+                .expect("publish the no-model card");
             items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
         }
         let back = match opening {
             OpeningPath::Back(tab) => Some(tab),
@@ -2542,8 +2557,16 @@ fn assert_focused_redock(
     core.set_states(input, nsh_core::tailwind::state::FOCUSED);
     items.extend(settle_recovery_panel(&mut core));
     redock.try_send(Redock::Admit).expect("admit the dock");
-    let first_admitted = items.len();
+    let mut first_admitted = items.len();
     items.extend(settle_recovery_panel(&mut core));
+    if matches!(opening, OpeningPath::First) {
+        assert!(matches!(recovery_scroll_chain(&items, &path)[..], [(_, end)] if end == px(0.0)));
+        redock
+            .try_send(Redock::ShowRecovery)
+            .expect("publish the no-model card after admission");
+        first_admitted = items.len();
+        items.extend(settle_recovery_panel(&mut core));
+    }
     items.extend(next_frame(&mut core));
     items.extend(settle_recovery_panel(&mut core));
     let admitted = &items[first_admitted..];
