@@ -445,7 +445,7 @@ fn a_skip_only_frontier_change_marks_the_chat_changed() {
     drop(m);
     // The same high-water marks and reveal, but segment 0 is now known to have had no audio.
     shell.chat.0.borrow_mut().runs.frontier(level(&[0]), now);
-    shell.pace(now);
+    shell.settle_answer(now);
     let mut m = shell.chat.0.borrow_mut();
     assert!(m.changed, "a skip-only change refreshes the name");
     assert_eq!(
@@ -459,7 +459,7 @@ fn a_skip_only_frontier_change_marks_the_chat_changed() {
     );
     m.changed = false;
     drop(m);
-    shell.pace(now);
+    shell.settle_answer(now);
     assert!(
         !shell.chat.0.borrow().changed,
         "an unchanged frontier leaves the name alone"
