@@ -34,7 +34,7 @@ pub(crate) fn heading(
     content: impl IntoReactive<SharedString>,
     size: Size,
     leading: Size,
-) -> impl IntoElement {
+) -> nsh_core::element::Text {
     text(content)
         .role(AccessibilityRole::Header)
         .font_weight(FontWeight::SEMIBOLD)
