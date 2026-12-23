@@ -2889,7 +2889,7 @@ fn chart_color_sets_repaint_the_zero_baseline() {
 fn chart_axes_area_and_all_pie_series_stay_within_their_reservations() {
     for (kind, data, expected_series_segments, expected_charge) in [
         ("area", json!([0, 1, 2]), 7, 71),
-        ("pie", json!([1, 1]), 244, 488),
+        ("pie", json!([1, 1]), 64, 488),
     ] {
         let mut scene = SceneState::begin(header()).expect("scene");
         let mut budget = GlobalBudget::default();
@@ -2956,6 +2956,56 @@ fn chart_axes_area_and_all_pie_series_stay_within_their_reservations() {
                 .expect("valid bounds")
                 .is_some(),
             "series {series} prepares under the pie cap"
+        );
+    }
+}
+
+#[test]
+fn a_pie_with_a_slice_for_every_category_fits_the_paint_limit() {
+    let mut lopsided = vec![1; 40];
+    lopsided[0] = 1_000;
+    for series in [vec![vec![1; 40]], vec![lopsided], vec![vec![1; 20]; 2]] {
+        let mut scene = SceneState::begin(header()).expect("scene");
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let mut put = vec![json!({"chart":{"id":"c","kind":"pie","box":[0,0,300,300]}})];
+        put.extend(series.iter().enumerate().map(
+            |(index, data)| json!({"series":{"id":format!("s{index}"),"in":"c","data":data}}),
+        ));
+        let commit = committed(&mut scene, &mut budget, json!({"id":"pie","put":put}));
+        let input = PrepareInput::new(
+            commit.preparation,
+            before,
+            SurfaceGeometry::default(),
+            Arc::new(Theme::default()),
+        )
+        .expect("input")
+        .with_paint_cap(Some(PaintWork::LIMITS));
+        let pie = prepare(input, &mut Measure::default(), &AtomicBool::new(false))
+            .expect("40 slices are within the paint limit");
+        let items = pie.after.items();
+        let slices: Vec<_> = items
+            .iter()
+            .flat_map(|item| item.primitives.iter())
+            .filter_map(|prim| match prim {
+                Prim::Fill { points, .. } => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slices.len(), 40);
+        let spoke = slices[0][1] - slices[0][0];
+        let radius = spoke.x.hypot(spoke.y);
+        let area: f32 = slices
+            .iter()
+            .flat_map(|points| {
+                (0..points.len()).map(|i| (points[i], points[(i + 1) % points.len()]))
+            })
+            .map(|(a, b)| (a.x * b.y - b.x * a.y) * 0.5)
+            .sum();
+        let disc = std::f32::consts::PI * radius * radius;
+        assert!(
+            (area / disc - 1.0).abs() < 0.001,
+            "the slices fill the disc: {area} of {disc}"
         );
     }
 }
