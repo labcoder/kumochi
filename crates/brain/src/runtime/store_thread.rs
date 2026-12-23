@@ -1052,6 +1052,26 @@ fn serve_op(
             purger.op_arrived(store);
             false
         }
+        StoreOp::FallBack {
+            thread,
+            run,
+            local,
+            moved,
+        } => {
+            purger.op_arriving();
+            let endpoint = local.endpoint.to_string();
+            let server = (ConnectionTag(local.tag), endpoint.as_str(), &local.model);
+            let stored = store
+                .reconnect()
+                .and_then(|()| store.fall_back(thread, run, server, &moved))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "a move to the local model wasn't stored");
+                    false
+                });
+            answer(acks, Input::FellBack { run, stored });
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::BeginTurn {
             thread,
             title,

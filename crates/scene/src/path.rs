@@ -11,6 +11,7 @@ pub(crate) const PROCEDURAL_CURVE_PIECES: usize = 16;
 pub(crate) const ROUND_RECT_SEGMENTS: usize = 29;
 pub(crate) const ELLIPSE_SEGMENTS: usize = 48;
 pub(crate) const CYLINDER_CAP_SEGMENTS: usize = 32;
+/// Arc pieces of a full circle of slices; admission reserves this many for each slice.
 pub(crate) const PIE_ARC_SEGMENTS: usize = 120;
 pub(crate) const CHART_AXES_SEGMENTS: usize = 64;
 
