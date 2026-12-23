@@ -2191,6 +2191,10 @@ impl LinkHandle {
                 ..
             } => return Err(SendDenied::Busy),
             DataToBrain::TextSubmit {
+                screen: ScreenChoice::Include { .. },
+                ..
+            } if session.io.queued => return Err(SendDenied::Busy),
+            DataToBrain::TextSubmit {
                 screen: ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..),
                 ..
             } if !TYPED_SCREEN => {

@@ -2679,6 +2679,17 @@ fn a_link_goes_with_its_drafts_first_message_only() {
     assert_eq!(chat.linked_turns(), turns([(2, "another")]));
 }
 
+/// Mutation: keep the first link when a second app comes.
+#[test]
+fn a_second_app_replaces_the_first() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    chat.link("Mail");
+    assert_eq!(chat.linked().as_deref(), Some("Mail"));
+    let _ = chat.sent(field, "first");
+    assert_eq!(chat.linked_turns(), turns([(1, "from Mail"), (1, "first")]));
+}
+
 /// Mutations: ignore the button; take the words with the link.
 #[test]
 fn a_removed_link_leaves_the_words_and_goes_nowhere() {
