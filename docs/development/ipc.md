@@ -1066,8 +1066,9 @@ requires the same build on both sides, so no older peer meets either.
 ### The app a task is linked to
 
 `DataToBrain::TaskApp { turn, app }` appends data-to-brain tag 19. It names the app that turn `turn`'s
-new task was started from. `AppName` is 1 to 64 characters on one line, with no control, direction or
-invisible character except the joiners U+200C and U+200D, checked on both sides; its `Debug` prints only a length.
+new task was started from. `AppName` is 1 to 64 characters on one line, one of them a letter or digit
+that draws, with no control, direction or invisible character from its list. The joiners U+200C and
+U+200D are allowed. It's checked on both sides, and its `Debug` prints only a length.
 
 - The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
   `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). The next typed turn or the
