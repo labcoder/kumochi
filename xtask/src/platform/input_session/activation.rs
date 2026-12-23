@@ -241,12 +241,19 @@ impl Activation {
             })
     }
 
-    /// Whether to keep waiting for the fixture's root to come to the front: all else is calm, the
-    /// pointer is on its point, and the front is empty or another window of the fixture's process.
+    /// Whether to keep waiting for the click to finish: for the fixture's root to come to the front,
+    /// and for the EDIT to let go of the mouse, which it holds from the button-down it counts until
+    /// it handles the button-up. All else is calm, the pointer is on its point, and the front is
+    /// empty or a window of the fixture's process.
     pub(crate) fn awaits_root(&self, look: Look, foreground: Owner) -> bool {
-        self.calm(look)
+        let pressed = look.capture == Some(self.edit);
+        let released = Look {
+            capture: look.capture.filter(|_| !pressed),
+            ..look
+        };
+        self.calm(released)
             && look.cursor == self.point
-            && foreground != self.root
+            && (pressed || foreground != self.root)
             && (foreground.pid == 0 || foreground.pid == self.root.pid)
     }
 
@@ -498,6 +505,37 @@ mod tests {
             ),
         ] {
             assert!(!activation.awaits_root(look, null), "{case}");
+        }
+    }
+
+    /// Clicked: the button-down can be counted before the button-up is handled, and until then the
+    /// EDIT holds the mouse, whichever of the fixture's windows is in front.
+    #[test]
+    fn the_confirm_waits_out_only_the_edits_own_capture() {
+        let activation = upto(3);
+        let null = Owner { window: 0, pid: 0 };
+        let held = |capture| Look {
+            capture: Some(capture),
+            ..CALM
+        };
+        for (case, foreground) in [("root", ROOT), ("EDIT", EDIT), ("nothing", null)] {
+            let own = held(EDIT);
+            assert!(activation.awaits_root(own, foreground), "{case} in front");
+            for capture in [FOREIGN, ROOT, Owner { pid: 77, ..EDIT }] {
+                assert!(
+                    !activation.awaits_root(held(capture), foreground),
+                    "{case} in front, {capture:?} holding the mouse"
+                );
+            }
+        }
+        assert!(
+            !activation.awaits_root(held(EDIT), FOREIGN),
+            "foreign front"
+        );
+
+        for (look, confirmed) in [(held(EDIT), false), (CALM, true)] {
+            let confirm = upto(3).confirm(look, RECEIVED, ROOT);
+            assert_eq!(confirm.is_ok(), confirmed, "{look:?}");
         }
     }
 
