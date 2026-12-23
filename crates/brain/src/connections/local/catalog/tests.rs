@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
+use kumochi_protocol::constants::OLDEST_OLLAMA;
 use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use super::{
     CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, Offered, listed, lists, offers,
@@ -61,7 +62,7 @@ async fn listing(response: Vec<u8>) -> Result<Vec<Entry>, Failure> {
         endpoint,
         &Fence::default(),
         &Budget::default(),
-        CATALOG_DEADLINE,
+        Instant::now() + CATALOG_DEADLINE,
     )
     .await;
     timeout(BOUND, server)
@@ -97,7 +98,7 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
         endpoint,
         &Fence::default(),
         &Budget::default(),
-        CATALOG_DEADLINE,
+        Instant::now() + CATALOG_DEADLINE,
     )
     .await;
     assert_eq!(
@@ -664,6 +665,103 @@ async fn the_list_may_hold_its_cap_of_entries_counted_before_any_is_skipped() {
     assert_eq!(check(ok(&entries(repeated))).await, Err(Failure::Protocol));
 }
 
+/// An Ollama too old to answer is never taken as one that can. A version that can't be compared, or a
+/// server that gives none, is no reason to refuse it. Nor is an old one from a server that only
+/// imitates Ollama, however closely, unless it fails on the name a run would use. One whose list
+/// gives a size isn't asked.
+#[tokio::test]
+async fn an_ollama_too_old_to_answer_is_refused() {
+    let about = |version: &str| ok(&format!(r#"{{"version":"{version}"}}"#));
+    let entry = |id: &str| ok(&format!(r#"{{"data":[{{"id":"{id}"}}]}}"#));
+    let yes = Ok((Listed::Yes, None));
+    for old in ["0.17.7", "0.9.99", "0.17.8-rc1"] {
+        for greeting in [ok("<html>Another server</html>"), status(404)] {
+            let (found, asked) = listed_by(vec![entry("m"), about(old), greeting]).await;
+            assert_eq!(found, yes, "{old}");
+            assert_eq!(
+                starts(&asked),
+                ["GET /v1/models", "GET /api/version", "GET /"]
+            );
+        }
+        for (shown, expected) in [
+            (status(500), Err(Failure::OldOllama)),
+            (status(404), yes),
+            (status(405), yes),
+            (status(429), yes),
+            (status(503), yes),
+            (ok(r#"{"details":{}}"#), yes),
+            (ok("shown"), yes),
+        ] {
+            let said = String::from_utf8_lossy(&shown).into_owned();
+            let greeting = ok("Ollama is running");
+            let answers = vec![entry("m"), about(old), greeting, shown];
+            let (found, asked) = listed_by(answers).await;
+            assert_eq!(found, expected, "{old}, {said}");
+            assert_eq!(
+                starts(&asked),
+                [
+                    "GET /v1/models",
+                    "GET /api/version",
+                    "GET /",
+                    "POST /api/show"
+                ]
+            );
+            assert!(asked[3].ends_with(r#"{"model":"m:local"}"#), "{}", asked[3]);
+        }
+    }
+    let compared = [OLDEST_OLLAMA, "0.18.0-rc0", "0.40.19", "1.0.0"].map(about);
+    let unknown = ["0.0.0", "0.17", "0.1.2.3", "dev", ""].map(about);
+    let unread = [
+        ok(r#"{"version":17}"#),
+        ok("{}"),
+        status(404),
+        status(500),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n{\"ver".to_vec(),
+    ];
+    for answer in compared.into_iter().chain(unknown).chain(unread) {
+        let said = String::from_utf8_lossy(&answer).into_owned();
+        let (found, asked) = listed_by(vec![entry("m"), answer]).await;
+        assert_eq!(found, yes, "{said}");
+        assert_eq!(starts(&asked), ["GET /v1/models", "GET /api/version"]);
+    }
+    let sized = ok(r#"{"data":[{"id":"m","meta":{"n_ctx":8192}}]}"#);
+    let (found, asked) = listed_by(vec![sized]).await;
+    assert_eq!(found, Ok((Listed::Yes, Some(8_192))));
+    assert_eq!(starts(&asked), ["GET /v1/models"]);
+    let (found, asked) = listed_by(vec![entry("other")]).await;
+    assert_eq!(found, Ok((Listed::No, None)));
+    assert_eq!(starts(&asked), ["GET /v1/models"]);
+}
+
+/// A server removed while its version is asked ends the check, rather than passing as new enough.
+#[tokio::test]
+async fn a_server_removed_while_its_version_is_asked_is_retired() {
+    let (listener, endpoint) = listener().await;
+    let (fence, budget) = (Fence::default(), Budget::default());
+    let removing = async {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        let list = ok(r#"{"data":[{"id":"m"}]}"#);
+        stream.write_all(&list).await.expect("write");
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let asked = read_request(&mut stream).await;
+        assert!(asked.starts_with(b"GET /api/version "));
+        fence.revoke();
+    };
+    let model = id("m");
+    let (found, ()) = tokio::join!(lists(endpoint, &fence, &budget, &model), removing);
+    assert_eq!(found, Err(Failure::Retired));
+}
+
+/// What a server that answers each of `answers` in turn lists for `m`, and the requests it got.
+async fn listed_by(answers: Vec<Vec<u8>>) -> (Result<(Listed, Option<u32>), Failure>, Vec<String>) {
+    let (endpoint, server) = answering(answers).await;
+    let (fence, budget) = (Fence::default(), Budget::default());
+    let found = lists(endpoint, &fence, &budget, &id("m")).await;
+    let asked = timeout(BOUND, server).await.expect("served");
+    (found, asked.expect("server"))
+}
+
 /// What a server that answers each of `answers` in turn offers, and the requests it got.
 async fn offered_by(answers: Vec<Vec<u8>>) -> (Result<Vec<Offered>, Failure>, Vec<String>) {
     let (endpoint, server) = answering(answers).await;
@@ -805,8 +903,14 @@ async fn a_silent_server_ends_the_check_at_its_deadline() {
         stream.read(&mut rest).await.unwrap_or(0)
     });
     let deadline = Duration::from_millis(300);
-    let started = tokio::time::Instant::now();
-    let ids = listed(endpoint, &Fence::default(), &Budget::default(), deadline).await;
+    let started = Instant::now();
+    let ids = listed(
+        endpoint,
+        &Fence::default(),
+        &Budget::default(),
+        started + deadline,
+    )
+    .await;
     assert_eq!(ids, Err(Failure::Deadline));
     assert!(
         started.elapsed() < deadline + QUIET,
@@ -837,7 +941,7 @@ async fn a_spent_budget_or_a_retired_server_checks_nothing() {
     ] {
         let (listener, endpoint) = listener().await;
         assert_eq!(
-            listed(endpoint, &fence, &budget, CATALOG_DEADLINE).await,
+            listed(endpoint, &fence, &budget, Instant::now() + CATALOG_DEADLINE).await,
             Err(failure)
         );
         assert!(
@@ -866,7 +970,15 @@ async fn a_server_retired_mid_list_is_closed() {
     let fence = Fence::default();
     let check = tokio::spawn({
         let fence = fence.clone();
-        async move { listed(endpoint, &fence, &Budget::default(), CATALOG_DEADLINE).await }
+        async move {
+            listed(
+                endpoint,
+                &fence,
+                &Budget::default(),
+                Instant::now() + CATALOG_DEADLINE,
+            )
+            .await
+        }
     });
     timeout(BOUND, wrote).await.expect("wrote").expect("server");
     fence.revoke();

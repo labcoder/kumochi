@@ -1068,6 +1068,7 @@ a cloud recovery:
 | `Incomplete` | `LocalIncomplete` |
 | `Protocol` | `LocalUnreadable` |
 | `Unreachable` | `LocalNotAnswering` |
+| `OldOllama` | `LocalOllamaOld` |
 | `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
 
 `Unreachable` means nothing accepted the connection within its 3 s cap, so nothing was sent: the
@@ -1150,6 +1151,24 @@ sequenceDiagram
   `llama-server` lists `["text","image","video"]` with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
+- **An Ollama too old to answer.** Every request to Ollama uses a name that Ollama before v0.18.0 refuses
+  (below), so an older one would list its model and then fail each turn. The check therefore reads
+  `GET /api/version` in what's left of its 5 s, and a version under `OLDEST_OLLAMA`
+  (`protocol::constants`) ends it as `LocalOllamaOld`, never Ready. The sentence names that same version.
+  - Only a listed model whose entry gives no context size leads to the question. `llama-server` gives
+    one, so it isn't asked.
+  - Some other servers answer Ollama's paths with an old version of their own, as KoboldCpp does with
+    `0.7.0`, and Applerum greets with `Ollama is running` too. So an old version counts only when `GET /`
+    gives that greeting and `POST /api/show` then answers the name a run would use, `<id>:local`, with
+    500. That's what Ollama from 0.5.4 to 0.17.7 says of a name it can't read (0.17.7 seen, the others
+    from its source).
+  - Any other answer isn't counted: a 404 only says the name is unknown, and a 429 or 503 says nothing
+    of it. By its source an Ollama as old as 0.5.0 answers 404, so it still shows Ready and then fails
+    each turn.
+  - Accepted limit: another server with an old version and the same greeting that answers 500 there for
+    a reason of its own is called an old Ollama too, until a check it answers otherwise.
+  - Anything but three numbers, a development build's `0.0.0`, and a server that refuses the path or
+    doesn't answer it all count as new enough.
 - **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then
   `/api/tags` for the address in Settings, saved or not, both within one 5 s deadline
   (`catalog::offers`). It saves nothing and leaves the saved server and its check alone. It's refused

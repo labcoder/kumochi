@@ -172,6 +172,8 @@ pub fn decide(runs: &Runs, admission: Admission, draft: &str) -> Decision {
 pub struct ScreenCheck {
     /// [`Runs::revision`] when ticked.
     pub target: u64,
+    /// [`Runs::chat_clears`] when ticked.
+    pub clears: u64,
     /// The pair's [`Session::generation`].
     pub pair: u64,
     /// [`LinkHandle::choice_revision`].
@@ -181,10 +183,13 @@ pub struct ScreenCheck {
 }
 
 impl ScreenCheck {
-    /// Whether the check still stands at `now`: another target, pair or link choice clears it.
-    /// A moved offer doesn't; it refuses the send instead.
+    /// Whether the check still stands at `now`: another target, pair or link choice, or its chat
+    /// cleared, clears it. A moved offer doesn't; it refuses the send instead.
     pub fn stands(self, now: Self) -> bool {
-        (self.target, self.pair, self.choice) == (now.target, now.pair, now.choice)
+        Self {
+            notice: now.notice,
+            ..self
+        } == now
     }
 
     /// The check's one use, at a send decided in context `now`. `Now` takes it under the offer
