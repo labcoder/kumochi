@@ -43,10 +43,6 @@ pub(crate) struct ReminderLine {
 /// edit: an edit made on an older one is sent the draft again, unmerged.
 const UNSEEN: usize = 8;
 
-/// Sources a box remembers posting from: a clear for an older one finds no record and is decided
-/// as if an edit hadn't said its range.
-const POSTED: usize = 8;
-
 /// Whether a box's field may be typed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -97,9 +93,11 @@ pub(crate) struct BoxEditor {
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
     at: Stored<Option<Source>>,
-    /// The sources the field posted from, and what its edits since made of the words it held at
-    /// each: a clear names the one its press was made at. A write keeps only those whose words
-    /// were gone before it.
+    /// The source of the last edit that emptied the field: an erase after a clear's `if_at` and
+    /// before a new draft proves that draft a rewrite, not the sent words plus an append.
+    erased: Stored<Option<Source>>,
+    /// The sources the field sent from since its last write, and what its edits since made of
+    /// the words it held at each: a clear names the one its press was made at.
     posted: Stored<Vec<(Source, Sent)>>,
     /// The slot and pane the current editor entered with.
     entered: Stored<Option<(SlotKey, Pane)>>,
@@ -335,6 +333,7 @@ impl BoxEditor {
                 signal(1),
                 stored(None),
                 stored(None),
+                stored(None),
                 stored(Vec::new()),
                 stored(None),
                 stored(None),
@@ -360,6 +359,7 @@ impl BoxEditor {
             written,
             id,
             at,
+            erased,
             posted,
             entered,
             left,
@@ -391,6 +391,7 @@ impl BoxEditor {
             took,
             id,
             at,
+            erased,
             posted,
             entered,
             left,
@@ -455,15 +456,22 @@ impl BoxEditor {
         });
         if let Some(at) = at {
             let words = self.draft.get_untracked();
+            let sent = Sent::Whole(units(&words));
+            let input = input(at, words);
+            // Only these send words a clear then takes off.
+            let sends = matches!(
+                input,
+                BoxInput::Press { .. }
+                    | BoxInput::PressAgain { .. }
+                    | BoxInput::Resume { .. }
+                    | BoxInput::Confirm { .. }
+            );
             self.posted.with(|posted| {
-                if posted.iter().all(|(source, _)| *source != at) {
-                    if posted.len() == POSTED {
-                        posted.remove(0);
-                    }
-                    posted.push((at, Sent::Whole(units(&words))));
+                if sends && posted.iter().all(|(source, _)| *source != at) {
+                    posted.push((at, sent));
                 }
             });
-            self.post(input(at, words));
+            self.post(input);
         }
         at.is_some()
     }
@@ -487,6 +495,7 @@ impl BoxEditor {
         });
         self.id.replace(Some(id));
         self.at.replace(None);
+        self.erased.replace(None);
         self.posted.with(Vec::clear);
         self.reminder.set(None);
         self.shows_left.set(false);
@@ -599,18 +608,20 @@ impl BoxEditor {
             (Some(cond), Some(sent)) if cond != at => {
                 let fate = self.posted.with(|posted| {
                     let found = posted.iter().find(|(source, _)| *source == cond);
-                    found.map_or(Sent::Unknown, |(_, fate)| *fate)
+                    found.map(|(_, fate)| *fate)
                 });
-                let draft = self.draft.get_untracked();
-                match fate {
-                    Sent::Replaced if !draft.is_empty() => {
+                let rewritten = fate == Some(Sent::Replaced) || self.rewritten_since(cond);
+                self.draft.with_untracked(|draft| match fate {
+                    _ if rewritten && !draft.is_empty() => {
                         Answer::Applied(Source { edits: 1, ..fresh })
                     }
-                    // shortcut: after an edit that didn't say its range, a draft that begins
-                    // with the sent words is taken for them and an append, so one retyped over
-                    // them loses them (sent "a", retyped as "apple", keeps "pple"). Decline
-                    // instead once both desktops' fields say what each edit replaced.
-                    Sent::Whole(_) | Sent::Unknown => match draft.strip_prefix(sent) {
+                    Some(Sent::Broken) => Answer::Declined(at),
+                    // shortcut: with no word of what the edits replaced (none said its range,
+                    // or a write landed since), a draft that begins with the sent words is
+                    // taken for them and an append, so one retyped over them loses them (sent
+                    // "a", retyped as "apple", keeps "pple"). Decline instead once both
+                    // desktops' fields say what each edit replaced.
+                    _ => match draft.strip_prefix(sent) {
                         Some(rest) => {
                             let rest = rest.trim_start().to_owned();
                             let edits = u32::from(!rest.is_empty());
@@ -619,8 +630,7 @@ impl BoxEditor {
                         }
                         None => Answer::Declined(at),
                     },
-                    Sent::Replaced | Sent::Broken => Answer::Declined(at),
-                }
+                })
             }
             (Some(cond), None) if write.late => {
                 if cond.editor != at.editor || cond.basis != at.basis {
@@ -665,9 +675,8 @@ impl BoxEditor {
     fn answer(self, write: &Write, answer: Answer, anchor: Option<(u64, String, String)>) {
         if let Answer::Applied(source) = answer {
             self.took.replace(write.words.as_str().to_owned());
-            // A write changes the words under every range; that the sent ones were gone stays so.
-            self.posted
-                .with(|posted| posted.retain(|(_, sent)| *sent == Sent::Replaced));
+            // A write changes the words under every range.
+            self.posted.with(Vec::clear);
             self.anchor.replace(anchor);
             self.left.replace(None);
             self.reminder.set(None);
@@ -813,12 +822,11 @@ impl BoxEditor {
         if splice.is_none() && self.draft.with_untracked(|d| d == text) {
             return false;
         }
+        let before = self.draft.with_untracked(|draft| units(draft));
         self.posted.with(|posted| {
-            self.draft.with_untracked(|before| {
-                for (_, sent) in posted {
-                    *sent = sent.after(before, text, splice);
-                }
-            });
+            for (_, sent) in posted {
+                *sent = sent.after(before, splice);
+            }
         });
         let at = self.at.with(|at| {
             if let Some(at) = at {
@@ -829,6 +837,7 @@ impl BoxEditor {
         if text.is_empty()
             && let Some(at) = at
         {
+            self.erased.replace(Some(at));
             self.reminder.set(None);
             self.post(BoxInput::Emptied { source: at });
         }
@@ -908,6 +917,16 @@ impl BoxEditor {
                 words: text.into(),
             });
         }
+    }
+
+    /// Whether the field was emptied after `clear`'s source and filled since, so it holds a
+    /// replacement draft rather than the sent words with an append.
+    fn rewritten_since(self, clear: Source) -> bool {
+        self.erased.get().is_some_and(|erased| {
+            erased.editor == clear.editor
+                && erased.basis == clear.basis
+                && erased.edits > clear.edits
+        })
     }
 
     /// Send, or an Enter that went down anew ([`answers`]), with words, on the image the box

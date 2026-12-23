@@ -409,6 +409,49 @@ fn an_erase_before_the_press_leaves_an_appended_draft_to_the_clear() {
     assert_eq!(field.draft.get_untracked(), "pple");
 }
 
+/// An erase stays known however many presses follow it: with the first send still out, the box
+/// is emptied and then typed in and pressed again and again, each press from a new source that
+/// custody refuses as busy. The first send's clear still keeps the new draft whole, though it
+/// begins with the sent word. Mutation: keep what the field erased in a list that later presses
+/// push it out of.
+#[test]
+fn a_clear_keeps_a_retyped_draft_after_many_later_presses() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("a"));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    assert!(field.edited(""));
+    for typed in [
+        "a",
+        "ap",
+        "app",
+        "appl",
+        "apple",
+        "apple ",
+        "apple p",
+        "apple pi",
+        "apple pie",
+    ] {
+        assert!(field.edited(typed));
+        field.press(Seen::default());
+    }
+    assert_eq!(desk.posted.borrow().len(), 10, "an erase and nine presses");
+    let clear = desk.custody.sent(permit, 1, "a".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "a".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "apple pie");
+}
+
 /// Sent words the field erased stay gone for their clear when another write reaches the field
 /// first: the words that write brought are kept whole, though they begin with the sent ones.
 /// Mutation: forget what the field erased once a write lands.
@@ -518,11 +561,12 @@ fn a_late_clear_removes_only_the_original_sent_range() {
 /// The sent words go only while every edit since the press left them whole at the start of the
 /// field; replaced, the draft is new words and stays, counted as an edit; changed in part, the
 /// clear declines. Ranges count UTF-16 units, so one emoji is two. Mutations: count characters,
-/// take the last edit's range for all of them, or strip a prefix a paste cut into.
+/// take the last edit's range for all of them, strip a prefix a paste cut into, or forget what
+/// an edit showed when the next says nothing.
 #[test]
 fn a_clear_follows_what_each_edit_replaced() {
     let (grin, twice) = ("\u{1F600}", "\u{1F600}\u{1F600}");
-    let rows: [(&str, &[Edit<'_>], Option<u32>, &str); 8] = [
+    let rows: [(&str, &[Edit<'_>], Option<u32>, &str); 9] = [
         // Added after an emoji, and the second of two emoji typed over itself.
         (grin, &[("\u{1F600}!", Some((2, 2, 1)))], Some(1), "!"),
         (twice, &[(twice, Some((2, 4, 2)))], None, twice),
@@ -563,6 +607,9 @@ fn a_clear_follows_what_each_edit_replaced() {
             Some(1),
             "apple",
         ),
+        // One letter of them typed over itself, then an append that said nothing: what the
+        // first edit showed stays shown.
+        ("ab", &[("ab", Some((0, 1, 1))), ("abc", None)], None, "abc"),
     ];
     for (row, (sent, edits, answer, left)) in rows.into_iter().enumerate() {
         assert_eq!(
