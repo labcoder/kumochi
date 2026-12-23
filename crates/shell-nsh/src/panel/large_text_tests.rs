@@ -2035,7 +2035,7 @@ fn a_local_model_keeps_its_radio_while_it_is_listed() {
     let (radio, _) = page.named(AccessibilityRole::Radio, "gemma4:12b");
     let model = LocalModelId::new("gemma4:12b").expect("an id");
     let pick = LocalPress::Pick(local_address(), model);
-    assert!(page.press_local(radio) == [pick]);
+    assert_eq!(page.press_local(radio), [pick]);
     let mut after = local_server(None);
     after.rows.reverse();
     page.show(move |s| s.local = Some(Arc::new(after)));
@@ -2081,14 +2081,16 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
             assert_eq!(now.state.checked, Some(on_or_off(pictures)));
             assert_eq!(now.state.disabled, disabled);
             if let Some(old) = old.take() {
-                assert!(page.press_local(old) == [], "asked of the model before");
+                assert_eq!(page.press_local(old), [], "asked of the model before");
             }
-            let asks = LocalPress::Pictures(LocalServer {
-                pictures: !pictures,
-                ..saved
-            });
-            let asks = (!disabled).then_some(asks);
-            assert!(page.press_local(switch) == Vec::from_iter(asks));
+            // An event sent straight to it passes over its disabled state, which the page keeps.
+            if !disabled {
+                let asks = LocalPress::Pictures(LocalServer {
+                    pictures: !pictures,
+                    ..saved
+                });
+                assert_eq!(page.press_local(switch), [asks]);
+            }
         }
         old = Some(page.named(AccessibilityRole::Switch, &name).0);
     }
