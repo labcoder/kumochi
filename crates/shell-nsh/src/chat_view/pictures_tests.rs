@@ -378,6 +378,15 @@ impl Mounted {
         self.settle();
     }
 
+    fn key(&mut self, name: &'static str) {
+        let mut key = KeyEvent::default();
+        key.key = name.into();
+        let key = EventPayload::Key(key);
+        let list = self.list();
+        assert!(self.core.component_event(list, EventKind::KeyDown, &key));
+        self.settle();
+    }
+
     /// Presses `button` and leaves what follows to the next turns.
     fn tap(&mut self, button: &str) {
         let id = self.button(button).expect("the button shows");
@@ -1198,8 +1207,8 @@ fn low(m: &mut Mounted, label: &str) {
     assert!((below(m, label) + 10.0).abs() < 0.5, "{label} is in view");
 }
 
-#[test]
-fn a_pressed_button_stays_in_view_when_its_card_changes_height() {
+/// A drawn diagram with long code, `label`'s button near the list's lower edge, and where that is.
+fn drawn_low(label: &str) -> (Mounted, HashMap<NodeId, f32>) {
     let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
     let answer = [lines(0, 10), fenced(&long), lines(10, 30)].join("\n\n");
     let mut m = Mounted::new(&[&answer]);
@@ -1207,8 +1216,14 @@ fn a_pressed_button_stays_in_view_when_its_card_changes_height() {
     bring(&mut m, 0.0, "Line 9 ", 0.0);
     let asked = m.next();
     m.answer(asked, limited([440, 100]));
+    low(&mut m, label);
+    let at = m.offsets.clone();
+    (m, at)
+}
 
-    low(&mut m, "Show code");
+#[test]
+fn a_pressed_button_stays_in_view_when_its_card_changes_height() {
+    let (mut m, _) = drawn_low("Show code");
     m.press("Show code");
     assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
 
@@ -1238,11 +1253,7 @@ fn a_reader_who_moves_on_is_left_there_when_the_larger_picture_lands() {
     low(&mut m, "Larger");
     m.press("Larger");
     let asked = m.next();
-    let mut key = KeyEvent::default();
-    key.key = "PageUp".into();
-    let key = EventPayload::Key(key);
-    assert!(m.core.component_event(m.list(), EventKind::KeyDown, &key));
-    m.settle();
+    m.key("PageUp");
     let left = m.offsets.clone();
     m.answer(asked, limited([880, 200]));
     assert_eq!(m.offsets, left);
@@ -1250,20 +1261,52 @@ fn a_reader_who_moves_on_is_left_there_when_the_larger_picture_lands() {
 
 #[test]
 fn a_second_press_drops_the_scroll_for_the_first() {
-    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
-    let answer = [lines(0, 10), fenced(&long), lines(10, 30)].join("\n\n");
-    let mut m = Mounted::new(&[&answer]);
-    m.scroll_to(0.0);
-    bring(&mut m, 0.0, "Line 9 ", 0.0);
-    let asked = m.next();
-    m.answer(asked, limited([440, 100]));
-    low(&mut m, "Show code");
-    let before = m.offsets.clone();
+    for turns in 1..=2 {
+        let (mut m, before) = drawn_low("Show code");
+        m.tap("Show code");
+        for _ in 0..turns {
+            m.turn();
+        }
+        assert_eq!(m.offsets, before, "not scrolled yet");
+        m.press("Show picture");
+        assert!((below(&m, "Show code") + 10.0).abs() < 0.5);
+        assert_eq!(m.offsets, before, "after {turns}");
+    }
+}
 
+#[test]
+fn a_reader_who_moves_as_the_code_is_measured_is_left_there() {
+    let (mut m, before) = drawn_low("Show code");
     m.tap("Show code");
     m.turn();
-    m.press("Show picture");
-    assert!((below(&m, "Show code") + 10.0).abs() < 0.5);
+    m.turn();
+    assert_eq!(m.offsets, before, "not scrolled yet");
+    m.key("Home");
+    assert_eq!(m.offsets[&m.list()], 0.0);
+}
+
+#[test]
+fn the_code_shows_its_button_while_a_larger_picture_is_still_to_come() {
+    let (mut m, _) = drawn_low("Larger");
+    m.press("Larger");
+    let _asked = m.next();
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+}
+
+/// The model's rows change before the list has them, so what was measured is no longer the place.
+#[test]
+fn rows_that_changed_since_the_press_drop_its_scroll() {
+    let (mut m, before) = drawn_low("Show code");
+    m.tap("Show code");
+    m.turn();
+    m.shell.chat.fixture_update(|_, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        let delta = "Later".into();
+        runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+    });
+    m.settle();
     assert_eq!(m.offsets, before);
 }
 

@@ -140,8 +140,6 @@ pub(super) fn card(
 
     let of = source.clone();
     let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
-    let under = element_ref();
-    let act = kept_in_view(under, pictures, source.clone(), form, at);
     let grows = computed(move || {
         let natural = shown.with(|shown| shown.as_ref().map(|shown| shown.natural));
         let sizes = boxes.get().zip(natural);
@@ -174,10 +172,18 @@ pub(super) fn card(
         });
     });
     let words = Rc::clone(strings);
+    let (list, height, under) = (use_context::<List>(), stored(Points(0.0)), element_ref());
     view()
         .w_full()
         .element_ref(&frame)
-        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            width.set(bounds.size.width);
+            if height.replace(bounds.size.height) != bounds.size.height
+                && let Some((list, at)) = list.zip(at.get_untracked())
+            {
+                list.keep_in_view(at, under);
+            }
+        })
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
@@ -191,58 +197,35 @@ pub(super) fn card(
                     let sized = grows.get() || large.get().is_some();
                     sized && face.with(Option::is_some)
                 };
-                buttons(&words, act, reads, large, computed(sized)).element_ref(&under)
+                let buttons = buttons(&words, pictures, at, reads, large, computed(sized));
+                view().element_ref(&under).child(buttons)
             },
         ))
-}
-
-/// What a press on one of `row`'s buttons does: the card's height changes, at once or when the
-/// picture it asks for is drawn, and the list then shows `row`.
-fn kept_in_view(
-    row: ElementRef,
-    pictures: Pictures,
-    source: Written,
-    form: Memo<Option<Form>>,
-    at: Memo<Option<Place>>,
-) -> impl Fn(fn(Pictures, Place)) + Copy + 'static {
-    let (list, pressed) = (use_context::<List>(), stored(None));
-    let show = move || {
-        if let Some((list, press)) = list.zip(pressed.replace(None)) {
-            list.keep_in_view(row, press);
-        }
-    };
-    let settled = computed(move || {
-        form.get()
-            .is_some_and(|form| pictures.settled(&source, form))
-    });
-    effect(move || {
-        if settled.get() {
-            show();
-        }
-    });
-    move |act: fn(Pictures, Place)| {
-        let Some(at) = at.get_untracked() else {
-            return;
-        };
-        pressed.replace(list.map(List::press));
-        act(pictures, at);
-        if settled.get_untracked() {
-            show();
-        }
-    }
 }
 
 /// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
 fn buttons(
     words: &Rc<Strings>,
-    act: impl Fn(fn(Pictures, Place)) + Copy + 'static,
+    pictures: Pictures,
+    at: Memo<Option<Place>>,
     reads: Memo<bool>,
     large: Memo<Option<Place>>,
     sized: Memo<bool>,
-) -> nsh_core::element::View {
+) -> impl IntoElement + use<> {
     let word = {
         let words = Rc::clone(words);
         move |text| words.get(text)
+    };
+    let list = use_context::<List>();
+    let press = move |act: fn(Pictures, Place)| {
+        move || {
+            if let Some(at) = at.get_untracked() {
+                if let Some(list) = list {
+                    list.pressed(at);
+                }
+                act(pictures, at);
+            }
+        }
     };
     let code = word.clone();
     let code = move || {
@@ -258,7 +241,7 @@ fn buttons(
         .child(
             compact(code, Kind::Link, || false)
                 .ml(px(-COMPACT_LINK_INSET))
-                .on_press(move || act(Pictures::turn)),
+                .on_press(press(Pictures::turn)),
         )
         .child(when(
             move || sized.get(),
@@ -271,7 +254,7 @@ fn buttons(
                         Text::ChatLarger
                     })
                 };
-                compact(size, Kind::Link, || false).on_press(move || act(Pictures::resize))
+                compact(size, Kind::Link, || false).on_press(press(Pictures::resize))
             },
         ))
 }

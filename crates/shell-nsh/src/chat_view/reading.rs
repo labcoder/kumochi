@@ -10,6 +10,7 @@ use nsh_core::{KeyEvent, ListScrollPosition, keymap::Modifiers};
 
 use crate::ui::control::RING_REACH;
 
+use super::pictures::Place;
 use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
 };
@@ -42,20 +43,6 @@ impl ScrollIntent {
             Self::FollowAtEnd => HistoryEdge::Newer,
         }
     }
-}
-
-/// One press, and what had moved the reader by then.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Press(u64, u64);
-
-/// Scrolls `list` by `distance` from `position`.
-fn scroll_by(list: ElementRef, position: ListScrollPosition, distance: f32) {
-    list.scroll_to_index(
-        position.index,
-        percentage(0.0),
-        px(-position.offset.0 - distance),
-        false,
-    );
 }
 
 impl List {
@@ -285,8 +272,8 @@ impl List {
 
     pub(super) fn invalidate(self) -> u64 {
         self.serial.with(|s| {
-            *s = s.wrapping_add(1);
-            *s
+            *s = (s.0.wrapping_add(1), None);
+            s.0
         })
     }
 
@@ -484,7 +471,7 @@ impl List {
         let visit = self.visit.get_untracked();
         let width = self.width.get_untracked();
         let height = self.height.get_untracked();
-        let serial = self.serial.get();
+        let (serial, _) = self.serial.get();
         let measured = self.element.measure_scroll_position();
         let end =
             (toward == HistoryEdge::Newer).then(|| (self.element.measure(), self.bottom.measure()));
@@ -514,7 +501,7 @@ impl List {
             };
             if self.active.get_untracked()
                 && self.visit.get_untracked() == visit
-                && self.serial.get() == serial
+                && self.serial.get().0 == serial
                 && self.width.get_untracked() == width
                 && self.height.get_untracked() == height
                 && c.life.get_untracked() == life
@@ -569,7 +556,12 @@ impl List {
             let distance = if down { height.0 } else { -height.0 };
             self.keyboard_scroll(intent, move |list| {
                 if let Some(position) = position {
-                    scroll_by(list, position, distance);
+                    list.scroll_to_index(
+                        position.index,
+                        percentage(0.0),
+                        px(-position.offset.0 - distance),
+                        false,
+                    );
                 } else if down {
                     list.scroll_to_end(false);
                 } else {
@@ -579,40 +571,43 @@ impl List {
         });
     }
 
-    /// Counts a press whose button [`List::keep_in_view`] is to show.
-    pub(super) fn press(self) -> Press {
-        self.conversation.pictures.press();
-        self.latest_press()
+    /// Notes a press that changes the height of the diagram's card at `place`.
+    pub(super) fn pressed(self, place: Place) {
+        let rows = self.conversation.page.with_untracked(|p| p.mapping);
+        self.serial.with(|s| s.1 = Some((place, rows)));
     }
 
-    fn latest_press(self) -> Press {
-        Press(self.conversation.pictures.presses(), self.serial.get())
-    }
-
-    /// Scrolls just far enough to show all of `part` and a focus ring around it, as the next commit
-    /// lays it out. Nothing moves if there has been another press since `press`, if the reader has
-    /// moved, or while the list follows its end, which keeps what is above the end where it is.
-    pub(super) fn keep_in_view(self, part: ElementRef, press: Press) {
+    /// Scrolls just far enough to show `buttons` and a focus ring around them, once the card at
+    /// `place` has the height its press gave it. Another press, a move by the reader or new rows
+    /// drop that, and a list following its end keeps what is above it in place already.
+    pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
+        let (serial, pressed) = self.serial.get();
+        let Some((_, rows)) = pressed.filter(|(pressed, _)| *pressed == place) else {
+            return;
+        };
+        self.serial.with(|s| s.1 = None);
         let position = self.element.measure_scroll_position();
-        let (part, list) = (part.measure(), self.element.measure());
+        let (buttons, list) = (buttons.measure(), self.element.measure());
         spawn(async move {
-            let (Some(position), Some(part), Some(list)) = (position.await, part.await, list.await)
+            let (Some(at), Some(buttons), Some(list)) = (position.await, buttons.await, list.await)
             else {
                 return;
             };
-            if !self.active.get_untracked()
-                || self.latest_press() != press
-                || self.following_newest()
-            {
+            let same = self.serial.get() == (serial, None) && self.current_mapping() == Some(rows);
+            if !same || !self.active.get_untracked() || self.following_newest() {
                 return;
             }
-            let top = part.page.y.0 - RING_REACH - (list.page.y.0 + LIST_TOP);
-            let bottom = part.page.y.0 + part.frame.size.height.0 + RING_REACH
-                - (list.page.y.0 + list.frame.size.height.0);
-            let distance = if bottom > 0.0 { bottom } else { top.min(0.0) };
-            if distance != 0.0 {
-                self.keyboard_scroll(ScrollIntent::for_motion(px(distance)), move |list| {
-                    scroll_by(list, position, distance);
+            let top = buttons.page.y - list.page.y - px(LIST_TOP + RING_REACH);
+            let below = buttons.page.y + buttons.frame.size.height + px(RING_REACH)
+                - (list.page.y + list.frame.size.height);
+            let distance = if below.0 > 0.0 {
+                below
+            } else {
+                top.min(px(0.0))
+            };
+            if distance.0 != 0.0 {
+                self.keyboard_scroll(ScrollIntent::for_motion(distance), move |list| {
+                    list.scroll_to_index(at.index, percentage(0.0), -at.offset - distance, false);
                 });
             }
         });
