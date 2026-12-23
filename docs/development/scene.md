@@ -223,8 +223,8 @@ drawing is written and those steps are prepared it counts by its reserved card, 
 step can fill it. A later edit doesn't make it unwritten. The first search counts prepared steps
 too, so an older drawing never grows into a newer one through a step that was already known.
 
-A kept drawing that isn't on screen yet also counts the older drawings of its own run that show no
-ink yet, because their entrance is delayed or their first step hasn't started. Its first ink waits
+A kept drawing that isn't on screen yet, or that a stage change places afresh, also counts the
+older drawings of its own run that show no ink yet, because their entrance is delayed or their first step hasn't started. Its first ink waits
 while one of them has unprepared steps or is still replacing another drawing, for at most 250 ms
 after its own first step arrived, and not at all once that one is stopped, failed or gone.
 

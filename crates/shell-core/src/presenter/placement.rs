@@ -362,26 +362,14 @@ impl Presenter {
         // A frozen picture keeps its pose on the old stage: it goes rather than show displaced.
         frames.discard_retirement();
         restage_preview(self.preview.as_mut(), stage, &mut frames);
-        let mut older = [None; MAX_VISIBLE_SCENES];
-        for (index, (id, scene)) in self.scenes.iter_mut().enumerate() {
-            let begin = scene.state.view().header();
-            if begin.surface != Surface::Overlay {
-                continue;
+        for (id, scene) in &mut self.scenes {
+            if scene.state.view().header().surface == Surface::Overlay {
+                scene.view.set_stage(stage);
+                frames.reposition(*id, &scene.view, &scene.theme, None);
             }
-            scene.view.set_stage(stage);
-            if keeps_others(begin) {
-                let cards = older[..index].iter().flatten().copied();
-                scene
-                    .view
-                    .set_band(stage, kept_stage(stage, cards, &scene.view, None));
-            }
-            if frames.selected_slots().any(|(peer, slot, _)| {
-                peer == *id && occupies_band(peer, slot, &self.selected_cards)
-            }) {
-                older[index] = scene.occupied();
-            }
-            frames.reposition(*id, &scene.view, &scene.theme, None);
         }
+        drop(frames);
+        self.reflow(Unbounded, [None; MAX_VISIBLE_SCENES]);
         true
     }
 }

@@ -2140,10 +2140,12 @@ fn two_drawings_of_one_reply_stay_apart_in_either_order_and_never_move() {
     }
 }
 
-/// Mutations: leave out a first drawing whose entrance is delayed, or that hasn't started.
+/// Mutations: leave out a first drawing whose entrance is delayed, or that hasn't started; leave
+/// it out only when the stage changes.
 #[test]
 fn a_second_drawing_is_clear_of_a_first_whose_ink_comes_later() {
-    for (delay, started) in [(200, true), (800, true), (0, false)] {
+    let cases = [(200, true), (800, true), (0, false)];
+    for ((delay, started), across) in cases.into_iter().flat_map(|c| [(c, 0.0), (c, 1.0)]) {
         let (mut presenter, now) = live();
         presenter.set_stage(UNDER_DOCK);
         let next = SceneId(LIVE.0 + 1);
@@ -2165,15 +2167,21 @@ fn a_second_drawing_is_clear_of_a_first_whose_ink_comes_later() {
         start(&mut presenter, next);
         presenter.frames.borrow_mut().shown = true;
         presenter.sample(0);
-        let before = painted_rects(&presenter);
+        let mut before = painted_rects(&presenter);
+        let moved = UNDER_DOCK.origin + Vec2::new(across, 0.0);
+        presenter.set_stage(Rect {
+            origin: moved,
+            ..UNDER_DOCK
+        });
+        before.last_mut().expect("the second's ink").origin.x += across;
         if !started {
             start(&mut presenter, LIVE);
         }
         let after = settled(&mut presenter);
         assert_eq!(after.len(), 2);
-        assert_eq!(after[0].origin, Vec2::new(1080.0, 432.5));
+        assert_eq!(after[0].origin, Vec2::new(1080.0 + across, 432.5));
         assert!(after[1].origin.y >= after[0].max().y + 40.0, "{delay}");
-        assert_eq!(before.last(), Some(&after[1]), "nothing shown moves");
+        assert_eq!(before.last(), Some(&after[1]), "only the stage moves it");
     }
 }
 
