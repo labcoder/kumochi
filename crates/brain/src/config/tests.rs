@@ -801,6 +801,12 @@ fn an_install_joins_installed_once_and_turns_talk_back_on_only_if_the_user_never
             vec!["spoken-replies"],
             Some(false),
         ),
+        (
+            VoicePart::SpokenRepliesMultilingual,
+            "",
+            vec!["spoken-replies-multilingual"],
+            Some(true),
+        ),
         (VoicePart::SpeechInput, "", vec!["speech-input"], None),
         (
             VoicePart::SpeechInput,

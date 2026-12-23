@@ -136,6 +136,10 @@ pub enum Broken {
 
 /// What the caller does, in order.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a step has at most a few effects, and each is moved once to its worker"
+)]
 pub enum Effect {
     /// Grant this much data credit on the current connection.
     Credit(u32),

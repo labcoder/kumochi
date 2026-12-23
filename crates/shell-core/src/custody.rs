@@ -313,6 +313,15 @@ pub enum Told {
         from: Field,
         kind: Kind,
     },
+    /// A hold's words came back to `slot`: into its draft, through the fill `write`, or as its
+    /// unsent item.
+    Spoken {
+        slot: SlotKey,
+        why: Why,
+        write: Option<Write>,
+        /// The hold asked for a picture, which didn't come back.
+        pictured: bool,
+    },
 }
 
 /// What the user ends. Esc and Stop keep a sent turn's words until the brain says whether it kept
@@ -444,7 +453,7 @@ impl Custody {
 
     /// Whether `slot` holds nothing at all: no editor, draft, item, permit or sent turn.
     pub fn idle(&self, slot: SlotKey) -> bool {
-        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
+        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.out_for(slot))
     }
 
     /// The conversation `editor` is mounted on.
@@ -930,6 +939,7 @@ impl Custody {
             run: None,
             stopped: false,
             sent: Draft { words, local },
+            spoken: None,
         });
         Sent { clear }
     }

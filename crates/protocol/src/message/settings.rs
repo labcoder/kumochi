@@ -470,8 +470,8 @@ impl SettingsOp {
             Self::SetTalkBack(_)
             | Self::SetShowScreen(_)
             | Self::SetScreenHolds(_)
-            | Self::InstallVoice(VoicePart::SpokenReplies)
             | Self::SetLocalServer(_) => true,
+            Self::InstallVoice(part) => part.turns_on_talk_back(),
             Self::SetAssistantName(_)
             | Self::SetUserName(_)
             | Self::FinishOnboarding
@@ -480,7 +480,6 @@ impl SettingsOp {
             | Self::SetDockPosition(_)
             | Self::SetTaskbar(_)
             | Self::SetSttUnload(_)
-            | Self::InstallVoice(_)
             | Self::RemoveVoice(_)
             | Self::CancelVoiceInstall
             | Self::SetHoldToTalk(_)
@@ -960,6 +959,10 @@ mod tests {
             (9, SettingsOp::InstallVoice(VoicePart::SpeechInput)),
             (9, SettingsOp::InstallVoice(VoicePart::SpokenReplies)),
             (9, SettingsOp::InstallVoice(VoicePart::SpokenRepliesGpu)),
+            (
+                9,
+                SettingsOp::InstallVoice(VoicePart::SpokenRepliesMultilingual),
+            ),
             (10, SettingsOp::RemoveVoice(VoicePart::SpeechInput)),
             (10, SettingsOp::RemoveVoice(VoicePart::SpokenReplies)),
             (11, SettingsOp::CancelVoiceInstall),
@@ -990,7 +993,7 @@ mod tests {
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[8, 3]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[9, 3]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[9, 4]).is_err());
         assert_eq!(SttUnload::default(), SttUnload::Kept);
     }
 
@@ -1185,6 +1188,7 @@ mod tests {
             SettingsOp::SetScreenHolds(true),
             SettingsOp::SetScreenHolds(false),
             SettingsOp::InstallVoice(VoicePart::SpokenReplies),
+            SettingsOp::InstallVoice(VoicePart::SpokenRepliesMultilingual),
         ] {
             assert!(op.changes_hold_consent(), "{op:?}");
         }
