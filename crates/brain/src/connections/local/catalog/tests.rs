@@ -667,7 +667,7 @@ async fn the_list_may_hold_its_cap_of_entries_counted_before_any_is_skipped() {
 
 /// An Ollama too old to answer is never taken as one that can. A version that can't be compared, or a
 /// server that gives none, is no reason to refuse it. Nor is an old one from a server that only
-/// imitates Ollama, however closely, unless it calls the name a run would use wrong. One whose list
+/// imitates Ollama, however closely, unless it fails on the name a run would use. One whose list
 /// gives a size isn't asked.
 #[tokio::test]
 async fn an_ollama_too_old_to_answer_is_refused() {
@@ -685,8 +685,10 @@ async fn an_ollama_too_old_to_answer_is_refused() {
         }
         for (shown, expected) in [
             (status(500), Err(Failure::OldOllama)),
-            (status(400), Err(Failure::OldOllama)),
             (status(404), yes),
+            (status(405), yes),
+            (status(429), yes),
+            (status(503), yes),
             (ok(r#"{"details":{}}"#), yes),
             (ok("shown"), yes),
         ] {

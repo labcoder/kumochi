@@ -1159,10 +1159,12 @@ sequenceDiagram
     one, so it isn't asked.
   - Some other servers answer Ollama's paths with an old version of their own, as KoboldCpp does with
     `0.7.0`, and Applerum greets with `Ollama is running` too. So an old version counts only when `GET /`
-    gives that greeting and `POST /api/show` then refuses the name a run would use, `<id>:local`, as
-    wrong. Ollama 0.17.7 answers it with 500.
-  - A 404 there only says the name is unknown, so it isn't counted. By its source an Ollama as old as
-    0.5.0 says that too, so it still shows Ready and then fails each turn.
+    gives that greeting and `POST /api/show` then answers the name a run would use, `<id>:local`, with
+    500. That's what Ollama from 0.5.4 to 0.17.7 says of a name it can't read (0.17.7 seen, the others
+    from its source).
+  - Any other answer isn't counted: a 404 only says the name is unknown, and a 429 or 503 says nothing
+    of it. By its source an Ollama as old as 0.5.0 answers 404, so it still shows Ready and then fails
+    each turn.
   - Anything but three numbers, a development build's `0.0.0`, and a server that refuses the path or
     doesn't answer it all count as new enough.
 - **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then

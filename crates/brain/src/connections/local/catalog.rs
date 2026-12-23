@@ -79,8 +79,8 @@ pub(crate) async fn lists(
 
 /// Whether the server is an Ollama older than [`OLDEST_OLLAMA`]. Other servers answer Ollama's paths
 /// with a version of their own, so an old one counts only from a server that also greets as Ollama
-/// does and calls the name a run would use for `model` wrong, rather than unknown. One that gives no
-/// version, or none that compares, is taken as new enough.
+/// does and answers the name a run would use for `model` with 500, as those versions do for a name they
+/// can't read. One that gives no version, or none that compares, is taken as new enough.
 ///
 /// # Errors
 /// Only [`Failure::Retired`], when `fence` was revoked.
@@ -103,7 +103,7 @@ async fn too_old(
         let named = serde_json::json!({ "model": local_only(model)?.as_str() }).to_string();
         let show = Ask::Post("/api/show", named);
         match asked::<IgnoredAny>(endpoint, fence, budget, by, show).await {
-            Err(Failure::Refused { status }) => Ok(status != 404),
+            Err(Failure::Refused { status }) => Ok(status == 500),
             shown => shown.map(|_| false),
         }
     };
