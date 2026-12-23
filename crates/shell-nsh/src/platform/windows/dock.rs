@@ -719,6 +719,10 @@ impl crate::platform::Dock for super::Windows {
         binding::place_kumo(frame)
     }
 
+    fn place_puffs(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_puffs(frame)
+    }
+
     fn stand_kumo(host: Option<HostId>) -> bool {
         binding::stand_kumo(host)
     }

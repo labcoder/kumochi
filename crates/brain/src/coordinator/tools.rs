@@ -284,7 +284,14 @@ impl Coordinator {
         if let Some(key) = key {
             super::reply_mood::closed(current, key, effects);
         }
-        if calling && round >= rounds && !current.tools.draws_only() {
+        if calling
+            && round >= rounds
+            && (!current.tools.draws_only()
+                || current
+                    .build
+                    .as_ref()
+                    .is_some_and(super::admission::Build::offers_small_draw))
+        {
             return self.fail(run, Failure::Budget, effects);
         }
         if !calling && current.tools.items.is_empty() {
@@ -358,9 +365,14 @@ impl Coordinator {
             return self.fail(run, Failure::Engine, effects);
         };
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
+        let small_draw = current
+            .build
+            .as_ref()
+            .is_some_and(super::admission::Build::offers_small_draw);
         let calling = current.tools.calling();
         // A clean draw-only round ends the run: its says were the closing words.
         let closes = calling
+            && !small_draw
             && current
                 .tools
                 .open
@@ -422,12 +434,10 @@ impl Coordinator {
             text,
             items: items
                 .into_iter()
-                .map(|(_, item)| {
-                    if screen {
-                        crate::drawing::stored_item(item)
-                    } else {
-                        item
-                    }
+                .map(|(_, item)| match (screen, small_draw) {
+                    (true, true) => crate::drawing::stored_small_item(item),
+                    (true, false) => crate::drawing::stored_item(item),
+                    (false, _) => item,
                 })
                 .collect(),
             key_calls: key_calls.into_iter().map(|(_, call)| call).collect(),
