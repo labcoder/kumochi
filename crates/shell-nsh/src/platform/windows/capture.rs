@@ -184,16 +184,33 @@ mod tests {
     fn kumo_s_window_stays_covered_as_his_host_hides_him_and_another_is_not_it() {
         use super::super::binding::tests::kumo_under;
         use super::super::binding::{hide_kumo, stand_kumo};
+        use kumochi_shell_core::platform::host::HostId;
+        use kumochi_shell_core::platform::presence::shown;
+        use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 
         let (first, second) = (Window::top_level(), Window::top_level());
+        let under = Window::top_level();
+        // SAFETY: a plain read of this process's id.
+        let process = unsafe { GetCurrentProcessId() };
+        // SAFETY: a plain read of the calling thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        let host = HostId {
+            window: under.0.0.expose_provenance(),
+            process,
+            thread,
+        };
         let marker = kumo_under(first.0);
+        assert!(stand_kumo(None));
         let Reply::Read(Some(held)) = answer(Slot::Kumo, Op::Snapshot, None) else {
             panic!("his window's receipt");
         };
         assert_eq!(answer(Slot::Kumo, Op::Exclude, Some(held)), Reply::Done);
         hide_kumo();
+        assert!(!shown(first.0));
         assert_eq!(affinity(first.0), WDA_EXCLUDEFROMCAPTURE.0);
-        assert!(stand_kumo(None));
+        // Windows may refuse the order above a hidden host; it shows him first either way.
+        let _above = stand_kumo(Some(host));
+        assert!(shown(first.0));
         assert_eq!(affinity(first.0), WDA_EXCLUDEFROMCAPTURE.0);
         assert_eq!(answer(Slot::Kumo, Op::Restore, Some(held)), Reply::Done);
 

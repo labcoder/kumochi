@@ -32,7 +32,7 @@ fn all_eight_surfaces_restore_their_exact_independent_prior_affinity() {
 
 #[test]
 fn every_getter_and_partial_setter_failure_refuses_and_rolls_back() {
-    for index in 0..8 {
+    for index in 0..PRIOR.len() {
         for setter in [false, true] {
             let mut owner = Exclusion::default();
             let mut fake = Fake::new();

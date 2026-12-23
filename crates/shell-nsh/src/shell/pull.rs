@@ -75,7 +75,9 @@ struct State {
     framing: Cell<bool>,
     /// The view has a window of his own open for him.
     window: Cell<bool>,
-    /// The dock's scale as he was grabbed, which that window keeps.
+    /// The view has his puffs' sheet open.
+    sheet: Cell<bool>,
+    /// The dock's scale as he was grabbed, which his own window keeps.
     scale: Cell<f32>,
     view: RefCell<Weak<dyn Fn()>>,
     /// Told whether he is away, for a mount to outlive the peek while he is.
@@ -110,6 +112,7 @@ impl KumoPull {
             moved: Cell::new(false),
             framing: Cell::new(false),
             window: Cell::new(false),
+            sheet: Cell::new(false),
             scale: Cell::new(1.0),
             view: RefCell::new(Weak::<fn()>::new()),
             away: RefCell::new(Weak::<fn(bool)>::new()),
@@ -123,7 +126,7 @@ impl KumoPull {
     }
 
     /// The stamp of the press that holds him.
-    pub(super) fn held(&self) -> Option<u64> {
+    pub(crate) fn held(&self) -> Option<u64> {
         self.0.live.get()?.held
     }
 
@@ -237,14 +240,20 @@ impl KumoPull {
     }
 
     /// Whether a capture must wait for him. One leaves his own window out, but only while he sits
-    /// still in it: only a pull opens it, and a capture admitted first refuses the pull.
+    /// still in it, and never his puffs' sheet: only a pull opens either, and a capture admitted
+    /// first refuses the pull.
     pub(crate) fn blocks_capture(&self) -> bool {
-        self.0.live.get().is_some() || self.0.seat.get().is_some() != self.0.window.get()
+        self.0.live.get().is_some()
+            || self.0.sheet.get()
+            || self.0.seat.get().is_some() != self.0.window.get()
     }
 
-    /// Whether he is off the peek or still has a window of his own.
+    /// Whether he is off the peek or still has his own window or his puffs' sheet open.
     pub(crate) fn away(&self) -> bool {
-        self.0.live.get().is_some() || self.0.seat.get().is_some() || self.0.window.get()
+        self.0.live.get().is_some()
+            || self.0.seat.get().is_some()
+            || self.0.window.get()
+            || self.0.sheet.get()
     }
 
     /// The view opened a window of his own.
@@ -256,6 +265,23 @@ impl KumoPull {
     pub(crate) fn window_closed(&self) {
         self.0.window.set(false);
         self.tell_away();
+    }
+
+    /// The view opened his puffs' sheet.
+    pub(crate) fn sheet_opened(&self) {
+        self.0.sheet.set(true);
+        self.tell_away();
+    }
+
+    pub(crate) fn sheet_closed(&self) {
+        self.0.sheet.set(false);
+        self.tell_away();
+    }
+
+    /// Whether the dock's scale changed since he was grabbed, which his windows keep.
+    pub(crate) fn rescaled(&self) -> bool {
+        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
+        scale.is_some_and(|scale| scale != self.0.scale.get().to_bits())
     }
 
     /// Tells `told` whether he is away as that changes.
@@ -291,8 +317,7 @@ impl KumoPull {
     /// Where he goes from `origin`: the peek, or the bar it closed into. None once the dock's scale
     /// changed: his window can't take him there, so he is just there again.
     fn home(&self, origin: Origin) -> Option<Body> {
-        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
-        if scale.is_some_and(|scale| scale != self.0.scale.get().to_bits()) {
+        if self.rescaled() {
             return None;
         }
         self.rest(origin).or_else(|| bar_body(self.0.dock.get()?))

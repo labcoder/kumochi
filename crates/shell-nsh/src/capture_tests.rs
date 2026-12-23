@@ -1692,8 +1692,8 @@ fn a_capture_and_a_pull_refuse_each_other() {
 }
 
 /// Seated, he is left out of a capture in his own slot. Mutations: refuse while he sits, for hours;
-/// admit one as he settles, as he flies home or with no window of his own; grant one with his window
-/// missing, or gone for another before it is covered.
+/// admit one as he settles, as he flies home, with no window of his own or with his puffs' sheet
+/// open; grant one with his window missing, or gone for another before it is covered.
 #[test]
 fn a_capture_leaves_out_a_seated_kumo_and_waits_while_he_moves() {
     let start = Instant::now();
@@ -1761,11 +1761,25 @@ fn a_capture_leaves_out_a_seated_kumo_and_waits_while_he_moves() {
         "going home"
     );
 
-    let (mut shell, _heard) = seated(false);
-    shell.pulls.sample(now, full);
-    assert_eq!(
-        shell.request_capture(HOLD, ADMITTED, now),
-        busy,
-        "on the peek's"
-    );
+    for (window, sheet, admitted) in [
+        (true, false, Ok(())),
+        (false, false, busy),
+        (false, true, busy),
+        (true, true, busy),
+    ] {
+        let (mut shell, _heard) = seated(window);
+        shell.pulls.sample(now, full);
+        if sheet {
+            shell.pulls.sheet_opened();
+        }
+        let asked = shell.request_capture(HOLD, ADMITTED, now);
+        assert_eq!(asked, admitted, "seated: window {window}, sheet {sheet}");
+    }
+
+    let (mut shell, _heard) = connected(now);
+    shell.pulls = pull::KumoPull::enabled();
+    shell.pulls.sheet_opened();
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy, "no seat");
+    shell.pulls.sheet_closed();
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
 }
