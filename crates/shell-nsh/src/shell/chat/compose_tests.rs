@@ -2916,8 +2916,9 @@ next"
     }
 
     /// Words held for the local model that a lost brain gives back say so, and are still its own:
-    /// the cloud default that came with the next pair gets them only under its line, and the box
-    /// says they came back unsent until they go. Mutation: bring them home as anyone's.
+    /// the cloud default that came with the next pair gets them only under its line. From then on
+    /// the box never says again that they came back unsent; a press under the line that can't go
+    /// says why. Mutations: bring them home as anyone's; say they came back once the line goes.
     #[test]
     fn a_lost_holds_words_for_the_local_model_stay_its_own() {
         let here = choice("here", Low, ConnectionKind::LocalChat);
@@ -2954,11 +2955,20 @@ next"
             words: "mine".into(),
             seen: Seen::default(),
         });
-        let (_, model) = reminded(&told);
+        let (line, model) = reminded(&told);
         assert_eq!(model, "Luna");
         assert_eq!(opened.turns(), [], "nothing goes on the first press");
         drop(opened.step());
-        assert_eq!(opened.shell.box_says_for_tests(), lost, "still unsent");
+        let nothing = (None, None);
+        assert_eq!(opened.shell.box_says_for_tests(), nothing, "the line does");
+        let _ = opened
+            .shell
+            .apply(LinkEvent::State(LinkState::Reconnecting));
+        opened.at = Some(field);
+        let told = again(&mut opened, line);
+        assert_eq!(kept(&told), [Text::TurnOffline], "refused, it says why");
+        drop(opened.step());
+        assert_eq!(opened.shell.box_says_for_tests(), nothing, "and only that");
     }
 
     /// A press under the line, like any press, sends only the image its box showed: one that came

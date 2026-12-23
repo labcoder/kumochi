@@ -802,8 +802,8 @@ fn notice_rows(
         editor,
         ..
     } = state;
-    // "Press Send again" answers a press and says what to do next, so it stands over what became of
-    // the words before it.
+    // "Press Send again" ends the lost hold's line in custody, but comes a step before the projection
+    // that says so.
     let given_back = computed(move || {
         composer
             .with(|c| c.given_back)
@@ -3136,9 +3136,9 @@ mod tests {
 
     /// A lost hold's words that were for the model on this computer: a press gets "Press Send
     /// again" in place of what became of them, announced even when the box came back to that line
-    /// silently. Once a press answers it the first line stands again until the words go. An edit
-    /// takes the lost hold's line and leaves the other, which still holds. Mutations: let the lost
-    /// hold's line stand over the press's, or keep it standing for the announcement.
+    /// silently and before the pump's next projection takes that line. A press that answers it
+    /// leaves nothing said, and an edit leaves whose the words were. Mutations: let the lost hold's
+    /// line stand over the press's, or keep it standing for the announcement.
     #[test]
     fn a_press_on_given_back_local_words_says_press_send_again_first() {
         use crate::platform::shell::chat::boxed::BoxTold;
@@ -3218,10 +3218,11 @@ mod tests {
         step(
             &mut core,
             Box::new(|_, composer, editor| {
+                composer.update(|c| c.given_back = None);
                 editor.press(composer.with_untracked(compose::Composer::seen));
             }),
         );
-        assert_eq!(says(&mut core), lost, "the words still came back unsent");
+        assert_eq!(says(&mut core), [], "the words are on their way");
 
         remind(&mut core);
         first_edit(&mut core, input, "mine too");

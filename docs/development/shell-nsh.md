@@ -2454,8 +2454,9 @@ sequenceDiagram
 - **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
   that a lost hold's words came back while the draft is those words untouched
   (`Composer::given_back`), so it goes as they are edited, sent or cleared. With Chat open there is
-  no peek, so it says what the peek would. "Press Send again to send it to …" shows in its place
-  while it stands, since it answers a press and says what to do next. Otherwise, while offline, a line above the conversation
+  no peek, so it says what the peek would. "Press Send again to send it to …" takes its place
+  for good (custody ends `given_back` with the line), since it answers a press and says what to do
+  next. Otherwise, while offline, a line above the conversation
   explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
   Send's accessible name carries the offline reason too. The unsent item's line beside Restore is
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,

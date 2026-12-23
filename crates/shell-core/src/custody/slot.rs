@@ -176,7 +176,7 @@ pub(super) struct Slot {
     last_leave: Option<(Source, Gen)>,
     /// The generation a lost brain's spoken words became the draft at: an edited or replaced draft
     /// stands at another one or counts edits.
-    given_back: Option<Gen>,
+    pub(super) given_back: Option<Gen>,
     /// The draft, parked or in the field, holds words that were for the model on this computer.
     /// Edits keep it so; an emptied field ends it.
     pub(super) local: bool,
