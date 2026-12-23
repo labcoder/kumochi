@@ -561,9 +561,8 @@ struct List {
     /// The message box, which takes the focus from a repeat its press turns to Sending….
     field: ElementRef,
     element: ElementRef,
-    bottom: ElementRef,
-    /// The empty height under the last row.
-    blank: Memo<f32>,
+    /// The empty space under the last row, and its height.
+    bottom: Stored<(ElementRef, Memo<f32>)>,
     width: Signal<Points>,
     height: Signal<Points>,
     active: Memo<bool>,
@@ -765,6 +764,7 @@ impl List {
 
     fn rows(self) -> impl IntoElement {
         let c = self.conversation;
+        let (bottom, blank) = self.bottom.get();
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
@@ -807,11 +807,7 @@ impl List {
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
-            .footer(
-                view()
-                    .h(move || px(self.blank.get()))
-                    .element_ref(&self.bottom),
-            )
+            .footer(view().h(move || px(blank.get())).element_ref(&bottom))
             .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
@@ -893,6 +889,18 @@ impl List {
     }
 }
 
+/// The empty height under the last row, where Latest lies in a shared footer. A settled message
+/// brings Copy's, and nothing else has any.
+fn blank_under(conversation: Conversation, shared: impl Fn() -> bool + 'static) -> Memo<f32> {
+    computed(move || {
+        let copied = conversation.page.with(|p| match p.rows.last() {
+            Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
+            row => matches!(row, Some((_, Row::Mine(_)))),
+        });
+        LIST_BOTTOM + f32::from(shared() && !copied) * FLOATING_HEIGHT
+    })
+}
+
 pub(crate) fn content(
     conversation: Conversation,
     field: ElementRef,
@@ -928,15 +936,7 @@ pub(crate) fn content(
         conversation,
         field,
         element: element_ref(),
-        bottom: element_ref(),
-        blank: computed(move || {
-            // Only a settled message has Copy's empty height for Latest to lie over.
-            let kept = conversation.page.with(|p| match p.rows.last() {
-                Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
-                row => matches!(row, Some((_, Row::Mine(_)))),
-            });
-            LIST_BOTTOM + f32::from(shares_footer() && !kept) * FLOATING_HEIGHT
-        }),
+        bottom: stored((element_ref(), blank_under(conversation, shares_footer))),
         width: signal(px(0.0)),
         height: signal(px(0.0)),
         active,
