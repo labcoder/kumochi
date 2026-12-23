@@ -2221,7 +2221,15 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
-level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on the `code` chip with four points of room each side, a lavender tint.
+level. Code blocks and tables may use the whole width and only then scroll sideways.
+Code in a line sits on the lavender `code` chip with four points of room on each side.
+In both the formatted prefix and the finished answer, that room stays with the chip.
+`nsh-core` finds the Unicode line breaks without the padding, keeping real inline views.
+Only an outer edge at one of those breaks may wrap: after a space, a slash or a hyphen,
+for example, or next to Chinese text, but not before a full stop. DirectWrite gives the
+placeholders break conditions. CoreText uses unpaired punctuation or a nonbreaking
+hyphen only in its layout string, so a spacer cannot pair with a real bracket. The delegate
+supplies the width. Neither changes the text readers select or copy.
 On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
 blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
@@ -2270,9 +2278,9 @@ flowchart LR
 - **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
   the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
   the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
-  plate. Until the larger one lands the usual one stays. If it can't be drawn the diagram goes back
-  to its usual size and stays a picture, and nothing else is given up on. The choice lasts as long
-  as the conversation.
+  plate, and Tab stops at it so the Left and Right keys can move it. Until the larger one lands the
+  usual one stays. If it can't be drawn the diagram goes back to its usual size and stays a picture,
+  and nothing else is given up on. The choice lasts as long as the conversation.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title

@@ -17,7 +17,7 @@ use nsh_base::{
 use nsh_core::color::rgb;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner,
-    ParentElement, Styled, cleanup, computed, dark, dynamic, effect, element_ref, image,
+    ParentElement, Signal, Styled, cleanup, computed, dark, dynamic, effect, element_ref, image,
     pixel_ratio, px, relative, scroll, signal, spawn, stored, timer, untracked, use_context, view,
     watch_scroll, when,
 };
@@ -27,6 +27,7 @@ use super::super::Conversation;
 use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
+use crate::ui::control::focus_ring;
 use crate::ui::theme::{Size, length};
 
 /// The plate's room around the picture, and its border.
@@ -152,7 +153,7 @@ pub(super) fn card(
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
-                |(shown, name, large)| plate(shown, name, large).into_element(),
+                |(shown, name, large)| plate(shown, name, large, width).into_element(),
             )
         }))
         .child(when(
@@ -265,14 +266,20 @@ fn ask_on_screen(
 }
 
 /// The picture on the plate its [`Ink`] is read on. A `large` one is at its own size, and scrolls
-/// sideways when that is wider than the card. Any other is within the card and [`TALLEST`],
-/// whatever box its pixels were drawn for.
+/// sideways when that is wider than the card, where Tab stops at it so the arrow keys can move it.
+/// Any other is within the card and [`TALLEST`], whatever box its pixels were drawn for. `across`
+/// is the card's width.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "a picture's side is at most 2,048"
 )]
-fn plate(shown: Shown, name: String, large: Option<Place>) -> impl IntoElement + use<> {
+fn plate(
+    shown: Shown,
+    name: String,
+    large: Option<Place>,
+    across: Signal<Points>,
+) -> impl IntoElement + use<> {
     let [width, height] = shown.size.map(|side| side as f32);
     let widest = if large.is_some() {
         f32::INFINITY
@@ -280,9 +287,6 @@ fn plate(shown: Shown, name: String, large: Option<Place>) -> impl IntoElement +
         TALLEST * width / height
     };
     let picture = image(shown.image)
-        .accessible(true)
-        .role(AccessibilityRole::Image)
-        .label(name)
         .w(move || px((width / pixel_ratio()).min(widest)))
         .aspect_ratio(width / height);
     let plate = view()
@@ -291,14 +295,33 @@ fn plate(shown: Shown, name: String, large: Option<Place>) -> impl IntoElement +
         .border(px(BORDER))
         .border_color(|| theme().border)
         .rounded(|| px(length(Size::RadiusCard, 10.0)))
-        .overflow_hidden()
         .bg(rgb(shown.ink.plate()));
-    if large.is_some() {
-        let room = view().p(px(PLATE)).child(picture.flex_shrink(0.0));
-        plate.child(scroll().horizontal().child(room))
-    } else {
-        plate.p(px(PLATE)).child(picture.max_w(relative(1.0)))
+    if large.is_none() {
+        let picture = picture
+            .accessible(true)
+            .role(AccessibilityRole::Image)
+            .label(name)
+            .max_w(relative(1.0));
+        return plate.overflow_hidden().p(px(PLATE)).child(picture);
     }
+    // Worked out, not watched: a wide picture drawn again must stay a stop, or a Mac takes the
+    // focus off it.
+    let wider = move || width / pixel_ratio() > across.get().0 - 2.0 * (PLATE + BORDER) + 0.5;
+    let room = view().p(px(PLATE)).child(picture.flex_shrink(0.0));
+    // It clips itself, so the plate doesn't cut its ring off, and is the picture to a screen
+    // reader, so the name is read once.
+    plate.child(
+        scroll()
+            .horizontal()
+            .overflow_hidden()
+            .rounded(|| px(length(Size::RadiusCard, 10.0) - BORDER))
+            .accessible(true)
+            .role(AccessibilityRole::Image)
+            .label(name)
+            .focusable(wider)
+            .focus_visible(focus_ring)
+            .child(room),
+    )
 }
 
 /// The block as an answer without pictures shows it. The styles come down from the answer's view.
