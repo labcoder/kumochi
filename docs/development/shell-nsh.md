@@ -2010,9 +2010,11 @@ Today's date comes from the same conversion on the engine's clock. A list re-rea
 when it mounts and on each quarter hour, where every zone's midnight falls, so the labels turn
 over at midnight. Timers don't count sleep, so after resume or a clock or zone change a label
 can lag by up to a quarter hour.
-Local day keys and the live-to-stored handoff keep row identity stable. The view publishes
-streamed text and its caret together on the next display frame. Arrow keys move the message
-cursor without adding a Tab stop per row.
+Local day keys and the live-to-stored handoff keep row identity stable. Each stored row
+keeps its original list key while it stays in this conversation's loaded window. Otherwise
+finishing another answer discards the older row's measured height and can shrink the list
+past the passage being read. The view publishes streamed text and its caret together on the
+next display frame. Arrow keys move the message cursor without adding a Tab stop per row.
 
 Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
 none. Its row fades in under the pointer, with the message cursor or the focus, and fades out

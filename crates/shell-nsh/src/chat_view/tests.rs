@@ -3329,6 +3329,83 @@ fn retiring_hidden_chat_drops_mounted_history_and_live_text_without_a_display_fr
 }
 
 #[test]
+fn finishing_an_answer_never_shrinks_the_list_past_the_older_passage_being_read() {
+    let mut m = Mounted::new(0);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(None), 1..=1, None));
+    m.change(Change::Publish);
+    let start = |m: &mut Mounted, run, text: &str| {
+        m.chat.fixture_update(|_, runs| {
+            runs.apply_state(run, MAIN, Phase::Answering, None);
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run,
+                    delta: text.into(),
+                },
+                1,
+            );
+        });
+        m.change(Change::Publish);
+    };
+    let store = |m: &mut Mounted, run, id, text: &str| {
+        m.chat.fixture_update(|threads, runs| {
+            runs.apply_state(run, MAIN, Phase::Done, None);
+            threads.settled(MAIN, run);
+            threads.run_state(MAIN);
+            let request = request(threads, &older(None));
+            let mut events = vec![PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: Some(run),
+                kind: PageEventKind::AssistantText,
+                text: text.into(),
+                cut: false,
+            }];
+            events.extend(threads.events.iter().cloned());
+            threads.receive(
+                DataToShell::Page {
+                    request,
+                    thread: MAIN,
+                    events,
+                    next: None,
+                },
+                1,
+            );
+        });
+    };
+    let answer = "A long answer with several lines. ".repeat(60);
+    start(&mut m, RunId(7), &answer);
+    store(&mut m, RunId(7), 2, &answer);
+    m.change(Change::Publish);
+    start(&mut m, RunId(8), "Later answer");
+    m.scroll(m.end() - 180.0);
+    let at = m.reading(HistoryEdge::Inside);
+    assert_eq!(at.event, EventId(2));
+    for width in [350.0, 480.0] {
+        m.core.set_viewport(Size::new(px(width), px(240.0)));
+        m.settle();
+    }
+    m.assert_at(at);
+    let list = m.list();
+    let sample = m.physical_sample();
+    let bottom = sample.offset.y + sample.size.height;
+    store(&mut m, RunId(8), 3, "Later answer");
+    m.changes.try_send(Change::Publish).expect("mounted list");
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::ScrollContent { id, size } = item
+            && *id == list
+        {
+            assert!(
+                size.height >= bottom,
+                "{size:?} clips the viewport at {bottom:?}"
+            );
+        }
+    });
+    assert_eq!(m.window(), (1, 3), "the new answer is stored");
+    m.assert_at(at);
+}
+
+#[test]
 fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
     let mut m = Mounted::new(0);
     let run = RunId(7);
