@@ -1,3 +1,4 @@
+// Modified for Kumochi: outlines in a contrast theme's colors (docs/development/shell-nsh.md).
 //! View decoration: shadows, backgrounds, gradients, borders, outlines,
 //! filters, blend modes and backdrop filters, drawn with Direct2D.
 //!
@@ -46,7 +47,7 @@ pub(crate) fn clear_thread_cache() {
 
 use std::{cell::RefCell, hash::Hasher};
 
-use nsh_core::{BorderStyle, Borders, Bounds, Color, Outline, Points};
+use nsh_core::{BorderStyle, Borders, Bounds, Color, Outline, Points, color::Hsla};
 use rustc_hash::FxHasher;
 use windows::{
     Win32::Graphics::{
@@ -66,6 +67,7 @@ use windows::{
             ID2D1GeometrySink, ID2D1Image, ID2D1StrokeStyle,
         },
         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor},
     },
     core::Interface,
 };
@@ -988,6 +990,7 @@ fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: [f32; 4
 /// follow the border radius outwards, square ones stay square.
 fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4]) {
     let (width, off) = (o.width.0, o.offset.0);
+    let color = outline_color(o.color);
     let d = off + width;
     let (ow, oh) = (w + 2.0 * d, h + 2.0 * d);
     if ow <= 0.0 || oh <= 0.0 {
@@ -1002,7 +1005,7 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
         }
         if let Some(ring) = path(cx.gfx, &figures) {
             // SAFETY: a COM call between BeginDraw and EndDraw.
-            unsafe { cx.dc.FillGeometry(&ring, cx.solid(o.color), None) };
+            unsafe { cx.dc.FillGeometry(&ring, cx.solid(color), None) };
         }
         return;
     }
@@ -1014,9 +1017,45 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
     );
     if let (Some(line), Some(style)) = (line, stroke_style(cx.gfx, o.style)) {
         // SAFETY: as above.
-        unsafe { cx.dc.DrawGeometry(&line, cx.solid(o.color), width, &style) };
+        unsafe { cx.dc.DrawGeometry(&line, cx.solid(color), width, &style) };
     }
 }
+
+/// The color an outline set to `color` draws in: a contrast theme's own, where it is as strong.
+fn outline_color(color: Color) -> Color {
+    if !crate::system::high_contrast() {
+        return color;
+    }
+    contrast_color(
+        color,
+        [COLOR_WINDOWTEXT, COLOR_WINDOW].map(|index| {
+            // SAFETY: a plain query.
+            let c = unsafe { GetSysColor(index) };
+            Color::rgba(c as u8, (c >> 8) as u8, (c >> 16) as u8, 255)
+        }),
+    )
+}
+
+/// The first of a contrast theme's window colors at least as dark as a dark `color`, or as light
+/// as a light one, with `color`'s alpha. The app's surfaces keep their look under the theme, so a
+/// weaker one could vanish on them: with neither, `color` stays.
+fn contrast_color(color: Color, theme: [Color; 2]) -> Color {
+    let light = |c: Color| Hsla::from(c).luminance();
+    let own = light(color);
+    theme
+        .into_iter()
+        .find(|&c| {
+            if own > MIDDLE {
+                light(c) >= own
+            } else {
+                light(c) <= own
+            }
+        })
+        .map_or(color, |c| Color(c.0 & !0xff | color.0 & 0xff))
+}
+
+/// The luminance that black and white contrast with alike.
+const MIDDLE: f32 = 0.179;
 
 /// A corner radius `d` points further out (CSS: only rounded corners grow;
 /// shrinking stops at square).
@@ -1371,6 +1410,28 @@ mod tests {
         let child = Mat4::new().translate(10.0, 10.0).then(&turned(180.0));
         assert!(faces_away(&child));
         assert!(close(det4(&Mat4::new().scale(2.0, 3.0).m), 6.0));
+    }
+
+    #[test]
+    fn an_outline_takes_the_contrast_themes_color_where_it_is_as_strong() {
+        let (black, white) = (Color::rgba(0, 0, 0, 255), Color::rgba(255, 255, 255, 255));
+        let (indigo, lavender) = (
+            Color::rgba(0x4F, 0x48, 0xC9, 255),
+            Color::rgba(0xB8, 0xB2, 0xF7, 255),
+        );
+        for pair in [[black, white], [white, black]] {
+            assert_eq!(contrast_color(indigo, pair), black);
+            assert_eq!(contrast_color(lavender, pair), white);
+        }
+        let light_only = [white, Color::rgba(0xFC, 0xFC, 0xFF, 255)];
+        assert_eq!(contrast_color(indigo, light_only), indigo);
+        assert_eq!(contrast_color(lavender, light_only), white);
+        assert_eq!(
+            contrast_color(Color(indigo.0 & !0xff | 0x80), [black, white]),
+            Color::rgba(0, 0, 0, 0x80)
+        );
+        crate::system::simulate_high_contrast(false);
+        assert_eq!(outline_color(indigo), indigo);
     }
 
     #[test]

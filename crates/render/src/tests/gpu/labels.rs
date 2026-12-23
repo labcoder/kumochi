@@ -3,16 +3,18 @@
 //! `y - 3` to `y - 1` for an anchor that lands on pixel `[x, y]`. Every expected pixel is worked
 //! by hand; targets are powers of two, so an anchor reaches pixel space exactly.
 
-use kumochi_scene::display::Prim;
+use kumochi_protocol::message::SceneId;
+use kumochi_scene::{Frame, SceneView, display::Prim, theme::Theme};
+use kumochi_shell_core::presenter::Stage;
 
 use super::{
     CLEAR, OPEN_BYTES, ORIGIN, built, frame, label, paint, pixel, posed, shared, software, square,
 };
 use crate::{
-    BuildInput, Built, Color, Cursor, Drawn, Gpu, GpuFailure, Label, LabelHalo, Mesh, Page, Placed,
-    Record, Sheet,
+    BuildInput, Built, Color, Cursor, Drawn, FrameBuf, Gpu, GpuFailure, Label, LabelHalo, Mesh,
+    Page, Placed, Record, RenderCache, Shape, Sheet, Stager, record,
     stage::Raster,
-    tests::{FAMILY, cache},
+    tests::{FAMILY, cache, fixture, render},
 };
 
 /// Bytes between the hand-made page's rows: wider than any extent drawn, as the raster's are.
@@ -651,4 +653,196 @@ fn two_brown_labels_share_coverage_but_only_the_static_one_changes_its_ring() {
         }
     }
     gpu.release_built(built).expect("its own geometry");
+}
+
+/// Every label of `cache`, named by its text, as a solid sprite of its own ink over the middle of its
+/// box, and that geometry uploaded with them.
+fn sprited(
+    gpu: &mut Gpu,
+    mesh: &mut Mesh,
+    cache: &RenderCache,
+) -> (Built, Vec<(String, u32, u32, Placed)>) {
+    let mut input = BuildInput::new();
+    super::super::build(&mut input, mesh, cache).expect("it builds");
+    assert_eq!(input.add(cache, Cursor::START), Ok(None));
+    let part = input.part(cache.id()).expect("its part");
+    let mut labels = Vec::new();
+    let mut next = 0;
+    for (object, shapes) in (0..).zip(part.objects) {
+        let shapes = input.shapes(shapes).expect("its shapes");
+        for (at, shape) in (0..).zip(shapes) {
+            if let Shape::Text {
+                origin: [x, y],
+                text,
+                color,
+                max_width,
+                halo,
+                ..
+            } = *shape
+            {
+                let text = input.text(text).expect("its text");
+                let anchor = [x + max_width.unwrap_or(0.0) / 2.0, y + 4.0];
+                let mut placed = sprite(0, next + at, anchor);
+                placed.cell[1] = 5 * u16::try_from(labels.len()).expect("few labels");
+                placed.label.color = color;
+                placed.label.halo = halo;
+                let text = String::from_utf8(text.to_vec()).expect("UTF-8");
+                labels.push((text, object, at, placed));
+            }
+        }
+        next += u32::try_from(shapes.len()).expect("few shapes");
+    }
+    let pixels: Vec<u8> = labels
+        .iter()
+        .flat_map(|(.., placed)| {
+            let [_, red, green, blue] = placed.label.color.rgb.to_be_bytes();
+            page(&[[[red, green, blue, 0xFF]; 2]])
+        })
+        .collect();
+    let placed: Vec<Placed> = labels.iter().map(|(.., placed)| *placed).collect();
+    let page = Page {
+        placed: &placed,
+        pixels: &pixels,
+        stride: STRIDE,
+        halo: part.halo,
+    };
+    let built = gpu.upload(mesh, Some(page)).expect("it uploads");
+    (built, labels)
+}
+
+/// `rgb` at `alpha` over `under`, premultiplied, 0 to 255 a channel.
+fn over(rgb: u32, alpha: f32, under: [f32; 4]) -> [f32; 4] {
+    let [_, red, green, blue] = rgb.to_be_bytes();
+    let mut out = [red, green, blue, 0xFF].map(|channel| f32::from(channel) * alpha);
+    for (channel, below) in out.iter_mut().zip(under) {
+        *channel += below * (1.0 - alpha);
+    }
+    out
+}
+
+/// A group whose box, title and arrow label each run a colour track over 400 ms, `from` to `to`,
+/// while the group fades to half and back.
+fn recoloured(theme: Theme, from: u32, to: u32) -> SceneView {
+    let tracks: Vec<String> = ["a", "g", "e"]
+        .iter()
+        .map(|target| {
+            format!(
+                r##"{{"anim":{{"target":"{target}","track":"color","keys":[[0,"#{from:06x}"],[400,"#{to:06x}"]],"ease":"linear"}}}}"##
+            )
+        })
+        .collect();
+    let step = format!(
+        r#"{{"step":{{"id":"s","put":[
+                {{"diagram":{{"id":"g","title":"title","enter":"none"}}}},
+                {{"node":{{"id":"a","in":"g","label":"box","sub":"sub","enter":"none"}}}},
+                {{"node":{{"id":"b","in":"g","label":"still","enter":"none"}}}},
+                {{"edge":{{"id":"e","in":"g","from":"a","to":"b","label":"arrow","enter":"none"}}}},
+                {},
+                {{"anim":{{"target":"g","track":"opacity","keys":[[0,1],[200,0.5],[400,1]],"ease":"linear"}}}}]}}}}"#,
+        tracks.join(",")
+    );
+    fixture::overlay(theme, &[&step])
+}
+
+/// A real drawing whose box, group title and arrow label each run a colour track, on the shader:
+/// the box takes the track's colour and its words an ink that reads on it at the start, midway
+/// and at rest, while the title and the arrow label take the track's colour on plates that keep
+/// the surface's. The group's opacity fades all of them, words and what is behind them alike.
+/// Mutation: `ink_on` answering the fill, or the shader's PLATE test left out.
+#[test]
+fn a_colour_track_leaves_a_box_s_words_readable_and_a_late_label_s_plate_alone() {
+    const DARK: u32 = 0x20_30_60;
+    const MIDWAY: u32 = 0x80_80_80;
+    const LIGHT: u32 = 0xE0_D0_A0;
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    // The inks of the box's label and its subtitle on each fill. Each theme's own two are kept
+    // where they read at 4.5:1.
+    let dusk = [
+        (DARK, [0xF3_F1_F8, 0xA9_A4_B8]),
+        (MIDWAY, [0x1D_1B_26, 0x1D_1B_26]),
+        (LIGHT, [0x1D_1B_26, 0x1D_1B_26]),
+    ];
+    let day = [
+        (DARK, [0xFA_F9_FF, 0xFA_F9_FF]),
+        (MIDWAY, [0x1B_1A_2B, 0x1B_1A_2B]),
+        (LIGHT, [0x1B_1A_2B, 0x55_53_6B]),
+    ];
+    let reversed = |[a, b, c]: [_; 3]| [c, b, a];
+    for (theme, steps) in [
+        (Theme::default(), dusk),
+        (Theme::default(), reversed(dusk)),
+        (Theme::light(), day),
+        (Theme::light(), reversed(day)),
+    ] {
+        let surface = theme.surface.get();
+        let [(from, _), _, (to, _)] = steps;
+        let view = recoloured(theme, from, to);
+        let mut staged = Stager::new().stage(&view);
+        let (built, labels) = sprited(&mut gpu, &mut mesh, render(&*staged));
+        let target = gpu.target(480, 180).expect("a target");
+        for (time, (color, [ink, sub])) in [0, 200, fixture::SETTLED].into_iter().zip(steps) {
+            let mut frame = Frame::new();
+            view.frame(time, &mut frame).expect("a sample");
+            let mut buf = FrameBuf::new();
+            record(&mut buf, SceneId(1), None, None, None, &frame, &mut *staged)
+                .expect("it records");
+            gpu.draw(&target, &buf, None, &[&built], ORIGIN)
+                .expect("it draws");
+            let image = gpu.read(&target);
+            let fade = if time == 200 { 0.5 } else { 1.0 };
+            // Each label's ink, and what is behind it with that paint's own opacity.
+            for (name, ink, (ground, solid)) in [
+                ("box", ink, (color, 0.95)),
+                ("sub", sub, (color, 0.95)),
+                ("title", color, (surface, 1.0)),
+                ("arrow", color, (surface, 1.0)),
+            ] {
+                let (_, object, at, placed) = labels
+                    .iter()
+                    .find(|(text, ..)| text == name)
+                    .expect("its label");
+                let [record] = buf
+                    .records(&buf.pictures()[0])
+                    .iter()
+                    .filter(|record| {
+                        record.object == *object
+                            && (record.first..record.first + record.count).contains(at)
+                    })
+                    .collect::<Vec<_>>()[..]
+                else {
+                    panic!("one record draws {name}");
+                };
+                assert_eq!(record.color.map(|color| color.rgb), Some(color), "{name}");
+                assert_eq!(
+                    record.transform[..4],
+                    [1.0, 0.0, 0.0, 1.0],
+                    "at its own size"
+                );
+                let [x, y] = [0, 1].map(|axis| {
+                    let at = placed.label.anchor[axis] + record.transform[4 + axis];
+                    format!("{:.0}", (at + 0.5).floor())
+                        .parse::<u32>()
+                        .expect("inside the target")
+                });
+                // The sprite's top row, clear of the arrow's stroke under its label, and beside it.
+                let ground = over(ground, solid * fade, [0.0; 4]);
+                for (part, at, expected) in [
+                    ("ground", [x - 2, y - 3], ground),
+                    ("ink", [x + 1, y - 3], over(ink, fade, ground)),
+                ] {
+                    let drawn = pixel(&image, 480, at);
+                    assert!(
+                        drawn
+                            .iter()
+                            .zip(expected)
+                            .all(|(drawn, channel)| (f32::from(*drawn) - channel).abs() <= 2.0),
+                        "{surface:06x} {name} {part} on {color:06x} at {time}: {drawn:?}, not {expected:?}"
+                    );
+                }
+            }
+        }
+        gpu.release_target(target).expect("its own target");
+        gpu.release_built(built).expect("its own geometry");
+    }
 }

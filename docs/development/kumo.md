@@ -202,12 +202,41 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   commit, the peek leaves his body out and this window shows it. He lands on the pixels the peek
   draws him at and goes back the same way: one commit gives him to the peek and empties the window,
   which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
-  dock's edge, and only the next pull asks again.
+  dock's edge, and only the next pull asks again. The label for the window under him hangs below his
+  floor in the same window.
 - **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
   the peek or his window is still open (`KumoPull::away`), and refuses a pull while a capture may
   still take a frame or its windows aren't restored.
-- shortcut: every ending sends him home, and he keeps the size in pixels that the dock's display
-  gave him. A drop, and a slot for a window that stays, come before the switch goes on.
+- shortcut: every ending sends him home, and he and his label keep the size in pixels that the dock's
+  display gave them. A drop, and a slot for a window that stays, come before the switch goes on.
+
+## The label
+
+While he is over a title bar that has room for him, a label under him names the app: "Drop on
+Notes". `Perch` (`crates/shell-nsh/src/shell/perch.rs`) decides which window, and `shell/seat.rs`
+runs it over the real ones, both on the UI thread, where the pointer and the watches on other apps'
+windows live. The pump hears what came of it.
+
+```mermaid
+sequenceDiagram
+    participant P as Pointer
+    participant S as Perch (UI thread)
+    participant K as KumoPull (pump) and view
+    P->>S: Move
+    S->>S: read the window under it, at most every 50 ms, and watch it
+    S->>K: Move, then the offer if it changed
+    P->>S: Up, or any other ending
+    S->>S: drop the watch
+    S->>K: the ending, and he goes home
+```
+
+- **At rest.** The held button's own check reads again under a still pointer, for a move that came
+  too soon after the last read. A watched window that moves or goes is read again at once.
+- **One watch.** The last window's watch ends before the next one's begins, and a window that can't
+  be watched isn't offered.
+- **Asked from inside.** A native call can deliver a watch's notice or a pointer message from
+  within itself. Both only join a queue, which the call further up serves in order.
+- The label is screen text: it is drawn, its `Debug` prints a length, and nothing logs it.
 
 The following sections describe the GPUI adapter.
 

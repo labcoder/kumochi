@@ -16,14 +16,14 @@ use kumochi_scene::record::Surface;
 use kumochi_scene::screen::{drop_authored_style, without_boxes};
 
 use super::io::{Target, Write};
-use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
+use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, RedrawPolicy, StepWait, Wait};
 use crate::coordinator::{Effect, Stale};
 use crate::dispatch::DrawRecords;
 use crate::engines::CallId;
 
 pub(super) enum CompleteArgs<'a> {
     Raw(&'a [u8]),
-    Checked(DrawRecords),
+    Checked(DrawRecords, RedrawPolicy),
 }
 
 #[derive(Clone, Copy)]
@@ -277,6 +277,7 @@ impl CallEnd {
 pub(super) struct Call {
     pub(super) run: RunId,
     pub(super) id: CallId,
+    pub(super) redraw: Option<RedrawPolicy>,
     thread: ThreadId,
     guard: CallState,
     scene: Bound,
@@ -431,7 +432,8 @@ impl Drawing {
                 }
                 after_records
             }
-            CompleteArgs::Checked(args) => {
+            CompleteArgs::Checked(args, redraw) => {
+                self.calls[at].redraw.get_or_insert(redraw);
                 let (records, after_records) = args.into_parts();
                 for record in records {
                     self.intake(
@@ -466,8 +468,8 @@ impl Drawing {
         thread: ThreadId,
         run: RunId,
         id: &CallId,
-        index: u32,
-        bytes: &[u8],
+        (index, bytes): (u32, &[u8]),
+        redraw: RedrawPolicy,
         out: &mut Output,
     ) -> Result<(), Stale> {
         let taken = self
@@ -479,6 +481,7 @@ impl Drawing {
             return Err(Stale);
         }
         if let Some(at) = self.call_at(thread, run, id, out)? {
+            self.calls[at].redraw.get_or_insert(redraw);
             self.intake(
                 at,
                 |surface, index| parse_intake(bytes, surface, index),
@@ -574,6 +577,7 @@ impl Drawing {
         self.calls.push(Call {
             run,
             id: id.clone(),
+            redraw: None,
             thread,
             guard: CallState::default(),
             scene: Bound::None,
@@ -649,6 +653,7 @@ impl Drawing {
                 step_position: record.step_position,
                 record: Box::new(record.for_call(run.0, id.as_str())),
                 call: id,
+                wait_for_clear: false,
             },
             Err(error) => {
                 call.refused = true;
@@ -834,6 +839,18 @@ impl Drawing {
             Bound::Held(scene) => Some(*scene),
             Bound::None | Bound::New(_) => None,
         };
+        if self.make_room_for_write(existing, out) {
+            let call = &mut self.calls[at];
+            call.redraw = Some(RedrawPolicy::Legacy);
+            self.queue.push_front(Job::Record {
+                run,
+                call: call.id.clone(),
+                record: Box::new(Record::Step(step)),
+                step_position,
+                wait_for_clear: true,
+            });
+            return Ok(());
+        }
         let ledger = self.ledger(run);
         let full = ledger.steps >= MAX_DRAW_STEPS_PER_RUN;
         let loss_suppressed = ledger.loss_told;
@@ -847,6 +864,7 @@ impl Drawing {
                     call: self.calls[at].id.clone(),
                     record: Box::new(Record::Step(step)),
                     step_position,
+                    wait_for_clear: false,
                 };
                 self.queue.push_front(job);
                 return Ok(());
@@ -866,6 +884,7 @@ impl Drawing {
                 call: self.calls[at].id.clone(),
                 record: Box::new(Record::Step(step)),
                 step_position,
+                wait_for_clear: false,
             };
             self.clear_scenes(&self.hidden_from(&author), out);
             self.queue.push_front(job);
@@ -942,6 +961,7 @@ impl Drawing {
             fenced: false,
             clear_requested: false,
             loss_suppressed,
+            redraw: Vec::new(),
             interrupted: None,
             laid: None,
             fit: Fit::Whole,
@@ -1289,6 +1309,9 @@ impl Drawing {
     }
 
     pub(super) fn close(&mut self, run: RunId, loss: super::Loss, out: &mut Output) {
+        if loss == super::Loss::Drop {
+            self.cancel_redraw(run, out);
+        }
         self.closed = self.closed.max(run);
         let closed = self.closed;
         let mut ended: Vec<RunId> = self
@@ -1340,18 +1363,23 @@ impl Drawing {
         });
     }
 
-    /// `job` would write a new scene's first step.
-    pub(super) fn begins_scene(&self, job: &Job) -> bool {
+    /// `job` begins a scene or has to wait for the room it just made.
+    pub(super) fn waits_for_clear(&self, job: &Job) -> bool {
         let Job::Record {
-            run, call, record, ..
+            run,
+            call,
+            record,
+            wait_for_clear,
+            ..
         } = job
         else {
             return false;
         };
         matches!(**record, Record::Step(_))
-            && self
-                .open_call(*run, call)
-                .is_some_and(|at| matches!(self.calls[at].scene, Bound::New(_)))
+            && (*wait_for_clear
+                || self
+                    .open_call(*run, call)
+                    .is_some_and(|at| matches!(self.calls[at].scene, Bound::New(_))))
     }
 
     /// The run spent its rejected records or its repair round.

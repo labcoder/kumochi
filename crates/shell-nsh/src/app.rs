@@ -1048,6 +1048,7 @@ fn leave(
     let taskbar = natives.clone();
     drop(run_on_main_thread(move || {
         Os::cancel_pull();
+        shell::seat::quit();
         Os::backdrop_stop();
         if let Some(set) = Os::SET_TASKBAR
             && set(None) != TaskbarApplication::Applied
