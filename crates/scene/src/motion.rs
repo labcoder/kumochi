@@ -854,10 +854,7 @@ impl SceneView {
         // shortcut: explicit tracks keep the step clock under delayed parents; revisit when model instructions need parent-relative timing.
         for op in &*source.put {
             if let Op::Anim(anim) = op
-                && let Some(target) = step
-                    .after
-                    .handle(&anim.target)
-                    .or_else(|| step.after.is_three(&anim.target))
+                && let Some(target) = step.after.animated(&anim.target, anim.track)
             {
                 let start = origin(anim.at_word, anim.delay);
                 candidates.push(Live::new(anim, target, start, step.theme()));

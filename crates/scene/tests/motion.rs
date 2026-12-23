@@ -1332,6 +1332,58 @@ fn a_later_set_color_replaces_a_running_color_track_at_activation() {
     }
 }
 
+/// Mutation: the running track or its resting color left on a pie's series, which merges its slices.
+#[test]
+fn a_color_track_leaves_a_pie_s_slices_as_they_are_without_it() {
+    let shown = |kind: &str, series: &[Value], tracked: bool| {
+        let (mut scene, mut budget, mut view) = fresh();
+        let mut put = vec![json!({"chart":{"id":"c","kind":kind,"box":[0,0,300,220],
+            "title":"Revenue","categories":["a","b","c"],"enter":"none"}})];
+        let mut tracks = Vec::new();
+        for (n, data) in series.iter().enumerate() {
+            let target = format!("s{n}");
+            put.push(
+                json!({"series":{"id":target,"in":"c","name":target,"data":data,"enter":"none"}}),
+            );
+            tracks.push(json!({"anim":{"target":target,"track":"color",
+                "keys":[[0,"#203060"],[400,"#797979"]]}}));
+        }
+        if tracked {
+            put.append(&mut tracks);
+        }
+        activate(
+            &mut scene,
+            &mut budget,
+            &mut view,
+            json!({"id":"s","put":put}),
+            0,
+        );
+        let fills: Vec<_> = view.shared_sources().map(|source| source.5).collect();
+        let mut frames: Vec<_> = [0, 200, 400, 1000]
+            .map(|now| sample(&view, now).items().to_vec())
+            .into();
+        let revealed = view.stop(200);
+        let still = cut(&mut scene, &mut budget, &view, revealed);
+        frames.push(sample(&still, 200).items().to_vec());
+        (frames, fills, view.animating(200))
+    };
+    for series in [
+        vec![json!([60, 30, 10])],
+        vec![json!([45, 5]), json!([30, 20])],
+    ] {
+        assert!(
+            shown("pie", &series, true) == shown("pie", &series, false),
+            "{series:?}: the frames, during and after the track and after a cut"
+        );
+    }
+    let bars = [json!([60, 30, 10])];
+    let (tracked, plain) = (shown("bar", &bars, true), shown("bar", &bars, false));
+    assert!(
+        tracked.0.iter().zip(&plain.0).all(|(a, b)| a != b),
+        "a bar still takes the track's color"
+    );
+}
+
 #[test]
 fn finished_tracks_frame_the_same_live_and_after_a_cut() {
     let (mut scene, mut budget, mut view) = fresh();

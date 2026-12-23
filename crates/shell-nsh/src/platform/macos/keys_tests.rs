@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use kumochi_protocol::geometry::ReleasePointer;
-use kumochi_protocol::message::GestureId;
+use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::TalkEscape;
 use kumochi_shell_core::input::{Edge, Event, Key};
 use kumochi_shell_core::link::LinkHandle;
@@ -32,7 +32,7 @@ struct Fake {
 impl ChordKeys for Fake {
     type Talk = ();
 
-    fn take_talk(&self, talk: &mut TalkEscape<()>) -> bool {
+    fn take_talk(&self, talk: &mut TalkEscape<()>, _: Option<ShortcutChord>) -> bool {
         let refuse = self.refuse.get();
         talk.acquire(|| if refuse { Err(()) } else { Ok(()) })
             .is_ok()

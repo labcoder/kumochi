@@ -80,6 +80,30 @@ fn the_line_answers_only_for_the_model_it_named() {
     let _ = permit(again(&mut c, home, other, cloud("b")));
 }
 
+/// A lost hold's words stop reading as given back once their press got the line, whatever becomes
+/// of them after: the press under it, a leave and a return. A press nobody was reminded about
+/// leaves them so. Mutation: keep them given back past the line.
+#[test]
+fn the_line_ends_what_is_said_of_given_back_words_for_good() {
+    let mut c = Custody::default();
+    let field = boxed(&mut c, 1, SlotKey::Kumo);
+    let fill = c.spoken_home(SlotKey::Kumo, "said".into(), &Reader::Local);
+    let home = apply(&mut c, &fill.expect("a fill"));
+    assert_ne!(home, field);
+    let unknown = press(&mut c, home, Reader::Unknown { local: true });
+    assert_eq!(unknown, Pressed::Kept(Keep::Changed));
+    assert_eq!(c.given_back(SlotKey::Kumo), Some(Back::Hold), "no line yet");
+    let line = reminded(press(&mut c, home, cloud("a")));
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "the line took its place");
+    let sending = permit(again(&mut c, home, line, cloud("a")));
+    assert_eq!(c.unsent(sending), None);
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "refused under it");
+    assert_eq!(c.leave(home, "said".into()), None);
+    let (_, words) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(words, "said");
+    assert_eq!(c.given_back(SlotKey::Kumo), None, "back in the box");
+}
+
 #[test]
 fn restoring_a_late_local_version_still_requires_the_line_after_the_taker_erases() {
     let mut c = Custody::default();

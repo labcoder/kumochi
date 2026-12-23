@@ -249,6 +249,9 @@ pub(super) fn read(
                             })
                     });
                     if is_local(&snapshot) {
+                        let Some(window) = arrived.window() else {
+                            return Ok(Err(BuildError::Unsized));
+                        };
                         return scope
                             .query(conn, || {
                                 Ok(build_local(
@@ -258,7 +261,7 @@ pub(super) fn read(
                                     key.run,
                                     picture.as_ref(),
                                     &drawings,
-                                    BOUND,
+                                    window.limits(snapshot.origin),
                                 ))
                             })
                             .map_err(StoreError::from);
@@ -297,6 +300,7 @@ pub(super) fn read(
     let result = match built {
         Ok(Ok(built)) => Ok(built),
         Ok(Err(BuildError::TooLarge { room })) => Err(Unbuilt::TooLarge { room }),
+        Ok(Err(BuildError::Unsized)) => Err(Unbuilt::Unsized),
         Ok(Err(BuildError::Store(StoreError::RecallBudget))) | Err(StoreError::RecallBudget) => {
             Err(Unbuilt::TooLarge { room: None })
         }
@@ -433,6 +437,7 @@ pub(super) fn read_job(
                         JobKind::Title => Ok(read.first_ask(key.thread)?.map(|ask| JobAsk {
                             generation: ask.generation,
                             built: Built {
+                                left_out: false,
                                 request: crate::jobs::title_request(&snapshot, &ask.text),
                                 sources: vec![key.thread],
                             },
