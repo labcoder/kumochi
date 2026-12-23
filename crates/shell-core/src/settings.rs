@@ -6,7 +6,7 @@ use std::fmt;
 use kumochi_protocol::message::{
     AssistantName, ConnectionKind, DockPosition, ErrorKey, HelpError, HelpInstructions,
     MaxFrameRate, MicrophoneId, ModelChoice, ModelInfo, ModelSlug, NameError, OnboardingStep,
-    SettingsOp, SettingsView, SttUnload, UserError, UserName, VoiceView,
+    SettingsOp, SettingsView, SpokenLanguage, SttUnload, UserError, UserName, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -45,7 +45,7 @@ impl AppearanceFields {
     }
 }
 use voice::VoiceFeedback;
-pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
+pub use voice::{SPOKEN_LANGUAGE_OPTIONS, STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
 pub use voice_section::{
     Microphone, MicrophoneAccess, MicrophoneDevice, VoiceHost, VoiceModel, VoiceModels,
     VoicePlatformAction, VoicePreference, VoiceSection,
@@ -150,6 +150,7 @@ enum Slot {
     Shortcut(ShortcutWrite),
     Microphone,
     SttUnload(SttUnload),
+    SpokenLanguage(SpokenLanguage),
     HoldToTalk(bool),
     TalkBack(bool),
     ShowScreen(bool),
@@ -181,6 +182,7 @@ impl Slot {
             | (Self::Shortcut(_), Self::Shortcut(_))
             | (Self::Microphone, Self::Microphone)
             | (Self::SttUnload(_), Self::SttUnload(_))
+            | (Self::SpokenLanguage(_), Self::SpokenLanguage(_))
             | (Self::HoldToTalk(_), Self::HoldToTalk(_))
             | (Self::TalkBack(_), Self::TalkBack(_))
             | (Self::ShowScreen(_), Self::ShowScreen(_))
@@ -204,6 +206,7 @@ impl Slot {
             | Self::Shortcut(_)
             | Self::Microphone
             | Self::SttUnload(_)
+            | Self::SpokenLanguage(_)
             | Self::HoldToTalk(_)
             | Self::TalkBack(_)
             | Self::ShowScreen(_)
@@ -275,6 +278,7 @@ pub struct Settings {
     stt_send_failed: bool,
     hold_to_talk_send_error: Option<Text>,
     talk_back_send_error: Option<Text>,
+    spoken_language_send_error: Option<Text>,
     show_screen_send_error: Option<Text>,
     talk_back_deferred: bool,
     appearance_send_failed: Option<AppearanceChange>,
@@ -830,6 +834,7 @@ impl Settings {
                 | Slot::Shortcut(_)
                 | Slot::Microphone
                 | Slot::SttUnload(_)
+                | Slot::SpokenLanguage(_)
                 | Slot::HoldToTalk(_)
                 | Slot::TalkBack(_)
                 | Slot::ShowScreen(_)
@@ -1196,6 +1201,7 @@ impl Settings {
         self.stt_send_failed = false;
         self.hold_to_talk_send_error = None;
         self.talk_back_send_error = None;
+        self.spoken_language_send_error = None;
         self.show_screen_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = None;

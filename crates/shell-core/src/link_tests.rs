@@ -157,14 +157,17 @@ fn voice_status_crosses_the_real_control_pipe_with_its_connection_generation() {
         VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
         },
         VoiceView {
             speech_input: PartState::Unloaded,
             spoken_replies: PartState::Downloading { done: 1, total: 2 },
+            multilingual: None,
         },
         VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     ] {
         frame::write(
@@ -672,6 +675,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
             kind: PageEventKind::User,
             text: "private text".to_owned(),
             cut: true,
+            written: false,
         }],
         next: Some(EventId(4)),
     };
@@ -1846,6 +1850,7 @@ fn the_brain_s_first_frames_with_the_account_view_keep_the_connection() {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     };
     let origin = IssueSession {
         incarnation: Incarnation(4),

@@ -99,6 +99,7 @@ impl Drawn {
             kind: PageEventKind::NoVisual { scene },
             text: String::new(),
             cut: false,
+            written: false,
         };
         let _ = self.shell.apply(LinkEvent::Data {
             generation: 1,

@@ -214,9 +214,8 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
   window opens under one. The handle on a seated Kumo (below) has no slot: it is off the screen
   before his window is covered, or the capture is refused, and it is back once that is over.
-- shortcut: he and his label keep the size in pixels that the dock's display gave them, and on the
-  Mac he can't be picked up from another app's window yet. Both are settled before the switch goes
-  on.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, settled
+  before the switch goes on.
 
 ## The label
 
@@ -280,15 +279,26 @@ sequenceDiagram
 - **Refused.** The system can refuse to move his window or to put it above the host's. Either is
   looked at once more, since a host sliding off with its Space refuses too, and a second refusal
   sends him home: he is never said to be where his window isn't.
-- **Picked up again.** His window passes every click through, so on Windows a second one, the
-  handle, takes the press (`platform/windows/dock/handle.rs`). It is as big as his body, has pixels
-  only where his body is, so a press beside him reaches the app, and sits between his window and
-  the host's. It is there only while he sits still where he can be seen (`Hosts::grip`). If it can't
-  be put there he keeps his seat, and the next change of the host tries again. It goes with his own
-  window, and one that Windows won't hide loses its pixels instead, so nothing he isn't on takes a
-  press. The press asks for a pull as one on the peek does, naming the seat's revision. Once
-  granted, the dock's proxy holds the pointer for the rest of the drag. The pull's first step takes
-  the handle away and raises him above every window, before the puffs' sheet goes behind him.
+- **Picked up again.** His window passes every click through, so a second one, the handle, takes the
+  press (`handle.rs` in `platform/windows/dock` and `platform/macos`). It is as big as his body, has
+  pixels only where his body is, so a press beside him reaches the app, and sits between his window
+  and the host's. It is there only while he sits still where he can be seen (`Hosts::grip`). If it
+  can't be put there he keeps his seat, and the next change of the host tries again. It goes with his
+  own window, and one the system won't hide can take no press either, so nothing he isn't on takes
+  one. The press asks for a pull as one on the peek does, naming the seat's revision. The pull's
+  first step takes the handle away and raises him above every window, before the puffs' sheet goes
+  behind him.
+- **The handle on Windows** only takes the press. Once granted, the dock's proxy holds the pointer
+  for the rest of the drag.
+- **The handle on the Mac** is a panel whose pixels are the faintest shade that takes a press. It
+  gets them only once the screen's own list shows his window, then the handle, above the host's
+  (`stands_above`), and loses them before the two are ordered again. A move changes no order, so it
+  follows his host with them on, and is drawn again only for another shape. `AppKit` sends the
+  whole drag to the panel that was pressed, so while he is pulled off his seat it stays, clear, and
+  goes as the pull ends. While Kumochi is hidden there is no handle and nothing is ordered, and he
+  keeps his seat; the host's watch tells as it is shown again, and he is put there. shortcut: macOS
+  tests a press by whole points (seen on 26.5), so on a display of two pixels to a point up to one
+  pixel along his outline can go to him or to the app.
 - **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
   press gives it back where the host is by then, unless that window is gone or the dock is open. A
   release that lands nowhere ends it, and he goes home.

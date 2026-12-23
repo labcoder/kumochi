@@ -10,6 +10,7 @@ fn input_view(speech_input: PartState) -> VoiceView {
     VoiceView {
         speech_input,
         spoken_replies: PartState::Ready,
+        multilingual: None,
     }
 }
 
@@ -68,7 +69,8 @@ fn spoken_replies_install_is_visible_and_works_from_both_tab_directions(cx: &mut
                     1,
                     VoiceView {
                         speech_input: failed,
-                        spoken_replies: PartState::NotInstalled
+                        spoken_replies: PartState::NotInstalled,
+                        multilingual: None,
                     },
                 ));
                 cx.notify();
@@ -99,6 +101,7 @@ fn spoken_replies_install_is_visible_and_works_from_both_tab_directions(cx: &mut
                 view: VoiceView {
                     speech_input,
                     spoken_replies: PartState::NotInstalled,
+                    multilingual: None,
                 },
             }],
             cx,
@@ -124,6 +127,7 @@ fn spoken_replies_install_is_visible_and_works_from_both_tab_directions(cx: &mut
             view: VoiceView {
                 speech_input: PartState::Unloaded,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             },
         }],
         cx,
@@ -435,6 +439,7 @@ fn an_idle_pair_opened_off_asks_to_speak_once_spoken_replies_set_the_default(
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     };
     let apply = |events, cx: &mut TestAppContext| {

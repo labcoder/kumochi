@@ -778,6 +778,8 @@ pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain
         "the fake model must be ready"
     );
     brain.pump = Some(Pump::new(tts));
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     brain
 }

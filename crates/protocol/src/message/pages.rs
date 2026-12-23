@@ -470,6 +470,9 @@ pub struct PageEvent {
     pub text: String,
     /// The frame budget cut the text at a character boundary.
     pub cut: bool,
+    /// The person typed or spoke the text. False for every event that isn't their message, for a
+    /// message Kumochi composed, and for one stored before the store kept this.
+    pub written: bool,
 }
 
 impl fmt::Debug for PageEvent {
@@ -479,6 +482,7 @@ impl fmt::Debug for PageEvent {
             .field("run", &self.run)
             .field("kind", &self.kind)
             .field("cut", &self.cut)
+            .field("written", &self.written)
             .finish_non_exhaustive()
     }
 }
@@ -532,6 +536,7 @@ mod tests {
                     },
                     text: String::new(),
                     cut: false,
+                    written: true,
                 };
                 crate::message::MAX_PAGE_ROWS
             ],
@@ -540,7 +545,7 @@ mod tests {
         let encoded = frame::encode(&page, Pipe::Data).expect("bounded Page frame");
         assert_eq!(
             encoded.len(),
-            frame::HEADER_LEN + 1 + 5 + 10 + 1 + 50 * 44 + 11
+            frame::HEADER_LEN + 1 + 5 + 10 + 1 + 50 * 45 + 11
         );
         assert!(
             encoded.len() <= crate::message::MAX_PAGE_BYTES,
@@ -668,6 +673,7 @@ mod tests {
                     kind,
                     text: "user text".to_owned(),
                     cut: false,
+                    written: false,
                 }
             })
             .collect();
@@ -887,6 +893,7 @@ mod tests {
                 kind: stopped,
                 text: String::new(),
                 cut: false,
+                written: false,
             }],
             next: None,
         };
@@ -950,6 +957,7 @@ mod tests {
                 kind: PageEventKind::User,
                 text: text.to_owned(),
                 cut: false,
+                written: false,
             };
             let issue = PageEvent {
                 id: EventId(1),
@@ -960,6 +968,7 @@ mod tests {
                 },
                 text: issue_title.to_owned(),
                 cut: false,
+                written: false,
             };
             let issue_debug = format!("{issue:?}");
             format!(

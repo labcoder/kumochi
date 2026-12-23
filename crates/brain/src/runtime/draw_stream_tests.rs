@@ -1254,7 +1254,9 @@ async fn unspoken_invalidated_attempt_leaves_no_reply_in_rebuild_history_or_sear
 async fn a_plain_queued_pair_hears_a_speech_step_as_a_plain_segment() {
     let scratch = Scratch::new("plain-queued-say");
     let mut brain = brain(&scratch);
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     let (out, _controls) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(window()));
     let ready = Notify::new();
@@ -1342,7 +1344,9 @@ async fn a_conducted_registration_promises_the_step_and_times_a_later_pump() {
 
     let scratch = Scratch::new("conducted-queued-say");
     let mut brain = brain(&scratch);
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     let (out, _controls) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(window()));
     let ready = Notify::new();
@@ -1457,7 +1461,9 @@ async fn a_turn_on_a_recovered_scene_queues_its_snapshot_before_the_promise() {
 
     let scratch = Scratch::new("recovered-scene-promise");
     let mut brain = brain(&scratch);
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     let (out, mut controls) = mpsc::channel(64);
     let ready = Notify::new();
     let mut tap = Tap::from_env();
@@ -1571,7 +1577,9 @@ async fn same_run_replacement_keeps_the_promised_delivery_boundary() {
         let scratch = Scratch::new("queued-speech-replacement");
         let mut brain = brain(&scratch);
         let output = OutputGeneration(17);
-        brain.offline(Input::SpokenReplies { loaded: true });
+        brain.offline(Input::SpokenReplies {
+            language: Some(kumochi_protocol::message::SpokenLanguage::English),
+        });
         assert_eq!(
             brain
                 .coordinator
@@ -1742,7 +1750,9 @@ async fn stopped_narrated_run_end_follows_surviving_metadata_even_when_a_success
         let scratch = Scratch::new("queued-speech-run-end");
         let mut brain = brain(&scratch);
         let output = OutputGeneration(17);
-        brain.offline(Input::SpokenReplies { loaded: true });
+        brain.offline(Input::SpokenReplies {
+            language: Some(kumochi_protocol::message::SpokenLanguage::English),
+        });
         assert_eq!(
             brain
                 .coordinator
@@ -2003,7 +2013,8 @@ async fn narrated_class_survives_scene_revocation_on_the_shared_fifo() {
         let scratch = Scratch::new("narration-owner");
         let mut brain = brain(&scratch);
         let generation = OutputGeneration(17);
-        brain.offline(Input::SpokenReplies { loaded: true });
+        let language = Some(kumochi_protocol::message::SpokenLanguage::English);
+        brain.offline(Input::SpokenReplies { language });
         brain.offline(Input::AudioOutput {
             rate: 24_000,
             generation,
@@ -2210,7 +2221,9 @@ async fn first_pcm_with_full_fifo(at: AtFirstPcm) {
     tts.load("models".into(), 1);
     brain.pump = Some(Pump::new(tts));
     let generation = OutputGeneration(7);
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     assert_eq!(
         brain
             .coordinator
@@ -2427,7 +2440,9 @@ async fn first_pcm_with_full_fifo(at: AtFirstPcm) {
 async fn unspoken_lines_in_a_spoken_drawing_exclude_assigned_and_blank_say() {
     let scratch = Scratch::new("drawing-spoken-say");
     let mut brain = brain(&scratch);
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     brain.offline(Input::AudioOutput {
         rate: 24_000,
         generation: OutputGeneration(1),

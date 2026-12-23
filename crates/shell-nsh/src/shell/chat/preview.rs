@@ -531,6 +531,7 @@ mod tests {
                                 kind: PageEventKind::AssistantText,
                                 text: "A stored answer.".into(),
                                 cut: false,
+                                written: false,
                             }],
                             next: None,
                         },
