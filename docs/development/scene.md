@@ -96,6 +96,11 @@ so for two distinct points it is read as signed canvas pixels of bow instead.
 Intake then caps the fraction at ±1 (a quarter-span bow), also for references
 or coincident points where no length is available. Waypoints still take precedence.
 The stored record reader never reinterprets a bend.
+Draw-tool intake also reads an opacity above 1 but below 2 as 1, and leaves out a connector's or
+path's `width` of 0 and a highlight's `pad` of 0. From 2 up an opacity could be a percentage, so it
+stays refused. On an overlay, an `anim` whose target was never drawn is left out when the rest of
+its step is valid and still changes the drawing (`SceneState::without_lone_anims`). An `anim` on an
+object since removed, and any other reference to a missing object, is refused.
 When a `line` or `arrow` references a shape, it starts or stops at the shape's
 outline, not its label or bounding box. Preparation trims the ends of the authored
 waypoint or bend path and aims arrowheads along the remaining stroke, just as
@@ -108,7 +113,7 @@ moving a shape later doesn't move its connector.
 Screen/capture anchors are absent, not ignored; a `highlight` or `callout` may also target a
 `{"box":[x,y,w,h]}`, as used by the screen surface below.
 
-Line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
+In a stored record, line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
 2 by default; 0 draws the shape without an outline, and negative widths are refused. A
 rect's `radius` of 0 gives square corners, as when it is left out. The offered schema
 states these minimums and the positive bounds of circle `r`, path `scale`, text `size`,
