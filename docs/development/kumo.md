@@ -158,8 +158,7 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 ## The pull
 
 NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` is
-`false`, so Kumo takes no press on the peek and the pump admits none. Only the Windows dock can ask
-for one so far.
+`false`, so Kumo takes no press on the peek and the pump admits none.
 
 - **One owner.** `KumoPull` holds the press's stamp, the perch it took Kumo from (`Origin`) and
   his pose. The pump decides it and the peek's view draws it, so a view that goes ends nothing
@@ -178,6 +177,14 @@ for one so far.
   pull as `Lost` (`DockGeometry::keeps_pull`), and so does a link on its way out, even if the pump
   is stuck. An Esc still queued behind the release wins over it. `Up` can drop him, so it is told
   only once capture and Esc are both given back, and a give-back that fails is `Lost`.
+- **On the Mac** `AppKit` sends the pressing panel the whole drag, so the grant takes only plain
+  Esc, and with Esc refused there is no pull (the bar's drag goes on without it). An Esc the system
+  keeps as he is let go makes that release `Lost`. The 100 ms watch on the button starts with the
+  press, so a release no panel hears ends it. The input panel grows once to hold the whole perch,
+  open or not, and paints only the rows of his body inside the work area: the menu bar hides him,
+  and every clear pixel still passes its click through. With `ALPHA_PANEL` off he takes a press only
+  where the peek does. The same changes to the peek and a link on its way out end the pull as
+  `Lost`. A Space change does not: the panel is on every Space.
 - **Esc.** `Hold::pull_escape` runs before the ending is told: it ends a hold under way, or revokes
   a released one's audio tail, and wants a fresh chord either way.
 - **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
