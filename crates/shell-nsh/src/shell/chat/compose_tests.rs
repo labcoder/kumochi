@@ -3751,13 +3751,15 @@ next"
     fn a_cloud_turn_is_never_slow_unless_it_moves_to_this_computer() {
         use kumochi_protocol::message::FallbackReason;
 
+        // A history read has wakes of its own, so only this line's is looked for.
+        let asks = |opened: &mut Opened, now| wakes_at(opened, now).contains(&(now + TEN));
         let t0 = Instant::now();
         let mut opened = thinking(choice("gpt-a", High, ChatGpt));
-        assert_eq!(wakes_at(&mut opened, t0), NONE);
+        assert!(!asks(&mut opened, t0));
         let here = choice("here", Low, ConnectionKind::LocalChat);
         let _ = opened.shell.apply(defaulting(here));
-        assert_eq!(wakes_at(&mut opened, t0), NONE);
-        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), NONE);
+        assert!(!asks(&mut opened, t0));
+        assert!(!asks(&mut opened, t0 + TEN * 2));
         assert!(!opened.shell.chat.slow());
 
         let event = |id, kind| PageEvent {
@@ -3778,16 +3780,16 @@ next"
             message: DataToShell::EventsChanged { thread: KUMO },
             bytes: 1,
         });
-        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), NONE);
+        assert!(!asks(&mut opened, t0 + TEN * 2));
         opened.read =
             std::iter::from_fn(|| opened.sent.try_recv().ok()).find_map(|frame| match frame {
                 DataToBrain::PageRequest { request, .. } => Some(request),
                 _ => None,
             });
         opened.paged(vec![event(2, moved), event(1, PageEventKind::User)]);
-        assert_eq!(wakes_at(&mut opened, t0 + TEN * 2), [t0 + TEN * 3]);
+        assert!(asks(&mut opened, t0 + TEN * 2));
         assert!(!opened.shell.chat.slow());
-        assert_eq!(wakes_at(&mut opened, t0 + TEN * 3), NONE);
+        assert!(!asks(&mut opened, t0 + TEN * 3));
         assert!(opened.shell.chat.slow());
     }
 
