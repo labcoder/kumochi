@@ -765,7 +765,7 @@ const WIDTHS: [f32; 3] = [426.0, 520.0, 920.0];
 fn no_settings_section_is_cut_or_overlaps_at_any_text_size() {
     let mut found = Vec::new();
     for width in WIDTHS {
-        for scale in [1.25, 1.5, 1.75, 2.0, 2.25] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
             for rtl in [false, true] {
                 for (section, name) in SECTIONS {
                     for other in [false, true] {
