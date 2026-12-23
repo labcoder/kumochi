@@ -22,14 +22,15 @@ use nsh_core::platform::Appearance;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId,
-    PressEvent, ViewProps,
+    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, KeyEvent,
+    MountItem, NodeId, PressEvent, ViewProps,
 };
 
 use super::super::{Conversation, Moves, content};
 use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
+use crate::ui::control::RING_REACH;
 
 #[cfg(windows)]
 #[path = "pictures_worker_tests.rs"]
@@ -115,6 +116,7 @@ struct Mounted {
     images: HashMap<NodeId, [u32; 2]>,
     fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
+    offsets: HashMap<NodeId, f32>,
     /// Each time a view was told whether the focus can be on it.
     focusable: Vec<(NodeId, bool)>,
 }
@@ -188,6 +190,7 @@ impl Mounted {
             images: HashMap::new(),
             fills: HashMap::new(),
             applied: HashMap::new(),
+            offsets: HashMap::new(),
             focusable: Vec::new(),
         };
         mounted.settle();
@@ -233,11 +236,23 @@ impl Mounted {
                         let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
                         self.images.insert(id, [width, height]);
                     }
-                    MountItem::ScrollBy { id, .. }
-                    | MountItem::Command {
+                    MountItem::ScrollBy { id, dy, .. } => {
+                        let applied = self.applied.entry(id).or_default();
+                        *applied += 1;
+                        let y = self.offsets.entry(id).or_default();
+                        *y += dy.0;
+                        self.core
+                            .set_scroll_offset(id, point(Points(0.0), Points(*y)), *applied);
+                    }
+                    MountItem::Command {
                         id,
-                        command: Command::ScrollTo { .. },
-                    } => *self.applied.entry(id).or_default() += 1,
+                        command: Command::ScrollTo { x, y, .. },
+                    } => {
+                        let applied = self.applied.entry(id).or_default();
+                        *applied += 1;
+                        self.offsets.insert(id, y.0);
+                        self.core.set_scroll_offset(id, point(x, y), *applied);
+                    }
                     MountItem::Delete { id } => {
                         self.props.remove(&id);
                         self.text.remove(&id);
@@ -321,6 +336,7 @@ impl Mounted {
         self.tell(|conversation, _| conversation.reading.set(Reading::Paused));
         let list = self.list();
         let applied = self.applied.get(&list).copied().unwrap_or_default();
+        self.offsets.insert(list, y);
         self.core
             .set_scroll_offset(list, point(Points(0.0), Points(y)), applied);
         self.settle();
@@ -1154,6 +1170,73 @@ fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
     assert_eq!(m.top("Line 29 "), before);
     let empty = m.images.values().filter(|size| **size == [1, 1]);
     assert_eq!(empty.count(), 1, "the other keeps its plate");
+}
+
+/// How far `label`'s button reaches past the list's lower edge.
+fn below(m: &Mounted, label: &str) -> f32 {
+    let end = |id| {
+        let at = m.core.measure(id).expect("it is laid out");
+        at.page.y.0 + at.frame.size.height.0
+    };
+    end(m.button(label).expect("the button shows")) - end(m.list())
+}
+
+/// Brings `label`'s button to 10 points above the list's lower edge.
+fn low(m: &mut Mounted, label: &str) {
+    let list = m.list();
+    let at = m.offsets.get(&list).copied().unwrap_or_default() + below(m, label) + 10.0;
+    m.scroll_to(at);
+    assert!((below(m, label) + 10.0).abs() < 0.5, "{label} is in view");
+}
+
+#[test]
+fn a_pressed_button_stays_in_view_when_its_card_changes_height() {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
+    let answer = [lines(0, 10), fenced(&long), lines(10, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+
+    low(&mut m, "Show code");
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+
+    m.press("Show picture");
+    low(&mut m, "Larger");
+    m.press("Larger");
+    assert!((below(&m, "Smaller") + 10.0).abs() < 0.5, "not drawn yet");
+    let asked = m.next();
+    m.answer(asked, limited([880, 200]));
+    assert!((below(&m, "Smaller") + RING_REACH).abs() < 0.5);
+
+    m.press("Smaller");
+    let still = m.offsets.clone();
+    m.press("Larger");
+    assert!(below(&m, "Smaller") <= -RING_REACH);
+    assert_eq!(m.offsets, still, "nothing moves for a button in view");
+}
+
+#[test]
+fn a_reader_who_moves_on_is_left_there_when_the_larger_picture_lands() {
+    let answer = [lines(0, 10), fenced(SVG), lines(10, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    low(&mut m, "Larger");
+    m.press("Larger");
+    let asked = m.next();
+    let mut key = KeyEvent::default();
+    key.key = "PageUp".into();
+    let key = EventPayload::Key(key);
+    assert!(m.core.component_event(m.list(), EventKind::KeyDown, &key));
+    m.settle();
+    let left = m.offsets.clone();
+    m.answer(asked, limited([880, 200]));
+    assert_eq!(m.offsets, left);
 }
 
 /// The picture that takes the room is then too near to give it back.

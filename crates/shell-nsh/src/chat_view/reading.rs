@@ -8,6 +8,8 @@ use nsh_core::element::{ElementRef, ReaderScrollEvent, px, spawn};
 use nsh_core::geometry::{Points, Size, percentage};
 use nsh_core::{KeyEvent, ListScrollPosition, keymap::Modifiers};
 
+use crate::ui::control::RING_REACH;
+
 use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
 };
@@ -40,6 +42,16 @@ impl ScrollIntent {
             Self::FollowAtEnd => HistoryEdge::Newer,
         }
     }
+}
+
+/// Scrolls `list` by `distance` from `position`.
+fn scroll_by(list: ElementRef, position: ListScrollPosition, distance: f32) {
+    list.scroll_to_index(
+        position.index,
+        percentage(0.0),
+        px(-position.offset.0 - distance),
+        false,
+    );
 }
 
 impl List {
@@ -553,16 +565,41 @@ impl List {
             let distance = if down { height.0 } else { -height.0 };
             self.keyboard_scroll(intent, move |list| {
                 if let Some(position) = position {
-                    list.scroll_to_index(
-                        position.index,
-                        percentage(0.0),
-                        px(-position.offset.0 - distance),
-                        false,
-                    );
+                    scroll_by(list, position, distance);
                 } else if down {
                     list.scroll_to_end(false);
                 } else {
                     list.scroll_to_offset(px(0.0), false);
+                }
+            });
+        });
+    }
+
+    /// A count that changes whenever something moves the reader.
+    pub(super) fn moves_so_far(self) -> u64 {
+        self.serial.get()
+    }
+
+    /// Scrolls just far enough to show all of `part` and a focus ring around it, unless something
+    /// has moved the reader `since`.
+    pub(super) fn keep_in_view(self, part: ElementRef, since: u64) {
+        let (part, list) = (part.measure(), self.element.measure());
+        spawn(async move {
+            let (Some(part), Some(list)) = (part.await, list.await) else {
+                return;
+            };
+            let top = part.page.y.0 - RING_REACH - (list.page.y.0 + LIST_TOP);
+            let bottom = part.page.y.0 + part.frame.size.height.0 + RING_REACH
+                - (list.page.y.0 + list.frame.size.height.0);
+            let distance = if bottom > 0.0 { bottom } else { top.min(0.0) };
+            if distance == 0.0 || self.moves_so_far() != since {
+                return;
+            }
+            self.at_viewport(HistoryEdge::Inside, move |_, position, _, _| {
+                if let Some(position) = position {
+                    self.keyboard_scroll(ScrollIntent::for_motion(px(distance)), move |list| {
+                        scroll_by(list, position, distance);
+                    });
                 }
             });
         });

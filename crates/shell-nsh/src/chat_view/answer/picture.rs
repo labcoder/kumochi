@@ -23,8 +23,8 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points};
 
-use super::super::Conversation;
 use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
+use super::super::{Conversation, List};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::control::focus_ring;
@@ -41,28 +41,21 @@ const LARGER: f32 = 2.0;
 /// at each step.
 const LOOK: Duration = Duration::from_millis(150);
 
-/// Where the conversation shows, for a card in it to tell whether it is on screen.
-#[derive(Clone, Copy)]
-pub(in super::super) struct Screen {
-    pub(in super::super) list: ElementRef,
-    pub(in super::super) active: Memo<bool>,
-}
-
 /// Where one card is.
 #[derive(Clone, Copy)]
 pub(in super::super) struct Spot {
     frame: ElementRef,
-    screen: Screen,
+    list: List,
 }
 
 impl Spot {
     /// How far the card is off screen, in the list's heights, or below zero when it is on it. It is
     /// measured with the next commit, and the list can have moved by the time the answer is read.
     pub(in super::super) fn away(self) -> impl Future<Output = f32> {
-        let (block, list) = (self.frame.measure(), self.screen.list.measure());
+        let (block, list) = (self.frame.measure(), self.list.element.measure());
         async move {
             let (block, list) = (block.await, list.await);
-            let active = untracked(|| self.screen.active.try_get()) == Some(true);
+            let active = untracked(|| self.list.active.try_get()) == Some(true);
             let (Some(block), Some(list), true) = (block, list, active) else {
                 return f32::INFINITY;
             };
@@ -172,10 +165,19 @@ pub(super) fn card(
         });
     });
     let words = Rc::clone(strings);
+    // A press can change the card's height, at once or when the larger picture lands.
+    let (list, pressed) = (use_context::<List>(), stored(None));
+    let (row, height) = (element_ref(), stored(Points(0.0)));
     view()
         .w_full()
         .element_ref(&frame)
-        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            width.set(bounds.size.width);
+            let resized = height.replace(bounds.size.height) != bounds.size.height;
+            if let (true, Some(list), Some(since)) = (resized, list, pressed.get()) {
+                list.keep_in_view(row, since);
+            }
+        })
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
@@ -189,7 +191,13 @@ pub(super) fn card(
                     let sized = grows.get() || large.get().is_some();
                     sized && face.with(Option::is_some)
                 };
-                buttons(&words, pictures, at, reads, large, computed(sized))
+                let act = move |act: fn(Pictures, Place)| {
+                    pressed.replace(list.map(List::moves_so_far));
+                    if let Some(at) = at.get_untracked() {
+                        act(pictures, at);
+                    }
+                };
+                buttons(&words, act, reads, large, computed(sized)).element_ref(&row)
             },
         ))
 }
@@ -197,22 +205,14 @@ pub(super) fn card(
 /// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
 fn buttons(
     words: &Rc<Strings>,
-    pictures: Pictures,
-    at: Memo<Option<Place>>,
+    act: impl Fn(fn(Pictures, Place)) + Copy + 'static,
     reads: Memo<bool>,
     large: Memo<Option<Place>>,
     sized: Memo<bool>,
-) -> impl IntoElement + use<> {
+) -> nsh_core::element::View {
     let word = {
         let words = Rc::clone(words);
         move |text| words.get(text)
-    };
-    let press = move |act: fn(Pictures, Place)| {
-        move || {
-            if let Some(at) = at.get_untracked() {
-                act(pictures, at);
-            }
-        }
     };
     let code = word.clone();
     let code = move || {
@@ -228,7 +228,7 @@ fn buttons(
         .child(
             compact(code, Kind::Link, || false)
                 .ml(px(-COMPACT_LINK_INSET))
-                .on_press(press(Pictures::turn)),
+                .on_press(move || act(Pictures::turn)),
         )
         .child(when(
             move || sized.get(),
@@ -241,7 +241,7 @@ fn buttons(
                         Text::ChatLarger
                     })
                 };
-                compact(size, Kind::Link, || false).on_press(press(Pictures::resize))
+                compact(size, Kind::Link, || false).on_press(move || act(Pictures::resize))
             },
         ))
 }
@@ -255,10 +255,10 @@ fn ask_on_screen(
     form: Memo<Option<Form>>,
     at: Memo<Option<Place>>,
 ) {
-    let Some(screen) = use_context::<Screen>() else {
+    let Some(list) = use_context::<List>() else {
         return;
     };
-    let spot = Spot { frame, screen };
+    let spot = Spot { frame, list };
     let of = source.clone();
     effect(move || {
         let card = pictures.hold(&of, form.get(), spot);
@@ -267,7 +267,7 @@ fn ask_on_screen(
     let (owner, looking) = (Owner::current(), stored(false));
     let of = source.clone();
     let look = Rc::new(move || {
-        let ready = screen.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
+        let ready = list.active.get() && form.get().is_some_and(|f| !pictures.settled(&of, f));
         if !ready || looking.replace(true) {
             return;
         }
@@ -286,7 +286,7 @@ fn ask_on_screen(
     });
     let moved = Rc::clone(&look);
     effect(move || look());
-    watch_scroll(move || screen.list.node(), move |_| moved());
+    watch_scroll(move || list.element.node(), move |_| moved());
 }
 
 /// The picture on the plate its [`Ink`] is read on, which stands empty at the same size once the

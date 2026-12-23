@@ -2392,6 +2392,10 @@ flowchart LR
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
+- **A pressed button stays in view.** Show code, Larger and their opposites change the card's height,
+  Larger only once its picture lands. The list then scrolls just far enough to show the button and
+  its focus ring, and not at all when they already show or the reader has moved since the press
+  (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists).
 
 #### Issue cards
 

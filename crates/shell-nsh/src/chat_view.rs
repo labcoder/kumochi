@@ -693,10 +693,7 @@ impl List {
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
-            provide_context(answer::picture::Screen {
-                list: self.element,
-                active: self.active,
-            });
+            provide_context(self);
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
