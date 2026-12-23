@@ -637,6 +637,39 @@ fn a_question_fits_the_window_it_is_in() {
     );
 }
 
+/// The checkbox in Delete everything's text comes before Cancel. The focus there, even for a moment,
+/// scrolls the text to it, past what the question deletes.
+#[test]
+fn a_question_with_a_control_in_its_text_opens_with_only_cancel_focused() {
+    let (mut core, items) = mount_desktop_question::<OfferedPrivacy>(2.25, 512.0);
+    activate_tab(&mut core, labelled(&items, "Delete everything, Delete…"));
+    let mut asked = turn(&mut core);
+    let of_role = |role| {
+        asked.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if props.accessibility.role == role => Some(*id),
+            _ => None,
+        })
+    };
+    let checkbox = of_role(AccessibilityRole::Checkbox).expect("a control in the text");
+    let dialog = of_role(AccessibilityRole::AlertDialog).expect("the question is a dialog");
+    let (scroll, content) = question_viewport(&asked, checkbox);
+    assert!(content.height > frame_of(&asked, scroll).size.height);
+    core.component_event(dialog, EventKind::Show, &EventPayload::None);
+    asked.extend(turn(&mut core));
+    let focused: Vec<_> = asked
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let cancel = question_button(&asked, "Cancel");
+    assert_eq!(focused, [cancel, cancel], "as it mounts, and once open");
+}
+
 fn mount_desktop_question<C: Component<Props = ()>>(
     scale: f32,
     height: f32,

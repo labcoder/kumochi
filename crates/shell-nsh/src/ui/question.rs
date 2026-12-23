@@ -4,7 +4,7 @@
 use nsh_base::{dialog, theme};
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, Interactive, IntoElement, ParentElement, Styled,
-    element_ref, px, relative, scroll, signal, view, watch_scroll,
+    after_render, element_ref, px, relative, scroll, signal, view, watch_scroll,
 };
 
 use super::button::{Kind, action};
@@ -34,13 +34,16 @@ pub(crate) fn question(
                 .set(event.size.height > px(0.0) && event.content_size.height > event.size.height);
         },
     );
+    // Cancel takes the focus as the dialog mounts, so Enter or Space alone never confirms. Any later
+    // and the dialog's first control has it until then, which scrolls a body that holds one to it.
+    after_render(move || cancel.focus());
     dialog()
         .role(AccessibilityRole::AlertDialog)
         .label(title.clone())
         .close_on_escape(true)
         .close_on_backdrop_press(false)
         .on_cancel(close)
-        // Cancel takes the focus first, so Enter or Space alone never confirms.
+        // And again as it opens, for a question that was hidden and shows again.
         .on_open(move || cancel.focus())
         .child(
             // As large as the window the question is in, the dock or the pop-out: `window()` is
