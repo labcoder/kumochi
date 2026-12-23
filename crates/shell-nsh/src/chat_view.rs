@@ -59,7 +59,7 @@ mod publication_tests;
 #[cfg(all(test, windows))]
 #[path = "chat_view/answer_tests.rs"]
 mod answer_tests;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[path = "chat_view/tests.rs"]
 pub(crate) mod tests;
 
@@ -770,6 +770,8 @@ impl List {
             .focus_visible(focus_ring)
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.visit.get_untracked() == visit {
+                    #[cfg(all(test, windows))]
+                    tests::native_history::observe_list(self.element);
                     self.height.set(bounds.size.height);
                     self.width.set(bounds.size.width);
                 }
@@ -788,7 +790,6 @@ impl List {
         list: nsh_core::element::List,
         visit: Option<u64>,
     ) -> nsh_core::element::List {
-        let on_edge = move |(): &()| self.check_edge(visit);
         list.capture_keys(KeyCapture::keys(
             [
                 Key::Up,
@@ -816,8 +817,16 @@ impl List {
         })
         .load_more_at_start_threshold(0.0)
         .load_more_threshold(0.0)
-        .on_load_more_at_start(on_edge)
-        .on_load_more(on_edge)
+        .on_load_more_at_start(move |(): &()| {
+            #[cfg(all(test, windows))]
+            history_probe(format_args!("fired=older visit={visit:?}"));
+            self.check_edge(visit);
+        })
+        .on_load_more(move |(): &()| {
+            #[cfg(all(test, windows))]
+            history_probe(format_args!("fired=newer visit={visit:?}"));
+            self.check_edge(visit);
+        })
         .on_wheel(move |event: &nsh_core::WheelEvent| self.wheel(visit, event))
     }
     fn observe_cursor(self) {
@@ -841,6 +850,13 @@ impl List {
                 }
             });
         });
+    }
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn history_probe(fields: std::fmt::Arguments<'_>) {
+    if let Some(tick) = nsh_platform_windows::AppView::c7_trace_tick() {
+        eprintln!("HISTORY app tick={tick} {fields}");
     }
 }
 

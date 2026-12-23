@@ -1677,6 +1677,19 @@ fn wheel_event(surface: &Rc<Surface>, event: &WheelEvent) -> bool {
         event.modifiers.core(),
     );
     let id = view.state().id;
+    #[cfg(feature = "test-support")]
+    if let Some(tick) = crate::app::c7_trace(id) {
+        let state = view.state();
+        if let Some(scroll) = &state.scroll {
+            let end = scroll.max(state.frame.size).y.0;
+            if scroll.y.0 <= 160.0 || scroll.y.0 >= end - 160.0 {
+                eprintln!(
+                    "HISTORY native-wheel tick={tick} node={id} y={} end={end} dy={} takes={takes}",
+                    scroll.y.0, event.dy
+                );
+            }
+        }
+    }
     surface.event(id, EventKind::Wheel, EventPayload::Wheel(wheel));
     takes
 }

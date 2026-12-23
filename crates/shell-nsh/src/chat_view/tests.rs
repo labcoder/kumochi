@@ -5321,3 +5321,7 @@ fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its
     );
     assert!(words.contains(&"The guide"), "the title shows: {words:?}");
 }
+
+#[cfg(target_os = "windows")]
+#[path = "native_history.rs"]
+pub(super) mod native_history;

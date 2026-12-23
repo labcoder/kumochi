@@ -597,6 +597,147 @@ impl AppView {
     }
 }
 
+#[cfg(feature = "test-support")]
+static C7_NODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "test-support")]
+static C7_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static C7_REPORT: std::cell::Cell<Option<(f32, f32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn c7_report(offset: f32, end: f32, applied: u32) {
+    C7_REPORT.set(Some((offset, end, applied)));
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn c7_trace(node: nsh_core::NodeId) -> Option<u64> {
+    use std::sync::atomic::Ordering::Relaxed;
+    (node != 0 && C7_NODE.load(Relaxed) == node).then(|| C7_TICK.load(Relaxed))
+}
+
+#[cfg(feature = "test-support")]
+impl AppView {
+    /// Most recent diagnostic tick, if the test is tracking one window.
+    pub fn c7_trace_tick() -> Option<u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        c7_trace(C7_NODE.load(Relaxed))
+    }
+
+    /// Runs one isolated, nonactivating C7 window until `step` finishes or times out.
+    pub fn c7_run(
+        root: Root,
+        options: AppOptions,
+        watch_history: bool,
+        mut step: impl FnMut(&Self, Option<u64>) -> bool,
+    ) {
+        use windows::Win32::{
+            System::Ole::{OleInitialize, OleUninitialize},
+            UI::WindowsAndMessaging::{
+                DestroyWindow, DispatchMessageW, GetMessageW, MSG, SetTimer, WM_TIMER,
+            },
+        };
+
+        crate::window::run_in_background();
+        // SAFETY: this dedicated host thread owns its STA and pairs initialization below.
+        unsafe { OleInitialize(None) }.expect("C7 STA");
+        let app = Self::new(None, options).expect("C7 window");
+        app.load(App::Rust(root));
+        app.show();
+        let mut seen = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(480);
+        let mut msg = MSG::default();
+        // SAFETY: arm a passive wake on the owned window for a stalled probe.
+        let timer = unsafe {
+            SetTimer(
+                Some(app.hwnd()),
+                0x1296,
+                if watch_history { 1000 } else { 480_000 },
+                None,
+            )
+        };
+        assert_ne!(timer, 0, "C7 deadline timer");
+        let completed = loop {
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            // SAFETY: this is the isolated thread's message queue and a valid out buffer.
+            if unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 <= 0 {
+                break false;
+            }
+            crate::text_input::sensitive::turn::outer_loop();
+            // SAFETY: dispatch only the message retrieved above, on its owner thread.
+            unsafe { DispatchMessageW(&msg) };
+            let tick = app
+                .surface
+                .fps()
+                .expect("C7 frame monitor")
+                .c7_tick
+                .get();
+            C7_TICK.store(tick, std::sync::atomic::Ordering::Relaxed);
+            if tick != seen {
+                seen = tick;
+                if !step(&app, Some(tick)) {
+                    break true;
+                }
+            } else if watch_history
+                && msg.hwnd == app.hwnd()
+                && msg.message == WM_TIMER
+                && msg.wParam.0 == timer
+                && !step(&app, None)
+            {
+                break true;
+            }
+        };
+        app.stop();
+        // SAFETY: the handle was created by this test thread and was never handed off.
+        unsafe { DestroyWindow(app.hwnd()) }.expect("retire C7 window");
+        drop(app);
+        // SAFETY: pairs successful initialization above after the window and engine are gone.
+        unsafe { OleUninitialize() };
+        assert!(completed, "C7 case timed out or the window closed");
+    }
+
+    /// Feeds the window's wheel dispatcher without sending OS input to the desktop.
+    pub fn c7_scroll(&self, node: nsh_core::NodeId, delta: f32, routed: bool) {
+        C7_NODE.store(node, std::sync::atomic::Ordering::Relaxed);
+        if let Some(view) = self.surface.view(node) {
+            if routed {
+                let (width, height) = self.surface.size();
+                crate::input::wheel(
+                    &self.surface,
+                    crate::input::WheelEvent {
+                        x: width * 0.5,
+                        y: height * 0.5,
+                        dx: 0.0,
+                        dy: delta,
+                        precise: false,
+                        modifiers: Default::default(),
+                        time: self.surface.clock(),
+                    },
+                );
+            } else {
+                crate::scroll::wheel(&self.surface, &view, 0.0, delta);
+            }
+        }
+    }
+
+    /// The installed native offset and end of the list, in logical points.
+    pub fn c7_scroll_y(&self, node: nsh_core::NodeId) -> Option<(f32, f32, f32)> {
+        let view = self.surface.view(node)?;
+        let state = view.state();
+        let scroll = state.scroll.as_ref()?;
+        let end = scroll.max(state.frame.size).y.0;
+        eprintln!(
+            "HISTORY native-snapshot tick={:?} node={node} raw_y={} native_end={end} native_applied={} last_report_y_end_applied={:?}",
+            c7_trace(node), scroll.y.0, scroll.applied, C7_REPORT.get()
+        );
+        Some((scroll.y.0, scroll.y.0.clamp(0.0, end), end))
+    }
+}
+
 fn initial_environment() -> Environment {
     Environment {
         window: Size::new(px(0.0), px(0.0)),

@@ -240,6 +240,19 @@ impl Mounter {
                     return;
                 }
                 let old = std::mem::replace(&mut view.state_mut().frame, *frame);
+                #[cfg(feature = "test-support")]
+                if let Some(tick) = crate::app::c7_trace(*id)
+                    && old.size != frame.size
+                {
+                    let state = view.state();
+                    if let Some(scroll) = &state.scroll {
+                        eprintln!(
+                            "HISTORY native-frame tick={tick} node={id} raw_y={} old_h={} new_h={} old_end={} new_end={} content={}",
+                            scroll.y.0, old.size.height.0, frame.size.height.0,
+                            scroll.max(old.size).y.0, scroll.max(frame.size).y.0, scroll.content.height.0
+                        );
+                    }
+                }
                 if view.kind() == ViewKind::Text && !crate::keyboard::has_area(view) {
                     // `display: none` gives descendant texts an empty frame, not a hidden style.
                     crate::text::retire_selection_within(surface.key(), view);
@@ -343,6 +356,10 @@ impl Mounter {
                 }
             }
             MountItem::ScrollContent { id, size } => {
+                #[cfg(feature = "test-support")]
+                if let Some(tick) = crate::app::c7_trace(*id) {
+                    eprintln!("HISTORY native-content tick={tick} node={id} content={}", size.height.0);
+                }
                 if let Some(view) = &self.get(*id) {
                     crate::scroll::content(surface, view, *size);
                 }

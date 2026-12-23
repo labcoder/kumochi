@@ -119,6 +119,43 @@ impl super::context::Snapshot<'_> {
 }
 
 impl super::Store {
+    /// C7 authors a fixed mixed history in a fresh scratch database before starting the clock.
+    ///
+    /// # Errors
+    /// Returns an error if the fixture cannot be inserted.
+    pub fn seed_c7_for_tests(&mut self, thread: ThreadId) -> Result<(), StoreError> {
+        let thread = super::sql_id(thread.0, StoreError::NoThread)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO threads(id, title, created_ms, updated_ms)
+             VALUES (?1, 'Synthetic C7', 0, 172800000)",
+            [thread],
+        )?;
+        tx.execute(
+            "WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<5002)
+             INSERT INTO runs(id, thread, state, started_ms, ended_ms)
+             SELECT id, ?1, CASE WHEN id=200 THEN 'failed' ELSE 'done' END, 0, 0 FROM ids",
+            [thread],
+        )?;
+        tx.execute(
+            "WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<10004)
+             INSERT INTO events(id, thread, run, kind, text, body, created_ms)
+             SELECT id, ?1, CASE WHEN id NOT IN (2503,2504) THEN (id+1)/2 END,
+               CASE WHEN id=2503 THEN 'task_deleted' WHEN id=2504 THEN 'draft'
+                    WHEN id IN (2524,7525) THEN 'note'
+                    WHEN id%2=0 THEN 'assistant_text' ELSE 'user' END,
+               CASE WHEN id=2503 THEN NULL WHEN id=2504 THEN 'Page title'
+                    WHEN id IN (2524,7525) THEN printf('History activity %05d',id)
+                    ELSE printf('History message %05d',id) END,
+               CASE WHEN id=2504 THEN '{\"draft\":7}' END,
+               CASE WHEN id<5001 THEN 0 ELSE 172800000 END
+             FROM ids",
+            [thread],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Acknowledges only the exact latest Done run of a live task; stale and duplicate acks
     /// change nothing, including the task's quiet clock.
     ///

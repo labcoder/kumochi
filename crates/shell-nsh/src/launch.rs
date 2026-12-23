@@ -281,12 +281,15 @@ mod tests {
         ] {
             assert_eq!(gate(args), expected, "{args:?}");
         }
-        const { assert!(!GATE_IDENTITY, "the tests build without the Gate identity") };
         for args in [
             &["--open-typing-after-ms=1"][..],
             &["--quit-after-ms=500", "--open-typing-after-ms=1"],
         ] {
-            assert_eq!(parse(args), Err(LaunchError::Unknown), "{args:?}");
+            assert_eq!(
+                Launch::parse_in::<false>(Ok(StartMode::Draw), args.iter().map(OsString::from)),
+                Err(LaunchError::Unknown),
+                "{args:?}"
+            );
         }
     }
 

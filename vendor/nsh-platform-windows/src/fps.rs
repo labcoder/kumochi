@@ -68,6 +68,8 @@ struct Phases {
 
 /// The monitor of one surface.
 pub(crate) struct Fps {
+    #[cfg(feature = "test-support")]
+    pub(crate) c7_tick: Cell<u64>,
     pub(crate) monitor: Arc<PerfMonitor>,
     sampler: RefCell<ProcessSampler>,
     phases: RefCell<Phases>,
@@ -78,6 +80,8 @@ impl Fps {
     pub(crate) fn new() -> Fps {
         MEASURING.set(true);
         Fps {
+            #[cfg(feature = "test-support")]
+            c7_tick: Cell::new(0),
             monitor: Arc::new(PerfMonitor::new()),
             sampler: RefCell::new(ProcessSampler::new()),
             phases: RefCell::default(),
@@ -112,6 +116,8 @@ impl Fps {
     /// tick closes the frame the work since the previous one belongs to,
     /// and logs a line every second.
     pub(crate) fn ticked(&self, cost: Duration, dirty: bool) {
+        #[cfg(feature = "test-support")]
+        self.c7_tick.set(self.c7_tick.get() + 1);
         self.monitor.record_work(cost, dirty);
         if dirty {
             self.phases.borrow_mut().tick.push(cost);

@@ -178,6 +178,27 @@ impl List {
     }
 
     pub(super) fn scrolled(self, event: &ReaderScrollEvent) {
+        #[cfg(all(test, windows))]
+        if !event.offset_installed
+            || !event.geometry_available
+            || event.offset.y.0 <= 160.0
+            || event.offset.y.0 >= event.content_size.height.0 - event.size.height.0 - 160.0
+        {
+            let mapped = self.tag.with_untracked(|tag| event.host.as_str() == tag);
+            super::history_probe(format_args!(
+                "reader visit={} active={} active_visit={:?} installed={} geometry={} tag_current={mapped} y={} size={} content={} dy={} row={}",
+                event.scope,
+                self.active.get_untracked(),
+                self.visit.get_untracked(),
+                event.offset_installed,
+                event.geometry_available,
+                event.offset.y.0,
+                event.size.height.0,
+                event.content_size.height.0,
+                event.delta.y.0,
+                event.row.is_some()
+            ));
+        }
         if !self.active.get_untracked() || event.delta.y.0 == 0.0 {
             return;
         }
@@ -204,6 +225,12 @@ impl List {
         }
         let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
         if !event.geometry_available || !same_layout || event.size != size {
+            #[cfg(all(test, windows))]
+            super::history_probe(format_args!(
+                "receipt=remeasure visit={} mapping={mapping:?} current={current:?} same_layout={same_layout} same_size={}",
+                event.scope,
+                event.size == size
+            ));
             let compatible = same_layout
                 && !event.geometry_available
                 && (event.size == Size::default() || event.size == size);
@@ -370,7 +397,16 @@ impl List {
     }
 
     pub(super) fn check_edge(self, visit: Option<u64>) {
-        if !self.accepts(visit) || self.attempted_page(visit).is_some() {
+        if !self.accepts(visit) {
+            #[cfg(all(test, windows))]
+            super::history_probe(format_args!("wake=stale_visit visit={visit:?}"));
+            return;
+        }
+        if let Some(attempted) = self.attempted_page(visit) {
+            #[cfg(all(test, windows))]
+            super::history_probe(format_args!(
+                "wake=attempted visit={visit:?} attempted={attempted:?}"
+            ));
             return;
         }
         self.viewport.with(|state| state.edge_wake = visit);
@@ -379,12 +415,23 @@ impl List {
             .page
             .with_untracked(|p| p.older || p.newer)
         {
+            #[cfg(all(test, windows))]
+            super::history_probe(format_args!("wake=not_ready visit={visit:?}"));
             return;
         }
         let serial = self.serial.get();
+        #[cfg(all(test, windows))]
+        super::history_probe(format_args!(
+            "wake=scheduled visit={visit:?} serial={serial}"
+        ));
         request_animation_frame(move |_| {
             if self.accepts(visit) && self.serial.get() == serial {
                 self.read_after(ScrollIntent::CheckEdge);
+            } else {
+                #[cfg(all(test, windows))]
+                super::history_probe(format_args!(
+                    "wake=superseded visit={visit:?} serial={serial}"
+                ));
             }
         });
     }
@@ -399,6 +446,11 @@ impl List {
         if c.chat
             .with(|chat| chat.read(|threads, _, _| threads.reading()))
         {
+            #[cfg(all(test, windows))]
+            super::history_probe(format_args!(
+                "edge=read_pending visit={visit:?} start={} end={}",
+                edges.start, edges.end
+            ));
             self.viewport.with(|state| state.edge_wake = visit);
             return HistoryEdge::Inside;
         }
@@ -418,6 +470,13 @@ impl List {
     }
 
     fn report_reading(self, mapping: Mapping, reading: Reading, edge: HistoryEdge) {
+        #[cfg(all(test, windows))]
+        if edge != HistoryEdge::Inside {
+            super::history_probe(format_args!(
+                "proposed={edge:?} visit={:?} mapping={mapping:?} reading={reading:?}",
+                self.visit.get_untracked()
+            ));
+        }
         let receipt = self
             .visit
             .get_untracked()
@@ -454,6 +513,13 @@ impl List {
                 return;
             }
             let start = pos.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP);
+            #[cfg(all(test, windows))]
+            if intent == ScrollIntent::CheckEdge || start || end {
+                super::history_probe(format_args!(
+                    "measure_visit={:?} mapping={mapping:?} position={pos:?} start={start} end={end} check={}",
+                    self.visit.get_untracked(), intent == ScrollIntent::CheckEdge
+                ));
+            }
             if intent == ScrollIntent::CheckEdge && !start && !end {
                 self.viewport.with(|state| state.edge_wake = None);
                 return;
@@ -471,12 +537,16 @@ impl List {
                 })
             });
             if intent == ScrollIntent::CheckEdge && anchor.is_none() {
+                #[cfg(all(test, windows))]
+                super::history_probe(format_args!("wake=no_anchor mapping={mapping:?}"));
                 self.viewport.with(|state| state.edge_wake = None);
                 return;
             }
             let edge = self.page_edge(Edges { start, end }, intent.preferred());
             if intent == ScrollIntent::CheckEdge {
                 if edge == HistoryEdge::Inside {
+                    #[cfg(all(test, windows))]
+                    super::history_probe(format_args!("wake=inside mapping={mapping:?}"));
                     return;
                 }
                 if start && end {
@@ -639,7 +709,17 @@ impl List {
         spawn(async move {
             let position = measured.await;
             let end = if let Some((viewport, bottom)) = end {
-                matches!((viewport.await, bottom.await), (Some(viewport), Some(bottom))
+                let measured = (viewport.await, bottom.await);
+                #[cfg(all(test, windows))]
+                if toward == HistoryEdge::Newer {
+                    super::history_probe(format_args!(
+                        "extent visit={visit:?} serial={serial} mapping={mapping:?} observed_h={} viewport={:?} footer={:?}",
+                        height.0,
+                        measured.0.map(|v| (v.page.y.0, v.frame.size.height.0)),
+                        measured.1.map(|b| (b.page.y.0, b.frame.size.height.0))
+                    ));
+                }
+                matches!(measured, (Some(viewport), Some(bottom))
                     if height.0 > 0.0 && viewport.frame.size.height == height
                         && bottom.frame.size.height.0 > 0.0
                         && bottom.page.y + bottom.frame.size.height <= viewport.page.y + height)
@@ -656,6 +736,15 @@ impl List {
                 && self.current_mapping() == Some(mapping)
             {
                 act(mapping, position, height, end);
+            } else {
+                #[cfg(all(test, windows))]
+                super::history_probe(format_args!(
+                    "measure=discarded visit={visit:?} serial={serial} current_serial={} mapping={mapping:?} current_mapping={:?} active={} dimensions_match={}",
+                    self.serial.get(),
+                    self.current_mapping(),
+                    self.active.get_untracked(),
+                    self.width.get_untracked() == width && self.height.get_untracked() == height
+                ));
             }
         });
     }

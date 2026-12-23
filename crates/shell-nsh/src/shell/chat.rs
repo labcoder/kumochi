@@ -805,6 +805,13 @@ impl Chat {
                 m.project();
                 let admitted = *mapping == m.member().1.mapping()
                     && m.conversation().chat_scrolled(*reading, *edge);
+                #[cfg(all(test, windows))]
+                if receipt.is_some() {
+                    super::super::chat_view::history_probe(format_args!(
+                        "admission={admitted} edge={edge:?} sent={mapping:?} model={:?} reading={reading:?}",
+                        m.member().1.mapping()
+                    ));
+                }
                 if let Some(receipt) = receipt {
                     let _ = receipt.try_send(admitted);
                 }

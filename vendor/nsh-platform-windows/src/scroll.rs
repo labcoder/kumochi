@@ -75,6 +75,20 @@ impl ScrollHost for Host<'_> {
 
     fn report(&self, offset: Point<Points>, applied: u32) {
         let id = self.view.id();
+        #[cfg(feature = "test-support")]
+        if let Some(tick) = crate::app::c7_trace(id) {
+            let state = self.view.state();
+            if let Some(scroll) = &state.scroll {
+                let end = scroll.max(state.frame.size).y.0;
+                crate::app::c7_report(offset.y.0, end, applied);
+                if offset.y.0 <= 160.0 || offset.y.0 >= end - 160.0 {
+                    eprintln!(
+                        "HISTORY native-report tick={tick} node={id} applied={applied} raw_y={} sent_y={} native_end={end} height={}",
+                        scroll.y.0, offset.y.0, state.frame.size.height.0
+                    );
+                }
+            }
+        }
         self.surface.control(|c| c.scroll(id, offset, applied));
     }
 
@@ -141,6 +155,22 @@ impl ScrollHost for Host<'_> {
             offset,
             delta,
         };
+        #[cfg(feature = "test-support")]
+        if let Some(tick) = crate::app::c7_trace(self.view.id()) {
+            let end = scroll.max(state.frame.size).y.0;
+            if offset.y.0 <= 160.0 || offset.y.0 >= end - 160.0 || !geometry_available {
+                eprintln!(
+                    "HISTORY native-reader tick={tick} node={} visit={scope} applied={applied} raw_y={} sent_y={} sent_size={} sent_content={} native_end={end} dy={} geometry={geometry_available} row={}",
+                    self.view.id(),
+                    scroll.y.0,
+                    event.offset.y.0,
+                    event.size.height.0,
+                    event.content_size.height.0,
+                    event.delta.y.0,
+                    event.row.is_some()
+                );
+            }
+        }
         drop(state);
         self.surface.reader_scrolled(self.view.id(), applied, event);
     }
