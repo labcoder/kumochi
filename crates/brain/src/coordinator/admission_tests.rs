@@ -1,6 +1,6 @@
 //! Admission: a round starts only with a build no accepted or pending delete has touched.
 
-use kumochi_protocol::message::{AssistantName, ControlToShell, Deleted, ThreadId};
+use kumochi_protocol::message::{AssistantName, ControlToShell, DataToShell, Deleted, ThreadId};
 
 use super::{R, T, build_context, built, ends_failed, fresh, kept, request};
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
@@ -162,6 +162,11 @@ fn answered(thread: ThreadId) -> Effect {
     })
 }
 
+/// Kumo's chat now says a task was deleted.
+fn noted() -> Effect {
+    Effect::Data(DataToShell::EventsChanged { thread: MAIN })
+}
+
 /// Run 10 in Kumo's thread, its turn stored and its first build out.
 fn kumo_building() -> Coordinator {
     let mut core = fresh();
@@ -192,7 +197,7 @@ fn a_build_that_read_a_thread_deleted_since_it_began_waits_for_the_delete_and_bu
     );
     assert_eq!(
         core.handle(hidden(B)).expect("pending"),
-        vec![kumo_build(2, None), answered(B)]
+        vec![kumo_build(2, None), answered(B), noted()]
     );
     assert_eq!(
         core.handle(kumo_built(2, &[MAIN])).expect("current"),
@@ -204,7 +209,10 @@ fn a_build_that_read_a_thread_deleted_since_it_began_waits_for_the_delete_and_bu
 fn a_delete_answered_before_the_old_result_arrives_still_voids_it() {
     let mut core = kumo_building();
     core.handle(delete(B)).expect("accepted");
-    assert_eq!(core.handle(hidden(B)).expect("pending"), vec![answered(B)]);
+    assert_eq!(
+        core.handle(hidden(B)).expect("pending"),
+        vec![answered(B), noted()]
+    );
     assert_eq!(
         core.handle(kumo_built(1, &[MAIN, B])).expect("current"),
         vec![kumo_build(2, None)],
