@@ -290,6 +290,44 @@ fn whole(along: i32, scale: f64) -> i32 {
         .saturating_mul(step)
 }
 
+/// The columns Kumo's `body` owns in row `y`: from its leftmost part there to its rightmost, the
+/// gaps between them too. The parts are the drawn body's without its soft joins, so on the
+/// peek, at up to 225%, neither outline is over a physical pixel outside the other.
+pub fn body_span(body: Body, y: i32) -> Option<[i32; 2]> {
+    let Body {
+        floor: [x, floor],
+        width,
+    } = body;
+    let unit = width / f64::from(KUMO_UNITS);
+    if unit <= 0.0 {
+        return None;
+    }
+    let up = (floor - f64::from(y) - 0.5) / unit;
+    let mut ends: Option<[f64; 2]> = None;
+    for part in KUMO_SILHOUETTE {
+        let [cx, cy, half, radius] = part.map(f64::from);
+        let dy = up - cy;
+        if up < 0.0 || dy.abs() > radius {
+            continue;
+        }
+        let reach = half - radius + (radius * radius - dy * dy).sqrt();
+        let [left, right] = ends.unwrap_or([cx, cx]);
+        ends = Some([left.min(cx - reach), right.max(cx + reach)]);
+    }
+    let [left, right] = ends?;
+    let [left, right] = [left, right].map(|end| rounded(x + end * unit));
+    (left < right).then_some([left, right])
+}
+
+/// The whole pixels around every row [`body_span`] gives `body`, `[x, y, width, height]`.
+pub fn body_bounds(body: Body) -> [i32; 4] {
+    let [x, floor] = body.floor;
+    let width = body.width.max(0.0);
+    let [left, top] = [x - width, floor - width].map(|side| rounded(side.floor()));
+    let [right, bottom] = [x + width, floor].map(|side| rounded(side.ceil()));
+    [left, top, right - left, bottom - top]
+}
+
 impl Shapes {
     /// These shapes with Kumo's settled `body` taking its own presses; none takes none.
     #[must_use]
@@ -298,33 +336,8 @@ impl Shapes {
         self
     }
 
-    /// The columns Kumo's body owns in row `y`: from its leftmost part there to its rightmost, the
-    /// gaps between them too. The parts are the drawn body's without its soft joins, so on the
-    /// peek, at up to 225%, neither outline is over a physical pixel outside the other.
     fn kumo_span(&self, y: i32) -> Option<[i32; 2]> {
-        let Body {
-            floor: [x, floor],
-            width,
-        } = self.kumo_body;
-        let unit = width / f64::from(KUMO_UNITS);
-        if unit <= 0.0 {
-            return None;
-        }
-        let up = (floor - f64::from(y) - 0.5) / unit;
-        let mut ends: Option<[f64; 2]> = None;
-        for part in KUMO_SILHOUETTE {
-            let [cx, cy, half, radius] = part.map(f64::from);
-            let dy = up - cy;
-            if up < 0.0 || dy.abs() > radius {
-                continue;
-            }
-            let reach = half - radius + (radius * radius - dy * dy).sqrt();
-            let [left, right] = ends.unwrap_or([cx, cx]);
-            ends = Some([left.min(cx - reach), right.max(cx + reach)]);
-        }
-        let [left, right] = ends?;
-        let [left, right] = [left, right].map(|end| rounded(x + end * unit));
-        (left < right).then_some([left, right])
+        body_span(self.kumo_body, y)
     }
 
     pub fn pill(&self) -> RoundedRect {
@@ -505,7 +518,7 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 mod tests {
     use super::{
         Action, Click, DisplayTop, DockArea, DockEdge, Escape, Hit, Permille, Position, Press,
-        RoundedRect, RowSpans, Shapes, Visibility,
+        RoundedRect, RowSpans, Shapes, Visibility, body_bounds, body_span,
     };
     use crate::presence::kumo::Body;
     use kumochi_protocol::message::DockPosition;
@@ -1466,6 +1479,25 @@ mod tests {
                 None,
                 "{area:?}, {scale}"
             );
+        }
+    }
+
+    /// Mutations: cut the box off at his shoulders or his crown; leave no clear pixel beside him.
+    #[test]
+    fn a_body_s_box_holds_every_row_he_owns_and_clear_pixels_beside_them() {
+        for (x, width) in [(300.0, 32.0), (300.5, 32.0), (-41.25, 48.0), (900.0, 80.0)] {
+            let body = Body {
+                floor: [x, 200.0],
+                width,
+            };
+            let [left, top, across, down] = body_bounds(body);
+            let owned = |y| body_span(body, y);
+            assert_eq!([owned(top - 1), owned(top + down)], [None, None]);
+            let rows: Vec<_> = (top..top + down).filter_map(owned).collect();
+            assert!(rows.len() > 10, "{rows:?}");
+            for [from, to] in rows {
+                assert!(left < from && to < left + across, "{from}..{to}");
+            }
         }
     }
 }
