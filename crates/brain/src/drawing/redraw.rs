@@ -1,4 +1,4 @@
-//! A cloud overlay with spare room keeps its originals until its first actual paint.
+//! An eligible overlay redraw with spare room keeps its originals until its first actual paint.
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, RunId, SceneId};
 use kumochi_scene::{Record, record::Surface};
@@ -8,7 +8,7 @@ use super::{Author, CallError, Drawing, Job, Output, Pend, StepWait, Target, Wai
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RedrawPolicy {
     Legacy,
-    Cloud,
+    AfterPaint,
 }
 
 pub(super) struct Original {
@@ -46,7 +46,7 @@ impl Drawing {
             || !layout.has_primitives()
             || !self
                 .open_call(step.run, &step.call)
-                .is_some_and(|at| self.calls[at].redraw == Some(RedrawPolicy::Cloud))
+                .is_some_and(|at| self.calls[at].redraw == Some(RedrawPolicy::AfterPaint))
             || self.queue.iter().any(|job| {
                 matches!(job, Job::Record { record, .. } if matches!(**record, Record::Step(_)))
             })

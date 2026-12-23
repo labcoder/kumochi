@@ -426,6 +426,7 @@ impl Coordinator {
                 | CallError::OtherDisplay
                 | CallError::ScreenOff
                 | CallError::ScreenChanged => b"screen",
+                CallError::Small(_) => b"local",
             };
             let hash: [u8; 32] = Sha256::new()
                 .chain_update(b"draw-prefix-failure\0")

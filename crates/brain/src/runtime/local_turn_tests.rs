@@ -1,5 +1,6 @@
 //! Turns typed to a model on this computer that can't answer them, as the shell hears it.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use kumochi_protocol::constants::CONFIG_FILE;
@@ -199,6 +200,8 @@ struct Ollama {
     entries: [Mutex<String>; 2],
     /// The next turn is answered with a call, and what `/api/tags` says from then on.
     calls: Mutex<Option<String>>,
+    /// The size `/api/ps` gives the model once it's loaded.
+    loaded: Mutex<u32>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -210,6 +213,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
     let server = Arc::new(Ollama {
         entries: entries.map(|entry| Mutex::new(entry.to_owned())),
         calls: Mutex::default(),
+        loaded: Mutex::new(loaded),
         asked: Mutex::default(),
     });
     let kept = Arc::clone(&server);
@@ -231,6 +235,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
             } else if request.starts_with("GET /api/tags ") {
                 ("application/json", format!(r#"{{"models":[{tagged}]}}"#))
             } else if request.starts_with("GET /api/ps ") {
+                let loaded = *kept.loaded.lock().expect("kept");
                 let model = format!(r#"{{"model":"m","context_length":{loaded}}}"#);
                 let models = if ready { &model } else { "" };
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
@@ -326,14 +331,43 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
     store.query_row(sql, [], |row| row.get(0)).expect("counted")
 }
 
+/// The fields of the full drawing tool, and of the compact one.
+const FULL: [&str; 1] = ["records"];
+const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
+
+fn names(fields: &[&str]) -> BTreeSet<String> {
+    fields.iter().map(|&field| field.to_owned()).collect()
+}
+
+/// What `turn` says of its answer's length and of drawing, the only tool a local request offers: the
+/// tool's fields, and whether the model is told it can't draw.
+fn drawing(turn: &str) -> (Option<u64>, BTreeSet<String>, bool) {
+    let (_, body) = turn.split_once("\r\n\r\n").expect("a body");
+    let body: serde_json::Value = serde_json::from_str(body).expect("json");
+    let told = body["messages"][0]["content"].as_str().expect("text");
+    let [tool] = body["tools"].as_array().expect("tools").as_slice() else {
+        panic!("the local request offers only draw");
+    };
+    assert_eq!(tool["function"]["name"], "draw");
+    let fields = tool["function"]["parameters"]["properties"]
+        .as_object()
+        .expect("draw properties");
+    (
+        body["max_tokens"].as_u64(),
+        fields.keys().cloned().collect(),
+        told.contains("You can't draw for the user in this conversation"),
+    )
+}
+
 /// A model that isn't loaded is loaded before the first turn, by a request that holds nothing of it,
-/// so even that turn's request and answer fit its real context: a large one may draw and takes a long
-/// first message, a small one is told it can't draw. Once it's loaded nothing loads it again.
+/// so even that turn's request and answer fit its real context: a large one is offered full drawing and
+/// takes a long first message, a small one is offered compact drawing. Once it's loaded nothing loads
+/// it again.
 #[tokio::test]
 async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
-    for (loaded, length, answer, draws) in [
-        (32_768, 30_000, 4_096, Some("draw")),
-        (4_096, 1_000, 1_024, None),
+    for (loaded, length, answer, fields) in [
+        (32_768, 30_000, 4_096, &FULL[..]),
+        (4_096, 1_000, 1_024, &COMPACT[..]),
     ] {
         let scratch = Scratch::new(&format!("local-turn-sized-{loaded}"));
         let (mut brain, asked) = on_ollama(&scratch, loaded).await;
@@ -366,18 +400,8 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
             ]
         );
         for turn in turns(&asked) {
-            let (_, body) = turn.split_once("\r\n\r\n").expect("a body");
-            let body: serde_json::Value = serde_json::from_str(body).expect("json");
-            assert_eq!(body["model"], "m:local");
-            let told = body["messages"][0]["content"].as_str().expect("text");
-            assert_eq!(
-                (
-                    body["max_tokens"].as_u64(),
-                    body["tools"][0]["function"]["name"].as_str(),
-                    told.contains("You can't draw for the user in this conversation"),
-                ),
-                (Some(answer), draws, draws.is_none())
-            );
+            assert!(turn.contains(r#""model":"m:local""#), "{turn}");
+            assert_eq!(drawing(&turn), (Some(answer), names(fields), false));
         }
         brain.close().await;
     }
@@ -398,6 +422,42 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
     brain.close().await;
 }
 
+/// A server that reports no context size, even with the model loaded, is offered compact drawing. Each
+/// turn asks first, so once it reports a large enough context, the next turn offers full drawing.
+#[tokio::test]
+async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
+    let scratch = Scratch::new("local-turn-sized");
+    let (mut brain, asked) = on_ollama(&scratch, 0).await;
+    answered(&mut brain, &scratch, 1, "first").await;
+    *asked.loaded.lock().expect("kept") = 32_768;
+    answered(&mut brain, &scratch, 2, "second").await;
+    let order = asked.asked.lock().expect("kept").clone();
+    let order = order.iter().map(|request| request.lines().next());
+    assert_eq!(
+        order.collect::<Option<Vec<_>>>().expect("requests"),
+        [
+            "GET /v1/models HTTP/1.1",
+            "GET /api/tags HTTP/1.1",
+            "GET /api/ps HTTP/1.1",
+            "POST /api/chat HTTP/1.1",
+            "GET /api/ps HTTP/1.1",
+            "POST /v1/chat/completions HTTP/1.1",
+            "GET /api/tags HTTP/1.1",
+            "GET /api/ps HTTP/1.1",
+            "POST /v1/chat/completions HTTP/1.1",
+        ]
+    );
+    let sent = turns(&asked);
+    assert_eq!(
+        sent.iter().map(|turn| drawing(turn)).collect::<Vec<_>>(),
+        [
+            (Some(1_024), names(&COMPACT), false),
+            (Some(4_096), names(&FULL), false)
+        ]
+    );
+    brain.close().await;
+}
+
 /// Older turns that no longer fit are left out from the oldest on, and the chat says so once.
 #[tokio::test]
 async fn older_turns_that_no_longer_fit_are_left_out_and_said_once() {
@@ -415,7 +475,7 @@ async fn older_turns_that_no_longer_fit_are_left_out_and_said_once() {
         (3, "three", &["two", "three"], 1),
         (4, "four", &["three", "four"], 1),
     ] {
-        let text = format!("{name}: {}", "x".repeat(3_000));
+        let text = format!("{name}: {}", "x".repeat(2_400));
         answered(&mut brain, &scratch, turn, &text).await;
         let sent = turns(&asked).pop().expect("a turn");
         let found = ["one", "two", "three", "four"].map(|name| (name, format!("{name}: xxx")));

@@ -1025,7 +1025,15 @@ fn said_once(composer: Signal<Composer>, stands: impl Fn() -> bool + 'static) ->
 /// What the box must say, a refusal or that its words came back unsent, else why Send can't be
 /// pressed.
 fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
-    said.or_else(|| (!composer.online).then_some(Text::MessageOffline.into()))
+    said.or_else(|| {
+        if !composer.online {
+            Some(Text::MessageOffline.into())
+        } else if composer.held.is_none() && composer.asking.is_none() {
+            composer.drawing_notice.map(Said::Text)
+        } else {
+            None
+        }
+    })
 }
 
 /// Row two: the model chip on the left; on the right the talk keys (while heard) when the box is
@@ -1328,7 +1336,7 @@ pub(crate) fn replace_question(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::platform::TextEngine;
     use kumochi_protocol::message::ErrorKey;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
@@ -2797,6 +2805,34 @@ mod tests {
                 quiet(),
             )
         }
+    }
+
+    pub(in crate::platform) fn mounted_box_text(
+        shown: impl IntoIterator<Item = compose::Composer>,
+    ) -> Vec<String> {
+        let (send, updates) = async_channel::unbounded();
+        PROJECTED.set(Some(updates));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(360.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Projected>(|| ()));
+        let mut items = core.commit().expect("the box mounted").items;
+        for composer in shown {
+            send.try_send(composer).unwrap();
+            core.run_component_tasks();
+            if let Some(batch) = core.commit() {
+                items.extend(batch.items);
+            }
+        }
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What the draft says, the unsent item with the brain's reason, and the line that shows.

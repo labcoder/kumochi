@@ -7734,6 +7734,7 @@ impl<M: TextEngine> Core<M> {
                         }
                         ScrollProp::Paging(on) => b.paging = on,
                         ScrollProp::ReaderScope(scope) => b.reader_scope = scope,
+                        ScrollProp::ReaderFocus(on) => b.reader_focus = on,
                         ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                         ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                         ScrollProp::SnapAlignment(a) => b.snap_alignment = a,

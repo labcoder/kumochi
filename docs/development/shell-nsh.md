@@ -2164,7 +2164,10 @@ reader's open and closed rows are kept per key until the reading life ends. The 
 without reprojecting the list. A stored row reads its entries when it opens and again only when
 the page changes.
 
-A native reader movement names the committed visit, viewport and row mapping. A layout clamp
+A native reader movement names the committed visit, viewport and row mapping. Chat opts into
+`reader_focus`: when revealing a focused control moves the list, the same reader samples as a
+wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
+off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
@@ -2176,7 +2179,11 @@ extent under the scrollbar's thumb, nor the scope that owns its pending measurem
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
-the end when needed (OSC-1747).
+the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
+the pump returns history to its newest page, keeping a first read already underway. The list
+starts a new reader visit even if the rows haven't changed yet, so a prior focus movement can't
+detach it. Typed, pictured and repeated messages count when queued, speech when the released
+hold gets its run. Background turns and incoming text have no such effect.
 The anchor reconciles to the measured end even if a row is shorter than estimated or the bounded
 history drops an old row as a new one arrives. A native overscroll remains under the platform's control.
 
@@ -2548,6 +2555,13 @@ sequenceDiagram
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
+  A redraw that lost the old drawing uses this same line and the peek's glance, only on
+  the connection and task that received the failure. When the presenter rejects saved stills
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
+  priority refusals, questions and Stop or Retry controls still take their places. Ordinary
+  reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -3410,7 +3424,8 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
+- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
+  [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
@@ -4483,7 +4498,7 @@ Kumochi's item, which has none, never heard it. The patch also gives Chat the ty
 backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
 offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
 rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
-trackpad and its glide, thumb, keys, selection autoscroll, release snaps) from commands, reveals,
+trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opted-in focus reveals) from commands,
 clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.

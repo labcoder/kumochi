@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use kumochi_protocol::frame::{FrameError, encode_payload};
 
-use super::{GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, pcm, prompt, serve_requests};
+use super::{
+    GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, WARM_UP_WINDOWS, pcm, prompt, serve_requests,
+    warm_up,
+};
 use crate::platform::voice_wire::{
     End, Lang, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure, VoiceReply,
     VoiceRequest,
@@ -30,6 +33,8 @@ enum Step {
     End,
     /// A native failure.
     Fail,
+    /// The GPU reaching its memory budget, before the next step.
+    Fill,
     /// Delivers a request, or the end of the pipe, as if the brain sent it now.
     Send(Next),
 }
@@ -40,6 +45,7 @@ struct Fake<'a> {
     steps: VecDeque<Step>,
     inject: Sender<Next>,
     window: Vec<f32>,
+    full: bool,
 }
 
 impl Speaker for Fake<'_> {
@@ -67,9 +73,14 @@ impl Speaker for Fake<'_> {
                     return Ok(Some(&self.window));
                 }
                 Some(Step::Fail) => return Err(SpeakFailure::Native),
+                Some(Step::Fill) => self.full = true,
                 Some(Step::End) | None => return Ok(None),
             }
         }
+    }
+
+    fn low_memory(&self) -> bool {
+        self.full
     }
 }
 
@@ -118,6 +129,7 @@ fn serve(
             steps: steps.into(),
             inject: send.clone(),
             window: Vec::new(),
+            full: false,
         };
         Ok((fake, READY))
     })
@@ -151,7 +163,11 @@ fn pcm_of(seq: u64, values: &[f32]) -> VoiceReply {
 }
 
 fn done(seq: u64, end: End) -> VoiceReply {
-    VoiceReply::Done { seq, end }
+    VoiceReply::Done {
+        seq,
+        end,
+        low_memory: false,
+    }
 }
 
 /// Request `id` reaching the worker during the next window.
@@ -300,6 +316,65 @@ fn a_speak_streams_its_windows_then_ends_spoken_and_the_voice_stays() {
         *events.borrow(),
         ["load", "start 165", "start 165", "freed"]
     );
+}
+
+#[test]
+fn a_speak_that_ends_with_the_gpu_full_says_so() {
+    let replies = serve(
+        vec![load_part(), say(1)],
+        Pipe::Open,
+        vec![Ok(vec![
+            arrives(2, say(2)),
+            Step::End,
+            Step::Fill,
+            pipe_ends(),
+            Step::End,
+        ])],
+        &RefCell::new(Vec::new()),
+    );
+    let ended = |seq, low_memory| VoiceReply::Done {
+        seq,
+        end: End::Spoken,
+        low_memory,
+    };
+    assert_eq!(
+        replies,
+        [
+            (0, VoiceReply::Ready(READY)),
+            (1, ended(1, false)),
+            (2, ended(2, true)),
+        ]
+    );
+}
+
+#[test]
+fn a_warm_up_speaks_once_stops_at_its_bound_and_reports_a_failure() {
+    let window = || Step::Window(vec![0.5]);
+    let cases: [(Vec<Step>, Result<(), SpeakFailure>, usize); 4] = [
+        (vec![window(), Step::End, window()], Ok(()), 1),
+        (
+            std::iter::repeat_with(window)
+                .take(WARM_UP_WINDOWS + 1)
+                .collect(),
+            Ok(()),
+            1,
+        ),
+        (vec![window(), Step::Fail], Err(SpeakFailure::Native), 0),
+        (vec![Step::Fail], Err(SpeakFailure::Native), 0),
+    ];
+    for (steps, expected, left) in cases {
+        let events = RefCell::new(Vec::new());
+        let mut voice = Fake {
+            events: &events,
+            steps: steps.into(),
+            inject: mpsc::channel().0,
+            window: Vec::new(),
+            full: false,
+        };
+        assert_eq!(warm_up(&mut voice), expected);
+        assert_eq!(voice.steps.len(), left);
+        assert_eq!(*events.borrow(), ["start 169"]);
+    }
 }
 
 /// The newer Speak arrives while the first is speaking; the first ends at the next window.

@@ -58,6 +58,11 @@ impl Lift {
         Self::toward(Aim::Hand { at, grip, width }, shown, now)
     }
 
+    /// Goes `home` from the pose `shown`, from no hand: his perch went.
+    pub fn leave(shown: Body, home: Body, now: Instant) -> Self {
+        Self::toward(Aim::Home(home), shown, now)
+    }
+
     fn toward(aim: Aim, shown: Body, now: Instant) -> Self {
         let (Aim::Hand { width, .. } | Aim::Home(Body { width, .. })) = aim;
         let mut lift = Self {

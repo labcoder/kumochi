@@ -127,7 +127,7 @@ pub(super) struct Build {
     /// Claude Code observed a provider failure while answering this build.
     pub(super) provider_failed: bool,
     /// The admitted request offered the draw tool, or the dev fixture answers (D13-H2).
-    offers_draw: bool,
+    draw: Option<DrawOffer>,
     /// The admitted request carries the hold's image.
     pictured: bool,
     /// The admitted request replays a stored screen draw.
@@ -146,6 +146,22 @@ pub(super) struct Build {
     pub(super) inline: Option<Inline>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrawOffer {
+    Full,
+    Small,
+}
+
+impl DrawOffer {
+    fn of(tool: &crate::context::ToolSchema) -> Self {
+        if crate::context::window::is_small_draw(tool) {
+            Self::Small
+        } else {
+            Self::Full
+        }
+    }
+}
+
 impl Build {
     pub(super) fn new(
         key: BuildKey,
@@ -160,7 +176,7 @@ impl Build {
             blocked: BTreeSet::new(),
             admitted: false,
             provider_failed: false,
-            offers_draw: false,
+            draw: None,
             pictured: false,
             screen_replay: false,
             screen_digests: Vec::new(),
@@ -187,7 +203,11 @@ impl Build {
     }
 
     pub(super) fn offers_draw(&self) -> bool {
-        self.offers_draw
+        self.draw.is_some()
+    }
+
+    pub(super) fn offers_small_draw(&self) -> bool {
+        self.draw == Some(DrawOffer::Small)
     }
 
     pub(super) fn offered(&self) -> &[ToolName] {
@@ -547,8 +567,13 @@ impl Coordinator {
     ) -> Result<(), Stale> {
         let pending = self.pending_deletes();
         let main = self.main_thread;
-        let offers_draw =
-            made.request.tools.iter().any(|tool| tool.name == DRAW) || self.trusted_draw();
+        let draw = made
+            .request
+            .tools
+            .iter()
+            .find(|tool| tool.name == DRAW)
+            .map(DrawOffer::of)
+            .or_else(|| self.trusted_draw().then_some(DrawOffer::Full));
         let current = self.current(key.run)?;
         let thread = current.thread;
         if made.left_out {
@@ -608,7 +633,7 @@ impl Coordinator {
                 .screen()
                 .is_some_and(crate::context::Screen::is_picture);
         let build = current.build.as_mut().expect("the build was just matched");
-        build.offers_draw = offers_draw;
+        build.draw = draw;
         build.pictured = image;
         build.screen_replay = request
             .input
