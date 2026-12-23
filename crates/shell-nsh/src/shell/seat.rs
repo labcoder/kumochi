@@ -47,6 +47,8 @@ enum Ask {
     Pose(Pose),
     /// Whether the dock shows its peek and its panel.
     Dock([bool; 2]),
+    /// The dock's scale.
+    Scale(f32),
     Quit,
 }
 
@@ -77,11 +79,20 @@ impl<H: Hosts> Desk<H> {
             Ask::Step(stamp, input) => return self.step(stamp, input, now),
             Ask::Still => return [self.sample(now), None],
             Ask::Shown(watch) => self.perch.shown(watch),
-            Ask::Pose(pose) => self.pose(&pose),
+            Ask::Pose(pose) => return [self.pose(&pose), None],
             Ask::Dock(open) => {
                 let was = std::mem::replace(&mut self.dock, open);
                 let opened = (0..2).any(|part| open[part] && !was[part]);
                 if opened && self.perch.host().is_some() {
+                    let look = self.perch.call_home();
+                    return [self.follow(look), None];
+                }
+            }
+            // His window was sized at the old scale, and on the Mac that scale is also the unit of
+            // every place on the desktop, so nothing worked out with it can follow his host.
+            Ask::Scale(scale) => {
+                let was = self.sheet.map(|(_, was)| was.to_bits());
+                if was.is_some_and(|was| was != scale.to_bits()) && self.perch.host().is_some() {
                     let look = self.perch.call_home();
                     return [self.follow(look), None];
                 }
@@ -131,9 +142,10 @@ impl<H: Hosts> Desk<H> {
         [offer, self.follow(look)]
     }
 
-    /// Does to his window what a `look` at the seat asks. A host that slides off screen refuses to
-    /// have him above it, so a refusal is looked at once more; a second one ends the seat, and he
-    /// never floats over another app.
+    /// Does to his window what a `look` at the seat asks: a move that isn't made is refused as much
+    /// as a place above his host. A host that slides off screen refuses to have him above it, so a
+    /// refusal is looked at once more; a second one ends the seat, and he never floats over
+    /// another app or where his host was.
     fn follow(&mut self, mut look: Look) -> Option<NativeEvent> {
         let mut moved = None;
         let mut refused = false;
@@ -141,19 +153,14 @@ impl<H: Hosts> Desk<H> {
             match look {
                 Look::Stay(false) => break,
                 Look::Stay(true) => {}
-                Look::Move(body) => {
-                    if let Some((sheet, scale)) = self.sheet {
-                        self.hosts.place(sheet.frame(body), scale);
-                    }
-                    moved = Some(body);
-                }
+                Look::Move(body) => moved = Some(body),
                 Look::Covered => {
                     self.hosts.hide();
                     return None;
                 }
                 Look::Home => return Some(NativeEvent::Perched(None)),
             }
-            if self.stand() {
+            if moved.is_none_or(|body| self.place(body)) && self.stand() {
                 break;
             }
             look = if std::mem::replace(&mut refused, true) {
@@ -169,24 +176,33 @@ impl<H: Hosts> Desk<H> {
         Some(NativeEvent::Perched(Some(seat)))
     }
 
+    /// Puts his window around `body`; whether it went there.
+    fn place(&self, body: Body) -> bool {
+        self.sheet
+            .is_some_and(|(sheet, scale)| self.hosts.place(sheet.frame(body), scale))
+    }
+
     /// Puts his window directly above his host's; whether it went there.
     fn stand(&mut self) -> bool {
         self.down = true;
         self.hosts.stand(self.perch.host())
     }
 
-    /// Follows the view's `pose`, unless he has sat, moved with his host or left it since.
-    fn pose(&mut self, pose: &Pose) {
+    /// Follows the view's `pose`, unless he has sat, moved with his host or left it since. One on
+    /// the way to his seat that the system refuses takes him straight there, or home.
+    fn pose(&mut self, pose: &Pose) -> Option<NativeEvent> {
         self.sheet = Some((pose.sheet, pose.scale));
         let seat = self.perch.host().map(|_| self.perch.revision());
         if pose.seat != seat {
-            return;
+            return None;
         }
         if seat.is_none() && std::mem::take(&mut self.down) {
             self.hosts.stand(None);
         }
-        let there = self.hosts.place(pose.sheet.frame(pose.body), pose.scale);
+        let there = self.place(pose.body);
         pose.told.try_send(there).ok();
+        let body = self.perch.body().filter(|_| !there)?;
+        self.follow(Look::Move(body))
     }
 }
 
@@ -259,10 +275,13 @@ pub(crate) fn pose(pose: Pose) {
     ask(Ask::Pose(pose));
 }
 
-/// The dock is confirmed as `geometry`: one that opened calls him home.
+/// The dock is confirmed as `geometry`: one that opened, or changed scale, calls him home.
 pub(crate) fn dock(geometry: Option<DockGeometry>) {
     let parts = geometry.map_or([false; 2], |g| [g.peek_open(), g.panel.is_some()]);
     ask(Ask::Dock(parts));
+    if let Some(g) = geometry {
+        ask(Ask::Scale(g.scale));
+    }
 }
 
 /// Kumochi is going: nothing is watched any more.

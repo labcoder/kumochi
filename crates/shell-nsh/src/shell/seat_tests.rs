@@ -242,3 +242,65 @@ fn a_refused_place_and_an_opening_dock_send_him_home() {
         assert_eq!(rig.windows.watches.get(), 0);
     }
 }
+
+/// Mutations: say he is where his window didn't go; end the seat at the first refused move; put him
+/// above his host where the host was.
+#[test]
+fn a_move_the_system_refuses_is_made_again_or_ends_the_seat() {
+    let there = Own::Place(sheet().frame(body(550.0)));
+    let moved = Some(Reading::Seen(facts(HOST, 50)));
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.unmoved.set(1);
+    let told = rig.changed(watch, moved);
+    assert!(matches!(told[..], [Told::Seat(Some(seat))] if seat.body == body(550.0)));
+    let own = rig.windows.own.take();
+    assert_eq!(own, [there, there, Own::Stand(Some(HOST))]);
+
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.unmoved.set(u32::MAX);
+    assert_eq!(rig.changed(watch, moved), [Told::Seat(None)]);
+    assert_eq!(rig.windows.own.take(), [there, there], "shown nowhere else");
+    assert_eq!(rig.windows.watches.get(), 0);
+}
+
+/// Mutation: leave him where the last pose that worked took him.
+#[test]
+fn a_refused_pose_on_the_way_to_his_seat_takes_him_there_or_home() {
+    for (refused, seated) in [(1, true), (u32::MAX, false)] {
+        for x in [480.0, 500.0] {
+            let mut rig = Rig::new();
+            let (_, seat) = rig.seated();
+            rig.windows.unmoved.set(refused);
+            let (told, there) = async_channel::unbounded();
+            let heard = rig.ask(Ask::Pose(Pose {
+                sheet: sheet(),
+                scale: 1.0,
+                body: body(x),
+                seat: Some(seat.revision),
+                told,
+            }));
+            assert_eq!(there.try_recv(), Ok(false));
+            assert_eq!(heard, [Told::Seat(seated.then_some(seat))]);
+            assert_eq!(rig.windows.watches.get(), usize::from(seated));
+            let last = if seated {
+                Own::Stand(Some(HOST))
+            } else {
+                Own::Place(sheet().frame(body(500.0)))
+            };
+            assert_eq!(rig.windows.own.take().last(), Some(&last));
+        }
+    }
+}
+
+/// Mutations: follow the host in units his window doesn't have; end the seat for the scale it has.
+#[test]
+fn a_dock_of_another_scale_ends_the_seat() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.ask(Ask::Scale(2.0)), [], "nobody sits");
+    rig.seated();
+    assert_eq!(rig.ask(Ask::Scale(1.0)), []);
+    assert_eq!(rig.ask(Ask::Scale(2.0)), [Told::Seat(None)]);
+    assert_eq!(rig.windows.watches.get(), 0);
+}

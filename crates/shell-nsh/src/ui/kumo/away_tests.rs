@@ -512,15 +512,18 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
         let g = peek(Position::TopCenter, opened);
         let sheet = Sheet::new(pull_body(g).expect("open"), opened);
         let [wide, high] = sheet.size.map(f64::from);
-        let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
         let body = Body {
             floor: [900.0, 400.0],
             width: 48.0 * f64::from(opened),
         };
+        let area = PhysicalRect {
+            right: 1920,
+            bottom: 1040,
+            ..PhysicalRect::default()
+        };
         for here in [1.0_f32, 1.5, 2.0] {
-            let drawn = sheet.place(body, perch.k[3], f64::from(here));
-            let [left, top, width, height] =
-                hung(drawn, opened / here).map(|part| f64::from(part * here));
+            let [left, top, width, height] = hung(sheet, body, area, [opened, here].map(f64::from))
+                .map(|part| f64::from(part * here));
             let near = |a: f64, b: f64| (a - b).abs() < 0.01;
             assert!(near(width, 320.0 * f64::from(opened)), "{opened} on {here}");
             assert!(
@@ -529,6 +532,59 @@ fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
             );
             assert!(near(top, sheet.foot[1] + 10.0 * f64::from(opened)));
             assert!(top + height <= high, "{opened} on {here}");
+        }
+    }
+}
+
+/// Mutations: hang it under him whatever is there; let a side of the screen cut it.
+#[test]
+fn the_label_is_on_screen_wherever_a_title_bar_can_take_him() {
+    for scale in [1.0_f32, 1.5, 2.0] {
+        let wide = f64::from(scale);
+        let sheet = Sheet::new(
+            pull_body(peek(Position::TopCenter, scale)).expect("open"),
+            scale,
+        );
+        let width = 48.0 * wide;
+        // A second display, down and right of the main one, with no taskbar.
+        let area = PhysicalRect {
+            left: 1920,
+            top: 200,
+            right: 3840,
+            bottom: 1280,
+        };
+        let [low, high] =
+            [[area.left, area.top], [area.right, area.bottom]].map(|corner| corner.map(f64::from));
+        for pointer in [
+            [1921.0, 215.0],
+            [2800.0, 1265.0],
+            [3839.0, 1279.0],
+            [2800.0, 700.0],
+        ] {
+            for grip in [[-0.5, 0.25], [0.5, 0.0], [0.0, 0.68]] {
+                let floor = [0, 1].map(|i| pointer[i] + grip[i] * width);
+                let body = Body { floor, width };
+                let [x, y, ..] = sheet.frame(body).map(f64::from);
+                let [left, top, across, down] = hung(sheet, body, area, [wide, 1.0]).map(f64::from);
+                let near = |a: f64, b: f64| (a - b).abs() < 0.51;
+                let at = format!("{scale} {pointer:?} {grip:?}");
+                assert!(near(down, 32.0 * wide), "{at}");
+                assert!(across >= 130.0 * wide, "room to read it: {at}");
+                assert!(x + left > low[0] - 0.51 && y + top > low[1] - 0.51, "{at}");
+                assert!(
+                    x + left + across < high[0] + 0.51 && y + top + down < high[1] + 0.51,
+                    "{at}"
+                );
+                assert!(
+                    y + top > floor[1] || y + top + down < floor[1] - 0.68 * width,
+                    "never over him: {at}"
+                );
+                let [w, h] = sheet.size.map(f64::from);
+                assert!(
+                    left > -0.01 && top > -0.01 && left + across < w && top + down <= h,
+                    "inside his window: {at}"
+                );
+            }
         }
     }
 }
