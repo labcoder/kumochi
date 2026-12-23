@@ -2,10 +2,11 @@
 use std::{
     fs::File,
     net::TcpListener,
-    path::PathBuf,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -25,14 +26,17 @@ use crate::native::video::{engine, mf};
 /// A second of ffmpeg's test pattern, 64 by 64, H.264, its `moov` after its `mdat`.
 const CLIP: &[u8] = include_bytes!("clip.mp4");
 
+/// A clip in a folder of this test's own.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(bytes: &[u8]) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("nsh-open-file-{}-{next}.mp4", std::process::id());
-        let path = std::env::temp_dir().join(name);
+        let name = format!("nsh-open-file-{}-{next}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("clip.mp4");
         std::fs::write(&path, bytes).unwrap();
         Scratch(path)
     }
@@ -46,7 +50,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        std::fs::remove_file(&self.0).ok();
+        std::fs::remove_dir_all(self.0.parent().unwrap()).ok();
     }
 }
 
@@ -180,6 +184,100 @@ fn server() -> (String, Arc<AtomicUsize>) {
     (address, calls)
 }
 
+/// Win32's `OVERLAPPED`: its first word is `PENDING` until the request ends.
+#[repr(C)]
+struct Request {
+    status: AtomicUsize,
+    rest: [usize; 3],
+}
+
+const PENDING: usize = 0x103;
+
+/// Sees anyone open a file to read it, this process included.
+struct Watch {
+    opened: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watch {
+    /// Asks for a batch oplock, which ends when someone else opens the file: they wait until this
+    /// handle is closed.
+    fn new(path: &Path) -> Self {
+        windows::core::link!("kernel32.dll" "system" fn DeviceIoControl(
+            file: *mut c_void, code: u32, input: *const c_void, input_len: u32,
+            output: *mut c_void, output_len: u32, returned: *mut u32, request: *mut c_void
+        ) -> i32);
+        const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+        const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x9_0008;
+        const ERROR_IO_PENDING: i32 = 997;
+        let until = Instant::now() + Duration::from_secs(10);
+        let (file, request) = loop {
+            let file = File::options()
+                .read(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .open(path)
+                .unwrap();
+            // Windows writes to it when the request ends, so it is never freed.
+            let request: &'static Request = Box::leak(Box::new(Request {
+                status: AtomicUsize::new(0),
+                rest: [0; 3],
+            }));
+            // SAFETY: a live overlapped handle, and a request that lives for the whole process.
+            let ended = unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle(),
+                    FSCTL_REQUEST_BATCH_OPLOCK,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::from_ref(request).cast_mut().cast(),
+                )
+            };
+            let error = std::io::Error::last_os_error();
+            if ended == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING) {
+                break (file, request);
+            }
+            // A virus scanner may still have the new file open.
+            assert!(Instant::now() < until, "no oplock: {error}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let (opened, done) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (seen, ended) = (opened.clone(), done.clone());
+        let thread = std::thread::spawn(move || {
+            while !ended.load(Ordering::SeqCst) {
+                if request.status.load(Ordering::SeqCst) != PENDING {
+                    seen.store(true, Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(file);
+        });
+        Watch {
+            opened,
+            done,
+            thread: Some(thread),
+        }
+    }
+
+    fn opened(&self) -> bool {
+        self.opened.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        self.thread.take().map(|thread| thread.join().ok());
+    }
+}
+
 fn boxed(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
     let body = parts.concat();
     let len = u32::try_from(body.len() + 8).unwrap();
@@ -215,7 +313,12 @@ fn elsewhere(location: &str) -> Vec<u8> {
     let data = find(&clip, b"mdat");
     let end = data + size(&clip, data);
     clip[data + 8..end].fill(0);
-    let entry = boxed(b"url ", &[&[0; 4], location.as_bytes(), &[0]]);
+    located(clip, 0, location)
+}
+
+/// `clip` with `location` as where its pictures are, or, with the flag 1, in this file after all.
+fn located(clip: Vec<u8>, flag: u8, location: &str) -> Vec<u8> {
+    let entry = boxed(b"url ", &[&[0, 0, 0, flag], location.as_bytes(), &[0]]);
     let table = boxed(b"dref", &[&[0, 0, 0, 0, 0, 0, 0, 1], &entry]);
     let parents = [b"moov", b"trak", b"mdia", b"minf", b"dinf"];
     replace(clip, &parents, b"dref", &table)
@@ -292,26 +395,44 @@ fn an_open_file_plays_after_its_name_is_gone() {
     let moved = clip.0.with_extension("moved");
     std::fs::rename(&clip.0, &moved).unwrap();
     let outcome = play_file(&file);
-    std::fs::remove_file(moved).ok();
     assert_eq!(outcome, Outcome::ShowedAFrame);
 }
 
 #[test]
 #[ignore = "needs Media Foundation, which Windows Server and N editions lack: cargo test -p nsh-platform-windows --lib -- --ignored --test-threads 1 open_file"]
 fn no_mp4_makes_windows_open_another_file_or_address() {
-    // What the cases below would look like if one were followed.
-    let (address, calls) = server();
-    play(|_, engine| {
-        // SAFETY: a call on a live engine.
-        unsafe { engine.SetSource(&BSTR::from(address.as_str())) }.unwrap();
-    });
-    assert_ne!(calls.load(Ordering::SeqCst), 0, "the server sees a visitor");
     let other = Scratch::new(CLIP);
-    assert_eq!(play_file(&other.open()), Outcome::ShowedAFrame);
-
-    let (address, calls) = server();
     let path = other.0.to_str().unwrap();
     let url = format!("file:///{}", path.replace('\\', "/"));
+    let (address, calls) = server();
+    let visits = || calls.load(Ordering::SeqCst);
+
+    // The same engine, told to open the address and then the file: both are seen.
+    let open = |source: &str| {
+        play(|_, engine| {
+            // SAFETY: a call on a live engine.
+            unsafe { engine.SetSource(&BSTR::from(source)) }.unwrap();
+        })
+    };
+    let watch = Watch::new(&other.0);
+    let outcome = open(&address);
+    println!("control, the address: {outcome:?}, {} visits", visits());
+    assert_ne!(visits(), 0, "the server sees a visitor");
+    assert!(!watch.opened(), "nobody opens the file unasked");
+    let before = visits();
+    let outcome = open(&url);
+    println!("control, the file: {outcome:?}, opened: {}", watch.opened());
+    assert_eq!((outcome, watch.opened()), (Outcome::ShowedAFrame, true));
+    assert_eq!(visits(), before, "the file sends nobody to the server");
+    drop(watch);
+
+    // The rewritten boxes still make an MP4 Windows plays, when they say the pictures are inside.
+    let inside = Scratch::new(&located(CLIP.to_vec(), 1, &address));
+    let outcome = play_file(&inside.open());
+    println!("control, rewritten but whole: {outcome:?}");
+    assert_eq!(outcome, Outcome::ShowedAFrame);
+
+    let mut followed = Vec::new();
     for (what, bytes) in [
         ("pictures at an address", elsewhere(&address)),
         ("pictures in another file, by URL", elsewhere(&url)),
@@ -321,9 +442,16 @@ fn no_mp4_makes_windows_open_another_file_or_address() {
         ("a license at an address", licensed(&address)),
     ] {
         let file = Scratch::new(&bytes);
+        let watch = Watch::new(&other.0);
+        let before = visits();
         let outcome = play_file(&file.open());
-        println!("{what}: {outcome:?}");
-        assert_ne!(outcome, Outcome::ShowedAFrame, "{what}");
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "{what}");
+        // A visit could still be on its way when the engine gives up.
+        std::thread::sleep(Duration::from_secs(1));
+        let (visits, opened) = (visits() - before, watch.opened());
+        println!("{what}: {outcome:?}, {visits} visits, opened: {opened}");
+        if outcome == Outcome::ShowedAFrame || visits != 0 || opened {
+            followed.push(what);
+        }
     }
+    assert_eq!(followed, [""; 0], "Windows left the file");
 }
