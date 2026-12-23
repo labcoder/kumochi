@@ -2252,14 +2252,27 @@ pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
     let end = m.position();
     m.scroll(m.end() - 100.0);
     m.reading(HistoryEdge::Inside);
-    assert_ne!(m.position(), end);
-    assert!(m.button("Latest ↓").is_some());
+    assert_ne!(m.position(), end, "the reader left the end");
+    assert!(m.button("Latest ↓").is_some(), "reading back offers Latest");
+    let list = m.list();
+    let applied = m.applied.get(&list).copied().unwrap_or_default();
+    let delayed = m.sample_to(m.end() - 120.0);
     m.chat.take_change();
     send();
     assert!(m.chat.take_change(), "the send wakes Chat");
     m.change(Change::Publish);
-    assert_eq!(m.button("Latest ↓"), None);
-    assert!((m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0);
+    assert_eq!(m.button("Latest ↓"), None, "the send resumes following");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "the send reaches the end"
+    );
+    m.core.reader_scrolled(list, applied, delayed);
+    m.settle();
+    assert_eq!(m.button("Latest ↓"), None, "a pre-send move arrived late");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "a late move cannot displace the reader"
+    );
 }
 
 struct ThumbHost {

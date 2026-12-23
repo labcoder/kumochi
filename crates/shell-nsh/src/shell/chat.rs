@@ -21,7 +21,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
-    MineFacts, Reading, RowKey, RunPreview,
+    MineFacts, Reading, RowKey, RunPreview, Tail,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads, Turn};
 
@@ -334,7 +334,10 @@ impl Model {
 
     fn follow_sent(&mut self, target: Option<ThreadId>) {
         if target.is_some() && self.member().0.open == target {
-            self.conversation().latest_chat();
+            let history = self.conversation();
+            if history.chat_tail() != Tail::Unknown || !history.reading() {
+                history.latest_chat();
+            }
             self.sent = self.sent.wrapping_add(1);
             self.refresh();
             self.changed = true;

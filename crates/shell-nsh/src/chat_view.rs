@@ -126,6 +126,7 @@ struct Cell {
 #[derive(PartialEq)]
 struct Page {
     life: Option<(u64, ThreadId)>,
+    sent: u64,
     mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
@@ -158,7 +159,6 @@ pub(crate) struct Conversation {
     life: Memo<Option<(u64, ThreadId)>>,
     /// The chat version of the last page built; issue rows read again only when it moves.
     version: Signal<u64>,
-    sent: Signal<u64>,
     reading: Signal<Reading>,
     passage: Stored<Option<Passage>>,
     known_end: Stored<Option<RowPlace>>,
@@ -187,7 +187,6 @@ impl Conversation {
             page,
             life: computed(move || page.with(|p| p.life)),
             version: signal(chat.version()),
-            sent: signal(chat.sent()),
             chat: stored(chat),
             reading: signal(Reading::Following),
             passage: stored(None),
@@ -237,6 +236,7 @@ impl Conversation {
         });
         Page {
             life: chat.reading_life(),
+            sent: chat.sent(),
             mapping,
             rows,
             tail,
@@ -253,20 +253,12 @@ impl Conversation {
         let (life, writing, sent) = self
             .chat
             .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
-        let sent_now = self.sent.get_untracked() != sent;
-        if sent_now {
-            self.known_end.replace(None);
-            self.passage.replace(None);
-            self.reading.set(Reading::Following);
-            self.sent.set(sent);
-        }
         // What was left goes before any frame, which a hidden host doesn't draw.
-        if sent_now
-            || left
+        if left
             || life.is_none()
-            || self
-                .page
-                .with_untracked(|page| page.life != life || (page.writing && !writing))
+            || self.page.with_untracked(|page| {
+                page.life != life || page.sent != sent || (page.writing && !writing)
+            })
         {
             self.publish();
             return;
@@ -302,11 +294,14 @@ impl Conversation {
             (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
         });
         if let Some((version, page)) = page {
-            if self.page.with_untracked(|old| old.life != page.life) {
-                self.opened.with(HashMap::clear);
+            let retired = self.page.with_untracked(|old| old.life != page.life);
+            if retired || self.page.with_untracked(|old| old.sent != page.sent) {
                 self.known_end.replace(None);
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
+            }
+            if retired {
+                self.opened.with(HashMap::clear);
             } else {
                 if let Some(alias) = page.alias.as_ref().filter(|alias| {
                     self.page
@@ -578,14 +573,9 @@ impl List {
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
-        let sent = stored(conversation.sent.get_untracked());
         effect(move || {
             let active = self.active.get();
             let visit = self.visit.get();
-            let current = conversation.sent.get();
-            if sent.replace(current) != current && active {
-                self.follow_end();
-            }
             let width = self.width.get();
             let height = self.height.get();
             let mapping = mapping.get();
@@ -831,11 +821,13 @@ pub(crate) fn content(
 ) -> (impl IntoElement, impl IntoElement) {
     let active = computed(active);
     let life = conversation.life;
+    let sent = computed(move || conversation.page.with(|p| p.sent));
     let scope = computed(move || {
         if !active.get() || life.get().is_none() {
             return None;
         }
         let visit = authority.get()?;
+        sent.get();
         let id = conversation.visits.with(|v| {
             *v = v.wrapping_add(1);
             *v

@@ -2173,8 +2173,9 @@ Once the newest end is established for a visit and viewport size, a row arrival 
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
 the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
-the pump returns history to its newest page and tells the mounted list even if the rows haven't
-changed yet. Typed, pictured and repeated messages count when queued, speech when the released
+the pump returns history to its newest page, keeping a first read already underway. The list
+starts a new reader visit even if the rows haven't changed yet, so a prior focus movement can't
+detach it. Typed, pictured and repeated messages count when queued, speech when the released
 hold gets its run. Background turns and incoming text have no such effect.
 The anchor reconciles to the measured end even if a row is shorter than estimated or the bounded
 history drops an old row as a new one arrives. A native overscroll remains under the platform's control.
