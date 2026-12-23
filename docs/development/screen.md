@@ -274,7 +274,9 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   captures nothing. Display capture is built but not active, because the Mac worker route stays
   unavailable. Other platforms refuse every capture as `Unsupported`.
 - **macOS display capture.** It maps every active display onto physical pixels as Quartz points
-  times one integer scale, so DPI is 96 times that scale. Mirroring, a fractional or mixed scale,
+  times one integer scale, so DPI is 96 times that scale. The mapping is
+  `kumochi_protocol::geometry::quartz::displays`, the one the shell places with
+  ([presence.md](presence.md)). Mirroring, a fractional or mixed scale,
   a fractional rectangle, overlapping displays, or a point on no display refuses `Layout`. In
   order, it checks the nonzero stamp, the display's size (`Invalid` over 8,192 pixels, before
   anything is allocated), the shell's process (`Excluded` when it's unknown), then the deadline

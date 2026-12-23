@@ -331,8 +331,11 @@ struct Route {
     w: WatchGen,
     /// None once dropped or rolled back: what's left only waits to be unhooked, and holds
     /// nothing of the listener's, so clearing it under the routes' borrow runs no one's drop.
-    heard: Option<Rc<dyn Fn(WatchGen, HostChange)>>,
+    heard: Option<Listener>,
 }
+
+/// Who hears a watch's changes.
+type Listener = Rc<dyn Fn(WatchGen, HostChange)>;
 
 thread_local! {
     static ROUTES: RefCell<[Option<Route>; WATCHES]> = const { RefCell::new([None, None]) };
@@ -389,9 +392,13 @@ pub(crate) fn watch_host(
         Ok(hooks) => (true, hooks),
         Err(left) => (false, left),
     };
-    // A watch that failed to arm keeps only its hooks; its listener is released here, with
-    // the routes free.
-    let heard = live.then(|| -> Rc<dyn Fn(WatchGen, HostChange)> { Rc::new(heard) });
+    // A watch that failed to arm keeps only its hooks. Its listener is released once they hold
+    // their slot, with the routes free: its drop may arm a watch of its own.
+    let (heard, unarmed): (Option<Listener>, _) = if live {
+        (Some(Rc::new(heard)), None)
+    } else {
+        (None, Some(heard))
+    };
     if live || hooks.iter().any(|hook| !hook.is_invalid()) {
         ROUTES.with_borrow_mut(|routes| {
             routes[slot] = Some(Route {
@@ -402,6 +409,7 @@ pub(crate) fn watch_host(
             });
         });
     }
+    drop(unarmed);
     if !live {
         return Err(WatchError);
     }

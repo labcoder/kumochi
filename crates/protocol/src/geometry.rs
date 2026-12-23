@@ -5,6 +5,8 @@ use std::num::NonZeroU8;
 
 use serde::{Deserialize, Serialize};
 
+pub mod quartz;
+
 /// A point in the encoded overview, relative to its top-left corner.
 /// The first parser of external coordinates must validate that both values are finite.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -60,10 +60,11 @@ text. Moving between the panel and the window, or closing and reopening them, ke
 If messages can't load, **Try again** reads them again; it never resends a message.
 
 As Kumo writes, completed paragraphs show their formatting. Headings, list markers and code
-start to take shape right away. Within the paragraph being written, you still see marks like
-`**` until the paragraph ends. Selecting text holds the formatting in place while new words
-arrive. When the answer is complete, wide code blocks and tables scroll sideways.
-**Copy** at a code block's top right copies the code
+start to take shape right away. Each list item formats as the next begins. You still see
+marks like `**` until the paragraph or step ends. Selecting text holds the formatting in
+place while new words arrive. When the answer is complete, wide code blocks and tables
+scroll sideways.
+**Copy** above the first line of a code block copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
 Tab reaches each link of an answer in reading order, and Enter opens it; screen readers name it
