@@ -130,6 +130,10 @@ impl Coordinator {
             self.start_activity(key, caller.key(), *name, effects);
         }
         let current = self.current(run)?;
+        let small_draw = current
+            .build
+            .as_ref()
+            .is_some_and(admission::Build::offers_small_draw);
         match event {
             TurnEvent::Began => {
                 if std::mem::take(&mut current.loading) {
@@ -144,7 +148,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if trusted_draw
+            } if !small_draw
+                && trusted_draw
                 && current.draw.is_none()
                 && current
                     .build
@@ -161,7 +166,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if !trusted_draw
+            } if !small_draw
+                && !trusted_draw
                 && current
                     .build
                     .as_ref()
@@ -251,9 +257,18 @@ impl Coordinator {
             TurnEvent::Finished(finish) => {
                 current.retain_failed_reply(effects);
                 let failure = super::history_failure::from_finish(key, current, &finish);
+                let proof = match &finish {
+                    Finish::Failed(failed) => super::fallback::Proof::of(
+                        super::history_failure::delivery(key, current, failed),
+                        failed,
+                    ),
+                    _ => None,
+                };
                 current.finish = Some(finish.logged());
                 self.current(run)?.error = self.round_reason(key, finish);
-                self.fail(run, failure, effects)?;
+                if !self.fall_back(failure, proof, effects) {
+                    self.fail(run, failure, effects)?;
+                }
             }
         }
         Ok(())

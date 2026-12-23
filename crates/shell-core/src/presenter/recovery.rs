@@ -77,6 +77,13 @@ impl Presenter {
             .filter(|source| !restorable(source))
             .map(|source| source.scene)
             .collect();
+        if batch.iter().any(|source| {
+            !on_screen(&source.header)
+                && source.header.layout_version != LAYOUT_VERSION
+                && !self.cleared.contains(&source.scene)
+        }) {
+            out.effects.push(Effect::RecoveryRejected);
+        }
         for scene in other {
             self.forget(scene, out);
         }
@@ -118,7 +125,7 @@ impl Presenter {
             return Ok(());
         }
         if now >= recovery.started + RECOVERY_DEADLINE {
-            return self.abandon(now, out);
+            return self.recovery_timed_out(now, out);
         }
         if self.workers() >= MAX_WORKERS || !self.dropper_running() {
             return Ok(());
@@ -199,8 +206,10 @@ impl Presenter {
                 scene, state, rest, retained, view, frame, cache, activation, theme,
             );
         }
+        let mut rejected = false;
         for (scene, ..) in recovery.scenes {
             if !self.scenes.contains_key(&scene) {
+                rejected |= !self.cleared.contains(&scene);
                 self.forget(scene, out);
             }
         }
@@ -223,11 +232,26 @@ impl Presenter {
                 None
             })
             .collect();
+        if rejected || !over.is_empty() {
+            out.effects.push(Effect::RecoveryRejected);
+        }
         for id in over {
             self.release(id);
             self.forget(id, out);
         }
         self.go_live(now, out)
+    }
+
+    pub(super) fn recovery_timed_out(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
+        if let Phase::Recovering(recovery) = &self.phase
+            && recovery
+                .scenes
+                .iter()
+                .any(|(scene, ..)| !self.cleared.contains(scene))
+        {
+            out.effects.push(Effect::RecoveryRejected);
+        }
+        self.abandon(now, out)
     }
 
     /// Recovery that can't finish, or that a Stop or clear overtook: its scenes are cleared, and

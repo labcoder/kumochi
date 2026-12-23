@@ -310,3 +310,37 @@ fn only_a_window_he_can_stand_on_is_offered() {
     });
     assert_eq!(offered(&narrow, [110, 210]), None);
 }
+
+/// A Mac window across two displays, whose reported title bar isn't cut to the one it is on.
+/// Mutation: offer all of its title bar.
+#[test]
+fn a_window_across_two_displays_is_offered_only_on_its_own() {
+    let across = changed(|facts| {
+        facts.frame = PhysicalRect {
+            left: 1500,
+            top: 200,
+            right: 2700,
+            bottom: 900,
+        };
+        facts.bounds = facts.frame;
+        facts.work_area = PhysicalRect {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        facts.title_bar = Some(PhysicalRect {
+            bottom: 228,
+            ..facts.frame
+        });
+        facts.buttons = Some(PhysicalRect {
+            left: 8,
+            top: 7,
+            right: 68,
+            bottom: 21,
+        });
+    });
+    for (x, offered) in [(1700, false), (1919, false), (1920, true), (2200, true)] {
+        assert_eq!(seat_target(&across, [x, 210]).is_some(), offered, "{x}");
+    }
+}

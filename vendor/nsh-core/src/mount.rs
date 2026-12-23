@@ -213,6 +213,8 @@ pub struct ScrollBehavior {
     pub paging: bool,
     /// The opaque identity of the active reader session; `None` opts out.
     pub reader_scope: Option<u64>,
+    /// Reveal of a focused descendant counts as reader movement.
+    pub reader_focus: bool,
     /// Stops at multiples of this length (0: off).
     pub snap_interval: Points,
     /// Stops at these offsets.
@@ -274,6 +276,7 @@ impl Default for ScrollBehavior {
         Self {
             paging: false,
             reader_scope: None,
+            reader_focus: false,
             snap_interval: Points::ZERO,
             snap_offsets: Vec::new(),
             snap_alignment: SnapAlignment::Start,

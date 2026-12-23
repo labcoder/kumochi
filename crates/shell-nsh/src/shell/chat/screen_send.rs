@@ -212,9 +212,7 @@ impl Shell {
         self.capture.publish(lease, pair, CaptureFor::Turn(turn));
         let mut m = self.chat.0.borrow_mut();
         m.compose.pictured = Some((pair, turn, source.editor));
-        let clear = (m.compose.boxes.custody)
-            .sent(owed.take(), turn, words.as_str().into())
-            .clear;
+        let clear = m.sent(owed.take(), turn, words.as_str().into()).clear;
         if let Some(write) = clear {
             m.tell(BoxTold::Clear { write, sent: words });
         }

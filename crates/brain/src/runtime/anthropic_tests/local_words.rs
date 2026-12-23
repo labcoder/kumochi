@@ -1042,13 +1042,16 @@ async fn submit_image(
     submit(shell, words).await;
 }
 
-async fn submit(shell: &mut Shell<tokio::io::DuplexStream>, message: DataToBrain) {
+pub(in crate::runtime) async fn submit(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    message: DataToBrain,
+) {
     let frame = frame::encode(&message, Pipe::Data).expect("encodes");
     shell.data_out.write_all(&frame).await.expect("submitted");
 }
 
 /// Reads up to `run`'s `phase`, and its error.
-async fn reached(
+pub(in crate::runtime) async fn reached(
     shell: &mut Shell<tokio::io::DuplexStream>,
     of: RunId,
     until: Phase,
@@ -1070,7 +1073,7 @@ async fn reached(
     }
 }
 
-fn now(turn: u32, thread: ThreadId) -> DataToBrain {
+pub(in crate::runtime) fn now(turn: u32, thread: ThreadId) -> DataToBrain {
     DataToBrain::TextSubmit {
         turn,
         screen: ScreenChoice::None,
@@ -1407,4 +1410,296 @@ async fn sent_again(how: RepeatHow, thread: ThreadId) {
         stored_for(&scratch, RunId(6)),
         (true, None, KEPT.to_owned())
     );
+}
+
+/// Starts a server for `brain` on this computer that answers `count` requests, and hands them back.
+pub(in crate::runtime) async fn serving_here(
+    brain: &mut Brain,
+    count: usize,
+    context: u32,
+) -> tokio::task::JoinHandle<Vec<String>> {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use tokio::io::AsyncWriteExt as _;
+
+    const ANSWER: &[u8] = include_bytes!("../../../fixtures/local/synthetic-llama-server-text.sse");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
+    brain
+        .set_sized_local_server(Some((server, LocalModelId::new("m").expect("id"))), context)
+        .expect("serving");
+    tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for _ in 0..count {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let request = crate::connections::local::tests::read_request(&mut stream).await;
+            requests.push(String::from_utf8(request).expect("text"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("head");
+            stream.write_all(ANSWER).await.expect("body");
+        }
+        requests
+    })
+}
+
+/// The kinds in Kumo's chat from `run` on, each `fell_back` with its reason.
+pub(in crate::runtime) fn said_from(scratch: &Scratch, run: RunId) -> Vec<String> {
+    let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
+    let mut rows = conn
+        .prepare(
+            "SELECT kind || ifnull(' ' || json_extract(body, '$.why'), '') FROM events
+             WHERE thread = 1 AND id >= (SELECT min(id) FROM events WHERE run = ?1) ORDER BY id",
+        )
+        .expect("prepared");
+    rows.query_map([run.0.cast_signed()], |row| row.get(0))
+        .expect("read")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+/// What the cloud does with the message in [`a_message_the_cloud_never_took_is_answered_here`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Out {
+    /// It answers this status once it has the whole message.
+    Refused(u16),
+    /// No connection opens.
+    Unreachable,
+}
+
+/// A message its cloud model refused, or that never left, is answered here. The cloud is sent it
+/// at most once and the local server exactly once, and what the cloud is sent once it's back holds
+/// neither the message nor its answer. A key found refused has no model to be back, so the next
+/// message comes here too, with no post. Mutations: leave the run as the cloud's; build it again on
+/// its cloud route.
+#[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one session per way out")]
+async fn a_message_the_cloud_never_took_is_answered_here() {
+    const HERE: &str = "from loopback.";
+    for (out, posts, here, context, fields, chat) in [
+        (
+            Out::Refused(529),
+            2,
+            1,
+            4_096,
+            &["alt", "links", "shapes"][..],
+            &[
+                "user",
+                "fell_back Outage",
+                "assistant_text",
+                "turns_left_out",
+                "user",
+                "assistant_text",
+            ][..],
+        ),
+        (
+            Out::Unreachable,
+            1,
+            1,
+            32_768,
+            &["records"],
+            &[
+                "user",
+                "fell_back Unreachable",
+                "assistant_text",
+                "turns_left_out",
+                "user",
+                "assistant_text",
+            ],
+        ),
+        (
+            Out::Refused(401),
+            1,
+            2,
+            4_096,
+            &["alt", "links", "shapes"],
+            &[
+                "user",
+                "fell_back KeyRefused",
+                "assistant_text",
+                "user",
+                "fell_back KeyRefused",
+                "assistant_text",
+            ],
+        ),
+    ] {
+        let name = chat[1].replace(' ', "-");
+        let scratch = Scratch::new(&format!("local-words-{name}"));
+        drop(before_sending_on(&scratch));
+        let store = seed_key(&scratch);
+        let peer = Scripted(Arc::new(Mutex::new(Script {
+            responses: [http("application/json", &listing(&[MODEL]).to_string())].into(),
+            ..Script::default()
+        })));
+        let mut brain = replay_brain(&scratch, store, peer.clone(), 3);
+        let serving = serving_here(&mut brain, here, context).await;
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            connected(&mut shell).await;
+            let writer = matches!(out, Out::Refused(_)).then(|| {
+                let (reader, writer) = tokio::io::duplex(4096);
+                peer.0.lock().expect("peer").reader = Some(Box::new(reader));
+                writer
+            });
+            let message = DataToBrain::TextSubmit {
+                turn: 1,
+                screen: ScreenChoice::None,
+                thread: Some(MAIN),
+                text: KEPT.into(),
+            };
+            submit(&mut shell, message).await;
+            if let (Out::Refused(status), Some(mut writer)) = (out, writer) {
+                let uploaded = || {
+                    let script = peer.0.lock().expect("peer");
+                    let request = script.requests.get(1);
+                    request.is_some_and(|request| request.ends_with(b"}"))
+                };
+                while !uploaded() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                let kind = if status == 401 {
+                    "authentication_error"
+                } else {
+                    "overloaded_error"
+                };
+                let body = json!({"type":"error","error":{"type":kind,"message":"synthetic"}});
+                let body = body.to_string();
+                let refusal = format!(
+                    "HTTP/1.1 {status} Refused\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                writer.write_all(refusal.as_bytes()).await.expect("refused");
+            }
+            assert_eq!(reached(&mut shell, RunId(3), Phase::Done).await, None);
+            let answer = answers("Again.");
+            peer.0.lock().expect("peer").responses.push_back(answer);
+            submit(&mut shell, now(2, MAIN)).await;
+            assert_eq!(reached(&mut shell, RunId(4), Phase::Done).await, None);
+            drop(shell);
+        };
+        let (ended, ()) = timeout(PATIENCE, async {
+            tokio::join!(brain.serve(control, data, &mut tap), client)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{out:?}: answered"));
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+
+        let sent = posted(&peer);
+        assert_eq!(sent.len(), posts, "{out:?}");
+        for (at, body) in sent.iter().enumerate() {
+            let first = at == 0 && out != Out::Unreachable;
+            assert_eq!(body.contains(KEPT), first, "{out:?} {at}: {body}");
+            assert!(!body.contains(HERE), "{out:?} {at}: {body}");
+            assert!(body.contains("cloudbefore answer"), "{out:?} {at}: {body}");
+        }
+        let read = timeout(PATIENCE, serving)
+            .await
+            .expect("served")
+            .expect("server");
+        assert_eq!(read.len(), here, "{out:?}");
+        assert_eq!(read[0].matches(KEPT).count(), 1, "{out:?}: {}", read[0]);
+        assert!(read[0].contains("cloudbefore answer"), "{out:?}");
+        let (_, body) = read[0].split_once("\r\n\r\n").expect("HTTP body");
+        let request: serde_json::Value = serde_json::from_str(body).expect("local request");
+        let [tool] = request["tools"].as_array().expect("local tools").as_slice() else {
+            panic!("only the draw tool is offered on fallback");
+        };
+        assert_eq!(tool["function"]["name"], "draw");
+        let properties = tool["function"]["parameters"]["properties"]
+            .as_object()
+            .expect("draw properties");
+        assert_eq!(
+            properties.keys().map(String::as_str).collect::<Vec<_>>(),
+            fields,
+            "{out:?} with {context} tokens"
+        );
+        assert_eq!(
+            stored_for(&scratch, RunId(3)),
+            (false, None, KEPT.to_owned())
+        );
+        assert_eq!(said_from(&scratch, RunId(3)), chat, "{out:?}");
+    }
+}
+
+/// A key whose models were never listed when Kumochi started posts nothing, and the message is
+/// answered here. The line names a reason only when it's known: a reply nobody could use isn't
+/// Anthropic being unreachable, and a key this computer can't read or use wasn't turned down.
+/// Mutations: never say why a list wasn't read; call an unusable reply unreachable; call every
+/// rejected key refused; say nothing of an unreadable one.
+#[tokio::test]
+async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
+    let reply = |status: &str, body: &str| {
+        let head = "Content-Type: application/json\r\nContent-Length:";
+        format!("HTTP/1.1 {status}\r\n{head} {}\r\n\r\n{body}", body.len()).into_bytes()
+    };
+    let workspace = r#"{"type":"error","error":{"type":"invalid_request_error","message":"send anthropic-workspace-id"}}"#;
+    let cut_list = r#"{"data":[],"has_more":true}"#;
+    for (name, listing, why) in [
+        ("offline", None, "fell_back Unavailable"),
+        (
+            "refused",
+            Some(reply("401 Refused", "{}")),
+            "fell_back KeyRefused",
+        ),
+        (
+            "cut-list",
+            Some(reply("200 OK", cut_list)),
+            "fell_back Unavailable",
+        ),
+        (
+            "workspace",
+            Some(reply("400 Bad Request", workspace)),
+            "fell_back SignedOut",
+        ),
+        ("unreadable", None, "fell_back SignedOut"),
+    ] {
+        let scratch = Scratch::new(&format!("local-words-unlisted-{name}"));
+        drop(before_sending_on(&scratch));
+        let store = seed_key(&scratch);
+        let unreadable = name == "unreadable";
+        if unreadable {
+            let mut names = store.names().into_iter();
+            let key = names.find(|name| name.contains("/gen/anthropic/"));
+            store.0.lock().expect("fake").denied_read = Some(key.expect("the saved key"));
+        }
+        let peer = Scripted(Arc::new(Mutex::new(Script {
+            responses: listing.into_iter().collect(),
+            ..Script::default()
+        })));
+        let mut brain = replay_brain(&scratch, store, peer.clone(), 3);
+        let serving = serving_here(&mut brain, 1, 32_768).await;
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            while !matches!(shell.next_control().await.expect("control"),
+                Some(ControlToShell::Connections(view))
+                    if matches!(view.anthropic, KeyView::Unconfirmed | KeyView::Rejected(_)))
+            {
+            }
+            submit(&mut shell, now(1, MAIN)).await;
+            assert_eq!(reached(&mut shell, RunId(3), Phase::Done).await, None);
+            drop(shell);
+        };
+        let (ended, ()) = timeout(PATIENCE, async {
+            tokio::join!(brain.serve(control, data, &mut tap), client)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name}: answered"));
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+        let read = timeout(PATIENCE, serving).await.expect("served");
+        assert_eq!(read.expect("server").len(), 1, "{name}");
+        assert_eq!(
+            peer.0.lock().expect("peer").starts,
+            usize::from(!unreadable),
+            "{name}: the list only"
+        );
+        let chat = ["user", why, "assistant_text"];
+        assert_eq!(said_from(&scratch, RunId(3)), chat, "{name}");
+    }
 }

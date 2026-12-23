@@ -1,14 +1,18 @@
 //! Strict JSON decoding without propagating parser diagnostic text.
 
 use crate::{
-    ErrorCode, FieldPath, Op, Record, StepError, WireId,
+    ErrorCode, FieldPath, Finite, Op, Record, StepError, WireId,
     limits::MAX_RECORD_BYTES,
-    record::{Anchor, Surface, Target, Version},
+    record::{Anchor, Surface, Target},
 };
 
 mod ids;
-mod shapes;
+mod slips;
 pub use ids::DrawRecord;
+
+/// An opacity from here up could be a percentage, so it stays refused; between 1 and this it is
+/// fully opaque.
+const OPACITY_PERCENT: f32 = 2.0;
 
 /// Parses the closed 2D draw-tool surface, excluding even null solid-only fields.
 /// # Errors
@@ -87,19 +91,21 @@ fn parse_draw(
     index: u32,
     omitted: &mut ids::Omitted,
 ) -> Result<Record, StepError> {
-    let mut record = match parse_shaped(bytes) {
-        Err(error)
-            if error.code == ErrorCode::MissingField
-                && matches!(error.path.as_str(), "v" | "surface") =>
-        {
-            parse_record(&draw_defaults(bytes)?)?
-        }
-        Err(error)
-            if error.code == ErrorCode::MissingField
-                && error.path.as_str().rsplit('.').next() == Some("id") =>
-        {
-            parse_shaped(&ids::defaults(bytes, index, omitted)?.ok_or(error)?)?
-        }
+    let mut record = match parse_record(bytes) {
+        Err(error) => match (slips::step(bytes), slips::begin(bytes)) {
+            (Ok(step), _) => {
+                let named = ids::defaults(&step, index, omitted)?;
+                parse_record(named.as_deref().unwrap_or(&step))?
+            }
+            (_, Ok(begin)) => parse_record(&begin)?,
+            (Err(outer), _) | (_, Err(outer))
+                if matches!(outer.code, ErrorCode::DuplicateKey | ErrorCode::Malformed)
+                    && error.code != outer.code =>
+            {
+                return Err(StepError::new(outer.code));
+            }
+            _ => return Err(error),
+        },
         record => record?,
     };
     if let Record::Begin(begin) = &record
@@ -112,7 +118,7 @@ fn parse_draw(
     }
     if let Record::Step(step) = &mut record {
         crate::refuse_three_dimensional(step)?;
-        normalize_bends(step);
+        normalize(step);
     }
     check_draw_surface(&record, extra)?;
     if let Record::Step(step) = &record
@@ -134,38 +140,62 @@ fn parse_draw(
     Ok(record)
 }
 
-/// [`parse_record`], with a node whose shape name the format doesn't have read as a plain box.
-fn parse_shaped(bytes: &[u8]) -> Result<Record, StepError> {
-    match parse_record(bytes) {
-        Err(error)
-            if error.code == ErrorCode::OutOfRange
-                && error.path.as_str().ends_with(".node.shape") =>
-        {
-            parse_record(&shapes::known(bytes)?)
+/// Reads values admission would refuse though their meaning is plain: a connector's bend in
+/// pixels, an opacity just past 1, and a stroke width or padding of 0, which use the default.
+fn normalize(step: &mut crate::Step) {
+    let zero = |value: &mut Option<Finite>| {
+        value.take_if(|value| value.get() == 0.0);
+    };
+    for index in 0..step.put.len() {
+        let Some(op) = step.put.get_mut(index) else {
+            continue;
+        };
+        let opacity = match op {
+            Op::Line(r) | Op::Arrow(r) => {
+                zero(&mut r.width);
+                normalize_bend(r);
+                &mut r.opacity
+            }
+            Op::Path(r) => {
+                zero(&mut r.width);
+                &mut r.opacity
+            }
+            Op::Highlight(r) => {
+                zero(&mut r.pad);
+                &mut r.opacity
+            }
+            Op::Shape(r) => &mut r.opacity,
+            Op::Text(r) => &mut r.opacity,
+            Op::Callout(r) => &mut r.opacity,
+            Op::Diagram(r) => &mut r.opacity,
+            Op::Node(r) => &mut r.opacity,
+            Op::Edge(r) => &mut r.opacity,
+            Op::Table(r) => &mut r.opacity,
+            Op::Row(r) => &mut r.opacity,
+            Op::Chart(r) => &mut r.opacity,
+            Op::Series(r) => &mut r.opacity,
+            Op::Anim(_) | Op::Mermaid(_) | Op::View3d(_) | Op::Solid(_) => continue,
+        };
+        if opacity.is_some_and(|value| (1.0..OPACITY_PERCENT).contains(&value.get())) {
+            *opacity = Some(1.0.try_into().expect("bounded opacity"));
         }
-        record => record,
     }
 }
 
-fn normalize_bends(step: &mut crate::Step) {
-    for index in 0..step.put.len() {
-        let Some(Op::Line(line) | Op::Arrow(line)) = step.put.get_mut(index) else {
-            continue;
-        };
-        let Some(bend) = &mut line.bend else {
-            continue;
-        };
-        let mut value = bend.get();
-        if value.abs() > 2.0
-            && let (Anchor::At(a), Anchor::At(b)) = (&line.from, &line.to)
-        {
-            let length = (b[0].get() - a[0].get()).hypot(b[1].get() - a[1].get());
-            if length > 0.0 {
-                value = 4.0 * value / length;
-            }
+fn normalize_bend(line: &mut crate::record::Line) {
+    let Some(bend) = &mut line.bend else {
+        return;
+    };
+    let mut value = bend.get();
+    if value.abs() > 2.0
+        && let (Anchor::At(a), Anchor::At(b)) = (&line.from, &line.to)
+    {
+        let length = (b[0].get() - a[0].get()).hypot(b[1].get() - a[1].get());
+        if length > 0.0 {
+            value = 4.0 * value / length;
         }
-        *bend = value.clamp(-1.0, 1.0).try_into().expect("bounded bend");
     }
+    *bend = value.clamp(-1.0, 1.0).try_into().expect("bounded bend");
 }
 
 /// Applies the overlay-only restriction to a draw record already checked by
@@ -207,26 +237,6 @@ fn check_draw_surface(record: &Record, extra: Option<Surface>) -> Result<(), Ste
         _ => {}
     }
     Ok(())
-}
-
-/// The draw tool supplies its only version and surface when a model's begin omits them.
-fn draw_defaults(bytes: &[u8]) -> Result<Vec<u8>, StepError> {
-    let mut record: DrawBeginEnvelope = decode(bytes)?;
-    let begin = record
-        .begin
-        .as_object_mut()
-        .ok_or_else(|| StepError::new(ErrorCode::Malformed))?;
-    begin
-        .entry("v")
-        .or_insert_with(|| u32::from(Version::V1).into());
-    begin.entry("surface").or_insert_with(|| "overlay".into());
-    serde_json::to_vec(&record).map_err(|_| StepError::new(ErrorCode::Malformed))
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct DrawBeginEnvelope {
-    begin: serde_json::Value,
 }
 
 /// Parses one closed record, never echoing drawing content in diagnostics.
