@@ -3,7 +3,7 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
-    constants::{DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
+    constants::{CHAT_VIDEO, DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
     message::{DraftId, EventId, PageEventKind, ScreenRecipient, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
@@ -41,6 +41,8 @@ use crate::words::catalog;
 mod answer;
 #[path = "chat_view/card.rs"]
 mod card;
+#[path = "chat_view/clip.rs"]
+mod clip;
 pub(crate) use answer::LINK_SCHEMES;
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
@@ -146,13 +148,15 @@ impl Page {
     }
 }
 
-/// What a change to the conversation already waits for.
+/// What a change to the conversation already waits for, and the visits it had.
 #[derive(Default)]
 struct Pace {
     /// The life whose growing answer is read out next.
     speaking: Option<(u64, ThreadId)>,
     /// A publish on the next frame.
     scheduled: bool,
+    /// Visits to the conversation so far, which number the next.
+    visits: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -170,10 +174,11 @@ pub(crate) struct Conversation {
     pace: Stored<Pace>,
     /// Activity rows the reader opened or closed, by key, until the reading life ends.
     opened: Stored<HashMap<RowKey, bool>>,
-    visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
     today: Signal<Day>,
     pictures: Pictures,
+    /// None while videos are off: no message is read for a path.
+    clips: Stored<Option<clip::Clips>>,
 }
 
 impl Conversation {
@@ -193,12 +198,14 @@ impl Conversation {
 
     pub(crate) fn new(chat: Chat) -> Self {
         let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
-        Self::with_pictures(chat, Pictures::new(draw))
+        let open = CHAT_VIDEO.then(clip::on_this_device);
+        Self::with_media(chat, Pictures::new(draw), open)
     }
 
-    fn with_pictures(chat: Chat, pictures: Pictures) -> Self {
+    fn with_media(chat: Chat, pictures: Pictures, open: Option<clip::Open>) -> Self {
         let page = signal(Self::page(&chat, None));
         pictures.follow(chat.stretch());
+        let clips = stored(open.map(|open| clip::Clips::new(open, chat.stretch())));
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -212,10 +219,18 @@ impl Conversation {
             spoken: signal(0),
             pace: stored(Pace::default()),
             opened: stored(HashMap::new()),
-            visits: stored(0),
             strings: stored(catalog()),
             today,
             pictures,
+            clips,
+        }
+    }
+
+    /// The talk keys went down, so a video's sound stays out of what the person says. It doesn't
+    /// start again by itself.
+    pub(crate) fn hush(self) {
+        if let Some(clips) = self.clips.get() {
+            clips.hush();
         }
     }
 
@@ -281,7 +296,11 @@ impl Conversation {
     }
 
     pub(crate) fn changed(self) {
-        let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
+        let stretch = self.chat.with(|chat| chat.stretch());
+        let left = self.pictures.follow(stretch);
+        if let Some(clips) = self.clips.get() {
+            clips.follow(stretch);
+        }
         let (life, writing, sent) = self
             .chat
             .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
@@ -891,9 +910,9 @@ pub(crate) fn content(
         }
         let visit = authority.get()?;
         submission.get();
-        let id = conversation.visits.with(|v| {
-            *v = v.wrapping_add(1);
-            *v
+        let id = conversation.pace.with(|pace| {
+            pace.visits = pace.visits.wrapping_add(1);
+            pace.visits
         });
         Some((id, visit))
     });

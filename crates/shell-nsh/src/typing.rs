@@ -7,7 +7,9 @@ use std::rc::Rc;
 use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::chat_view;
-use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
+use crate::platform::shell::chat::compose::{
+    self, Composer, Said, Trailing, and_picture, kept_line,
+};
 use crate::ui::{
     button::{COMPACT_ICON, FLOATING_HEIGHT, Kind, action_button, compact},
     control::{Pressable, RING_REACH, clear, focus_ring},
@@ -608,8 +610,8 @@ pub(crate) struct Room {
     height: Signal<Option<Points>>,
     /// What the box at its smallest and its rows leave, once laid out.
     spare: Memo<Option<Points>>,
-    /// What the question and the kept message over the box take.
-    rows: Signal<Points>,
+    /// What the question and the kept message over the refusal take, and the linked app under it.
+    rows: [Signal<Points>; 2],
     /// The refusal's line, whose empty room shrinks away while nothing is `refused`.
     refusal: Signal<Points>,
     refused: Signal<bool>,
@@ -631,14 +633,16 @@ impl Room {
     ) -> Self {
         let state = *state;
         let height = signal(None::<Points>);
-        let (rows, refusal, refused) = (signal(px(0.0)), signal(px(0.0)), signal(false));
+        let rows = [signal(px(0.0)), signal(px(0.0))];
+        let (refusal, refused) = (signal(px(0.0)), signal(false));
         let spare = computed(move || {
             let said = if refused.get() {
                 refusal.get()
             } else {
                 px(0.0)
             };
-            Some((height.get()? - state.minimum_room() - rows.get() - said).max(px(0.0)))
+            let rows = rows[0].get() + rows[1].get();
+            Some((height.get()? - state.minimum_room() - rows - said).max(px(0.0)))
         });
         let room = Self {
             height,
@@ -928,6 +932,7 @@ pub(crate) fn field(
         dismiss,
         compose: compose.clone(),
     };
+    let unlink = compose.clone();
     editor.connect(compose);
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
@@ -957,12 +962,17 @@ pub(crate) fn field(
                     .flex_shrink(1.0)
                     .children(recovery.into_elements())
                     .child(
-                        measured(room.rows)
+                        measured(room.rows[0])
                             .flex_shrink_0()
                             .child(question(state, field, inset))
                             .child(held_row(state, inset)),
                     )
                     .child(refusal)
+                    .child(
+                        measured(room.rows[1])
+                            .flex_shrink_0()
+                            .child(linked_row(state, field, inset, unlink)),
+                    )
                     .child(
                         composer_plate(field, state, inset, keyed, footer.focused, events)
                             .mt(px(RING_REACH)),
@@ -1525,16 +1535,23 @@ fn held_row(
         composer,
         ..
     } = *state;
-    let held = computed(move || composer.with(|c| c.held.map(|why| (why, c.held_for))));
+    let held = computed(move || composer.with(|c| Some((c.held?, c.held_for, c.held_pictured))));
     let holds = move || held.with(Option::is_some);
     let live = said_once(composer, holds);
     let strings = catalog();
-    let why = move || match held.get() {
-        Some((Why::DeliveryUnknown, reason)) => {
-            kept_line(&strings, Text::TurnDeliveryUnknown, reason)
-        }
-        Some((Why::NotSent, reason)) => kept_line(&strings, Text::TurnUnsentKept, reason),
-        None => String::new(),
+    let why = move || {
+        held.get().map_or_default(|(why, reason, pictured)| {
+            let text = match why {
+                Why::DeliveryUnknown => Text::TurnDeliveryUnknown,
+                Why::NotSent => Text::TurnUnsentKept,
+            };
+            let said = kept_line(&strings, text, reason);
+            if pictured {
+                and_picture(&strings, &said)
+            } else {
+                said
+            }
+        })
     };
     view()
         .flex_shrink_0()
@@ -1565,6 +1582,63 @@ fn held_row(
                 move || !admitted.get() || editor.phase.get() != Phase::Writes,
             )
             .on_press(move || editor.restore())
+        }))
+}
+
+/// The app a new task will be linked to, directly over the box, and the button that removes it.
+fn linked_row(
+    state: &BoxState,
+    field: ElementRef,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    compose: impl Fn(compose::Input) + Clone + 'static,
+) -> impl IntoElement {
+    let BoxState {
+        admitted, composer, ..
+    } = *state;
+    let app = computed(move || composer.with(|c| c.app.clone()));
+    let linked = move || app.with(Option::is_some);
+    let live = said_once(composer, linked);
+    let strings = catalog();
+    view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mx(inset)
+        .h(move || {
+            if linked() {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(
+            text(move || {
+                app.with(|app| {
+                    app.as_ref()
+                        .map_or_default(|app| strings.linked_app(app.as_str()))
+                })
+            })
+            .accessibility_live_region(move || live.get())
+            .flex_1()
+            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+            .text_color(|| theme().foreground),
+        )
+        .child(when(linked, move || {
+            let compose = compose.clone();
+            compact(
+                catalog().get(Text::TasksUnlink),
+                Kind::Secondary,
+                move || !admitted.get(),
+            )
+            .on_press(move || {
+                if let Some((slot, _)) = composer.with_untracked(|c| c.slot) {
+                    compose(compose::Input::Unlink(slot));
+                }
+                // The pressed button goes, so the words get its focus.
+                field.focus();
+            })
         }))
 }
 
@@ -3110,10 +3184,15 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// What the draft says, the unsent item with the brain's reason, and the line that shows.
-    type Unsent = (Option<Said>, Option<(Why, Option<ErrorKey>)>, &'static str);
+    /// What the draft says, the unsent item with the brain's reason and whether a picture was lost
+    /// with it, and the line that shows.
+    type Unsent = (
+        Option<Said>,
+        Option<(Why, Option<ErrorKey>, bool)>,
+        &'static str,
+    );
 
-    const UNSENT: [Unsent; 4] = [
+    const UNSENT: [Unsent; 8] = [
         (
             Some(Said::Text(Text::HoldLostRestored)),
             None,
@@ -3126,12 +3205,33 @@ pub(super) mod tests {
         ),
         (
             None,
-            Some((Why::NotSent, None)),
+            Some((Why::NotSent, None, false)),
             "Not sent. Your message is kept.",
         ),
         (
             None,
-            Some((Why::NotSent, Some(ErrorKey::LocalUnsent))),
+            Some((Why::NotSent, None, true)),
+            "Not sent. Your message is kept. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::PictureNotKept)),
+            None,
+            "The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::TurnNotSentPictured)),
+            None,
+            "Not sent. Try again. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::ErrorPictured(ErrorKey::LocalUnsent)),
+            None,
+            "The model changed, so this wasn't sent. You wrote it for the model on this computer. \
+             The picture wasn't kept.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, Some(ErrorKey::LocalUnsent), false)),
             "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
              it for the model on this computer.",
         ),
@@ -3148,13 +3248,15 @@ pub(super) mod tests {
         use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, SlotKey};
 
-        let on = |slot, given_back, held: Option<(Why, Option<ErrorKey>)>| compose::Composer {
-            slot: Some((slot, Custody::default().pane())),
-            given_back,
-            held: held.map(|(why, _)| why),
-            held_for: held.and_then(|(_, reason)| reason),
-            ..compose::Composer::default()
-        };
+        let on =
+            |slot, given_back, held: Option<(Why, Option<ErrorKey>, bool)>| compose::Composer {
+                slot: Some((slot, Custody::default().pane())),
+                given_back,
+                held: held.map(|(why, ..)| why),
+                held_for: held.and_then(|(_, reason, _)| reason),
+                held_pictured: held.is_some_and(|(.., pictured)| pictured),
+                ..compose::Composer::default()
+            };
         for (given_back, held, copy) in UNSENT {
             let (send, updates) = async_channel::unbounded();
             PROJECTED.set(Some(updates));

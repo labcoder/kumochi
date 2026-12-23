@@ -254,6 +254,7 @@ impl Shell {
             });
         Some(TaskbarDisplay {
             choice,
+            saving: self.prefs.taskbar_saving(),
             notice: self.prefs.native_taskbar_notice,
             save_notice,
         })

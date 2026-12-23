@@ -2,7 +2,9 @@
 //! as Paper draws it. Items are named by their place in the list.
 
 use nsh_base::{SelectElement, SelectItem, SelectValue, select, theme};
-use nsh_core::element::{Accessible, ParentElement, Prop, SharedString, Styled, px, text, view};
+use nsh_core::element::{
+    Accessible, IntoReactive, ParentElement, Prop, SharedString, Styled, Text, px, text, view,
+};
 use nsh_core::geometry::relative;
 
 use super::control::{clear, pressable_view};
@@ -11,7 +13,8 @@ use super::theme::{Size, length};
 
 /// A dropdown named `label` over `titles`, showing the `chosen` one and reporting the place of
 /// the one a person picks. With none chosen, as when the saved one is gone, it shows
-/// `placeholder`, muted, and screen readers hear it as the value.
+/// `placeholder`, muted, and screen readers hear it as the value. Every title is laid out, for the
+/// app's own short lists: one that can grow or names things from outside is a [`fitting_dropdown`].
 pub(crate) fn dropdown(
     label: String,
     titles: Vec<String>,
@@ -31,8 +34,9 @@ pub(crate) fn dropdown(
     )
 }
 
-/// A dropdown that gives way to its row. The first title is the app's own words and wraps; the rest
-/// are names from outside, such as a device's, kept to one line and whole in the list.
+/// A dropdown that is as big as its first title, or as its row makes it, whatever is picked. That
+/// title is the app's own words and shows whole; the rest are names from outside, such as a
+/// device's, cut short on one line and whole in the list.
 pub(crate) fn fitting_dropdown(
     label: String,
     titles: Vec<String>,
@@ -69,6 +73,15 @@ fn picker(
 ) -> SelectElement {
     let fit = matches!(width, ChoiceWidth::Fit);
     let placeholder = placeholder.into();
+    let none = placeholder;
+    // As big as its biggest title, or its first where any can come, so a pick never changes the
+    // room beside or under it.
+    let none = title(move || none.get().unwrap_or_default());
+    let sizing = if fit { 1 } else { titles.len() };
+    let all = titles.iter().take(sizing).cloned().map(title).chain([none]);
+    let others: Vec<_> = all
+        .map(|title| title.invisible().accessibility_elements_hidden(true))
+        .collect();
     let items: Vec<_> = titles
         .iter()
         .enumerate()
@@ -125,18 +138,28 @@ fn picker(
                     }
                 })
                 .child(
-                    text(move || {
-                        shown()
-                            .and_then(|place| titles.get(place).cloned())
-                            .or_else(|| placeholder.get())
-                            .unwrap_or_default()
-                    })
-                    .text_size(|| px(length(Size::TextBody, 14.0)))
-                    .line_height(|| px(length(Size::LeadingBody, 20.0)))
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .style_when(move || fit && first() != Some(0), Styled::truncate)
-                    .text_color(ink),
+                    view()
+                        .grid()
+                        .grid_cols(1)
+                        .items_center()
+                        .flex_grow(1.0)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .children(others)
+                        .child(
+                            title(move || {
+                                shown()
+                                    .and_then(|place| titles.get(place).cloned())
+                                    .or_else(|| placeholder.get())
+                                    .unwrap_or_default()
+                            })
+                            .style_when(
+                                move || fit,
+                                |title| title.absolute().left(px(0.0)).right(px(0.0)),
+                            )
+                            .style_when(move || fit && first() != Some(0), Styled::truncate)
+                            .text_color(ink),
+                        ),
                 )
                 .child(
                     text("▾")
@@ -146,6 +169,16 @@ fn picker(
                         .text_color(|| theme().muted_foreground),
                 ),
         )
+}
+
+/// A title, laid over the others.
+fn title(content: impl IntoReactive<SharedString>) -> Text {
+    text(content)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .min_w(px(0.0))
+        .col_start(1)
+        .row_start(1)
 }
 
 #[cfg(test)]
@@ -209,6 +242,7 @@ mod tests {
             for label in ["First", "Second"] {
                 let ink = items
                     .iter()
+                    .rev()
                     .find_map(|item| match item {
                         MountItem::Text { text, .. } if text.text == label => {
                             Some(text.spans[0].style.color.0)

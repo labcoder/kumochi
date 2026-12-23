@@ -9,6 +9,7 @@ use kumochi_protocol::message::{
     DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
     ShortcutChord, ThreadId,
 };
+use kumochi_shell_core::clip::ClipPath;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -236,6 +237,10 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         },
         c,
     ));
+    if let Some(body) = body.filter(|_| mine) {
+        let named = move || body.with(|(words, _)| ClipPath::in_message(words));
+        content = content.children(super::clip::under(list, key, named));
+    }
     content = status_lines(content, list, &strings, (key, row), status, body);
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
         content = content.child(actions(&strings, body, assistant, current, row));

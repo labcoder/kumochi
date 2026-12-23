@@ -1,4 +1,4 @@
-// Modified for Kumochi: the system's color scheme under the app's appearance (docs/development/shell-nsh.md).
+// Modified for Kumochi: the system's color scheme under the app's appearance; the app's own windows hear it hide and unhide (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, announcements,
 //! the clipboard, exiting; the system's settings followed into
 //! [`Environment`].
@@ -468,6 +468,8 @@ fn lifecycle_changed() {
     let mut background = !surfaces.is_empty();
     for surface in &surfaces {
         background &= update(surface) == Lifecycle::Background;
+        // A window covered already hides with the app and says nothing of it.
+        crate::window::states_changed(surface);
     }
     trim_background(background);
 }

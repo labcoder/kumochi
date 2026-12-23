@@ -358,7 +358,7 @@ fn measure_data_writer() {
                         text: "synthetic".into(),
                     };
                     let image = crate::attach::sealed_of(&vec![7; MAX_IMAGE_BYTES]);
-                    let item = Attached::new(submit, image).expect("an attached submit");
+                    let item = Attached::new(submit.into(), image).expect("an attached submit");
                     DataOut::Attached(Some(Box::new(item)))
                 });
                 let packet = packet(u32::try_from(sample).expect("few samples"));

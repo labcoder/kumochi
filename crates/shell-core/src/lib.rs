@@ -33,6 +33,7 @@ pub mod attach;
 pub mod button;
 pub mod chat_notice;
 pub mod claude_accounts;
+pub mod clip;
 pub mod connections;
 pub mod credential;
 pub mod custody;

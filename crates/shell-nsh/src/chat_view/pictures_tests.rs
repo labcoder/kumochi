@@ -22,10 +22,11 @@ use nsh_core::platform::Appearance;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId,
-    PressEvent, ViewProps,
+    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem,
+    NativeProps, NodeId, PressEvent, VideoProps, ViewProps,
 };
 
+use super::super::clip::Open;
 use super::super::{Conversation, Moves, content};
 use super::*;
 use crate::platform::shell::Shell;
@@ -37,7 +38,7 @@ mod worker;
 
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
 const CHART: &str = "flowchart LR\nA --> B";
-const MAIN: ThreadId = ThreadId(1);
+pub(in super::super) const MAIN: ThreadId = ThreadId(1);
 
 fn fenced(source: &str) -> String {
     format!("```svg\n{source}\n```")
@@ -59,7 +60,7 @@ struct App;
 
 /// Told the conversation and whether its host is active.
 type Told = Box<dyn FnOnce(Conversation, Signal<bool>)>;
-type Fixture = (Chat, Option<Draw>, Receiver<Told>);
+type Fixture = (Chat, Option<Draw>, Option<Open>, Receiver<Told>);
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
@@ -70,8 +71,8 @@ impl Component for App {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let (chat, draw, told) = FIXTURE.take().expect("one mounted conversation");
-        let conversation = Conversation::with_pictures(chat, Pictures::new(draw));
+        let (chat, draw, open, told) = FIXTURE.take().expect("one mounted conversation");
+        let conversation = Conversation::with_media(chat, Pictures::new(draw), open);
         let active = signal(true);
         spawn(async move {
             while let Ok(tell) = told.recv().await {
@@ -99,11 +100,11 @@ impl Component for App {
     }
 }
 
-struct Mounted {
-    shell: Shell,
+pub(in super::super) struct Mounted {
+    pub(in super::super) shell: Shell,
     /// No display frame is drawn, as while no host shows.
     held: bool,
-    core: Core<ApproxTextEngine>,
+    pub(in super::super) core: Core<ApproxTextEngine>,
     clock: Clock,
     _time: ClockGuard,
     woken: Arc<AtomicBool>,
@@ -113,6 +114,9 @@ struct Mounted {
     text: HashMap<NodeId, String>,
     parents: HashMap<NodeId, NodeId>,
     images: HashMap<NodeId, [u32; 2]>,
+    pub(in super::super) videos: HashMap<NodeId, VideoProps>,
+    /// Each place a video was told to jump to.
+    pub(in super::super) seeks: Vec<f64>,
     fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
     /// Each time a view was told whether the focus can be on it.
@@ -139,7 +143,16 @@ impl Mounted {
     }
 
     /// The conversation of `events`, oldest first.
-    fn of(mut events: Vec<PageEvent>, switch: fn(Draw) -> Option<Draw>) -> Self {
+    fn of(events: Vec<PageEvent>, switch: fn(Draw) -> Option<Draw>) -> Self {
+        Self::with_media(events, switch, None)
+    }
+
+    /// The same, with videos opened by `open`, or off.
+    pub(in super::super) fn with_media(
+        mut events: Vec<PageEvent>,
+        switch: fn(Draw) -> Option<Draw>,
+        open: Option<Open>,
+    ) -> Self {
         events.reverse();
         let mut shell = Shell::new(LinkHandle::detached());
         let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
@@ -164,7 +177,7 @@ impl Mounted {
             answers.recv().unwrap_or(Drawn::Unknown)
         });
         let (tell, told) = async_channel::unbounded();
-        FIXTURE.replace(Some((chat, switch(draw), told)));
+        FIXTURE.replace(Some((chat, switch(draw), open, told)));
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(480.0), Points(300.0)));
@@ -186,6 +199,8 @@ impl Mounted {
             text: HashMap::new(),
             parents: HashMap::new(),
             images: HashMap::new(),
+            videos: HashMap::new(),
+            seeks: Vec::new(),
             fills: HashMap::new(),
             applied: HashMap::new(),
             focusable: Vec::new(),
@@ -194,7 +209,7 @@ impl Mounted {
         mounted
     }
 
-    fn settle(&mut self) {
+    pub(in super::super) fn settle(&mut self) {
         for _ in 0..60 {
             self.woken.store(false, Ordering::Relaxed);
             self.core.run_component_tasks();
@@ -233,6 +248,14 @@ impl Mounted {
                         let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
                         self.images.insert(id, [width, height]);
                     }
+                    MountItem::NativeProps {
+                        id,
+                        props: NativeProps::Video(props),
+                    } => drop(self.videos.insert(id, *props)),
+                    MountItem::Command {
+                        command: Command::Seek(to),
+                        ..
+                    } => self.seeks.push(to),
                     MountItem::ScrollBy { id, .. }
                     | MountItem::Command {
                         id,
@@ -242,6 +265,7 @@ impl Mounted {
                         self.props.remove(&id);
                         self.text.remove(&id);
                         self.images.remove(&id);
+                        self.videos.remove(&id);
                         self.fills.remove(&id);
                         self.applied.remove(&id);
                     }
@@ -272,7 +296,7 @@ impl Mounted {
     }
 
     /// Lets every card look at where it is.
-    fn look(&mut self) {
+    pub(in super::super) fn look(&mut self) {
         for _ in 0..3 {
             self.clock
                 .advance_to(self.clock.now() + Duration::from_millis(200));
@@ -306,7 +330,10 @@ impl Mounted {
         self.settle();
     }
 
-    fn tell(&mut self, tell: impl FnOnce(Conversation, Signal<bool>) + 'static) {
+    pub(in super::super) fn tell(
+        &mut self,
+        tell: impl FnOnce(Conversation, Signal<bool>) + 'static,
+    ) {
         self.tell.try_send(Box::new(tell)).expect("it is mounted");
         self.settle();
     }
@@ -317,7 +344,7 @@ impl Mounted {
         told.recv().expect("it answers at once")
     }
 
-    fn scroll_to(&mut self, y: f32) {
+    pub(in super::super) fn scroll_to(&mut self, y: f32) {
         self.tell(|conversation, _| conversation.reading.set(Reading::Paused));
         let list = self.list();
         let applied = self.applied.get(&list).copied().unwrap_or_default();
@@ -342,18 +369,18 @@ impl Mounted {
         self.fills[&self.parents[image]] >> 8
     }
 
-    fn says(&self, words: &str) -> bool {
+    pub(in super::super) fn says(&self, words: &str) -> bool {
         self.text.values().any(|text| text.contains(words))
     }
 
-    fn named(&self, role: AccessibilityRole, name: &str) -> Option<NodeId> {
+    pub(in super::super) fn named(&self, role: AccessibilityRole, name: &str) -> Option<NodeId> {
         self.props.iter().find_map(|(&id, props)| {
             let seen = &props.accessibility;
             (seen.role == role && seen.label.as_deref() == Some(name)).then_some(id)
         })
     }
 
-    fn press(&mut self, button: &str) {
+    pub(in super::super) fn press(&mut self, button: &str) {
         let id = self.button(button).expect("the button shows");
         let press = EventPayload::Press(PressEvent::default());
         assert!(self.core.component_event(id, EventKind::Press, &press));
@@ -398,7 +425,7 @@ impl Mounted {
     }
 
     /// The highest button reading `label`, which must be a stop for Tab.
-    fn button(&self, label: &str) -> Option<NodeId> {
+    pub(in super::super) fn button(&self, label: &str) -> Option<NodeId> {
         let id = self.buttons(label).first().copied()?;
         assert!(self.props[&id].focus_stop(true), "Tab stops at {label}");
         Some(id)
@@ -684,7 +711,7 @@ fn hidden() -> (Mounted, Asked) {
 }
 
 /// Lets the shell hear `event`, and the view what the shell's pump would post of it.
-fn hear(m: &mut Mounted, event: LinkEvent) {
+pub(in super::super) fn hear(m: &mut Mounted, event: LinkEvent) {
     m.held = true;
     m.shell.chat.take_change();
     let _ = m.shell.apply(event);
