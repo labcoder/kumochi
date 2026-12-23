@@ -564,9 +564,10 @@ pub(super) fn sent_on(connection: ConnectionKind, model: &ModelSlug) -> String {
 }
 
 impl Store {
-    /// The first request carrying `run`'s words was granted to `to`, the cloud model the user sent
-    /// them on to: from here the run is ordinary cloud history. Nothing else moves a run stored
-    /// for a local model to the cloud, so one whose request is never granted stays local for good.
+    /// `to`, the cloud model the user sent `run`'s words on to, has them or may: from here the run is
+    /// ordinary cloud history. Nothing else moves a run stored for a local model to the cloud, so one
+    /// whose words never left stays local for good. Returns its live thread when the run had already
+    /// ended, since the end was the last thing to refresh its page.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -574,15 +575,22 @@ impl Store {
         &mut self,
         run: RunId,
         to: &ScreenRecipient,
-    ) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE runs SET cloud = 1, sent_on = NULL WHERE id = ?1 AND sent_on = ?2",
-            params![
-                sql_id(run.0, StoreError::NoRun)?,
-                sent_on(to.connection, &to.slug)
-            ],
-        )?;
-        Ok(())
+    ) -> Result<Option<ThreadId>, StoreError> {
+        let ended = self
+            .conn
+            .query_row(
+                "UPDATE runs SET cloud = 1, sent_on = NULL WHERE id = ?1 AND sent_on = ?2
+                 RETURNING CASE WHEN state <> 'active' THEN
+                     (SELECT id FROM threads WHERE id = runs.thread AND state = 'live') END",
+                params![
+                    sql_id(run.0, StoreError::NoRun)?,
+                    sent_on(to.connection, &to.slug)
+                ],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(ended.map(|id| ThreadId(row_id(id))))
     }
 
     /// Moves `run`, in Kumo's chat and still going, to the local server `tag` names, as if its turn
