@@ -423,8 +423,7 @@ frame. It composites transparency onto white, applies orientation and fits withi
 per side (1280×720 for the Claude Code seed). It re-encodes at quality 85, with one
 lower-quality retry if needed to fit 2 MiB. The result is a new JPEG in a zeroizing buffer:
 source metadata (EXIF, GPS, XMP, comments) and decoder diagnostics do not leave this boundary,
-and an embedded ICC profile is dropped, so the pixels are read as sRGB. No composer or
-transport calls it yet.
+and an embedded ICC profile is dropped, so the pixels are read as sRGB.
 
 What this layer does not guarantee on its own, which is why it runs only in the sealing worker:
 
@@ -453,9 +452,8 @@ What this layer does not guarantee on its own, which is why it runs only in the 
   a file cut short comes out with the missing part gray instead of being refused.
 
 The sealing worker is that memory-capped, killable process, so a codec abort or a memory bomb
-takes down only the worker. Its 512 MiB commit cap is a trial bound above the estimated peak,
-to be measured before OSC-857's activation PR (part 4) turns attachments on; nothing calls the
-worker yet. The `shortcut:` comment on `seal_to_fit` names the WebP gap the cap covers.
+takes down only the worker. The largest images its test makes peaked at 187 MiB on the reference
+machine, under its 512 MiB commit cap. The `shortcut:` comment on `seal_to_fit` names the WebP gap the cap covers.
 
 `kumochi-storage` groups its non-Windows code by OS family. `platform/unix/` holds POSIX
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,

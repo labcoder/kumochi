@@ -224,7 +224,7 @@ impl Shell {
         slot.map_or_else(Seen::default, |slot| m.seen_now(slot, &self.attach_now(&m)))
     }
 
-    /// Lets this shell attach images, as `ATTACH_IMAGES` will on Windows.
+    /// Lets this shell attach images on any system, as `ATTACH_IMAGES` does on Windows.
     pub(crate) fn offer_images_for_tests(&self) {
         self.chat.0.borrow_mut().compose.attached.offer_for_tests();
     }

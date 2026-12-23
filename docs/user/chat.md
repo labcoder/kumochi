@@ -121,6 +121,32 @@ be sent, a line above the box says why and your words stay. While Kumochi isn't 
 the line above the conversation explains why you can't send. It is in the normal text colour,
 not the red of a refused send, because being offline isn't a mistake.
 
+### Attach an image
+
+On Windows, the picture button beside the model's name attaches one image to your next typed
+message. It's off until the chat has a model that can take images, and hovering over it says why.
+Choose a PNG, JPEG, GIF or WebP of up to 25 MB, 16 megapixels and 8,192 pixels a side. An animated
+image sends only its first frame. The file has to be on this computer: one that OneDrive keeps
+online only is refused, and Kumochi doesn't download it.
+
+The image's name shows above your words, with **×** to remove it. Write a message to go with it,
+then send as usual. Closing the panel or pressing Esc keeps the image; quitting Kumochi doesn't.
+
+Kumochi makes a new JPEG from the image, smaller if it's large and without hidden details such as
+where a photo was taken. That copy goes with your words to the model the chat shows, through the
+account or key it uses, and nowhere else. If the reply uses tools, it goes again in each follow-up
+round and counts towards your usage each time. Your own file isn't changed. Kumochi keeps no copy
+in the chat, which says only that an image may have been sent, and trying or asking again sends the
+words without it. Claude Code may keep a copy for a while
+([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). **Kumo can see what you see**
+covers screenshots only, so turning it off doesn't stop an image you attach.
+
+If the model, account or connection changes before you send, the image is removed and the box says
+so. If a message with an image couldn't go, your words come back and the image doesn't. Either way,
+choose the image again, or press **Continue without it**; your words never go alone unless you say so.
+
+### Send and stop
+
 While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
 panel. What he already wrote stays. While Kumo's question about a working task is up, Esc closes
 the question instead and stops nothing.

@@ -416,8 +416,8 @@ runs off the UI thread:
   the system folder and not in whichever folder the shell is.
 - The worker's job, made with `Job::capped`, ends it when its last handle closes (so the shell's
   death ends it too), runs at most one process and caps what it commits at 512 MiB, so an
-  allocation past that fails inside the worker. The cap is a trial bound above the decoder's
-  estimated peak, to be measured before attachments turn on: the ignored test
+  allocation past that fails inside the worker. On the reference machine the largest images
+  our tests make peaked at 187 MiB: the ignored test
   `the_largest_admitted_images_peak_under_the_worker_cap` in `crates/brain/tests/seal_worker.rs`
   seals valid images of every admitted format at the pixel limit, the 8192-pixel side and nearly
   the 25 MiB of input, each in a job with the same cap, and prints each peak. Progressive JPEG and

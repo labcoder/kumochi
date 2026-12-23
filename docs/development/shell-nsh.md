@@ -4550,7 +4550,7 @@ file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
 starts; macOS registers none, so it refuses there. The
-shell asks only for an attached image ("The box's image"), so not while `ATTACH_IMAGES` is off.
+shell asks only for an attached image ("The box's image").
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
