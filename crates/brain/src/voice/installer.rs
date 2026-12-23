@@ -596,6 +596,7 @@ impl Installer {
     /// draining part waits for the first report that its model is gone.
     pub(crate) fn reported(&mut self, part: VoicePart, report: LoadReport) -> Vec<Effect> {
         let LoadReport { ask, event } = report;
+        tracing::info!(?part, ?event, "check: voice report");
         let entry = &mut self.parts[index(part)];
         if event == LoadEvent::Unavailable {
             if entry.models.contains(&ask) {

@@ -10,7 +10,7 @@ use crate::{runtime::claude, speech, voice};
 
 const GPU_VOICE_ENABLED: bool = false;
 /// Whether the voice for Spanish, French and Brazilian Portuguese can be installed and used.
-const SUPERTONIC_ENABLED: bool = false;
+const SUPERTONIC_ENABLED: bool = true;
 
 pub(crate) enum ClaudeSetting {
     Enabled,
@@ -128,6 +128,14 @@ fn start_voice(
     let (supertonic_reports, supertonic_heard) = Reports::new();
     let supertonic = (SUPERTONIC_ENABLED && windows_x64)
         .then(|| Supertonic::start(exe.to_path_buf(), Arc::clone(jobs), supertonic_reports));
+    if let Some(voice) = &supertonic
+        && let Ok(tts) = TtsHandle::spawn(runtime.clone(), Reports::new().0)
+    {
+        drop(tokio::spawn(voice::supertonic::check::when_ready(
+            voice.voice(),
+            tts,
+        )));
+    }
     let tts = TtsHandle::spawn(runtime, tts_reports)
         .inspect_err(|error| {
             tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");

@@ -430,6 +430,7 @@ impl Brain {
                     }
                 }
                 Effect::Load { part, ask } => {
+                    tracing::info!(?part, "check: voice load asked");
                     let dir = voice.models.join(part.dir());
                     match part {
                         VoicePart::SpeechInput => {

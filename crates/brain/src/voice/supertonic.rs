@@ -14,6 +14,7 @@ use crate::platform::Job;
 use crate::speech::{NativeError, SpeechError, SpeechHandle, SpeechSupervisor};
 use crate::supervise::Generation;
 
+pub(crate) mod check;
 #[cfg(test)]
 pub(crate) mod tests;
 

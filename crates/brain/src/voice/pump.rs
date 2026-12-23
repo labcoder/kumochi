@@ -49,6 +49,7 @@ struct Active {
     first_pcm: Option<Instant>,
     /// The rate and text to speak again on the CPU if the GPU fails; `None` once that can't happen.
     retry: Option<(u32, String)>,
+    asked: Option<Instant>,
 }
 
 pub(crate) struct Pump {
@@ -187,6 +188,7 @@ impl Pump {
             first_pcm: (dispatched && self.output == OutputMode::Conducted)
                 .then(|| Instant::now() + FIRST_PCM_LIMIT),
             retry,
+            asked: Some(Instant::now()),
         });
     }
 
@@ -267,6 +269,17 @@ impl Pump {
                     .await
                     .unwrap_or_else(|| closed(active.segment));
                 active.first_pcm = None;
+                if let Some(asked) = active.asked.take() {
+                    let ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let sound = matches!(event, TtsEvent::Pcm { .. });
+                    tracing::info!(
+                        run = run.0,
+                        segment = active.segment.0,
+                        sound,
+                        ms,
+                        "check: first answer"
+                    );
+                }
                 self.held = Some(event);
             }
             if matches!(self.held, Some(TtsEvent::Pcm { .. })) {
@@ -333,6 +346,7 @@ impl Pump {
     fn stop(&mut self) {
         self.held = None;
         if self.active.take().is_some() {
+            tracing::info!("check: speech stopped");
             self.tts.cancel();
         }
     }
