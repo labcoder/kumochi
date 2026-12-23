@@ -540,8 +540,9 @@ draft still stands at the generation they landed at, with no edits counted. It o
 takeover. An edit, any other draft and a send end it, as does a `Reminder` for them ("Words for the model on
 this computer"), whatever becomes of the press under it; a press the brain then turns down begins it anew.
 The pump gives the brain's reason with `turned_down`, for the words its `heard` just brought home. An item
-turned down keeps the reason (`held_for`) until Restore brings both into the field. A lost hold's words that
-joined the item never begin it. A
+turned down keeps the reason (`held_for`) until Restore brings both into the field. The
+item has one reason for all its words, so a lost hold's words that share it with a turned-down message are
+said under that message's reason; on their own there they begin no line. A
 field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
 the first edit.
 

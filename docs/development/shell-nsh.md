@@ -2517,7 +2517,7 @@ sequenceDiagram
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why.
-- **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
+- **Notice.** A refusal stays above the box. With none, the same line says
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
   with Chat open there is no peek. Of a message the brain turned down (`TurnRefused`, or a run that

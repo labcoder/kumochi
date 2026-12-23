@@ -129,9 +129,9 @@ fn a_narrowed_search_keeps_search_and_never_says_it_matched_nothing() {
     );
 }
 
-struct Overview<const REFUSED: bool = false>;
+struct Overview<const REFUSED: bool = false, const REASON: bool = false>;
 
-impl<const REFUSED: bool> Component for Overview<REFUSED> {
+impl<const REFUSED: bool, const REASON: bool> Component for Overview<REFUSED, REASON> {
     type Props = ();
     type Event = NoEvent;
 
@@ -142,7 +142,7 @@ impl<const REFUSED: bool> Component for Overview<REFUSED> {
             state.told(BoxTold::Unsent {
                 thread: ThreadId(2),
                 text: Text::TurnUnsentKept,
-                reason: None,
+                reason: REASON.then_some(ErrorKey::LocalUnsent),
             });
         }
         content(state, || false, |_| {})
@@ -275,18 +275,29 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
     }
 }
 
+/// The line gives the brain's reason after it, when there is one. Mutations: drop the reason in
+/// `TasksState::told`, or in `notice_line`.
 #[test]
 fn an_unsent_reply_stays_readable_and_distinct_on_its_card() {
-    for look in [palette::Look::Day, palette::Look::Dusk] {
+    let plain = || Root::new::<Overview<true>>(|| ());
+    let reasoned = || Root::new::<Overview<true, true>>(|| ());
+    let kept = "Not sent. Your message is kept.";
+    let why = "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
+               it for the model on this computer.";
+    for (look, root, message) in [
+        (palette::Look::Day, plain(), kept),
+        (palette::Look::Dusk, plain(), kept),
+        (palette::Look::Day, reasoned(), why),
+        (palette::Look::Dusk, reasoned(), why),
+    ] {
         let mut core = Core::new(
             TextEngine::default(),
             Extent::new(Points(520.0), Points(1200.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
         core.set_appearance(palette::appearance(look));
-        core.mount_root(&Root::new::<Overview<true>>(|| ()));
+        core.mount_root(&root);
         let items = core.commit().expect("the overview mounted").items;
-        let message = "Not sent. Your message is kept.";
         let (node, style) = palette::tests::assert_card_text(&core, &items, look, message, None);
         assert_eq!(style.font_size, Points(12.0));
         let ink = nsh_core::color::Rgba::from(style.color);
