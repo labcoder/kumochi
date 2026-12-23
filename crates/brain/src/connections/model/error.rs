@@ -126,12 +126,13 @@ impl ProviderError {
         Self::from_object(status, error)
     }
 
-    /// Whether `body` is a whole Responses error object or direct admission's `{"detail": …}`, and
-    /// no response that also holds output.
+    /// Whether `body` is a whole `{"error": …}` or direct admission's `{"detail": …}`, and holds
+    /// nothing else, such as a response or an event. What the error itself holds beside its
+    /// message is the provider's to add to.
     pub(super) fn is_whole(body: &[u8]) -> bool {
         serde_json::from_slice::<Value>(body).is_ok_and(|body| {
             (body["error"]["message"].is_string() || body["detail"].is_string())
-                && body.get("output").is_none()
+                && body.as_object().is_some_and(|fields| fields.len() == 1)
         })
     }
 

@@ -1,6 +1,9 @@
 //! One admitted Messages attempt, with bounded waits and no retry or connection fallback.
 
+use std::future::poll_fn;
 use std::ops::ControlFlow;
+use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use kumochi_protocol::Secret;
@@ -12,7 +15,6 @@ use crate::config::tuning::ModelTuning;
 use crate::connections::http_client::MAX_BODY_BYTES;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{ModelClient, ModelConn, Upload};
-use crate::connections::model::error::RejectionOrigin;
 use crate::connections::model::sse::Progress;
 use crate::connections::model::wire::{Body, Head, Media};
 use crate::connections::model::{Events, Lease};
@@ -201,8 +203,8 @@ fn request(key: &str, body: &[u8]) -> Result<Secret<Zeroizing<Vec<u8>>>, Failure
 }
 
 /// A refusal's bounded body, read to the end of its framing. A 401's status alone decides what it
-/// means, so a body that's cut or slower than a drain only leaves the refusal unproven, and one that
-/// comes during the upload isn't waited for.
+/// means and its key is retired at once, so its body is never waited for: one that hasn't all
+/// arrived with the head leaves the refusal unproven.
 async fn refusal<Io>(
     conn: &mut ModelConn<Io>,
     head: Head,
@@ -214,13 +216,7 @@ where
     if head.status < 400 {
         return Err(Failure::Protocol);
     }
-    let key_refused = head.status == 401;
-    let by = match conn.rejection() {
-        RejectionOrigin::Unproven if key_refused => Duration::ZERO,
-        _ if key_refused => tuning.drain,
-        _ => tuning.error_body,
-    };
-    let read = timeout(by, async {
+    let read = async {
         let mut body = Body::new(head.framing);
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(length) = conn.next(&mut body, tuning.idle).await? {
@@ -231,12 +227,17 @@ where
             conn.buf.drain(..length);
         }
         Ok(bytes)
-    })
-    .await
-    .unwrap_or(Err(Failure::Transport));
-    let bytes = match read {
-        Err(_) if key_refused => Zeroizing::new(Vec::new()),
-        read => read?,
+    };
+    let bytes = if head.status == 401 {
+        let mut read = pin!(read);
+        match poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx))).await {
+            Poll::Ready(Ok(bytes)) => bytes,
+            Poll::Ready(Err(_)) | Poll::Pending => Zeroizing::default(),
+        }
+    } else {
+        timeout(tuning.error_body, read)
+            .await
+            .map_err(|_| Failure::Transport)??
     };
     let mut refused = ProviderFailure::answered(head.status, Secret::new(bytes))?;
     refused.origin = conn.rejection();

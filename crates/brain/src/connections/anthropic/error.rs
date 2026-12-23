@@ -69,11 +69,17 @@ impl ProviderFailure {
         })
     }
 
-    /// Whether the body is a whole Messages error object, not an answer, a gateway's page or bytes
-    /// that stop early.
+    /// Whether the body is a whole Messages error object and nothing else: not an answer, one with
+    /// an error beside it, a gateway's page or bytes that stop early.
     pub(super) fn is_whole(&self) -> bool {
-        serde_json::from_slice::<Value>(self.body.expose())
-            .is_ok_and(|value| named(&value).is_some())
+        serde_json::from_slice::<Value>(self.body.expose()).is_ok_and(|value| {
+            named(&value).is_some()
+                && value.as_object().is_some_and(|fields| {
+                    fields
+                        .keys()
+                        .all(|field| matches!(field.as_str(), "type" | "error" | "request_id"))
+                })
+        })
     }
 
     /// The HTTP status, or 200 for an SSE refusal.

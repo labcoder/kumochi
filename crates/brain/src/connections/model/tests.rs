@@ -1502,7 +1502,7 @@ async fn answers_that_arent_an_event_stream_fail_closed() {
     );
 }
 
-/// Only a whole error object with no output proves a refusal; the status still names what went
+/// Only a whole error object with nothing beside it proves a refusal; the status still names what went
 /// wrong for any other body. Mutation: take every framed body as whole.
 #[tokio::test]
 async fn only_a_whole_error_object_proves_the_message_was_refused() {
@@ -1528,6 +1528,21 @@ async fn only_a_whole_error_object_proves_the_message_was_refused() {
             br#"{"object":"response","error":{"message":"SYNTHETIC"},"output":[{"type":"message"}]}"#,
             None,
             AfterUpload,
+        ),
+        (
+            br#"{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]},"error":{"message":"SYNTHETIC"}}"#,
+            None,
+            AfterUpload,
+        ),
+        (
+            br#"{"detail":"SYNTHETIC","output":[]}"#,
+            None,
+            AfterUpload,
+        ),
+        (
+            br#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"SYNTHETIC","resets_at":1}}"#,
+            Some(Code::UsageLimit),
+            Whole,
         ),
     ] {
         let shown = String::from_utf8_lossy(body);
