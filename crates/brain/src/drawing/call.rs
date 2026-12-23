@@ -361,6 +361,14 @@ impl RunLedger {
         self.calls > 0 && self.steps == self.refused
     }
 
+    /// Its requests carried protected material for `recipient`; the first one stays.
+    pub(super) fn keep_for(&mut self, recipient: &crate::context::PictureRecipient) {
+        if matches!(self.author, super::Author::Public | super::Author::Local(_)) {
+            let held = std::mem::replace(&mut self.author, super::Author::Unknown);
+            self.author = held.and(super::Author::Private(recipient.clone()));
+        }
+    }
+
     pub(super) const fn untouched(&self) -> bool {
         self.calls == 0 && self.steps == 0
     }
@@ -746,6 +754,9 @@ impl Drawing {
                 && held.state.header().scene == begin.scene
         });
         if let Some(held) = named {
+            if held.author.hides_from(&self.author_of(run)) {
+                return Err(StepError::new(ErrorCode::SceneCleared));
+            }
             let call = &mut self.calls[at];
             call.guard
                 .accept(&Record::Begin(begin), held.state.header())?;
@@ -838,6 +849,24 @@ impl Drawing {
             }
         }
         kumochi_scene::refuse_three_dimensional(&step)?;
+        let author = self.author_of(run);
+        // Before any budget: how much a hidden scene holds is never the reason it hears.
+        if let Some(held) = existing.and_then(|scene| self.live(scene))
+            && self.scenes[held].author.hides_from(&author)
+        {
+            return Err(in_step(&step, ErrorCode::SceneCleared));
+        }
+        if self.crowded_out(at, &step, &author)? {
+            let job = Job::Record {
+                run,
+                call: self.calls[at].id.clone(),
+                record: Box::new(Record::Step(step)),
+                step_position,
+            };
+            self.clear_scenes(&self.hidden_from(&author), out);
+            self.queue.push_front(job);
+            return Ok(());
+        }
         let (scene, target, clear, revision, layout_version) = if let Some(scene) = existing {
             let held = &self.scenes[self
                 .live(scene)
@@ -863,7 +892,7 @@ impl Drawing {
                 begin: state.header().clone(),
                 layout_version: LAYOUT_VERSION,
             };
-            let victims = self.replacement_victims(thread, header.begin.others);
+            let victims = self.replacement_victims(thread, header.begin.others, &author);
             let states: Vec<_> = self
                 .scenes
                 .iter()
@@ -893,11 +922,6 @@ impl Drawing {
         } else {
             Arc::clone(&step)
         };
-        let author = self
-            .runs
-            .iter()
-            .find(|ledger| ledger.run == run)
-            .map_or(super::Author::Public, |ledger| ledger.author.clone());
         let write = Write::Step {
             thread,
             run,
@@ -925,6 +949,79 @@ impl Drawing {
         };
         self.prepare_step(wait, write, out);
         Ok(())
+    }
+
+    /// Who reads what `run` draws.
+    pub(super) fn author_of(&self, run: RunId) -> super::Author {
+        self.runs
+            .iter()
+            .find(|ledger| ledger.run == run)
+            .map_or(super::Author::Public, |ledger| ledger.author.clone())
+    }
+
+    /// The visible scenes a run with `author` may learn nothing of.
+    pub(super) fn hidden_from(&self, author: &super::Author) -> Vec<SceneId> {
+        self.scenes
+            .iter()
+            .filter(|held| !held.gone && held.author.hides_from(author))
+            .map(|held| held.scene)
+            .collect()
+    }
+
+    /// Whether only scenes hidden from `author` keep the call's next step past a budget all
+    /// scenes share. They then leave the screen, so the model never hears how much they hold.
+    ///
+    /// # Errors
+    /// What the step would hear were they not there, when it fits no better without them.
+    fn crowded_out(
+        &self,
+        at: usize,
+        step: &Step,
+        author: &super::Author,
+    ) -> Result<bool, StepError> {
+        let hidden = self.hidden_from(author);
+        let over = |result: Result<(), StepError>| matches!(result, Err(error) if matches!(error.code, ErrorCode::OverBudget(_)));
+        if hidden.is_empty() {
+            return Ok(false);
+        }
+        let states = |which: &dyn Fn(SceneId) -> bool| -> Vec<&SceneState> {
+            self.scenes
+                .iter()
+                .filter(|held| which(held.scene))
+                .map(|held| &held.state)
+                .collect()
+        };
+        match &self.calls[at].scene {
+            Bound::Held(scene) => {
+                let Some(held) = self.live(*scene).map(|held| &self.scenes[held]) else {
+                    return Ok(false);
+                };
+                let room = self
+                    .global
+                    .without_scenes(&states(&|scene| hidden.contains(&scene)));
+                if !over(held.state.admit_checked(step, &self.global).map(drop)) {
+                    return Ok(false);
+                }
+                held.state.admit_checked(step, &room)?;
+            }
+            Bound::New(state) => {
+                let victims =
+                    self.replacement_victims(self.calls[at].thread, state.header().others, author);
+                let checked = |victims: &[&SceneState]| {
+                    let state = SceneState::begin(state.header().clone())?;
+                    kumochi_scene::ReplacementAdmission::checked(state, step, victims, &self.global)
+                        .map(drop)
+                };
+                if !over(checked(&states(&|scene| victims.contains(&scene)))) {
+                    return Ok(false);
+                }
+                checked(&states(&|scene| {
+                    victims.contains(&scene) || hidden.contains(&scene)
+                }))?;
+            }
+            Bound::None => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// A step's write committed: the call drew it, in the scene it now holds.
@@ -960,10 +1057,10 @@ impl Drawing {
     /// A new scene was stored. The thread's other calls that began its name on the same surface
     /// continue it, as a later call would, or are refused if their header differs.
     pub(super) fn began(&mut self, thread: ThreadId, scene: SceneId, out: &mut Output) {
-        let Some(header) = self
-            .live(scene)
-            .map(|at| self.scenes[at].state.header().clone())
-        else {
+        let Some((header, author)) = self.live(scene).map(|at| {
+            let held = &self.scenes[at];
+            (held.state.header().clone(), held.author.clone())
+        }) else {
             return;
         };
         let rivals: Vec<usize> = (0..self.calls.len())
@@ -982,7 +1079,10 @@ impl Drawing {
             let Bound::New(state) = &self.calls[at].scene else {
                 continue;
             };
-            if state.header().continues(&header) {
+            if author.hides_from(&self.author_of(self.calls[at].run)) {
+                let error = StepError::new(ErrorCode::SceneCleared);
+                self.fail(at, CallError::Step(error), out);
+            } else if state.header().continues(&header) {
                 self.calls[at].scene = Bound::Held(scene);
             } else {
                 let error = StepError::new(ErrorCode::HeaderMismatch);

@@ -183,7 +183,7 @@ fn a_reopened_note_is_not_a_reply_search_hit_recall_event_or_summary_input() {
     assert_eq!(pages.search_ids("Opening").expect("search"), [thread]);
     let snapshot = Snapshot::begin(world.store.conn_for_tests()).expect("snapshot");
     let items = snapshot
-        .conversation(thread, None, BOUND)
+        .conversation(thread, crate::store::Reader::Cloud, None, BOUND)
         .expect("conversation");
     assert_eq!(items[2].id, note);
     assert_eq!(items[2].body, Body::Note(NOTE.to_owned()));

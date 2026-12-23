@@ -191,6 +191,9 @@ pub fn system_env() -> io::Result<Vec<(OsString, OsString)>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Nothing to quiet: no contained worker serves here.
+pub const fn quiet_failures() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

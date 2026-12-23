@@ -4,15 +4,15 @@
 use std::fmt;
 
 use kumochi_protocol::message::{
-    AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ScreenRecipient,
-    ThreadId, ThreadRow, UserError, WorkingTask,
+    AudioSession, ConnectionKind, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice,
+    ScreenRecipient, ThreadId, ThreadRow, UserError, WorkingTask,
 };
 
 use super::{
     ATTACHED_OVERHEAD, CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs,
     TaskReplacement, UNKEPT, UNPROVEN,
 };
-use crate::custody::{End, Facts, Heard, Kind};
+use crate::custody::{Audience, End, Facts, Heard, Kind, Reader};
 use crate::link::SendDenied;
 use crate::presence::typing::{Admission, Pictured};
 
@@ -52,10 +52,58 @@ impl fmt::Debug for Claimed {
     }
 }
 
+/// `message`, a turn's words, as only the model on this computer or the one they were `sent_on`
+/// to may have them. A picture's choice says it already, and the brain knows whose a stored turn's
+/// were.
+fn for_local(message: DataToBrain, sent_on: Option<ScreenRecipient>) -> DataToBrain {
+    match message {
+        DataToBrain::TextSubmit {
+            turn,
+            screen: ScreenChoice::None,
+            thread,
+            text,
+        } => DataToBrain::LocalText {
+            turn,
+            thread,
+            working: None,
+            sent_on,
+            text,
+        },
+        DataToBrain::ReplaceTask {
+            turn,
+            target,
+            working,
+            text,
+        } => DataToBrain::LocalText {
+            turn,
+            thread: target,
+            working: Some(working),
+            sent_on,
+            text,
+        },
+        DataToBrain::Repeat {
+            turn,
+            thread,
+            event,
+            how,
+            working,
+        } if let Some(sent_on) = sent_on => DataToBrain::RepeatSentOn {
+            turn,
+            thread,
+            event,
+            how,
+            working,
+            sent_on,
+        },
+        other => other,
+    }
+}
+
 impl Runs {
     /// Sends `text` as `frame` says, and returns its turn. Custody holds the words from here: a
     /// refusal or an unkept end gives nothing back through [`Runs::refused`] or
-    /// `Applied::restore`.
+    /// `Applied::restore`. Words for the model on this computer go with their `audience`, so the
+    /// brain never gives them to another cloud model picked before it takes them.
     ///
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -64,17 +112,38 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         frame: Claimed,
+        audience: &Audience,
         send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<u32, Refused> {
+        let send = |message| {
+            send(match audience {
+                Audience::Any => message,
+                Audience::Local => for_local(message, None),
+                Audience::SentOn(to) => for_local(message, Some(to.clone())),
+            })
+        };
         match frame {
             Claimed::Plain => self.submit_with_audio(text, audio, send)?,
             Claimed::Replacing(offer) => self.confirm_task_replacement(offer, text, audio, send)?,
             Claimed::Pictured(Pictured(release)) => {
-                let screen = ScreenChoice::Screen(Box::new(release));
+                let release = Box::new(release);
+                let screen = match audience {
+                    Audience::SentOn(to) => ScreenChoice::ScreenSentOn(release, to.clone()),
+                    Audience::Any | Audience::Local => ScreenChoice::Screen(release),
+                };
                 self.submit_typed(text, audio, screen, send)?;
             }
             Claimed::Attached(to) => {
-                self.submit_typed(text, audio, ScreenChoice::Attached(to), send)?;
+                let screen = match audience {
+                    Audience::SentOn(agreed) if *agreed == to => ScreenChoice::AttachedSentOn(to),
+                    Audience::Any => ScreenChoice::Attached(to),
+                    Audience::Local if to.connection == ConnectionKind::LocalChat => {
+                        ScreenChoice::Attached(to)
+                    }
+                    // The words may not go where the image does.
+                    Audience::Local | Audience::SentOn(_) => return Err(Refused::Busy),
+                };
+                self.submit_typed(text, audio, screen, send)?;
             }
             Claimed::CarryOn {
                 task,
@@ -126,7 +195,12 @@ impl Runs {
 
     /// What a box press reads from `Runs` now, beside the pair's `admission` and the tasks whose
     /// card needs the user.
-    pub fn facts<'a>(&self, admission: Admission, needs_you: &'a [ThreadId]) -> Facts<'a> {
+    pub fn facts<'a>(
+        &self,
+        admission: Admission,
+        needs_you: &'a [ThreadId],
+        to: Reader,
+    ) -> Facts<'a> {
         Facts {
             pair: self.connection,
             admission,
@@ -134,6 +208,7 @@ impl Runs {
             turn: self.turns_sent.saturating_add(1),
             working: self.hold_warning(),
             needs_you,
+            to,
         }
     }
 

@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{ErrorKey, UserError};
 use kumochi_shell_core::custody::{
-    Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Source, Why, Write,
+    Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Why, Write,
 };
 
 use super::*;
@@ -1817,7 +1817,7 @@ fn a_duplicate_stop_leaves_a_send_pressed_again_on_the_drain() {
 }
 
 /// The thinking hold's words, as the brain tells them on pair 1.
-fn held_words(chat: &mut Opened, words: &str) {
+pub(super) fn held_words(chat: &mut Opened, words: &str) {
     let _ = chat.shell.apply(LinkEvent::Data {
         generation: 1,
         message: DataToShell::HoldWords {
@@ -1929,6 +1929,7 @@ fn a_box_says_its_words_came_back_unsent_until_they_are_edited_or_sent() {
             turn: 1,
             working: None,
             needs_you: &[],
+            to: Reader::Unknown { local: false },
         };
         let Pressed::Send(permit) = custody.press(field, Kind::Plain, &facts) else {
             panic!("the untouched words can be sent");
@@ -1960,7 +1961,9 @@ fn given_back_words_behind_restore_or_with_a_lost_picture_say_so() {
 
     let mut chat = chat_open();
     let says = Text::HoldLostRestoredPictured;
-    chat.shell.chat.hold_home(Target::Kumo, MARK.into(), says);
+    let to = Reader::Unknown { local: false };
+    let words = MARK.into();
+    chat.shell.chat.hold_home(Target::Kumo, words, &to, says);
     drop(chat.step());
     assert_eq!(chat.shell.box_says_for_tests(), (Some(says), None));
 }

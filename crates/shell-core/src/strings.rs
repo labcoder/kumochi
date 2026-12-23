@@ -201,6 +201,8 @@ texts! {
     ChatDiagram => "chat-diagram",
     ChatShowCode => "chat-show-code",
     ChatShowPicture => "chat-show-picture",
+    ChatLarger => "chat-larger",
+    ChatSmaller => "chat-smaller",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
     ChatCopiedMark => "chat-copied-mark",
@@ -233,6 +235,9 @@ texts! {
     TurnUnsentRestore => "turn-unsent-restore",
     TurnUnsentHeld => "turn-unsent-held",
     TurnAlreadySent => "turn-already-sent",
+    TurnWrittenForLocal => "turn-written-for-local",
+    ChatTryAgainWrittenForLocal => "chat-try-again-written-for-local",
+    ChatAskAgainWrittenForLocal => "chat-ask-again-written-for-local",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
@@ -490,6 +495,7 @@ texts! {
     ModelChanged => "model-changed",
     ModelChangedDefault => "model-changed-default",
     ModelChangedLocal => "model-changed-local",
+    ChatTurnsLeftOut => "chat-turns-left-out",
     EffortLow => "effort-low",
     EffortMedium => "effort-medium",
     EffortHigh => "effort-high",
@@ -1442,7 +1448,7 @@ impl Strings {
         self.format("dismiss-choice-position", Some(&args))
     }
 
-    /// A screen-hold line that names the model the window goes to, as the picker shows it.
+    /// A line that names a model as the picker shows it.
     pub fn with_model(&self, text: Text, model: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("model", model);
@@ -1543,6 +1549,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalMoved => "error-local-moved",
         ErrorKey::LocalNotAnswering => "error-local-not-answering",
         ErrorKey::LocalModelGone => "error-local-model-gone",
+        ErrorKey::LocalUnsent => "error-local-unsent",
         ErrorKey::ImageUnreadable => "error-image-unreadable",
         ErrorKey::ImageBusy => "error-image-busy",
         ErrorKey::ImageModelChanged => "error-image-model-changed",

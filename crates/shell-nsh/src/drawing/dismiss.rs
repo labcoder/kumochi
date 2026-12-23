@@ -49,6 +49,13 @@ pub(crate) enum Refused {
     Changed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DismissSample {
+    pose: u64,
+    presented: Option<u64>,
+    pub(crate) display: (u64, HostId),
+}
+
 #[cfg(test)]
 impl Offer {
     pub(crate) fn for_panel_test() -> Self {
@@ -77,14 +84,14 @@ impl Offer {
         }
     }
 
-    /// Two drawings with one title on one spot, then one without a title.
-    pub(crate) fn titled_for_panel_test(title: &str) -> Self {
+    /// Two titled drawings on one spot, then one without a title.
+    pub(crate) fn titled_for_panel_test(first: &str, second: &str) -> Self {
         let targets: Vec<_> = [3, 2, 1]
             .map(|id| DismissTarget::Card(kumochi_protocol::message::SceneId(id)))
             .map(|card| (card, Some(Text::BottomCenter)))
             .to_vec();
         let points = [Some(Vec2::new(640.0, 700.0)); 3];
-        let titles = vec![Some(title.to_owned()), Some(title.to_owned()), None];
+        let titles = vec![Some(first.to_owned()), Some(second.to_owned()), None];
         Self {
             names: names(&targets, &points, titles),
             targets,
@@ -95,6 +102,21 @@ impl Offer {
 
     pub(crate) fn refused_for_panel_test() -> Self {
         Self::for_panel_test().after(Refused::Moving)
+    }
+
+    pub(crate) fn with_panel_test_marks(mut self, count: usize) -> Self {
+        for index in 0..count {
+            self.targets.push((
+                DismissTarget::Mark(
+                    kumochi_protocol::message::SceneId(2),
+                    kumochi_scene::Handle::new(1, index).expect("test mark"),
+                ),
+                Some(Text::Center),
+            ));
+            self.births.push(1);
+            self.names.push(Name::default());
+        }
+        self
     }
 }
 
@@ -138,15 +160,29 @@ impl Drawings {
             .flatten()
     }
 
+    pub(crate) fn dismissal_sample(&self) -> Option<DismissSample> {
+        let host = self.host.tracked()?;
+        (!self.painter.closed() && self.dismissal_ready()).then_some(DismissSample {
+            pose: self.pose,
+            presented: self.presented_pose,
+            display: (self.display_generation, host),
+        })
+    }
+
+    fn dismissal_ready(&self) -> bool {
+        !self.cut
+            && !self.refuse
+            && !self.hold_blocks_dismissal()
+            && self.host.counted()
+            && self.scales_agree()
+    }
+
+    pub(crate) fn dismissal_display(&self, connection: u64) -> bool {
+        self.dismiss_place(connection).is_some()
+    }
+
     fn dismiss_place(&self, connection: u64) -> Option<Place> {
-        if self.cut
-            || self.refuse
-            || self.hold_blocks_dismissal()
-            || !self.host.counted()
-            || !self.scales_agree()
-        {
-            return None;
-        }
+        self.dismissal_ready().then_some(())?;
         let (host, opened) = self.host_display?;
         let (display, scale) = (self.primary)()?;
         (self.host.tracked() == Some(host)
@@ -170,14 +206,13 @@ impl Drawings {
         let mut points = Vec::new();
         let (targets, births): (Vec<_>, _) = self
             .presenter
-            .dismiss_targets()
+            .dismiss_entries()
             .into_iter()
-            .filter_map(|target| {
-                let birth = self.presenter.dismiss_birth(target)?;
+            .map(|(target, birth)| {
                 let point = self.presenter.dismiss_target_position(target);
                 points.push(point);
                 let position = point.and_then(|point| location(place, point));
-                Some(((target, position), birth))
+                ((target, position), birth)
             })
             .unzip();
         let titles = targets

@@ -251,6 +251,8 @@ pub(super) struct Compose {
     /// The canned press waiting for its pair's `TextReady`, and once custody resumed it.
     pub(super) canned: Option<Canned>,
     pub(super) resumed: Option<(Canned, custody::Ticket)>,
+    /// The repeat a row holds back until the user sends its words on.
+    pub(super) repeat_line: Option<super::canned::RepeatLine>,
     /// Why the last Carry on wasn't sent, for the control that pressed it.
     pub(super) carried: Option<(Issuer, Text)>,
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
