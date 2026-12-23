@@ -336,6 +336,7 @@ impl Component for EmptyApp {
         let kumo = signal(shell::Told::UNLINKED);
         let hold_level = settings.heard;
         let chords = signal(0_u64);
+        let pulls = shell::pull::KumoPull::default();
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
@@ -443,6 +444,7 @@ impl Component for EmptyApp {
             link,
             chat,
             cuts,
+            pulls.clone(),
             events,
             heard,
             drawing,
@@ -594,6 +596,7 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::DismissAvailable(available) => panel.dismiss_available.set(available),
                 Next::DismissOffer(serial, offer) => panel.dismiss_offer(serial, offer),
                 Next::DismissAgain {
                     opening,
@@ -647,6 +650,7 @@ impl Component for EmptyApp {
                     (backdrop, appearance.saved),
                     (hold_level, spoken.clone()),
                     chords,
+                    pulls.clone(),
                 )
             });
         dock.into_element()
@@ -1043,6 +1047,7 @@ fn leave(
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
     let taskbar = natives.clone();
     drop(run_on_main_thread(move || {
+        Os::cancel_pull();
         Os::backdrop_stop();
         if let Some(set) = Os::SET_TASKBAR
             && set(None) != TaskbarApplication::Applied
