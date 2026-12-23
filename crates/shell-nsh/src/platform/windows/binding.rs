@@ -269,7 +269,7 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
     };
     // SAFETY: the marker names this thread's own live top-level window.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
-    place_above(window.0.expose_provenance(), host).is_ok()
+    place_above(&[window.0.expose_provenance()], host).is_ok()
 }
 
 pub(super) fn hide_kumo() {

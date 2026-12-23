@@ -169,7 +169,7 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
     };
     // On any other level he would show over every window.
     window.setLevel(NSNormalWindowLevel);
-    place_above(usize::try_from(window.windowNumber()).ok()?, host).ok()
+    place_above(&[usize::try_from(window.windowNumber()).ok()?], host).ok()
 }
 
 pub(super) fn hide_kumo() {
