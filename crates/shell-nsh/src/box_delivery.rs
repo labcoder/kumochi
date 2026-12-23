@@ -126,10 +126,29 @@ impl BoxEditor {
     pub(super) fn native_edit(self, edit: &StampedEdit) -> bool {
         self.delivery.with(Delivery::invalidate);
         if self.delivery.with(|d| d.composing) {
-            self.delivery.with(|d| d.last = Some(edit.clone()));
+            // The draft sees a composition's edits as one: what they replaced between them.
+            let Some(last) = self.delivery.with(|d| d.last.replace(edit.clone())) else {
+                return false;
+            };
+            let splice = match (last.splice, edit.splice) {
+                (Some(a), Some(b)) => a.then(b),
+                (None, None) => None,
+                // One said nothing, so the two don't join: what each showed is kept now.
+                (known, next) => {
+                    self.draft
+                        .with_untracked(|draft| self.replaced(draft, &last.text, known));
+                    self.replaced(&last.text, &edit.text, next);
+                    None
+                }
+            };
+            self.delivery.with(|d| {
+                if let Some(last) = &mut d.last {
+                    last.splice = splice;
+                }
+            });
             return false;
         }
-        self.edited_at(&edit.text, edit.stamp)
+        self.edited_by(&edit.text, edit.stamp, edit.splice)
     }
 
     pub(super) fn begin_composition(self) {
@@ -144,7 +163,7 @@ impl BoxEditor {
             d.composing = false;
             (d.last.take(), d.waiting.take())
         });
-        let changed = last.is_some_and(|edit| self.edited_at(&edit.text, edit.stamp));
+        let changed = last.is_some_and(|edit| self.edited_by(&edit.text, edit.stamp, edit.splice));
         if let Some(request) = waiting {
             self.decide(request);
         }

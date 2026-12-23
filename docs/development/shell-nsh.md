@@ -2562,8 +2562,9 @@ image never makes the field again. Nothing shows while the pump offers no image.
   another control keeps it).
 - **Custody.** Each press carries the source it was made at, never the words a native submit
   reported, so custody refuses a stale press, and a write applies only while the field is still
-  at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
-  otherwise it takes only the sent words off a field that still begins with them. Words that
+  at its `if_at`. A sent press's clear follows what the field's edits since made of the sent
+  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole and takes
+  them off one that only added after them. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
@@ -4969,7 +4970,12 @@ Windows no longer makes the field report its text again. So the message box can 
 its newest write from one made on older text, and merge the older one (custody.md, "The write
 handshake"). Plain values,
 JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`, and the Debug of
-both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
+both types prints the length, the stamp and an edit's range, never the text, as does that of
+`EventPayload::Text`, the event that carries an edit. `EventPayload::Text` and `StampedEdit` also carry
+`splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
+(custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
+input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
+that covers both. No backend reports a range yet. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
 
