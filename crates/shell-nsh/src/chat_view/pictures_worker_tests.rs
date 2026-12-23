@@ -1,27 +1,34 @@
-//! Chat's pictures through the real drawing worker, `kumochid --svg-worker`, as the switch would
-//! turn them on. Both tests need the brain built beside this one, so they are ignored:
+//! Chat's pictures through the real drawing worker, `kumochid --svg-worker`, started as the product
+//! starts it. Both tests need the brain built, so they are ignored:
 //! `cargo build -p kumochi-brain --bin kumochid`, then
 //! `cargo test -p kumochi-shell-nsh -- --ignored the_real_worker`.
 
 use std::io::Read as _;
 
 use kumochi_process::Job;
+use kumochi_protocol::constants::BRAIN_EXE;
 
 use super::*;
 
-const CHILD: &str = "chat_view::pictures::tests::worker::shows_code_without_a_worker";
+const CHILD: &str = "platform::chat_view::pictures::tests::worker::shows_code_without_a_worker";
 /// Marks a run of [`CHILD`] that another test started.
 const MARK: &str = "without-a-worker";
 const TITLED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\">\
     <title>How it travels</title><rect width=\"40\" height=\"20\"/></svg>";
 
+/// The brain, which cargo puts a folder above its tests.
+fn brain() -> PathBuf {
+    let exe = std::env::current_exe().expect("test executable");
+    let built = exe.parent().and_then(|deps| deps.parent());
+    built.expect("cargo's folder").join(BRAIN_EXE)
+}
+
 /// An answer with an SVG and a chart, once chat has a picture or a refusal for each, and how long
 /// that took.
 fn answered() -> (Mounted, Duration) {
-    let brain = worker_exe().expect("the brain's path");
-    assert!(brain.exists(), "build kumochid first");
+    assert!(brain().exists(), "build kumochid first");
     let answer = format!("{}\n\n{}", fenced(TITLED), charted(CHART));
-    let mut m = Mounted::drawing(&[&answer], |_| in_worker());
+    let mut m = Mounted::drawing(&[&answer], |_| Some(drawing(brain())));
     let started = Instant::now();
     loop {
         m.look();
@@ -34,9 +41,8 @@ fn answered() -> (Mounted, Duration) {
     }
 }
 
-/// Mutation: `in_worker` names another executable.
 #[test]
-#[ignore = "needs kumochid beside it; see this file's first lines"]
+#[ignore = "needs kumochid beside it; see the top of this file"]
 fn the_real_worker_turns_an_svg_and_a_chart_into_pictures() {
     let (m, took) = answered();
     println!("both settled in {took:?}");
@@ -54,11 +60,11 @@ fn the_real_worker_turns_an_svg_and_a_chart_into_pictures() {
 /// Windows refuses a worker's start inside a job that restricts the desktop itself, and nothing
 /// draws in its place.
 #[test]
-#[ignore = "needs kumochid beside it; see this file's first lines"]
+#[ignore = "needs kumochid beside it; see the top of this file"]
 fn the_real_worker_refused_its_start_leaves_the_code() {
     let outer = Job::capped(8, 2 * 1024 * 1024 * 1024).expect("the outer job");
     let exe = std::env::current_exe().expect("test executable");
-    let arg = format!("--exact {CHILD} --ignored --nocapture {MARK}");
+    let arg = format!("--exact {CHILD} --ignored --show-output {MARK}");
     let (_child, mut pipes) = Job::spawn_piped(&exe, &arg, &[&outer]).expect("the test starts");
     let mut said = String::new();
     pipes.stdout.read_to_string(&mut said).expect("its output");
