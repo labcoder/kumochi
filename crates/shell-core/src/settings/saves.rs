@@ -7,8 +7,8 @@ use kumochi_protocol::message::{
 use kumochi_protocol::voice::VoicePart;
 
 use super::{
-    Field, Pending, Settings, SettingsOp, SettingsView, Slot, TaskbarChoice, Update, VoiceAction,
-    VoiceIntent,
+    Field, LocalPress, Pending, Settings, SettingsOp, SettingsView, Slot, TaskbarChoice, Update,
+    VoiceAction, VoiceIntent,
 };
 use crate::link::{LinkHandle, Session, output::Denied};
 use crate::strings::Text;
@@ -31,6 +31,8 @@ pub enum Save {
     Microphone(Option<MicrophoneId>),
     /// Save one choice without changing the other appearance settings.
     Appearance(AppearanceChange),
+    /// The model server on this computer.
+    Local(LocalPress),
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +143,7 @@ impl Settings {
                 self.send_quit_warning(QuitWarningWrite::Dialog(request), send)
             }
             Save::Microphone(id) => self.send_microphone(id, send),
+            Save::Local(press) => self.press_local(press, send),
             Save::Voice(intent) => {
                 let queued = self.send_voice_setup(
                     intent,
