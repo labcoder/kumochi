@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
@@ -13,6 +14,12 @@ use crate::voice_gpu::{
 
 #[cfg(test)]
 mod tests;
+
+/// How long the voice stays loaded after a Speak that ended short of GPU memory, so the rest of its
+/// answer can still be spoken [guess].
+// shortcut: a longer pause inside an answer ends its speech; have the coordinator report a reply's
+// end if that happens in practice.
+const GIVE_WAY_AFTER: Duration = Duration::from_secs(10);
 
 pub(crate) struct Gpu {
     commands: mpsc::UnboundedSender<Command>,
@@ -47,10 +54,30 @@ impl Resident {
     }
 
     pub(crate) fn lost(&self) {
+        self.end(LoadEvent::Lost);
+    }
+
+    /// Unloads the voice, with no automatic reload, unless another Speak starts first. That
+    /// Speak's own end decides again.
+    pub(crate) fn give_way_when_idle(self: &Arc<Self>) {
+        let spoken = self.seq.load(Ordering::Relaxed);
+        let resident = Arc::downgrade(self);
+        drop(tokio::spawn(async move {
+            tokio::time::sleep(GIVE_WAY_AFTER).await;
+            if let Some(resident) = resident.upgrade()
+                && resident.seq.load(Ordering::Relaxed) == spoken
+            {
+                tracing::info!("the GPU is short of memory; its voice unloads");
+                resident.end(LoadEvent::Failed);
+            }
+        }));
+    }
+
+    fn end(&self, event: LoadEvent) {
         if !self.retired.swap(true, Ordering::AcqRel)
             && let Some(commands) = self.commands.upgrade()
         {
-            commands.send(Command::Stop(self.ask, LoadEvent::Lost)).ok();
+            commands.send(Command::Stop(self.ask, event)).ok();
         }
     }
 }

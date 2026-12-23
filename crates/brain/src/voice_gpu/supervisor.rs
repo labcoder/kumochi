@@ -47,7 +47,7 @@ impl Kind for GpuVoice {
 /// Each request's absolute budget, from the call through queueing, a respawn and the native work.
 #[derive(Clone, Copy, Debug)]
 pub struct Deadlines {
-    /// Loading the natives once, hashing the weights and loading them.
+    /// Loading the natives once, hashing the weights, loading them and a silent first Speak.
     pub load: Duration,
     /// Freeing the voice.
     pub unload: Duration,
@@ -58,9 +58,10 @@ pub struct Deadlines {
 }
 
 /// Load 60 s: on an RTX 3090 (24 GiB) a worker's first load, natives included, took 7.5 s and its
-/// second 6.6 s [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
-/// Speak 120 s: the first Speak this GPU ever ran, 4.2 s of speech, took 7.5 s with its first PCM
-/// after 6.7 s; later a fresh worker's first, 3.5 s, took 0.73 s [measured], so 30 s of speech
+/// second 6.6 s [measured], before the silent first Speak each load now ends with, up to 9.5 s in a
+/// fresh container profile [measured]; the rest is room for a slower disk or GPU [guess]. Unload
+/// 10 s [guess]. Speak 120 s: the first Speak this GPU ever ran, 4.2 s of speech, took 7.5 s with its
+/// first PCM after 6.7 s; later a fresh worker's first, 3.5 s, took 0.73 s [measured], so 30 s of speech
 /// takes about 6 s. In a fresh container profile the first PCM came after 6.4 s to 9.5 s in four
 /// runs [measured]; the rest is room for a slower GPU [guess]. Cancel 60 s: the worker reads
 /// requests between windows, so a Cancel can wait out a Speak's start, which on that first Speak
@@ -275,6 +276,7 @@ impl GpuVoiceHandle {
             voice: self.clone(),
             seq,
             done: false,
+            low_memory: false,
         })
     }
 
@@ -340,9 +342,15 @@ pub struct Speech {
     stream: ReplyStream<GpuVoice>,
     seq: u64,
     done: bool,
+    low_memory: bool,
 }
 
 impl Speech {
+    /// Whether the Speak ended with the GPU at its memory budget; false until its end.
+    pub(crate) fn low_memory(&self) -> bool {
+        self.low_memory
+    }
+
     /// The next PCM or the end, then `None`. A reply for another Speak, or PCM that's empty,
     /// odd or over [`MAX_PCM_BYTES`], loses the worker. A reader can't fall behind: every reply a
     /// Speak sends waits for it, however late it reads. Only the Speak's deadline ends a stream
@@ -366,7 +374,17 @@ impl Speech {
                         .collect(),
                 )));
             }
-            Ok((VoiceReply::Done { seq, end }, _)) if seq == self.seq => Ok(Spoken::Done(end)),
+            Ok((
+                VoiceReply::Done {
+                    seq,
+                    end,
+                    low_memory,
+                },
+                _,
+            )) if seq == self.seq => {
+                self.low_memory = low_memory;
+                Ok(Spoken::Done(end))
+            }
             Ok((VoiceReply::Refused(failure), _)) => Err(failure.into()),
             Ok((_, from)) => Err(self.voice.lose(from)),
             Err(lost) => Err(lost.into()),
@@ -435,6 +453,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 1,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -468,6 +487,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 2,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -560,6 +580,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 7,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -642,6 +663,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 1,
                 end: End::Capped,
+                low_memory: false,
             },
         )
         .await;
@@ -679,6 +701,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 3,
                 end: End::Cancelled,
+                low_memory: false,
             },
         )
         .await;
@@ -694,6 +717,7 @@ mod tests {
             &VoiceReply::Done {
                 seq: 4,
                 end: End::Spoken,
+                low_memory: false,
             },
         )
         .await;
@@ -710,6 +734,7 @@ mod tests {
         let other = |seq| VoiceReply::Done {
             seq,
             end: End::Spoken,
+            low_memory: false,
         };
         let cases = [
             (
