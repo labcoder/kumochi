@@ -303,6 +303,16 @@ pub(crate) fn locate_claude(
 #[cfg(all(windows, feature = "test-support"))]
 pub use windows::{WindowProbe, WindowSample, WindowSession};
 
+/// The memory this computer has for a local model.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn installed_memory() -> kumochi_protocol::local_tier::Memory {
+    kumochi_protocol::local_tier::Memory::Unknown
+}
+#[cfg(target_os = "macos")]
+pub(crate) use macos::memory::installed_memory;
+#[cfg(windows)]
+pub(crate) use windows::installed_memory;
+
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
