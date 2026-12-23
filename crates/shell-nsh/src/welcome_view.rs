@@ -98,7 +98,7 @@ pub(super) fn welcome(
         &strings,
     );
     let mut scroller = scroll().keep_content_mounted().flex_1().min_h(|| {
-        heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter()
+        heading_line() + outward_clearance(NATIVE_FOCUS_REVEAL_MAX_MARGIN) + focus_gutter() * 2.0
     });
     let content = match step {
         Welcome::Language => language(&strings, notice, list_open).into_element(),
@@ -594,7 +594,7 @@ impl NameEditorReveal {
                         heading_line()
                     },
                 );
-                (self.padded_height.get() + margin - gutter).max(minimum)
+                (self.padded_height.get() + margin - gutter).max(minimum) + gutter
             })
             .on_layout(move |bounds: &Bounds<Points>| {
                 let previous = height.replace(bounds.size.height);
