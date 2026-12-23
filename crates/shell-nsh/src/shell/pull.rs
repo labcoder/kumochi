@@ -252,6 +252,12 @@ impl KumoPull {
         self.tell_away();
     }
 
+    /// Whether the dock's scale changed since he was grabbed, which his windows keep.
+    pub(crate) fn rescaled(&self) -> bool {
+        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
+        scale.is_some_and(|scale| scale != self.0.scale.get().to_bits())
+    }
+
     /// Tells `told` whether he is away as that changes.
     pub(crate) fn watch_away(&self, told: &Rc<dyn Fn(bool)>) {
         self.0.away.replace(Rc::downgrade(told));
@@ -285,8 +291,7 @@ impl KumoPull {
     /// Where he goes from `origin`: the peek, or the bar it closed into. None once the dock's scale
     /// changed: his window can't take him there, so he is just there again.
     fn home(&self, origin: Origin) -> Option<Body> {
-        let scale = self.0.dock.get().map(|dock| dock.scale.to_bits());
-        if scale.is_some_and(|scale| scale != self.0.scale.get().to_bits()) {
+        if self.rescaled() {
             return None;
         }
         self.rest(origin).or_else(|| bar_body(self.0.dock.get()?))

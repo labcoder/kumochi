@@ -73,8 +73,8 @@ struct Behind {
 }
 
 impl Behind {
-    /// Takes the pose `at` as it shows now. Whether a puff still has to fade.
-    fn step(&mut self, at: Option<Body>) -> bool {
+    /// Takes him as `off` shows him now. Whether a puff still has to fade.
+    fn step(&mut self, off: Option<Off>) -> bool {
         let now = now();
         let motion = self.picture.drawn.get() && !reduce_motion();
         self.trail.set_motion(if motion {
@@ -82,11 +82,19 @@ impl Behind {
         } else {
             Motion::Reduced
         });
-        let held = motion && at.is_some() && self.pulls.held().is_some();
-        if at.is_none() {
+        let held = motion && off.is_some() && self.pulls.held().is_some();
+        // On another app's window his own drops to that app's level, so a sheet left up would be
+        // over it. At another scale the sheet's points are the wrong ones.
+        let seated = !held && off.is_some_and(|off| off.seat.is_some());
+        let cut = seated || self.pulls.rescaled();
+        let held = held && !cut;
+        if off.is_none() || seated {
             self.refused = false;
         }
-        if let Some(body) = at.filter(|_| motion) {
+        if cut {
+            self.trail = Trail::default();
+        }
+        if let Some(body) = off.map(|off| off.body).filter(|_| motion && !cut) {
             // Only a hand takes the sheet to another display: on the way home it stays with them.
             if held {
                 self.cross(body);
@@ -237,7 +245,7 @@ pub(super) fn behind(
     let closing = Rc::clone(&behind);
     cleanup(move || closing.borrow_mut().close());
     effect(move || {
-        if !behind.borrow_mut().step(lifted.get().map(|off| off.body)) {
+        if !behind.borrow_mut().step(lifted.get()) {
             return;
         }
         let behind = Rc::clone(&behind);
@@ -245,8 +253,7 @@ pub(super) fn behind(
         spawn(async move {
             loop {
                 next_frame().await;
-                let at = lifted.get_untracked().map(|off| off.body);
-                if !behind.borrow_mut().step(at) {
+                if !behind.borrow_mut().step(lifted.get_untracked()) {
                     return;
                 }
             }

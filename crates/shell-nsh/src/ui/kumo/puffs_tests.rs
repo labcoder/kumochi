@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::kumo::Body;
 use nsh_core::access::{Access, Capabilities};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowPointerEvents, WindowState};
 use nsh_core::element::{Environment, Root, point, px, size};
@@ -20,6 +21,7 @@ use super::*;
 use crate::platform::app::app_capabilities;
 use crate::platform::shell::pointer::PullInput;
 use crate::platform::shell::pull::Origin;
+use crate::platform::shell::seat::Perched;
 
 thread_local! {
     /// The displays there are, none by default, so no other mounted test meets a sheet.
@@ -417,6 +419,35 @@ fn a_sheet_that_cannot_open_asks_for_no_frame_once_he_is_home() {
     assert!(!held.desktop.core.wants_frame(), "nowhere to draw them");
     held.step(PullInput::Up(at), 90);
     assert!(!held.desktop.core.wants_frame(), "nothing left to step");
+}
+
+/// Mutation: leave the sheet up as he sits, above the app he landed on.
+#[test]
+fn the_sheet_goes_as_he_lands_on_a_window() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+    let body = Body {
+        floor: [700.0, 300.0],
+        width: 32.0,
+    };
+    held.step(PullInput::Landed(Perched { revision: 1, body }), 2);
+    assert_eq!(held.desktop.open("kumo-puffs"), 0);
+}
+
+/// Mutation: let the puffs fade on a sheet sized while the dock had another scale.
+#[test]
+fn the_sheet_goes_when_the_dock_s_scale_changes() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+    held.tell
+        .try_send(|pulls, at| pulls.placed(Some(peek(Position::TopCenter, 1.5)), at))
+        .expect("pumped");
+    held.step(PullInput::Lost, 2);
+    assert_eq!(held.desktop.open("kumo-puffs"), 0);
 }
 
 /// Mutations: open the sheet with reduced motion, or with no display to size it to.
