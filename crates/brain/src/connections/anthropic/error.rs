@@ -69,6 +69,19 @@ impl ProviderFailure {
         })
     }
 
+    /// Whether the body is a whole Messages error object and nothing else: not an answer, one with
+    /// an error beside it, a gateway's page or bytes that stop early.
+    pub(super) fn is_whole(&self) -> bool {
+        serde_json::from_slice::<Value>(self.body.expose()).is_ok_and(|value| {
+            named(&value).is_some()
+                && value.as_object().is_some_and(|fields| {
+                    fields
+                        .keys()
+                        .all(|field| matches!(field.as_str(), "type" | "error" | "request_id"))
+                })
+        })
+    }
+
     /// The HTTP status, or 200 for an SSE refusal.
     #[must_use]
     pub fn status(&self) -> u16 {
@@ -108,11 +121,16 @@ impl ProviderFailure {
     }
 }
 
+/// The type a Messages error object names, or `None` when `value` isn't one.
+fn named(value: &Value) -> Option<&str> {
+    (value["type"] == "error" && value["error"]["message"].is_string())
+        .then(|| value["error"]["type"].as_str())
+        .flatten()
+}
+
 /// The closed category for a refusal's status and, when it parsed, its JSON.
 fn classify(status: u16, value: Option<&Value>) -> Kind {
-    let kind = value
-        .filter(|value| value["type"] == "error" && value["error"]["message"].is_string())
-        .and_then(|value| value["error"]["type"].as_str());
+    let kind = value.and_then(named);
     match (status, kind) {
         (401, _) | (_, Some("authentication_error")) => Kind::Authentication,
         (403, _) | (_, Some("permission_error")) => Kind::Permission,
@@ -168,7 +186,9 @@ pub enum Failure {
     Rebuild,
     /// A request budget has been spent.
     Spent,
-    /// I/O failed or stalled.
+    /// No connection opened in time, or it failed before a write was attempted; nothing was sent.
+    Unreachable,
+    /// I/O failed or stalled after a write may have sent some of the request.
     Transport,
     /// The send's own lease stopped admitting writes after one may have written. Only its
     /// picture's grant refuses, so the coordinator names why; it's never sent again on its own.
@@ -214,7 +234,8 @@ impl Failure {
     pub fn recovery(&self) -> Recovery {
         match self {
             Self::Provider(error) => error.recovery(),
-            Self::Transport
+            Self::Unreachable
+            | Self::Transport
             | Self::Truncated
             | Self::Rebuild
             | Self::Protocol
@@ -231,7 +252,11 @@ impl Failure {
             Self::Credential => {
                 user_error(ErrorKey::AnthropicKeyRejected, Some(Action::OpenSettings))
             }
-            Self::Transport | Self::Truncated | Self::Rebuild | Self::BackpressureTimeout => {
+            Self::Unreachable
+            | Self::Transport
+            | Self::Truncated
+            | Self::Rebuild
+            | Self::BackpressureTimeout => {
                 user_error(ErrorKey::AnthropicUnreachable, Some(Action::Retry))
             }
             Self::Protocol => user_error(ErrorKey::ResponseUnreadable, Some(Action::Retry)),
@@ -255,6 +280,7 @@ impl From<model::error::Failure> for Failure {
             model::error::Failure::Credential => Self::Credential,
             model::error::Failure::Rebuild => Self::Rebuild,
             model::error::Failure::Spent => Self::Spent,
+            model::error::Failure::Unreachable => Self::Unreachable,
             model::error::Failure::Transport => Self::Transport,
             model::error::Failure::Withheld => Self::Withheld,
             model::error::Failure::Incomplete | model::error::Failure::Truncated => Self::Truncated,
@@ -271,6 +297,7 @@ impl fmt::Debug for Failure {
             Self::Credential => f.write_str("Credential"),
             Self::Rebuild => f.write_str("Rebuild"),
             Self::Spent => f.write_str("Spent"),
+            Self::Unreachable => f.write_str("Unreachable"),
             Self::Transport => f.write_str("Transport"),
             Self::Withheld => f.write_str("Withheld"),
             Self::Protocol => f.write_str("Protocol"),

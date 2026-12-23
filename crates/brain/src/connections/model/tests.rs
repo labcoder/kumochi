@@ -755,10 +755,43 @@ async fn a_deadline_while_connecting_settles_unsent() {
     tokio::time::advance(super::SEND_DEADLINE).await;
     assert!(matches!(
         poll(&mut call),
-        Poll::Ready((Err(Failure::Transport), _))
+        Poll::Ready((Err(Failure::Unreachable), _))
     ));
     assert_eq!(harness.accepts(), 0);
     assert_eq!(harness.settled(), settled_once(true));
+}
+
+/// Mutation: end every failed send as `Transport`.
+#[tokio::test]
+async fn a_host_that_refuses_or_closes_before_any_write_is_unreachable() {
+    #[derive(Clone, Copy, Debug)]
+    enum Host {
+        Refuses,
+        Closes,
+    }
+    impl Connect for Host {
+        type Io = DuplexStream;
+
+        fn connect(&self) -> impl Future<Output = io::Result<DuplexStream>> + Send {
+            std::future::ready(match self {
+                Self::Refuses => Err(io::ErrorKind::ConnectionRefused.into()),
+                Self::Closes => Ok(tokio::io::duplex(1 << 20).0),
+            })
+        }
+    }
+
+    for host in [Host::Refuses, Host::Closes] {
+        let result = stream(
+            &ModelClient::new(host),
+            &body("hello"),
+            &Secret::new(Zeroizing::new(BEARER.to_owned())),
+            std::future::ready(Some(())),
+            &Budget::limited(None),
+            |_: &SseEvent| {},
+        )
+        .await;
+        assert_eq!(result, Err(Failure::Unreachable), "{host:?}");
+    }
 }
 
 #[tokio::test]
@@ -1439,7 +1472,7 @@ async fn answers_that_arent_an_event_stream_fail_closed() {
     let cases: [(Vec<u8>, Result<(), Failure>); 7] = [
         (
             refused(401, DETAIL),
-            Err(Failure::Provider(ProviderError { status: 401, code: None, param: None, origin: RejectionOrigin::AfterUpload })),
+            Err(Failure::Provider(ProviderError { status: 401, code: None, param: None, origin: RejectionOrigin::Whole })),
         ),
         (
             refused(400, &exact),
@@ -1467,6 +1500,101 @@ async fn answers_that_arent_an_event_stream_fail_closed() {
         answered(&sse(&TEXT[..TEXT.len() - 1])),
         Err(Failure::Truncated)
     );
+}
+
+/// Only a whole error object with nothing beside it proves a refusal; the status still names what went
+/// wrong for any other body. Mutation: take every framed body as whole.
+#[tokio::test]
+async fn only_a_whole_error_object_proves_the_message_was_refused() {
+    use RejectionOrigin::{AfterUpload, Whole};
+
+    let trailed = [DETAIL, b"{"].concat();
+    for (body, code, origin) in [
+        (DETAIL, None, Whole),
+        (UNSUPPORTED, Some(Code::Unsupported), Whole),
+        (b"{", None, AfterUpload),
+        (b"", None, AfterUpload),
+        (b"{}", None, AfterUpload),
+        (b"[]", None, AfterUpload),
+        (TEXT, None, AfterUpload),
+        (&trailed, None, AfterUpload),
+        (b"<html>bad gateway</html>", None, AfterUpload),
+        (
+            br#"{"error":{"code":"an_unlisted_code"}}"#,
+            Some(Code::Other),
+            AfterUpload,
+        ),
+        (
+            br#"{"object":"response","error":{"message":"SYNTHETIC"},"output":[{"type":"message"}]}"#,
+            None,
+            AfterUpload,
+        ),
+        (
+            br#"{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}]},"error":{"message":"SYNTHETIC"}}"#,
+            None,
+            AfterUpload,
+        ),
+        (
+            br#"{"detail":"SYNTHETIC","output":[]}"#,
+            None,
+            AfterUpload,
+        ),
+        (
+            br#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"SYNTHETIC","resets_at":1}}"#,
+            Some(Code::UsageLimit),
+            Whole,
+        ),
+    ] {
+        let shown = String::from_utf8_lossy(body);
+        let Err(Failure::Provider(error)) = answered(&refused(503, body)) else {
+            panic!("{shown}: not a refusal");
+        };
+        assert_eq!(
+            (error.status, error.code, error.origin),
+            (503, code, origin),
+            "{shown}"
+        );
+    }
+}
+
+/// A final head that began before the flush can't prove that the whole message was refused, and
+/// interim heads before it change nothing. Mutation: forget what was buffered at the flush.
+#[tokio::test]
+async fn a_final_head_begun_during_the_upload_proves_no_late_refusal() {
+    use RejectionOrigin::{AfterUpload, Whole};
+
+    let interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n";
+    let whole = [interim.as_bytes(), &refused(503, DETAIL)].concat();
+    for (sent, origin) in [
+        (0, Whole),
+        (12, Whole),
+        (interim.len(), Whole),
+        (interim.len() + 1, AfterUpload),
+        (
+            interim.len() + "HTTP/1.1 503 Refused\r\n".len(),
+            AfterUpload,
+        ),
+    ] {
+        let harness = Harness::new(1 << 20);
+        harness.valve(|valve| valve.hold_flush = true);
+        let body = body("hello");
+        let mut call = harness.call(&body, 1);
+        assert!(poll(&mut call).is_pending());
+        harness.grant(1);
+        assert!(poll(&mut call).is_pending());
+        let mut server = harness.accept();
+        received(&mut server);
+        reply(&mut server, &whole[..sent]);
+        assert!(poll(&mut call).is_pending());
+        harness.valve(|valve| valve.hold_flush = false);
+        assert!(poll(&mut call).is_pending());
+        assert_eq!(harness.seen().0.len(), 1, "{sent}: flushed");
+        reply(&mut server, &whole[sent..]);
+        let Poll::Ready((Err(Failure::Provider(error)), _)) = poll(&mut call) else {
+            panic!("{sent}: the refusal wasn't read");
+        };
+        assert_eq!((error.status, error.origin), (503, origin), "{sent}");
+    }
 }
 
 /// A length-framed 200 carrying `body`, with `media` as its Content-Type when there is one.
@@ -1714,7 +1842,7 @@ async fn observation_counts_the_reserved_failed_connect_not_a_denied_or_spent_as
             Failure::Spent,
             &["ready", "reserve", "no_io", "final"][..],
         ),
-        (2, Failure::Transport, &["ready"][..]),
+        (2, Failure::Unreachable, &["ready"][..]),
     ] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let out = Arc::clone(&seen);
@@ -1723,7 +1851,7 @@ async fn observation_counts_the_reserved_failed_connect_not_a_denied_or_spent_as
         let budget = Budget::limited(Some(budget));
         for (grant, expected) in [
             (None, Failure::Rebuild),
-            (Some(()), Failure::Transport),
+            (Some(()), Failure::Unreachable),
             (Some(()), last),
         ] {
             assert_eq!(

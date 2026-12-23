@@ -306,6 +306,7 @@ fn local_and_reused_transport_failures_remain_closed() {
         Recovery::FixRequest,
     );
     for error in [
+        Failure::Unreachable,
         Failure::Transport,
         Failure::Truncated,
         Failure::Rebuild,
@@ -335,6 +336,7 @@ fn local_and_reused_transport_failures_remain_closed() {
         (model::error::Failure::Credential, Failure::Credential),
         (model::error::Failure::Spent, Failure::Spent),
         (model::error::Failure::Rebuild, Failure::Rebuild),
+        (model::error::Failure::Unreachable, Failure::Unreachable),
         (model::error::Failure::Transport, Failure::Transport),
         (model::error::Failure::Withheld, Failure::Withheld),
         (model::error::Failure::Incomplete, Failure::Truncated),
@@ -366,6 +368,7 @@ fn every_anthropic_failure_renders_without_naming_chatgpt() {
         Failure::Credential,
         Failure::Rebuild,
         Failure::Spent,
+        Failure::Unreachable,
         Failure::Transport,
         Failure::Protocol,
         Failure::Truncated,
