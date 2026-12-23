@@ -2905,9 +2905,9 @@ is visible again, so elapsed time alone leaves both drawings saved.
 
 Only one redraw holds originals. If another full-tool write arrives before a cloud redraw's
 first paint, the brain clears the still-matching originals before admitting that write, using the
-existing durable clear and retry path. A step continuing an original does not clear its own target. This keeps
-the old drawings from consuming room needed for the next step or forcing another drawing off
-the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
+existing durable clear and retry path. A step continuing an original does not clear its own target.
+This keeps the old drawings from consuming room needed for the next step or forcing another
+drawing off the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
 A refusal before paint then reports the loss through the existing replacement notice.
 If the process stops before the old clear commits, recovery may show both.
 
@@ -2922,6 +2922,9 @@ Limits that remain:
 - A spare-slot disconnect before first paint keeps both drawings but loses the association.
   They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
   evict another task's oldest drawing.
+- A local model's full-tool redraw uses the same-write path even with a spare slot. A Stop or
+  refusal before first paint can remove the successor too, leaving neither drawing.
+
 A full-tool redraw with another step already queued (including a multi-step Claude Code call) or one
 replacing a local drawing also uses the same-write path. These paths preserve the visual handoff
 and speech ordering, not the old drawing on refusal.
