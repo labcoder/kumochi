@@ -116,6 +116,10 @@ impl Placed {
             paint_scale: 0.0,
         }
     }
+
+    fn title_paint_start(&self) -> Option<usize> {
+        self.title.map(|_| 1)
+    }
 }
 
 /// Placed objects from the prepared prefix, sharing immutable geometry.
@@ -232,7 +236,9 @@ impl LayoutState {
     pub(crate) fn placed(&self) -> impl Iterator<Item = PlacedEntry<'_>> {
         self.objects.values().map(|object| {
             let primitives = &object.item.primitives;
-            let label_start = if matches!(&*object.source, Op::Edge(_)) {
+            let label_start = if let Some(title) = object.title_paint_start() {
+                title
+            } else if matches!(&*object.source, Op::Edge(_)) {
                 primitives
                     .iter()
                     .position(|primitive| matches!(primitive, crate::display::Prim::Rect { .. }))
@@ -432,6 +438,14 @@ impl LayoutState {
         self.objects
             .values()
             .any(|object| !object.item.primitives.is_empty())
+    }
+    /// The first primitive of a group's plated title, which paints after ordinary geometry.
+    /// Before it is the group's frame; objects without a group title have no such split.
+    pub fn group_title_start(&self, handle: Handle) -> Option<usize> {
+        self.handles
+            .get(&handle)
+            .and_then(|id| self.objects.get(id))
+            .and_then(Placed::title_paint_start)
     }
     /// Current prepared items in deterministic handle order, each with its place in the scene at
     /// rest, for a still picture.

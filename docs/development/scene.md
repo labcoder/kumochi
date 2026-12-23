@@ -1964,9 +1964,18 @@ again. After validation, an edge whose final item is unchanged shares the old
 geometry instead of being sent as a replacement.
 
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
-then edge-label chips and text. This allocation-free iterator keeps a later edge
-from striking through an earlier edge's label. `Frame::items()` still exposes
-one object per handle for inspection, not the foreground paint sequence.
+then plated group titles and edge labels. An entering arrow keeps its stroke and
+ports, but a group's title and its surface plate paint above it. The frame keeps
+its usual place; the title uses the same handle, motion and bounds as before.
+Reopening a drawing does not move its objects. The allocation-free iterator
+also keeps a later edge from striking through an earlier edge's label.
+Like edge labels, group titles paint over shapes placed across them. The NativeShell
+renderer animates the outline and label ink but keeps the group-title and edge-label plates
+in their surface colour; both the plate and ink still fade with the item.
+Each group-title plate also uses fill vertices, so a dense drawing near the shared
+2,048-vertex limit can exceed that limit even if it fit without the plates.
+`Frame::items()` still exposes one object per handle for inspection, not the
+foreground paint sequence.
 At the 0.8 floor, default edge labels are 11.2px and subtitles 10.4px, not 12px.
 Routing beyond those two narrow bow cases remains after D1. The owner accepted floor clipping, later
 cluster overlap and frozen detached table grids for D1. Those limits are unchanged;

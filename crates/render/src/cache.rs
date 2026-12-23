@@ -15,8 +15,8 @@ use crate::{
     stage::{Failure, GeometryId},
 };
 
-/// One object's handle, the scale its rect corners were charged at, primitives and halo.
-pub(crate) type Source = (Handle, f32, Arc<[Prim]>, SourceHalo);
+/// One object's handle, charged scale, primitives, halo and late label plate index.
+pub(crate) type Source = (Handle, f32, Arc<[Prim]>, SourceHalo, usize);
 
 /// Stages render caches for the presenter, numbering each staged geometry.
 pub struct Stager {
@@ -53,7 +53,9 @@ impl Stage for Stager {
         );
         let mut sources: Vec<Source> = view
             .shared_sources()
-            .map(|(handle, scale, prims, halo)| (handle, scale, Arc::clone(prims), halo))
+            .map(|(handle, scale, prims, halo, plate)| {
+                (handle, scale, Arc::clone(prims), halo, plate)
+            })
             .collect();
         sources.sort_unstable_by_key(|source| source.0);
         Box::new(RenderCache::new(
@@ -139,7 +141,8 @@ impl RenderCache {
                 } else {
                     SourceHalo::Off
                 };
-                (handle, scale, prims, halo)
+                let plate = prims.len();
+                (handle, scale, prims, halo, plate)
             })
             .collect();
         sources.sort_unstable_by_key(|source| source.0);
