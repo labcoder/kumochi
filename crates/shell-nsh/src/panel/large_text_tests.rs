@@ -15,6 +15,7 @@ use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
 use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
+use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
 };
@@ -24,7 +25,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{Group, List, Pending};
 use nsh_core::element::AnyElement;
 
-use nsh_core::desktop::DesktopCommand;
+use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOptions};
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
@@ -34,7 +35,6 @@ use nsh_core::{
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
 use super::*;
-use crate::platform::TextEngine;
 use crate::platform::chat_view::Conversation;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
@@ -52,6 +52,7 @@ use crate::platform::tasks_view::{self, TasksState};
 
 use crate::platform::shell::tests::settings_at;
 use crate::platform::shell::tray::{Ask, QuitAction, Ticket};
+use crate::platform::{DockGeometry, TextEngine};
 use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
@@ -934,6 +935,53 @@ impl Component for AsksToQuit {
     }
 }
 
+/// The window `page` asked for.
+fn asked(page: &Page) -> (NodeId, WindowOptions) {
+    let opened = page.items.iter().find_map(|item| match item {
+        MountItem::Command {
+            id,
+            command: Command::Desktop(command),
+        } => match &**command {
+            DesktopCommand::OpenWindow(open) => Some((*id, open.options.clone())),
+            _ => None,
+        },
+        _ => None,
+    });
+    opened.expect("the question's window")
+}
+
+#[test]
+fn the_open_dock_does_not_cover_the_quit_question() {
+    let dock = WindowAttributes::resolve(
+        WindowKind::Normal,
+        &crate::platform::app::dock_window_attributes(),
+    );
+    for [width, height] in [[1920_i16, 1080_i16], [2560, 1440]] {
+        let room = [0, 0, i32::from(width), i32::from(height) - 48];
+        let panel = DockGeometry::new(Position::TopCenter, room, 1.0, None)
+            .expect("the dock fits")
+            .shapes
+            .panel()
+            .rect;
+        for scale in [1.0, 2.25] {
+            let extent = size(px(f32::from(width)), px(f32::from(height)));
+            let page = Page::of::<AsksToQuit>(extent, scale, false);
+            let (_, question) = asked(&page);
+            let tall = question.default_size.expect("a size").height.0;
+            let top = (f64::from(room[3]) - f64::from(tall)) / 2.0;
+            assert!(
+                top < f64::from(panel[1] + panel[3]),
+                "the two overlap at {scale}×"
+            );
+            assert_eq!(
+                WindowAttributes::resolve(question.kind, &question.attributes).level,
+                dock.level,
+                "on {width}×{height} at {scale}× the question opens under the dock"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_quit_question_grows_with_its_text_and_keeps_its_buttons_on_a_short_display() {
     let mut found = Vec::new();
@@ -943,22 +991,8 @@ fn the_quit_question_grows_with_its_text_and_keeps_its_buttons_on_a_short_displa
             for rtl in [false, true] {
                 let room = size(px(room[0]), px(room[1] - 32.0 * scale));
                 let mut page = Page::of::<AsksToQuit>(room, scale, rtl);
-                let (window, asked) = page
-                    .items
-                    .iter()
-                    .find_map(|item| match item {
-                        MountItem::Command {
-                            id,
-                            command: Command::Desktop(command),
-                        } => match &**command {
-                            DesktopCommand::OpenWindow(open) => {
-                                Some((*id, open.options.default_size.expect("a size")))
-                            }
-                            _ => None,
-                        },
-                        _ => None,
-                    })
-                    .expect("the question's window");
+                let (window, options) = asked(&page);
+                let asked = options.default_size.expect("a size");
                 // The system keeps an opening window inside its display.
                 page.extent = size(asked.width.min(room.width), asked.height.min(room.height));
                 page.core

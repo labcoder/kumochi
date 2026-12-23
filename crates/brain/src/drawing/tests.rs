@@ -27,6 +27,7 @@ mod paint;
 mod reaccount;
 mod ready;
 pub(crate) mod screen;
+mod small;
 
 const THREAD: ThreadId = ThreadId(7);
 
@@ -601,6 +602,7 @@ fn a_stop_for_a_cleared_scene_never_says_its_drawn_steps_are_on_screen() {
         after_records: false,
         confirmed: false,
         picture: None,
+        small: None,
     };
     assert_eq!(
         end.tool_text(),
@@ -3801,6 +3803,7 @@ fn debug_and_display_never_carry_drawing_content() {
         after_records: false,
         confirmed: false,
         picture: None,
+        small: None,
     };
     let stored = StoredScene {
         scene: SceneId(1),
@@ -4093,7 +4096,7 @@ fn a_cloud_redraw_and_its_companion_do_not_evict_another_tasks_drawing() {
                     index,
                     bytes: bytes.as_bytes().to_vec(),
                 },
-                crate::drawing::RedrawPolicy::Cloud,
+                crate::drawing::RedrawPolicy::AfterPaint,
             )
             .expect("cloud redraw record");
         store.settle(&mut drawing, out);
@@ -4130,7 +4133,7 @@ fn a_cloud_redraw_does_not_hold_a_local_original_for_first_paint() {
                     index,
                     bytes: bytes.as_bytes().to_vec(),
                 },
-                RedrawPolicy::Cloud,
+                RedrawPolicy::AfterPaint,
             )
             .expect("cloud redraw record");
         store.settle(&mut drawing, out);

@@ -588,8 +588,8 @@ impl Installer {
 
     /// A handle's report. A loaded fresh install commits before it's ready; a retry of an
     /// installed part needs no new commit. A loss of the current model can start one automatic reload;
-    /// a second loss, like a failed load, is a load failure. A draining part waits for the first
-    /// report that its model is gone.
+    /// a second loss, like a failed load or a ready model that gave way, is a load failure. A
+    /// draining part waits for the first report that its model is gone.
     pub(crate) fn reported(&mut self, part: VoicePart, report: LoadReport) -> Vec<Effect> {
         let LoadReport { ask, event } = report;
         let entry = &mut self.parts[index(part)];
@@ -661,6 +661,9 @@ impl Installer {
                 Phase::Loading { ask: current, .. } | Phase::Ready { ask: current },
                 LoadEvent::Lost,
             ) if current == ask => self.lost(part),
+            (Phase::Ready { ask: current }, LoadEvent::Failed) if current == ask => {
+                entry.phase = Phase::Failed(ErrorKey::VoiceLoad);
+            }
             (Phase::Loading { ask: current, .. }, LoadEvent::ModelPath) if current == ask => {
                 entry.phase = Phase::Failed(ErrorKey::VoiceModelPath);
             }

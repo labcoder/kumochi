@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem;
 
-use super::{Caller, LedgerKey, ReadCall, Route, Step, ToolError, ToolOutput, rehash};
+use super::{Caller, LedgerKey, ReadCall, Route, Step, ToolError, ToolOutput};
 use crate::engines::ToolName;
 use crate::recall::control::CancelOnDrop;
 
@@ -85,7 +85,7 @@ impl Ledger {
         key: &LedgerKey,
         caller: Caller,
         name: ToolName,
-        args: &[u8],
+        rehash: impl Fn() -> Option<[u8; 32]>,
     ) -> Option<Step> {
         let (owner, entry) = self.entries.get_mut(&(key.route, key.call.clone()))?;
         if matches!(key.route, Route::Mcp(_)) && *owner != name {
@@ -111,13 +111,13 @@ impl Ledger {
                 waiting.push(caller);
                 Step::Join
             }
-            Entry::Reading { call, .. } if rehash(key.route, name, args) != Some(call.hash) => {
+            Entry::Reading { call, .. } if rehash() != Some(call.hash) => {
                 Step::Answer(ToolOutput::Error(ToolError::Reused))
             }
             Entry::Drawing { hash, .. }
             | Entry::Running { hash, .. }
             | Entry::Done { hash, .. }
-                if rehash(key.route, name, args) != Some(*hash) =>
+                if rehash() != Some(*hash) =>
             {
                 Step::Answer(ToolOutput::Error(ToolError::Reused))
             }

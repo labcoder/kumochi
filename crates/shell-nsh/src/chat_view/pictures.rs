@@ -2,7 +2,7 @@
 //! drawing out. A picture previews its source, which is always a press away; nothing here is
 //! written down, and the conversation's end drops it all.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,9 +16,10 @@ use kumochi_shell_core::svg_draw::{
     Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
 use kumochi_shell_core::threads::chat::RowKey;
-use nsh_core::element::{ImageSrc, Owner, Signal, Stored, signal, spawn, stored};
+use nsh_core::element::{ImageSrc, Memo, Owner, Signal, Stored, signal, spawn, stored};
 
 use super::answer::diagram::Kind;
+use super::answer::picture::Spot;
 use crate::platform::shell::chat::Stretch;
 
 /// The most pictures kept, and the most bytes of pixels they hold between them.
@@ -26,6 +27,9 @@ const MOST: usize = 8;
 const MOST_BYTES: u32 = 32 * 1024 * 1024;
 /// What one drawing may add.
 const LARGEST: u32 = MAX_PIXELS * 4;
+/// How far off screen a card is before its picture can give up its room, in the list's heights. A
+/// position is a turn old when it is used, and few scrolls go this far in one.
+const AFAR: f32 = 1.0;
 /// How often a drawing looks again for the worker's slot, which one just ended can still hold.
 const SLOT_LOOK: Duration = Duration::from_millis(50);
 /// The drawings in a row that may find the slot taken, each after waiting [`TIME`] for it. Then
@@ -87,7 +91,8 @@ pub(super) struct Written {
 /// A picture ready to show.
 #[derive(Clone, PartialEq)]
 pub(super) struct Shown {
-    pub(super) image: ImageSrc,
+    /// None once it gave up its room. Its plate then stands empty at the same size.
+    pub(super) image: Option<ImageSrc>,
     /// Its size in the display's pixels.
     pub(super) size: [u32; 2],
     /// The title the SVG gives itself.
@@ -101,7 +106,7 @@ impl Shown {
     fn new(picture: Picture, svg: CheckedSvg<'_>, ink: Ink) -> Self {
         let size @ [width, height] = picture.size();
         Self {
-            image: ImageSrc::rgba(width, height, picture.into_rgba()),
+            image: Some(ImageSrc::rgba(width, height, picture.into_rgba())),
             size,
             title: svg.title(),
             ink,
@@ -110,7 +115,7 @@ impl Shown {
     }
 }
 
-/// A drawn source in one form.
+/// A drawn source in one form, or the empty plate it left.
 struct Kept {
     source: Written,
     form: Form,
@@ -118,6 +123,12 @@ struct Kept {
     /// When it was drawn, and when a card last showed it, by [`Store::tick`].
     drawn: u64,
     used: u64,
+}
+
+impl Kept {
+    fn is(&self, source: &Written, form: Form) -> bool {
+        self.form == form && self.source == *source
+    }
 }
 
 /// A mounted card, and the form it wants once it is laid out.
@@ -138,6 +149,8 @@ struct Store {
     owner: Owner,
     kept: Vec<Kept>,
     cards: Vec<Card>,
+    /// Where each of `cards` is, by its id.
+    spots: HashMap<u64, Spot>,
     /// Diagrams that stay code, by hash of their [`Written`].
     refused: HashSet<u64>,
     /// The diagrams the person turned back to code.
@@ -166,7 +179,7 @@ impl Store {
     fn drawn(&self, source: &Written, form: Form) -> bool {
         self.kept
             .iter()
-            .any(|kept| kept.form == form && kept.source == *source)
+            .any(|kept| kept.is(source, form) && kept.shown.image.is_some())
     }
 
     fn given_up(&self, source: &Written) -> bool {
@@ -174,7 +187,8 @@ impl Store {
     }
 
     fn settled(&self, source: &Written, form: Form) -> bool {
-        self.given_up(source) || self.drawn(source, form)
+        let empty = |kept: &Kept| kept.source == *source && kept.shown.image.is_none();
+        self.drawn(source, form) || self.given_up(source) && !self.kept.iter().any(empty)
     }
 }
 
@@ -187,27 +201,40 @@ fn face(kept: &[Kept], source: &Written, form: Option<Form>) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
-/// Drops the pictures used longest ago that no card shows until one more fits.
-fn room(kept: &mut Vec<Kept>, cards: &[Card]) -> bool {
+/// Makes room for one more picture. The ones no card shows go first, unseen longest first. Then the
+/// ones whose every card is [`AFAR`], by how far each card is `away`, farthest first; a card not in
+/// it counts as on screen. Those leave an empty plate, so nothing around them moves.
+fn room(kept: &mut Vec<Kept>, cards: &[Card], away: &HashMap<u64, f32>) -> bool {
     loop {
-        let bytes: u32 = kept.iter().map(|kept| bytes_of(kept.shown.size)).sum();
-        if kept.len() < MOST && bytes + LARGEST <= MOST_BYTES {
+        let drawn = kept.iter().filter(|kept| kept.shown.image.is_some());
+        let sizes: Vec<_> = drawn.map(|kept| bytes_of(kept.shown.size)).collect();
+        if sizes.len() < MOST && sizes.iter().sum::<u32>() + LARGEST <= MOST_BYTES {
             return true;
         }
-        let faces: Vec<_> = cards
-            .iter()
-            .filter_map(|card| face(kept, &card.source, card.form))
-            .collect();
-        let oldest = kept
+        let mut nearest = vec![None; kept.len()];
+        for card in cards {
+            if let Some(at) = face(kept, &card.source, card.form) {
+                let away = away.get(&card.id).copied().unwrap_or(0.0);
+                nearest[at] = Some(nearest[at].map_or(away, |near: f32| near.min(away)));
+            }
+        }
+        let unseen = (0..kept.len())
+            .filter(|&at| nearest[at].is_none())
+            .min_by_key(|&at| kept[at].used);
+        if let Some(unseen) = unseen {
+            kept.swap_remove(unseen);
+            continue;
+        }
+        let farthest = nearest
             .iter()
             .enumerate()
-            .filter(|(at, _)| !faces.contains(at))
-            .min_by_key(|(_, kept)| kept.used)
-            .map(|(at, _)| at);
-        let Some(oldest) = oldest else {
+            .filter(|&(at, _)| kept[at].shown.image.is_some())
+            .filter_map(|(at, near)| near.filter(|near| *near >= AFAR).map(|near| (at, near)))
+            .max_by(|(_, a), (_, b)| a.total_cmp(b));
+        let Some((farthest, _)) = farthest else {
             return false;
         };
-        kept.swap_remove(oldest);
+        kept[farthest].shown.image = None;
     }
 }
 
@@ -229,6 +256,7 @@ impl Pictures {
             owner: Owner::current(),
             kept: Vec::new(),
             cards: Vec::new(),
+            spots: HashMap::new(),
             refused: HashSet::new(),
             read: HashSet::new(),
             large: HashSet::new(),
@@ -263,7 +291,8 @@ impl Pictures {
         })
     }
 
-    /// Whether asking for `source` at `form` can change nothing: it is drawn, or stays code.
+    /// Whether asking for `source` at `form` can change nothing: it is drawn, or is code and stays
+    /// it.
     pub(super) fn settled(self, source: &Written, form: Form) -> bool {
         self.changed().get();
         self.0.with(|store| store.settled(source, form))
@@ -307,9 +336,9 @@ impl Pictures {
         self.change();
     }
 
-    /// Counts a mounted card, so the picture it shows isn't dropped, until [`Self::release`] takes
-    /// what this returns.
-    pub(super) fn hold(self, source: &Written, form: Option<Form>) -> u64 {
+    /// Counts a mounted card, so the picture it shows is among the last to go, until
+    /// [`Self::release`] takes what this returns.
+    pub(super) fn hold(self, source: &Written, form: Option<Form>, spot: Spot) -> u64 {
         self.0.with(|store| {
             let id = store.tick();
             store.cards.push(Card {
@@ -317,6 +346,7 @@ impl Pictures {
                 source: source.clone(),
                 form,
             });
+            store.spots.insert(id, spot);
             id
         })
     }
@@ -325,6 +355,7 @@ impl Pictures {
     pub(super) fn release(self, id: u64) {
         let starved = self.0.try_with(|store| {
             let used = store.tick();
+            store.spots.remove(&id);
             if let Some(at) = store.cards.iter().position(|card| card.id == id) {
                 let card = store.cards.swap_remove(at);
                 if let Some(at) = face(&store.kept, &card.source, card.form) {
@@ -338,24 +369,72 @@ impl Pictures {
         }
     }
 
-    /// Draws `source` at `form`, which a card on screen shows, unless a drawing is out or its
-    /// picture has no room. Nothing is queued: the card looks again at the next change. `large` is
-    /// the diagram this makes larger, which goes back to its usual size when that fails.
-    pub(super) fn want(self, source: &Written, form: Form, large: Option<Place>) {
+    /// How many conversations came before this one, for [`Self::want`].
+    pub(super) fn turns(self) -> u64 {
+        self.0.with(|store| store.turns)
+    }
+
+    /// Draws `source` at `form`, for the card at `at` seen on screen in the conversation's `turn`,
+    /// unless a drawing is out or there is no room. The list keeps cards mounted past both its
+    /// edges, so when those hold all the room, the ones [`AFAR`] give theirs up. Nothing is queued:
+    /// the card looks again at the next change.
+    pub(super) async fn want(
+        self,
+        source: &Written,
+        form: Memo<Option<Form>>,
+        at: Memo<Option<Place>>,
+        turn: u64,
+    ) {
+        let full = self.0.with(|store| {
+            store.running.is_none() && !room(&mut store.kept, &store.cards, &HashMap::new())
+        });
+        let mut away = HashMap::new();
+        if full {
+            let spots = self.0.with(|store| store.spots.clone());
+            let looks: Vec<_> = spots.iter().map(|(id, spot)| (*id, spot.away())).collect();
+            for (id, look) in looks {
+                away.insert(id, look.await);
+            }
+        }
+        if let (Some(form), Some(at)) = (form.get_untracked(), at.get_untracked()) {
+            self.draw(source, form, at, &away, turn);
+        }
+    }
+
+    fn draw(self, source: &Written, form: Form, at: Place, away: &HashMap<u64, f32>, turn: u64) {
+        let mut shows = false;
         let started = self.0.with(|store| {
-            if store.running.is_some() || store.settled(source, form) {
+            if store.running.is_some() || store.turns != turn || store.settled(source, form) {
                 return None;
             }
-            if !room(&mut store.kept, &store.cards) {
-                store.starved = true;
+            let drawn = |store: &Store| {
+                let drawn = store.kept.iter().filter(|kept| kept.shown.image.is_some());
+                drawn.count()
+            };
+            let before = drawn(store);
+            let given_up = store.given_up(source);
+            let fits = !given_up && room(&mut store.kept, &store.cards, away);
+            shows = drawn(store) != before;
+            if !fits {
+                store.starved |= !given_up;
+                // No picture comes for an empty plate on screen, so this card reads its code.
+                let face = face(&store.kept, source, Some(form));
+                if face.is_some_and(|at| store.kept[at].shown.image.is_none()) {
+                    shows |= store.read.insert(at);
+                }
                 return None;
             }
             let draw = store.draw.clone()?;
             let cancel = Cancel::new();
             store.running = Some(cancel.clone());
-            Some((draw, store.owner, store.turns, cancel))
+            // What this makes larger goes back to its usual size when that fails.
+            let large = store.large.contains(&at).then_some(at);
+            Some((draw, store.owner, cancel, large))
         });
-        let Some((draw, owner, turn, cancel)) = started else {
+        if shows {
+            self.change();
+        }
+        let Some((draw, owner, cancel, large)) = started else {
             return;
         };
         let (tell, told) = async_channel::bounded(1);
@@ -389,6 +468,7 @@ impl Pictures {
                 Drawn::Picture(shown) => {
                     store.busy = 0;
                     let now = store.tick();
+                    store.kept.retain(|kept| !kept.is(&source, form));
                     store.kept.push(Kept {
                         source,
                         form,

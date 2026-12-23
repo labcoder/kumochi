@@ -183,19 +183,21 @@ fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZ
     (args.next().is_none() && raw == pid.to_string()).then_some(pid)
 }
 
-/// What a scoped Gate brain runs as: the brain for its one shell, or that shell's sealing
-/// or drawing worker, which serves nothing outside its container.
+/// What a scoped Gate brain runs as: the brain for its one shell, that shell's sealing or
+/// drawing worker, which serves nothing outside its container, or the cleanup after the pair.
 #[derive(Debug, PartialEq, Eq)]
 enum Gated {
     Shell(std::num::NonZeroU32),
     Seal,
     Svg,
+    ForgetContainers,
 }
 
 fn gated(args: &[OsString]) -> Option<Gated> {
     match args {
         [arg] if arg == constants::SEAL_WORKER_ARG => Some(Gated::Seal),
         [arg] if arg == constants::SVG_WORKER_ARG => Some(Gated::Svg),
+        [arg] if arg == constants::FORGET_CONTAINERS_ARG => Some(Gated::ForgetContainers),
         _ => gate_shell(args.iter().cloned()).map(Gated::Shell),
     }
 }
@@ -205,6 +207,13 @@ fn gated(args: &[OsString]) -> Option<Gated> {
 fn serve_contained(serve: fn() -> io::Result<()>) -> ExitCode {
     kumochi_brain::platform::quiet_failures();
     match serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn forget_containers() -> ExitCode {
+    match kumochi_brain::forget_containers() {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
@@ -222,6 +231,7 @@ fn main() -> ExitCode {
             }
             Some(Gated::Seal) => serve_contained(kumochi_brain::seal_worker::serve),
             Some(Gated::Svg) => serve_contained(kumochi_brain::svg_worker::serve),
+            Some(Gated::ForgetContainers) => forget_containers(),
             None => ExitCode::from(BAD_ARGUMENTS),
         };
     }
@@ -270,10 +280,7 @@ fn main() -> ExitCode {
         }
         Route::Seal => serve_contained(kumochi_brain::seal_worker::serve),
         Route::Svg => serve_contained(kumochi_brain::svg_worker::serve),
-        Route::ForgetContainers => match kumochi_brain::forget_containers() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::FAILURE,
-        },
+        Route::ForgetContainers => forget_containers(),
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }
