@@ -526,50 +526,65 @@ async fn a_reply_opens_on_the_gpu_only_with_its_first_audio_made() {
 }
 
 /// A GPU voice that makes audio slower than it plays gives the reply to the CPU, which says the
-/// whole sentence: nothing the GPU made is heard. The voice unloads.
+/// whole sentence: nothing the GPU made is heard. The voice unloads. So does one whose opening, or
+/// whole short sentence, was ready late but before anyone looked.
 #[tokio::test]
 async fn a_gpu_voice_that_falls_behind_is_never_heard() {
-    let mut rig = fixture::start::<GpuVoice>();
-    let (commands, mut events) = mpsc::unbounded_channel();
-    let ready = resident(&rig, &commands);
-    let mut pump = pump().await;
-    pump.set_opening(OPENING);
-    let run = RunId(1);
-    pump.speak(
-        run,
-        SegmentId(0),
-        24_000,
-        "Hello.".to_owned(),
-        English,
-        Some(Arc::clone(&ready)),
-    );
-    pump.credit(run, u64::MAX);
-    let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
-    rig.reply(id, &tone(0, OPENING_SAMPLES - 1)).await;
-    let asked = std::time::Instant::now();
-    for expected in [
-        audio(0, 0),
-        TtsEvent::Done {
-            segment: 0,
-            total: 1,
-        },
+    for (case, late, samples, ends) in [
+        ("one sample short", false, OPENING_SAMPLES - 1, false),
+        ("a whole opening, late", true, OPENING_SAMPLES, false),
+        ("a short sentence, late", true, 1, true),
     ] {
-        assert_eq!(
-            timeout(WAIT, pump.next()).await.expect("the CPU speaks"),
-            (run, expected)
+        let mut rig = fixture::start::<GpuVoice>();
+        let (commands, mut events) = mpsc::unbounded_channel();
+        let ready = resident(&rig, &commands);
+        let mut pump = pump().await;
+        pump.set_opening(OPENING);
+        let run = RunId(1);
+        pump.speak(
+            run,
+            SegmentId(0),
+            24_000,
+            "Hello.".to_owned(),
+            English,
+            Some(Arc::clone(&ready)),
         );
+        pump.credit(run, u64::MAX);
+        let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+        if late {
+            // This thread drives the timers, so the deadline passes without waking the voice.
+            std::thread::sleep(OPENING + Duration::from_millis(50));
+        }
+        rig.reply(id, &tone(0, samples)).await;
+        if ends {
+            rig.reply(id, &done(0, End::Spoken)).await;
+        }
+        let asked = std::time::Instant::now();
+        for expected in [
+            audio(0, 0),
+            TtsEvent::Done {
+                segment: 0,
+                total: 1,
+            },
+        ] {
+            assert_eq!(
+                timeout(WAIT, pump.next()).await.expect("the CPU speaks"),
+                (run, expected),
+                "{case}"
+            );
+        }
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "{case}: well before the 3 s a voice already heard may take: {:?}",
+            asked.elapsed()
+        );
+        assert!(!ready.usable(), "{case}");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Command::Stop(11, LoadEvent::Lost))
+        ));
+        rig.actor.abort();
     }
-    assert!(
-        asked.elapsed() < Duration::from_secs(2),
-        "well before the 3 s a voice already heard may take: {:?}",
-        asked.elapsed()
-    );
-    assert!(!ready.usable());
-    assert!(matches!(
-        events.try_recv(),
-        Ok(Command::Stop(11, LoadEvent::Lost))
-    ));
-    rig.actor.abort();
 }
 
 /// Each case is the memory reading at the end of each Speak, and whether the voice then unloads.

@@ -73,7 +73,13 @@ pub(super) fn frames<'a>(
                     next = tokio::time::timeout_at(due, speech.next()) => next.ok().flatten().unwrap_or(Err(crate::voice_gpu::GpuVoiceError::WorkerLost)),
                 })
             });
-            match next? {
+            let next = next?;
+            // `timeout_at` still takes a reply that was ready by the time it was polled, so what
+            // came after the opening's deadline is refused here.
+            if opening.is_some() && Instant::now() >= due {
+                return Some(Err(TtsError::Synthesis));
+            }
+            match next {
                 Ok(Spoken::Pcm(pcm)) => {
                     silent = false;
                     if let Some((_, lacking)) = &mut opening {
