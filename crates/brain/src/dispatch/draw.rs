@@ -409,10 +409,10 @@ mod tests {
             found.insert(path);
         }
         let choices = node["enum"].as_array().into_iter().flatten();
-        for choice in choices.chain([&node["const"]]) {
-            found.extend(choice.as_str().map(|word| format!("{path}={word}")));
+        for choice in choices.chain(node.get("const")) {
+            found.insert(format!("{path}={choice}"));
         }
-        for forms in ["anyOf", "oneOf"] {
+        for forms in ["anyOf", "oneOf", "prefixItems"] {
             for form in node[forms].as_array().into_iter().flatten() {
                 fields(schema, form, path, found);
             }
@@ -431,14 +431,17 @@ mod tests {
         };
         let full = all(parameters());
         let short = all(serde_json::from_str(SHORT_SCHEMA).expect("JSON"));
-        assert!(full.contains("/records/step/put/node/shape=cylinder"));
+        assert!(full.contains("/records/step/put/node/shape=\"cylinder\""));
         assert_eq!(short.difference(&full).next(), None, "not in the full draw");
+        let (_, palette) = SHORT.split_once("color and fill: ").expect("the palette");
+        let (palette, _) = palette.split_once(" or #rrggbb").expect("its end");
         for missing in full.difference(&short) {
             let in_words = missing.split_once('=').is_some_and(|(field, color)| {
+                let color = color.trim_matches('"');
                 ["color", "fill", "keys"]
                     .iter()
                     .any(|name| field.ends_with(name))
-                    && (color == "grey" || SHORT.contains(color))
+                    && (color == "grey" || palette.split(' ').any(|name| name == color))
             });
             assert!(in_words, "the smaller draw lacks {missing}");
         }
