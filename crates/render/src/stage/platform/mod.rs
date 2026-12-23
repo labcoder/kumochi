@@ -38,6 +38,14 @@ pub const HOSTS: bool = self::macos::HOSTING;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const HOSTS: bool = false;
 
+/// Asks the system to take back memory the process's heaps keep after it is freed; false when the
+/// system refuses, which costs nothing but the memory.
+#[cfg(windows)]
+pub(crate) const GIVE_BACK: Option<fn() -> bool> = Some(self::windows::give_back);
+/// None: only Windows' heaps were measured keeping what a drawing freed.
+#[cfg(not(windows))]
+pub(crate) const GIVE_BACK: Option<fn() -> bool> = None;
+
 /// Extra time to prove a hidden panel is gone on a system that destroys it off the stage thread.
 pub(crate) const RETIRE_PROOF_GRACE: Duration =
     Duration::from_secs(if cfg!(target_os = "macos") { 2 } else { 0 });
@@ -45,7 +53,7 @@ pub(crate) const RETIRE_PROOF_GRACE: Duration =
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use self::host::Window;
 #[cfg(not(windows))]
-pub(crate) use self::host::{dispatch, give_back, refresh};
+pub(crate) use self::host::{dispatch, refresh};
 #[cfg(target_os = "macos")]
 pub use self::macos::retire_all;
 #[cfg(target_os = "macos")]
@@ -63,7 +71,7 @@ pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, sw
 #[cfg(windows)]
 pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 #[cfg(windows)]
-pub(crate) use self::windows::{Signal, Timer, Window, dispatch, give_back, refresh, wait};
+pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::limits::{LABEL_HALO, LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH, label_cell};
@@ -570,11 +578,6 @@ mod host {
     /// Nothing: no window exists to note anything.
     pub(crate) fn dispatch() -> Seen {
         Seen::default()
-    }
-
-    /// Nothing: only Windows' heaps were measured holding what a drawing freed.
-    pub(crate) fn give_back() -> bool {
-        false
     }
 
     /// None: there is no compositor to read.

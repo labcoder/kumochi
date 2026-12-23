@@ -7,15 +7,15 @@ use windows::Win32::System::{
     },
 };
 
-/// Asks every heap in the process to drop its caches and return free pages to the system; whether
-/// Windows took the request. A refusal costs nothing but the memory.
+/// Asks each low-fragmentation heap in the process to drop its caches and return the free pages it
+/// can to the system; whether Windows took the request.
 pub(crate) fn give_back() -> bool {
     let request = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
         Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
         Flags: 0,
     };
-    // SAFETY: no heap is named, so it covers them all, and each heap takes its own lock; the
-    // request outlives the call and its size is passed with it.
+    // SAFETY: no heap is named, which asks for them all; the request is initialized, only read,
+    // outlives the call, and its size is passed with it.
     unsafe {
         HeapSetInformation(
             None,
@@ -30,5 +30,5 @@ pub(crate) fn give_back() -> bool {
 #[cfg(test)]
 #[test]
 fn windows_takes_the_request() {
-    assert!(give_back(), "every heap is asked");
+    assert!(give_back(), "the request is accepted");
 }

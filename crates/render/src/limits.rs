@@ -53,9 +53,9 @@ pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// warms at each hold's and run's start, never at rest, so this is only what a burst of use
 /// leaves held behind it.
 pub const WARM_IDLE: Duration = Duration::from_secs(120);
-/// How long after a stage nothing holds let its device go it asks for the freed memory back. The
-/// driver frees what it deferred over a few seconds; on the reference machine all of it had
-/// landed 10 s after a close (docs/development/render.md).
+/// How long after a stage let its device go it asks for the freed memory back. What a close frees
+/// comes back over a few seconds, and on the reference machine had levelled off 10 s after it
+/// (docs/development/render.md).
 pub const GIVE_BACK_AFTER: Duration = Duration::from_secs(10);
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
 /// release of up to about 2 s, which an open can wait behind, and a second more.

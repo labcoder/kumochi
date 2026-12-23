@@ -719,12 +719,14 @@ nothing settles.
   one, the budget must fit both the mask and future surface, but only the mask stays charged.
   An active trail is never replaced by a warm. An unused mask can be evicted under pressure,
   and a real draw still prepares missing resources and decides admission.
-- **Give-back.** Windows' heaps keep part of what a dropped device freed. So once a stage that
-  nothing holds, neither a warm, a host nor a geometry, lets its device go, it asks for that memory
-  back `GIVE_BACK_AFTER` (10 s) later, once the driver has freed what it deferred. The turn wakes
-  for it once, and a stage in use again by then doesn't ask until its next let-go.
-  `platform::give_back` asks every heap in the process (`HeapOptimizeResources`); elsewhere it does
-  nothing, since only Windows was measured. The numbers are under "Memory across a host's life".
+- **Give-back.** Windows' heaps keep part of what a dropped device freed. So `GIVE_BACK_AFTER`
+  (10 s) after the stage let its device go, it asks for that memory back. Any way of letting go
+  counts: a retire, a refused open, a warm's end or a loss. The time runs from the end of that
+  turn, after its cleanup, and the thread wakes for it once while it lives. A stage in use again by
+  then doesn't ask until its next let-go. `platform::GIVE_BACK` asks every low-fragmentation heap in
+  the process (`HeapOptimizeResources`), which return what they can. It is none on other systems,
+  since only Windows was measured, and nothing wakes there. The numbers are under "Memory across a
+  host's life".
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -1933,9 +1935,10 @@ shell's numbers, and the fixture draws no labels, so the label raster and its pa
   retire and the shutdown, +5.4 to +5.8 MiB stays. Process totals can't tell the driver's
   deferred releases from allocator retention.
 - Later changes raised what stays to +15.5 to +16.6 MiB 30 seconds after the first retire and
-  +10.6 to +10.9 MiB after the second (23 December 2026, three runs). Most of the first rise came with
-  the independent device ("A device lost mid-frame"). Asking the heaps to give memory back at that
-  point left +14.8 to +14.9 and +9.0 to +9.2 MiB, against limits of 15 and 10. The call took at
-  most 0.12 ms. The stage now asks by itself (**Give-back**, above).
+  +10.6 to +10.9 MiB after the second (23 December 2026, three runs). Most of the first rise came
+  with the independent device ("A device lost mid-frame"). A test that asked the heaps to give
+  memory back at that point, 30 seconds in, was left with +14.8 to +14.9 and +9.0 to +9.2 MiB,
+  against limits of 15 and 10. The call took at most 0.12 ms, with nothing else busy. The stage now
+  asks by itself, 10 seconds in (**Give-back**, above).
 - The first open of a process took 83 to 152 ms to its first present. "First present" is the
   stage's answer, not ink on the display; the first-ink bar is measured outside the process.
