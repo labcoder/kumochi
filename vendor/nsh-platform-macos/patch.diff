@@ -733,15 +733,79 @@ index d7e763c..d31b86f 100644
              NSEventType::KeyDown,
              NSPoint::new(0.0, 0.0),
 diff --git a/src/mount.rs b/src/mount.rs
-index eb65bca..4763c0c 100644
+index eb65bca..f05f137 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive input reattachment; scroll views told of their new size (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive input reattachment; release kept text clips; scroll views told of their new size (docs/development/shell-nsh.md).
  //! Applies mount items to the views, in order. Each kind of content has
  //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
  //! [`crate::text_input`], [`crate::navigation`], ...); this file only
-@@ -376,6 +377,7 @@ impl Mounter {
+@@ -159,7 +160,7 @@ impl Mounter {
+         if drawn.is_empty() {
+             return;
+         }
+-        let decided: Vec<(NshView, Damage, bool)> = match self.sights.try_borrow_mut() {
++        let mut decided: Vec<(NshView, Damage, bool)> = match self.sights.try_borrow_mut() {
+             Ok(mut sights) => {
+                 // Nothing moves while it decides (drawing comes after).
+                 sights.clear();
+@@ -185,7 +186,7 @@ impl Mounter {
+                 })
+                 .collect(),
+         };
+-        for (view, damage, shown) in decided {
++        for (view, damage, shown) in decided.extract_if(.., |(_, d, _)| *d != Damage::None) {
+             // Put off by an earlier change of the same batch.
+             if view.is_stale() {
+                 crate::text::drop_raster(&view);
+@@ -193,6 +194,11 @@ impl Mounter {
+             }
+             self.draw_or_wait(&view, damage, shown);
+         }
++        for (view, _, _) in decided {
++            if let Some(layer) = view.reusable_text_clip() {
++                layer.setMasksToBounds(false);
++            }
++        }
+     }
+ 
+     /// Takes views the surface put off while a batch held the mounter
+@@ -255,10 +261,7 @@ impl Mounter {
+         self.live_resize = on;
+         if !on {
+             for view in std::mem::take(self.unplaced.get_mut()) {
+-                view.set_unplaced(false);
+-                if self.alive(&view) {
+-                    view.moved();
+-                }
++                self.place_waiting(&view);
+             }
+         }
+     }
+@@ -300,9 +303,18 @@ impl Mounter {
+         drop(planned);
+         drop(unplaced);
+         for view in shown {
+-            view.set_unplaced(false);
+-            if self.alive(&view) {
+-                view.moved();
++            self.place_waiting(&view);
++        }
++    }
++
++    fn place_waiting(&self, view: &NshView) {
++        view.set_unplaced(false);
++        if self.alive(view) {
++            view.moved();
++            if !self.batching.get()
++                && let Some(layer) = view.reusable_text_clip()
++            {
++                layer.setMasksToBounds(false);
+             }
+         }
+     }
+@@ -376,6 +388,7 @@ impl Mounter {
          self.layout_animation = None;
          self.stale_values.clear();
          crate::navigation::end_batch(surface);
@@ -749,7 +813,7 @@ index eb65bca..4763c0c 100644
          crate::input::release_hidden_focus(surface);
          crate::system::end_batch(surface);
          crate::input::content_moved(surface, None);
-@@ -467,10 +469,22 @@ impl Mounter {
+@@ -467,10 +480,22 @@ impl Mounter {
                  let (Some(parent), Some(child)) = (self.get(*parent), self.get(*child)) else {
                      return;
                  };
@@ -774,7 +838,7 @@ index eb65bca..4763c0c 100644
                      }
                      ViewKind::InputAccessory => {
                          return crate::text_input::accessory(surface, parent, child);
-@@ -481,16 +495,18 @@ impl Mounter {
+@@ -481,16 +506,18 @@ impl Mounter {
                      .and_then(|b| self.views.get(&b))
                      .filter(|b| b.parent_view().as_ref() == Some(parent));
                  // A move within the parent keeps the focus it holds.
@@ -797,7 +861,7 @@ index eb65bca..4763c0c 100644
                  if parent.kind() == ViewKind::Stack {
                      crate::navigation::stack_changed(surface, parent, Some(child));
                  }
-@@ -605,6 +621,7 @@ impl Mounter {
+@@ -605,6 +632,7 @@ impl Mounter {
                  // A scroll area's bar reads its position against the
                  // viewport.
                  if old.size != frame.size {
@@ -805,7 +869,16 @@ index eb65bca..4763c0c 100644
                      crate::access::scroll_bar::moved(view);
                  }
                  match view.kind() {
-@@ -813,11 +830,22 @@ impl Mounter {
+@@ -665,7 +693,7 @@ impl Mounter {
+                     if let Some(old) = old {
+                         crate::transition::text_changed(surface, view, &old, text);
+                     }
+-                    if damage != Damage::None {
++                    if damage != Damage::None || view.reusable_text_clip().is_some() {
+                         self.draw_when_shown(view, damage);
+                     }
+                     crate::access::text_changed(view);
+@@ -813,11 +841,22 @@ impl Mounter {
                      crate::text_input::config(surface, view, config);
                  }
              }
@@ -833,7 +906,7 @@ index eb65bca..4763c0c 100644
                      self.stale_values.push(*id);
                  }
              }
-@@ -887,7 +915,9 @@ impl Mounter {
+@@ -887,7 +926,9 @@ impl Mounter {
              // An input edits; a pressable takes the keyboard focus as Tab
              // gives it.
              Command::Focus => match view {
@@ -2090,11 +2163,11 @@ index b5a35b3..f4d2442 100644
      fn vsync_gaps_follow_display_timestamps() {
          // The display link fires for refreshes exactly 1/120 s apart, a
 diff --git a/src/text.rs b/src/text.rs
-index 8addef1..bfce528 100644
+index 8addef1..f535a2a 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: reuse detached test views (docs/development/shell-nsh.md).
++// Modified for Kumochi: reuse detached test views and the content fit check (docs/development/shell-nsh.md).
  //! CoreText text engine: typesets on the engine thread, draws on the main
  //! thread from finished `CTLine`s, so every text is laid out once.
 
@@ -2126,6 +2199,15 @@ index 8addef1..bfce528 100644
              // SAFETY: a live buffer of exactly `utf16.len()` UTF-16 units;
              // CFStringCreateWithCharacters copies it.
              unsafe { CFString::with_characters(None, utf16.as_ptr(), utf16.len() as CFIndex) }
+@@ -2177,7 +2188,7 @@ pub(crate) fn overflow_width(
+ /// `LayoutAnimation`'s frames) counts as smaller even where its picture,
+ /// in whole pixels, reaches the box: the text is drawn again at the size it
+ /// stays at.
+-fn cut(content: nsh_core::Bounds<nsh_core::Points>, layer: CGSize) -> bool {
++pub(crate) fn cut(content: nsh_core::Bounds<nsh_core::Points>, layer: CGSize) -> bool {
+     layer.width < (content.origin.x.0 + content.size.width.0) as CGFloat
+         || layer.height < (content.origin.y.0 + content.size.height.0) as CGFloat
+ }
 @@ -5276,6 +5287,46 @@ mod hit_regressions {
          }
      }
@@ -2174,15 +2256,25 @@ index 8addef1..bfce528 100644
      fn bidi_ranges_follow_visual_runs() {
          let (engine, layout) = layout("abc אבג xyz", None);
 diff --git a/src/text/raster.rs b/src/text/raster.rs
-index 53d0616..3b40927 100644
+index 53d0616..18d4ed8 100644
 --- a/src/text/raster.rs
 +++ b/src/text/raster.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: share the detached test fixture (docs/development/shell-nsh.md).
++// Modified for Kumochi: share the detached fixture and release the old picture's clip (docs/development/shell-nsh.md).
  //! Texts painted off the main thread.
  //!
  //! A content layer drawn by its delegate (`drawLayer:inContext:`) is drawn
-@@ -1371,7 +1372,7 @@ pub(super) fn show(layer: &CALayer, raster: &Raster) -> bool {
+@@ -1364,6 +1365,9 @@ pub(super) fn show(layer: &CALayer, raster: &Raster) -> bool {
+     }
+     // SAFETY: an IOSurface is a valid `contents` object.
+     unsafe { layer.setContents(Some(&object)) };
++    if layer.masksToBounds() {
++        layer.setMasksToBounds(false);
++    }
+     true
+ }
+
+@@ -1371,7 +1375,7 @@ pub(super) fn show(layer: &CALayer, raster: &Raster) -> bool {
  pub(crate) const UNIT: CGRect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 1.0));
 
  #[cfg(test)]
@@ -2191,7 +2283,7 @@ index 53d0616..3b40927 100644
      use std::{
          cell::RefCell,
          rc::Rc,
-@@ -2410,7 +2411,7 @@ mod tests {
+@@ -2410,7 +2414,7 @@ mod tests {
      /// The detached AppKit hierarchies of these tests, one at a time: no
      /// window or application ever joins them, and no two tests touch AppKit's
      /// class/object state at once.
@@ -2200,7 +2292,7 @@ index 53d0616..3b40927 100644
          static DETACHED_VIEWS: Mutex<()> = Mutex::new(());
          DETACHED_VIEWS
              .lock()
-@@ -2419,7 +2420,7 @@ mod tests {
+@@ -2419,7 +2423,7 @@ mod tests {
 
      /// A surface with a root that visibility passes treat as shown, without
      /// opening a window. The view hierarchy never leaves the test thread.
@@ -2209,6 +2301,164 @@ index 53d0616..3b40927 100644
          // SAFETY: the marker is used only for a detached hierarchy: the test
          // opens no window, starts no application or event monitor, and keeps
          // every view on this thread.
+@@ -2582,6 +2586,157 @@ mod tests {
+         &**a as *const IOSurfaceRef
+     }
+
++    #[test]
++    fn shrinking_text_above_the_viewport_does_not_leave_its_last_line_visible() {
++        let _guard = detached_views_lock();
++        let engine = CoreTextEngine::default();
++        let surface = mounted_surface();
++        let mut state = State::default();
++        let mut items = Vec::from(create_and_insert(701, 0.0, -64.0, 180.0, 84.0));
++        items.push(positioned_text_item(
++            &engine,
++            701,
++            "one\ntwo\nthree\nfour",
++            4.0,
++        ));
++        submit(&surface, &MountBatch { items }, &mut state);
++        let text = mounted_view(&surface, 701);
++        let layer = text.shown_layer().expect("the text layer");
++        let viewport = layer.superlayer().expect("the viewport");
++        assert!(!layer.masksToBounds(), "ordinary text needs no clip");
++        assert!(
++            alpha_before(&layer_pixels(&viewport), 70),
++            "the last line shows"
++        );
++
++        let items = vec![
++            frame_item(701, 0.0, -64.0, 210.0, 62.0),
++            positioned_text_item(&engine, 701, "one\ntwo\nthree", 96.0),
++        ];
++        submit(&surface, &MountBatch { items }, &mut state);
++        assert!(text.is_stale(), "the shorter text waits above the viewport");
++        assert_eq!(layer.bounds().size.height, 62.0);
++        assert!(
++            !alpha_before(&layer_pixels(&viewport), 70),
++            "the removed line still shows below the new bounds"
++        );
++
++        let items = vec![frame_item(701, 0.0, 0.0, 210.0, 62.0)];
++        submit(&surface, &MountBatch { items }, &mut state);
++        layer.displayIfNeeded();
++        let pixels = layer_pixels(&viewport);
++        assert!(!alpha_before(&pixels, 70));
++        assert!(alpha_from(&pixels, 90), "the replacement shows on return");
++        assert!(!layer.masksToBounds(), "the redraw retired the old picture");
++    }
++
++    #[test]
++    fn a_frame_only_shrink_clips_the_old_picture_until_the_new_raster_arrives() {
++        let _guard = detached_views_lock();
++        let engine = CoreTextEngine::default();
++        let surface = mounted_surface();
++        let mut state = State::default();
++        let mut items = Vec::from(create_and_insert(703, 0.0, -64.0, 180.0, 84.0));
++        let old = positioned_text_item(&engine, 703, "a\nb\nc\nd", 96.0);
++        items.push(old.clone());
++        submit(&surface, &MountBatch { items }, &mut state);
++        let text = mounted_view(&surface, 703);
++        let layer = text.shown_layer().expect("the text layer");
++        let viewport = layer.superlayer().expect("the viewport");
++        assert!(alpha_from(&layer_pixels(&viewport), 90));
++
++        for height in [40.0, 62.0] {
++            let items = vec![frame_item(703, 0.0, -64.0, 180.0, height)];
++            submit(&surface, &MountBatch { items }, &mut state);
++            assert!(!text.is_stale(), "only the frame changed");
++            assert!(!alpha_from(&layer_pixels(&viewport), 90));
++        }
++        submit(&surface, &MountBatch { items: vec![old] }, &mut state);
++        assert!(!alpha_from(&layer_pixels(&viewport), 90));
++
++        let items = vec![
++            frame_item(703, 0.0, 0.0, 180.0, 84.0),
++            positioned_text_item(&engine, 703, "new", 4.0),
++        ];
++        submit(&surface, &MountBatch { items }, &mut state);
++        let pixels = layer_pixels(&viewport);
++        assert!(alpha_before(&pixels, 70));
++        assert!(!alpha_from(&pixels, 90));
++        assert!(!layer.masksToBounds(), "the fresh raster needs no clip");
++    }
++
++    #[test]
++    fn narrowing_unchanged_lines_keeps_the_picture_without_a_clip() {
++        let _guard = detached_views_lock();
++        let engine = CoreTextEngine::default();
++        let surface = mounted_surface();
++        let mut state = State::default();
++        let mut items = Vec::from(create_and_insert(704, 0.0, 0.0, 180.0, 32.0));
++        let mut label = positioned_text_item(&engine, 704, "same", 4.0);
++        if let MountItem::Text { content, .. } = &mut label {
++            content.size.width = Points(176.0);
++        }
++        items.push(label.clone());
++        submit(&surface, &MountBatch { items }, &mut state);
++        let layer = mounted_view(&surface, 704).shown_layer().unwrap();
++        let old = layer_contents(&layer).expect("the initial picture");
++        if let MountItem::Text { content, .. } = &mut label {
++            content.size.width = Points(100.0);
++        }
++        let items = vec![frame_item(704, 0.0, 0.0, 104.0, 32.0), label.clone()];
++        submit(&surface, &MountBatch { items }, &mut state);
++        assert_eq!(layer_contents(&layer), Some(old));
++        assert!(!layer.masksToBounds(), "the same lines need no clip");
++
++        surface.live_resize(true);
++        if let MountItem::Text { content, .. } = &mut label {
++            content.size.width = Points(80.0);
++        }
++        let items = vec![frame_item(704, 0.0, 0.0, 84.0, 32.0), label];
++        submit(&surface, &MountBatch { items }, &mut state);
++        assert_eq!(layer.bounds().size.width, 84.0);
++        assert_eq!(layer_contents(&layer), Some(old));
++        assert!(!layer.masksToBounds(), "placed after the text batch");
++        surface.live_resize(false);
++        assert_eq!(layer_contents(&layer), Some(old));
++        assert!(!layer.masksToBounds(), "after the drag ends");
++    }
++
++    #[test]
++    fn a_column_shrinking_to_the_left_of_the_viewport_cannot_overpaint_its_neighbor() {
++        let _guard = detached_views_lock();
++        let engine = CoreTextEngine::default();
++        let surface = mounted_surface();
++        let mut state = State::default();
++        let mut items = Vec::from(create_and_insert(705, -64.0, 0.0, 180.0, 32.0));
++        let old = positioned_text_item(&engine, 705, "wide", 96.0);
++        items.push(old.clone());
++        submit(&surface, &MountBatch { items }, &mut state);
++        let text = mounted_view(&surface, 705);
++        let viewport = text.shown_layer().unwrap().superlayer().unwrap();
++        assert!(alpha_before(&layer_pixels(&viewport), 70));
++
++        let items = vec![frame_item(705, -64.0, 0.0, 80.0, 32.0)];
++        submit(&surface, &MountBatch { items }, &mut state);
++        assert!(!text.is_stale(), "still visible, only the width changed");
++        assert!(!alpha_before(&layer_pixels(&viewport), 70));
++
++        let label = positioned_text_item(&engine, 705, "new", 4.0);
++        let items = vec![
++            frame_item(705, -64.0, 0.0, 160.0, 32.0),
++            old,
++            frame_item(705, -64.0, 0.0, 62.0, 32.0),
++            label.clone(),
++            label.clone(),
++        ];
++        submit(&surface, &MountBatch { items }, &mut state);
++        assert!(text.is_stale());
++        assert!(!alpha_before(&layer_pixels(&viewport), 70));
++        let items = vec![label];
++        submit(&surface, &MountBatch { items }, &mut state);
++        assert!(!alpha_before(&layer_pixels(&viewport), 70));
++    }
++
+     /// A hidden text already marked stale keeps its new text and layout but
+     /// must not keep the atlas its unshown raster pins. Its visible sibling
+     /// in the same batch shows that atlas normally, and showing the text
 diff --git a/src/synth.rs b/src/synth.rs
 index c6ec59a..7cb1546 100644
 --- a/src/synth.rs
@@ -5886,11 +6136,11 @@ index 3abd1b5..8bf97bd 100644
 +    }
  }
 diff --git a/src/view.rs b/src/view.rs
-index e582581..6e05231 100644
+index e582581..80342ac 100644
 --- a/src/view.rs
 +++ b/src/view.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: track logical removal (docs/development/shell-nsh.md).
++// Modified for Kumochi: track logical removal and clip retained text (docs/development/shell-nsh.md).
  //! `NshView`: the AppKit view of one node.
  //!
  //! The core lays everything out, so a view never measures itself: it sits
@@ -5913,7 +6163,16 @@ index e582581..6e05231 100644
              modal_exiting: false,
              nav_hidden: false,
              id,
-@@ -1041,6 +1047,7 @@ define_class!(
+@@ -785,6 +791,8 @@ define_class!(
+                 if desired != asynchronous {
+                     layer.setDrawsAsynchronously(desired);
+                 }
++            } else if state.text.is_some() && layer.masksToBounds() {
++                layer.setMasksToBounds(false);
+             }
+         }
+
+@@ -1041,6 +1049,7 @@ define_class!(
                  crate::input::set_state(&surface, &view, nsh_core::tailwind::state::FOCUSED, true);
                  // The stops Tab reaches report it, as inputs do.
                  if view.id() != ROOT_ID && !crate::popup::refocusing() {
@@ -5921,7 +6180,37 @@ index e582581..6e05231 100644
                      surface.event(view.id(), nsh_core::EventKind::Focus, nsh_core::EventPayload::None);
                      // A stop the keyboard or the app focuses scrolls into
                      // view, as a field does; one a click focuses is
-@@ -4123,25 +4130,27 @@ impl NshView {
+@@ -3366,6 +3375,12 @@ impl NshView {
+
+     /// Puts its content layer at `bounds` ([`NshView::content_frame`]).
+     fn set_content_frame(&self, layer: &CALayer, bounds: CGRect) {
++        if self.state().text.is_some() {
++            let old = layer.bounds().size;
++            if bounds.size.height < old.height || bounds.size.width < old.width {
++                layer.setMasksToBounds(true);
++            }
++        }
+         if self.is_leaf_layer() {
+             layer.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
+         } else {
+@@ -3373,6 +3388,16 @@ impl NshView {
+         }
+     }
+
++    pub(crate) fn reusable_text_clip(&self) -> Option<Retained<CALayer>> {
++        let content = self.ivars().content.borrow();
++        let (layer, _) = content.as_deref()?;
++        (layer.masksToBounds()
++            && !self.is_stale()
++            && !layer.needsDisplay()
++            && !crate::text::cut(self.state().text.as_ref()?.content, layer.bounds().size))
++        .then(|| layer.clone())
++    }
++
+     /// The layer its position, transform, opacity and visibility go on:
+     /// a leaf's content layer, or its view's layer.
+     pub(crate) fn shown_layer(&self) -> Option<Retained<CALayer>> {
+@@ -4123,25 +4148,27 @@ impl NshView {
      /// the focus of a view removed from its superview, so a press that
      /// raises (zIndex) the panel it focused would lose it (#3244). Whether
      /// it did: otherwise the caller takes it out and inserts it again.
@@ -5957,7 +6246,7 @@ index e582581..6e05231 100644
          let container = parent.container();
          match Self::stacked_under(parent, &container, before) {
              Some(above) => container.addSubview_positioned_relativeTo(
-@@ -4151,6 +4160,13 @@ impl NshView {
+@@ -4151,6 +4178,13 @@ impl NshView {
              ),
              None => container.addSubview(self.ns()),
          }
