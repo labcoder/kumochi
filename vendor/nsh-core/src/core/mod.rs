@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -4496,6 +4496,27 @@ impl<M: TextEngine> Core<M> {
         // What mounted in the rounds listens already.
         if self.sync_quit_requests() {
             self.commit_round();
+        }
+        if let Some(fallback) = self.components.executor.focus_fallback.take()
+            && self.focus.is_none()
+            && !self.blur_held
+            && !self.mount.iter().any(|item| {
+                matches!(
+                    item,
+                    MountItem::Command {
+                        command: Command::Focus,
+                        ..
+                    }
+                )
+            })
+        {
+            let _entered = self.components.runtime.enter();
+            if crate::element::caught(fallback).is_err() {
+                log::error!("a focus fallback failed");
+            }
+            self.apply_actions();
+            self.commit_round();
+            drop(self.components.executor.focus_fallback.take());
         }
         // Settle relations after late culling, list parking, or overlay unmounts.
         if !self.relators.is_empty() {
