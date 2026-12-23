@@ -62,7 +62,7 @@ impl Capture {
         id: PhysicalKey,
         key: Key,
         edge: Edge,
-        proof: TalkHeld<4>,
+        proof: TalkHeld,
     ) -> Option<Outcome> {
         let slot = self
             .participants

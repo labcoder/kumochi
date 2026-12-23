@@ -76,7 +76,7 @@ leaves it and that Kumochi does no tracking. When the background process still h
 history waiting to be cleaned up, **Your data** says so: the old copies stay on this computer
 until cleanup can run. If shortcut screenshots are unavailable in this
 session, the switch still saves your choice, which may apply after a restart. When available,
-an eligible hold on the default shortcut can include a screenshot if screen sharing is on and
+an eligible hold on the shortcut can include a screenshot if screen sharing is on and
 the selected model supports it.
 Where shortcuts are supported, **Try it here** is only practice: it doesn't open chat,
 record audio or take a screenshot.
