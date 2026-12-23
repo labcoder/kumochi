@@ -178,14 +178,14 @@ impl Behind {
         self.window = untracked(|| open_sheet(display, shown, under, program, drawn));
         self.refused = self.window.is_none();
         if !self.refused {
-            self.pulls.window_opened();
+            self.pulls.sheet_opened();
         }
     }
 
     fn close(&mut self) {
         if let Some(window) = self.window.take() {
             window.close();
-            self.pulls.window_closed();
+            self.pulls.sheet_closed();
         }
     }
 
