@@ -20,7 +20,7 @@ use super::{
     Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, PrivateScene, RedrawPolicy, StepWait, Wait,
     small,
 };
-use crate::coordinator::{Effect, Stale};
+use crate::coordinator::{BuildKey, Effect, Stale};
 use crate::dispatch::DrawRecords;
 use crate::engines::CallId;
 
@@ -28,8 +28,9 @@ pub(super) enum CompleteArgs<'a> {
     Raw(&'a [u8]),
     Checked(DrawRecords, RedrawPolicy),
     Small {
+        build: BuildKey,
         targets: Vec<PrivateScene>,
-        args: &'a [u8],
+        args: Vec<u8>,
     },
 }
 
@@ -189,6 +190,10 @@ impl CallEnd {
         self.error.is_none()
     }
 
+    pub(crate) fn compact_busy(&self) -> bool {
+        matches!(&self.error, Some(CallError::Small(error)) if **error == small::SmallError::Busy)
+    }
+
     /// The tool result for the model: step ids, a field path, a code and any known constraint,
     /// never rejected field values.
     /// It carries the model's ids, so it's never logged.
@@ -228,6 +233,7 @@ impl CallEnd {
             }
             text.push_str(&match error {
                 CallError::Step(error) => error.tool_text(),
+                CallError::Small(error) => error.tool_text(),
                 error => error.to_string(),
             });
             text.push_str(match error {
@@ -243,6 +249,12 @@ impl CallEnd {
                 text = format!("{text}; the picture is {width} by {height} pixels");
             }
             text.push_str(match (self.remaining, error) {
+                (_, CallError::Step(step))
+                    if self.small.is_some()
+                        && step.code == ErrorCode::OverBudget(Budget::VisibleScenes) =>
+                {
+                    "; Ask the user to close a drawing to make room."
+                }
                 (Remaining::Nothing, _) => SPENT_HINT,
                 (
                     Remaining::Calls,
@@ -455,11 +467,38 @@ impl Drawing {
                 self.calls[at].redraw.get_or_insert(redraw);
                 self.intake_checked(at, args, out)
             }
-            CompleteArgs::Small { targets, args } => {
-                let Some(records) = self.small_records(at, &targets, args, out) else {
-                    return Ok(());
-                };
-                self.intake_checked(at, records, out)
+            CompleteArgs::Small {
+                build,
+                targets,
+                args,
+            } => {
+                self.calls[at].small = Some(Vec::new());
+                let cut_owed = self.cut_pending()
+                    || self.clearing
+                    || self
+                        .queue
+                        .iter()
+                        .any(|job| matches!(job, Job::Cut { .. } | Job::Unseen { .. }));
+                let can_wait = cut_owed
+                    && args.len() <= crate::dispatch::MAX_ARGS
+                    && !self
+                        .queue
+                        .iter()
+                        .any(|job| matches!(job, Job::Small { .. }));
+                if self.settled() && !self.clearing || can_wait {
+                    self.enqueue(
+                        Job::Small {
+                            build,
+                            call: id,
+                            targets,
+                            args,
+                        },
+                        out,
+                    );
+                } else {
+                    self.end(at, Some(small::SmallError::Busy.call_error()), out);
+                }
+                return Ok(());
             }
         };
         self.enqueue(
@@ -471,6 +510,32 @@ impl Drawing {
             out,
         );
         Ok(())
+    }
+
+    pub(super) fn intake_small(
+        &mut self,
+        at: usize,
+        targets: &[PrivateScene],
+        args: &[u8],
+        out: &mut Output,
+    ) {
+        let Some(records) = self.small_records(at, targets, args, out) else {
+            return;
+        };
+        let run = self.calls[at].run;
+        let call = self.calls[at].id.clone();
+        let queued = self.queue.len();
+        let after_records = self.intake_checked(at, records, out);
+        self.enqueue(
+            Job::Finish {
+                run,
+                call,
+                error: after_records.then_some(CallError::Token(TokenError::AfterRecords)),
+            },
+            out,
+        );
+        let added = self.queue.len() - queued;
+        self.queue.rotate_right(added);
     }
 
     fn intake_checked(&mut self, at: usize, args: DrawRecords, out: &mut Output) -> bool {
@@ -498,27 +563,22 @@ impl Drawing {
         args: &[u8],
         out: &mut Output,
     ) -> Option<DrawRecords> {
-        self.calls[at].small = Some(Vec::new());
         let call = &self.calls[at];
-        let Some(tag) = self
-            .author_of(call.run)
-            .tag()
-            .filter(|_| self.settled() && !self.clearing)
-        else {
+        let Some(tag) = self.author_of(call.run).tag() else {
             self.end(at, Some(small::SmallError::Busy.call_error()), out);
             return None;
         };
         let name = WireId::try_from(format!("small-{}-{}", call.run.0, call.id.as_str()))
             .expect("the run and host draw call form a bounded scene id");
         let current = if self.small_targets(call.thread, tag) == targets {
-            match targets {
-                [] => Ok(None),
-                [target] => self
-                    .live(target.scene)
-                    .map(|index| Some(&self.scenes[index].state))
-                    .ok_or(small::SmallError::StaleTarget),
-                _ => Err(small::SmallError::AmbiguousTarget),
-            }
+            targets
+                .iter()
+                .map(|target| {
+                    self.live(target.scene)
+                        .map(|index| &self.scenes[index].state)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(small::SmallError::StaleTarget)
         } else {
             Err(small::SmallError::StaleTarget)
         };
@@ -936,7 +996,8 @@ impl Drawing {
         if let Some(rest) = state.and_then(|state| state.without_lone_anims(&step)) {
             step = rest;
         }
-        if self.make_room_for_write(existing, out) {
+        let small = self.calls[at].small.is_some();
+        if !small && self.make_room_for_write(existing, out) {
             let call = &mut self.calls[at];
             call.redraw = Some(RedrawPolicy::Legacy);
             self.queue.push_front(Job::Record {
@@ -969,13 +1030,12 @@ impl Drawing {
         }
         kumochi_scene::refuse_three_dimensional(&step)?;
         let author = self.author_of(run);
-        // Before any budget: how much a hidden scene holds is never the reason it hears.
+        // Refuse a direct reference to a hidden scene before evaluating its budget.
         if let Some(held) = existing.and_then(|scene| self.live(scene))
             && self.scenes[held].author.hides_from(&author)
         {
             return Err(in_step(&step, ErrorCode::SceneCleared));
         }
-        let small = self.calls[at].small.is_some();
         if !small && self.crowded_out(at, &step, &author)? {
             let job = Job::Record {
                 run,
@@ -1086,7 +1146,7 @@ impl Drawing {
             .map_or(super::Author::Public, |ledger| ledger.author.clone())
     }
 
-    /// The visible scenes a run with `author` may learn nothing of.
+    /// The visible scenes whose contents are hidden from a run with `author`.
     pub(super) fn hidden_from(&self, author: &super::Author) -> Vec<SceneId> {
         self.scenes
             .iter()
@@ -1361,6 +1421,20 @@ impl Drawing {
         self.end_early(run, id, error, out);
     }
 
+    /// Forgets an unexpanded call from a withdrawn build. It hasn't written a drawing or result.
+    pub(crate) fn withdraw_small(&mut self, build: BuildKey) -> Option<CallId> {
+        let queued = self
+            .queue
+            .iter()
+            .position(|job| matches!(job, Job::Small { build: owner, .. } if *owner == build))?;
+        let Some(Job::Small { call, .. }) = self.queue.remove(queued) else {
+            unreachable!("the queued compact call was just found");
+        };
+        let at = self.open_call(build.run, &call)?;
+        self.calls[at].done = true;
+        Some(call)
+    }
+
     /// Ends an open call with `error`: its queued records go, and a step of it still being laid
     /// out or written ends it when that settles.
     pub(super) fn end_early(
@@ -1373,7 +1447,9 @@ impl Drawing {
         self.queue.retain(|job| {
             !matches!(job,
                 Job::Record { run: owner, call, .. } | Job::Reject { run: owner, call, .. }
-                | Job::Finish { run: owner, call, .. } if *owner == run && call == id
+                | Job::Finish { run: owner, call, .. }
+                | Job::Small { build: BuildKey { run: owner, .. }, call, .. }
+                if *owner == run && call == id
             )
         });
         let Some(at) = self.open_call(run, id) else {
@@ -1458,7 +1534,9 @@ impl Drawing {
         self.calls.retain(|call| call.run > closed || !call.done);
         self.runs.retain(|ledger| ledger.run > closed);
         self.queue.retain(|job| match job {
-            Job::ReplyText { key, .. } | Job::Work { key, .. } => key.run > closed,
+            Job::ReplyText { key, .. } | Job::Work { key, .. } | Job::Small { build: key, .. } => {
+                key.run > closed
+            }
             Job::Record { run, .. } | Job::Reject { run, .. } | Job::Finish { run, .. } => {
                 *run > closed
             }
@@ -1473,6 +1551,9 @@ impl Drawing {
 
     /// `job` begins a scene or has to wait for the room it just made.
     pub(super) fn waits_for_clear(&self, job: &Job) -> bool {
+        if matches!(job, Job::Small { .. }) {
+            return true;
+        }
         let Job::Record {
             run,
             call,
