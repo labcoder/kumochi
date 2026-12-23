@@ -950,7 +950,12 @@ impl InputState {
             if old != RECT::default() {
                 e.shift_caret(client.left - old.left, client.top - old.top);
             }
+            let settles = resized != 0 && self.multiline() && !self.is_composing();
+            let caret = settles.then(|| self.caret_in_view(e)).flatten();
             e.update(|p| p.client = client, TXTBIT_CLIENTRECTCHANGE | resized);
+            if settles {
+                self.settle_scroll(e, caret);
+            }
         } else if transform_changed {
             // The client rectangle stayed put (e.g. a zoom around the field's
             // origin), but client-to-screen mapping changed for TSF/IME.
@@ -1131,12 +1136,7 @@ impl InputState {
         let viewport = (changed && !composing && config.multiline).then(|| {
             let mut scroll = windows::Win32::Foundation::POINT::default();
             e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-            let (start, end) = e.selection();
-            let client = e.props().client;
-            let follow = self.focused.get()
-                && start == end
-                && (client.top..client.bottom).contains(&e.position(end).y);
-            (scroll, follow.then_some(end))
+            (scroll, self.caret_in_view(e))
         });
         e.update(
             |p| {
@@ -1260,17 +1260,37 @@ impl InputState {
         self.update_client_on(e);
         if let Some((mut scroll, caret)) = viewport {
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-            if let Some(at) = caret {
-                let client = e.props().client;
-                let last = (client.bottom - (line * s).ceil() as i32).max(client.top);
-                let y = e.position(at).y;
-                let dy = y - y.clamp(client.top, last);
-                if dy != 0 {
-                    e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-                    scroll.y = (scroll.y + dy).max(0);
-                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-                }
-            }
+            self.settle_scroll(e, caret);
+        }
+    }
+
+    /// The caret's place in the text, while a focused field shows it.
+    fn caret_in_view(&self, e: &Editor) -> Option<u32> {
+        let (start, end) = e.selection();
+        let client = e.props().client;
+        (self.focused.get()
+            && start == end
+            && (client.top..client.bottom).contains(&e.position(end).y))
+        .then_some(end)
+    }
+
+    /// Fits several lines' scroll to a new layout: moved just enough to show
+    /// the line of `caret`, and never past the last line at the box's bottom.
+    fn settle_scroll(&self, e: &Editor, caret: Option<u32>) {
+        let mut scroll = windows::Win32::Foundation::POINT::default();
+        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+        let mut y = scroll.y;
+        if let Some(at) = caret {
+            let client = e.props().client;
+            let line = line_pitch(&self.config.borrow().style) * self.scale.get().max(0.01);
+            let last = (client.bottom - line.ceil() as i32).max(client.top);
+            let top = e.position(at).y;
+            y += top - top.clamp(client.top, last);
+        }
+        y = y.min(e.scroll_limit()).max(0);
+        if y != scroll.y {
+            scroll.y = y;
+            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
         }
     }
 
