@@ -13,7 +13,7 @@ use crate::speech::Speech;
 use crate::supervise::Played;
 use crate::voice::Reports;
 use crate::voice::pump::Pump;
-use crate::voice::resident::Command;
+pub(crate) use crate::voice::resident::Command;
 use crate::voice::tts::{Engine, TtsError, TtsEvent, TtsHandle};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -37,8 +37,13 @@ struct Rig {
     pump: Pump,
 }
 
-/// A loaded Supertonic beside a Phonon that nothing has loaded.
-fn rig() -> Rig {
+/// A loaded voice whose requests the test answers, and its owner's two ends.
+pub(crate) fn resident() -> (
+    Arc<Resident>,
+    Played<Speech>,
+    mpsc::UnboundedSender<Command>,
+    mpsc::UnboundedReceiver<Command>,
+) {
     let (speech, requests) = SpeechHandle::detached();
     let (owner, commands) = mpsc::unbounded_channel();
     let voice = Arc::new(Resident {
@@ -53,14 +58,14 @@ fn rig() -> Rig {
         admission: Mutex::default(),
         commands: owner.downgrade(),
     });
-    let shown = SupertonicVoice::fixture(Some(Arc::clone(&voice)));
-    let tts = TtsHandle::spawn_voices(
-        Handle::current(),
-        Reports::new().0,
-        Some(shown),
-        |_: &Path| Ok(English1),
-    )
-    .expect("TTS starts");
+    (voice, requests, owner, commands)
+}
+
+/// A loaded Supertonic beside a Phonon that nothing has loaded.
+fn rig() -> Rig {
+    let (voice, requests, owner, commands) = resident();
+    let tts = TtsHandle::spawn_with(Handle::current(), Reports::new().0, |_: &Path| Ok(English1))
+        .expect("TTS starts");
     Rig {
         voice,
         requests,
@@ -72,6 +77,7 @@ fn rig() -> Rig {
 
 impl Rig {
     fn say(&mut self, segment: u32, text: &str, language: SpokenLanguage) {
+        self.pump.set_supertonic(Some(&self.voice));
         self.pump.speak(
             RUN,
             SegmentId(segment),
@@ -145,11 +151,11 @@ async fn a_reply_in_another_language_is_spoken_by_supertonic() {
 }
 
 #[tokio::test]
-async fn english_never_goes_to_supertonic_and_a_retired_voice_leaves_the_reply_as_text() {
+async fn english_never_goes_to_supertonic_and_no_voice_leaves_the_reply_as_text() {
     let mut rig = rig();
     rig.say(0, "Hello.", English);
     assert_eq!(rig.event().await, failed(0, TtsError::NotLoaded));
-    rig.voice.lost();
+    rig.pump.set_supertonic(None);
     rig.pump.speak(
         RunId(2),
         SegmentId(0),
@@ -213,4 +219,27 @@ async fn a_stopped_speak_is_let_go_and_the_next_one_goes_ahead() {
             total: 1
         }
     );
+}
+
+/// A reply holds the voice it was given, so one retired since then is sent no more words, and words
+/// it was already making aren't heard.
+#[tokio::test]
+async fn a_retired_voice_takes_no_more_words_and_its_last_ones_are_dropped() {
+    let mut rig = rig();
+    rig.say(0, "Uno.", Spanish);
+    let (_, late) = timeout(WAIT, rig.requests.recv())
+        .await
+        .expect("a Speak in time")
+        .expect("a Speak");
+    rig.voice.lost();
+    late.send(Ok((spoken(RATE, 9), Generation(0)))).ok();
+    assert_eq!(rig.event().await, failed(0, TtsError::Synthesis));
+
+    let voice = Arc::clone(&rig.voice);
+    let refused = timeout(WAIT, voice.speak("Dos.".to_owned(), Spanish)).await;
+    assert_eq!(
+        refused.expect("refused at once"),
+        Err(SpeechError::WorkerLost)
+    );
+    assert!(rig.requests.try_recv().is_err(), "nothing more was sent");
 }

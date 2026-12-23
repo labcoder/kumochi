@@ -128,8 +128,7 @@ fn start_voice(
     let (supertonic_reports, supertonic_heard) = Reports::new();
     let supertonic = (SUPERTONIC_ENABLED && windows_x64)
         .then(|| Supertonic::start(exe.to_path_buf(), Arc::clone(jobs), supertonic_reports));
-    let shown = supertonic.as_ref().map(Supertonic::voice);
-    let tts = TtsHandle::spawn(runtime, tts_reports, shown)
+    let tts = TtsHandle::spawn(runtime, tts_reports)
         .inspect_err(|error| {
             tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");
         })

@@ -907,6 +907,76 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
     }
 }
 
+/// A loaded voice isn't spoken with until its install is recorded, and Play waits for the voice of
+/// the language it speaks, however ready the English one is.
+#[tokio::test]
+async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
+    use crate::voice::installer::{Durable, Installer};
+    use crate::voice::supertonic::Supertonic;
+    use crate::voice::supertonic::tests::{Command, resident};
+
+    let part = VoicePart::SpokenRepliesMultilingual;
+    let scratch = Scratch::new("voice-uncommitted");
+    seed_voice_settings(&scratch, "spoken_language = \"es\"");
+    let mut brain = test_support::brain(&scratch, "");
+    let (reports, heard) = Reports::new();
+    let tts = TtsHandle::spawn_with(tokio::runtime::Handle::current(), reports, |_: &Path| {
+        Ok(Silence)
+    })
+    .expect("the owner thread starts");
+    let (voice, _requests, commands, mut asked) = resident();
+    brain.attach_voice(
+        PathBuf::new(),
+        &[],
+        (
+            None,
+            Some(tts),
+            None,
+            Some(Supertonic::fixture(commands, voice)),
+        ),
+        [Reports::new().1, heard, Reports::new().1, Reports::new().1],
+        held_fetch().0,
+    );
+    let installed = Durable::Installed;
+    let (started, effects) = Installer::start(
+        [Durable::Absent, installed, Durable::Absent, installed],
+        [Ok(true); VoicePart::COUNT],
+        [false, true, false, true],
+        &[],
+        false,
+    );
+    brain
+        .voice_op(
+            |current| {
+                *current = started;
+                effects
+            },
+            None,
+        )
+        .expect("both voices load");
+    let english = tokio::time::timeout(super::PATIENCE, runtime_voice::next(&mut brain.voice))
+        .await
+        .expect("the English voice loads");
+    brain.voice_event(english, None).expect("reported");
+    let ready = |brain: &Brain| {
+        let voice = brain.voice.as_ref().expect("attached");
+        voice.supertonic_ready().is_some()
+    };
+    assert!(!ready(&brain), "loaded, with its install still open");
+    assert_eq!(brain.preview_sentence(), None);
+
+    let Ok(Command::Load(_, ask)) = asked.try_recv() else {
+        panic!("the other languages' voice is asked to load");
+    };
+    let event = LoadEvent::Loaded;
+    brain
+        .voice_event(Event::Report(part, LoadReport { ask, event }), None)
+        .expect("reported");
+    assert!(ready(&brain));
+    let play = brain.preview_sentence();
+    assert_eq!(play.as_deref(), Some("Hola, así sueno cuando hablo."));
+}
+
 #[tokio::test]
 async fn ready_spoken_replies_speak_only_once_talk_back_is_on() {
     let scratch = Scratch::new("voice-talk-back");

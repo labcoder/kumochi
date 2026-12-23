@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::gpu::Resident;
+use super::supertonic;
 use super::tts::{Speak, TtsError, TtsEvent, TtsHandle};
 
 /// TTS events one Speak's channel holds before the TTS thread parks [guess].
@@ -57,6 +58,9 @@ pub(crate) struct Pump {
     /// The GPU voice the run speaks with, or `None` for the CPU's. Weak: only the voice's owner
     /// keeps it, and its container, alive.
     gpu: Option<Weak<Resident>>,
+    /// The CPU voice for what Phonon can't speak, as the runtime last found it. Weak for the same
+    /// reason.
+    supertonic: Option<Weak<supertonic::Resident>>,
     /// Whether any of the run's audio was forwarded, after which it never changes voice.
     heard: bool,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
@@ -88,6 +92,7 @@ impl Pump {
             run: None,
             language: SpokenLanguage::default(),
             gpu: None,
+            supertonic: None,
             heard: false,
             credit: 0,
             active: None,
@@ -97,6 +102,11 @@ impl Pump {
 
     pub(crate) fn set_output(&mut self, output: OutputMode) {
         self.output = output;
+    }
+
+    /// The voice the next Speaks use for what Phonon can't speak.
+    pub(crate) fn set_supertonic(&mut self, voice: Option<&Arc<supertonic::Resident>>) {
+        self.supertonic = voice.map(Arc::downgrade);
     }
 
     /// The TTS handle the pump reads, for loads and unloads.
@@ -141,6 +151,7 @@ impl Pump {
                     language: self.language,
                     out,
                     gpu: gpu.flatten(),
+                    supertonic: self.supertonic.as_ref().and_then(Weak::upgrade),
                 };
                 let sent = self.tts.try_speak(speak).is_ok();
                 if !sent {

@@ -9,19 +9,18 @@ use kumochi_protocol::message::SpokenLanguage;
 use tokio::sync::watch;
 
 use super::LoadEvent;
-use super::resident::{Owner, Shown, Worker};
+use super::resident::{Owner, Worker};
 use crate::platform::Job;
 use crate::speech::{NativeError, SpeechError, SpeechHandle, SpeechSupervisor};
 use crate::supervise::Generation;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The rate `tts.json`, whose hash is pinned, sets for every Speak.
 const RATE: u32 = 44_100;
 
 pub(crate) type Supertonic = Owner<SpeechWorker>;
-pub(crate) type SupertonicVoice = Shown<SpeechWorker>;
 pub(crate) type Resident = super::resident::Resident<SpeechWorker>;
 
 /// A speech worker, with the folder its native libraries are staged from.
@@ -61,13 +60,22 @@ impl Worker for SpeechWorker {
 }
 
 impl Resident {
-    /// Speaks `text` whole. An answer that isn't about the text itself retires the voice.
+    /// Speaks `text` whole. A retired voice is sent nothing, and an answer that comes after it
+    /// retired is dropped. An answer that isn't about the text itself retires the voice.
     pub(crate) async fn speak(
         &self,
         text: String,
         language: SpokenLanguage,
     ) -> Result<Vec<i16>, SpeechError> {
-        match self.voice.speech.speak(text, language).await {
+        let spoken = {
+            let admission = self.admission();
+            if !self.takes_speaks(&admission) {
+                return Err(SpeechError::WorkerLost);
+            }
+            self.voice.speech.speak(text, language)
+        };
+        match spoken.await {
+            Ok(_) if !self.usable() => Err(SpeechError::WorkerLost),
             Ok((rate, pcm)) if rate == self.rate => Ok(pcm),
             Ok(_) => Err(NativeError::Synthesis.into()),
             Err(error) => {
