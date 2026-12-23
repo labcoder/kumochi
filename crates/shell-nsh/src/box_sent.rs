@@ -8,28 +8,28 @@ use nsh_core::InputSplice;
 pub(super) enum Sent {
     /// They still begin the draft, whole: this many UTF-16 units.
     Whole(u32),
-    /// Every one was replaced or erased: the draft is new words, whatever they are.
+    /// Every one was replaced: the draft is new words, whatever they are.
     Replaced,
     /// Some were changed, or words went in before them.
     Broken,
-    /// An edit didn't say what it replaced.
+    /// An edit didn't say what it replaced, and none before it had changed them.
     Unknown,
 }
 
 impl Sent {
-    /// After an edit that made `text` of `before`, by `splice` if the field said.
-    pub(super) fn after(self, before: &str, text: &str, splice: Option<InputSplice>) -> Self {
+    /// After an edit of a text of `before` UTF-16 units, by `splice` if the field said. What an
+    /// edit showed of the sent words stays shown: one that says nothing never undoes it.
+    pub(super) fn after(self, before: u32, splice: Option<InputSplice>) -> Self {
         match (self, splice) {
-            (Self::Replaced, _) => Self::Replaced,
-            _ if text.is_empty() => Self::Replaced,
-            (_, None) => Self::Unknown,
+            (Self::Replaced, _) => self,
             (Self::Whole(sent), Some(edit)) if edit.start >= sent => self,
             (Self::Whole(sent), Some(edit)) if edit.start == 0 && edit.end >= sent => {
                 Self::Replaced
             }
             (Self::Whole(_), Some(_)) => Self::Broken,
-            (_, Some(edit)) if edit.start == 0 && edit.end == units(before) => Self::Replaced,
-            _ => self,
+            (_, Some(edit)) if edit.start == 0 && edit.end == before => Self::Replaced,
+            (Self::Whole(_) | Self::Unknown, None) => Self::Unknown,
+            (Self::Broken | Self::Unknown, _) => self,
         }
     }
 }

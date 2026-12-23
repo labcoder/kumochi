@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use super::NoScreen;
 use crate::context::{Screen, ScreenClass};
 use crate::coordinator::{CaptureKey, HoldKey};
+use crate::runtime::screen_gate::{Consent, picture_gate};
 use crate::runtime::{Full, Link};
 use crate::screen::{
     CaptureDeadline, Closed, Generation, HoldClient, MAX_TTL, Refusal, ReleaseInk, ScreenContext,
@@ -578,7 +579,7 @@ impl crate::runtime::Brain {
         if notice != hold.armed_notice || notice != self.holds.notice {
             return Err(NoScreen::Unoffered);
         }
-        if let ScreenHolds::Off(off) = self.offered().0 {
+        if let Err(off) = self.offered().0.for_hold() {
             return Err(NoScreen::Gate(off));
         }
         let armed = hold
@@ -624,16 +625,19 @@ impl crate::runtime::Brain {
         Ok(())
     }
 
-    /// Whether a screen hold for `recipient` may show the model the screen now, or why not.
+    /// Whether a screen hold for `recipient`, or a typed message that asks, may show the model the
+    /// screen now, or why not.
     pub(super) fn display_gate(
         &self,
         recipient: Option<(ConnectionKind, &ModelSlug)>,
     ) -> ScreenHolds {
-        crate::runtime::screen_gate::picture_gate(
+        let typed = self.holds.typed.on() && self.show_screen_settled_off();
+        let consent = Consent::new(self.show_screen_enabled(), typed);
+        picture_gate(
             &self.coordinator,
             recipient,
             self.holds.can_capture_display(),
-            self.show_screen_enabled(),
+            consent,
         )
     }
 }

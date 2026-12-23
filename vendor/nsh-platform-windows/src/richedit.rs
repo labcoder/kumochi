@@ -1104,9 +1104,10 @@ impl Editor {
     }
 
     /// The farthest the text scrolls down (pixels): the last line at the
-    /// client rectangle's bottom. From the services' own scroll range, the
-    /// one `EM_SETSCROLLPOS` clamps to, so it holds at any display scale
-    /// (a measurement through the screen's DC fell short at HiDPI, #3200).
+    /// client rectangle's bottom. From the services' own scroll range, so it
+    /// holds at any display scale (a measurement through the screen's DC fell
+    /// short at HiDPI, #3200). `EM_SETSCROLLPOS` clamps only to the text's
+    /// height, which leaves the box empty.
     pub(crate) fn scroll_limit(&self) -> i32 {
         let (min, max, _, page) = self.vscroll();
         let page = if page > 0 {

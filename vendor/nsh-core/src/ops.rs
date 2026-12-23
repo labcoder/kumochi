@@ -1509,6 +1509,14 @@ impl std::fmt::Debug for EventPayload {
                         .field("path_count", &paths.len())
                         .field("failed", &error.is_some())
                         .finish(),
+                    // An input's text is the user's: its length (Modified for Kumochi).
+                    Self::Text { text, count, stamp, splice } => f
+                        .debug_struct("Text")
+                        .field("len", &text.len())
+                        .field("count", count)
+                        .field("stamp", stamp)
+                        .field("splice", splice)
+                        .finish(),
                     $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
                     $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
                         $(.field(stringify!($field), $field))+.finish(),)+
@@ -1521,7 +1529,7 @@ impl std::fmt::Debug for EventPayload {
             Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
             Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
             PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
-            Error { message }, Text { text, count, stamp, splice }, FileDropAt { uris, page_position },
+            Error { message }, FileDropAt { uris, page_position },
             Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
             Native { name, data },
         )
@@ -3755,10 +3763,12 @@ impl InputSplice {
             Some(i64::from(edit.inserted) - i64::from(edit.end.checked_sub(edit.start)?))
         };
         let inserted = i64::from(end.checked_sub(start)?) + grown(self)? + grown(next)?;
+        let inserted = u32::try_from(inserted).ok()?;
+        start.checked_add(inserted)?;
         Some(Self {
             start,
             end,
-            inserted: u32::try_from(inserted).ok()?,
+            inserted,
         })
     }
 }

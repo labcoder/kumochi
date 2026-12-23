@@ -954,7 +954,12 @@ impl InputState {
             if old != RECT::default() {
                 e.shift_caret(client.left - old.left, client.top - old.top);
             }
+            let settles = resized != 0 && self.multiline() && !self.is_composing();
+            let caret = settles.then(|| self.caret_in_view(e)).flatten();
             e.update(|p| p.client = client, TXTBIT_CLIENTRECTCHANGE | resized);
+            if settles {
+                self.settle_scroll(e, caret);
+            }
         } else if transform_changed {
             // The client rectangle stayed put (e.g. a zoom around the field's
             // origin), but client-to-screen mapping changed for TSF/IME.
@@ -1135,12 +1140,7 @@ impl InputState {
         let viewport = (changed && !composing && config.multiline).then(|| {
             let mut scroll = windows::Win32::Foundation::POINT::default();
             e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-            let (start, end) = e.selection();
-            let client = e.props().client;
-            let follow = self.focused.get()
-                && start == end
-                && (client.top..client.bottom).contains(&e.position(end).y);
-            (scroll, follow.then_some(end))
+            (scroll, self.caret_in_view(e))
         });
         e.update(
             |p| {
@@ -1264,17 +1264,37 @@ impl InputState {
         self.update_client_on(e);
         if let Some((mut scroll, caret)) = viewport {
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-            if let Some(at) = caret {
-                let client = e.props().client;
-                let last = (client.bottom - (line * s).ceil() as i32).max(client.top);
-                let y = e.position(at).y;
-                let dy = y - y.clamp(client.top, last);
-                if dy != 0 {
-                    e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-                    scroll.y = (scroll.y + dy).max(0);
-                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-                }
-            }
+            self.settle_scroll(e, caret);
+        }
+    }
+
+    /// The caret's place in the text, while a focused field shows it.
+    fn caret_in_view(&self, e: &Editor) -> Option<u32> {
+        let (start, end) = e.selection();
+        let client = e.props().client;
+        (self.focused.get()
+            && start == end
+            && (client.top..client.bottom).contains(&e.position(end).y))
+        .then_some(end)
+    }
+
+    /// Fits several lines' scroll to a new layout: moved just enough to show
+    /// the line of `caret`, and never past the last line at the box's bottom.
+    fn settle_scroll(&self, e: &Editor, caret: Option<u32>) {
+        let mut scroll = windows::Win32::Foundation::POINT::default();
+        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+        let mut y = scroll.y;
+        if let Some(at) = caret {
+            let client = e.props().client;
+            let line = line_pitch(&self.config.borrow().style) * self.scale.get().max(0.01);
+            let last = (client.bottom - line.ceil() as i32).max(client.top);
+            let top = e.position(at).y;
+            y += top - top.clamp(client.top, last);
+        }
+        y = y.min(e.scroll_limit()).max(0);
+        if y != scroll.y {
+            scroll.y = y;
+            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
         }
     }
 
@@ -4179,6 +4199,76 @@ mod tests {
         config(&surface, &view, &cfg);
         assert_eq!(scrolled(&input), 0);
         assert_eq!(input.selection(), (end, end));
+        destroyed(&surface);
+    }
+
+    /// Gives the field a text size, then the height its layout takes there.
+    fn text_size(surface: &Rc<Surface>, view: &NshView, scale: f32, height: f32) {
+        let mut cfg = input_of(view).expect("the draft").config.borrow().clone();
+        cfg.style.font_size = Points(14.0 * scale);
+        cfg.style.line_height = Points(20.0 * scale);
+        config(surface, view, &cfg);
+        resize(view, (460.0, height));
+    }
+
+    /// The pixels left blank under the draft's last line.
+    fn blank_below(input: &InputState, scale: f32) -> i32 {
+        let last = editor(input).position(input.units().len() as u32).y;
+        input.client().bottom - (last + (20.0 * scale) as i32)
+    }
+
+    fn check_filled_box(from: (f32, f32), to: (f32, f32)) {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, from.0, from.1);
+        assert_eq!(blank_below(&input, from.0), 0, "at {from:?}");
+        text_size(&surface, &view, to.0, to.1);
+        assert!(scrolled(&input) > 0);
+        assert_eq!(blank_below(&input, to.0), 0, "{from:?} to {to:?}");
+        char_input(&surface, "x");
+        assert_eq!(input.text(), format!("{words}x"));
+        assert_eq!(blank_below(&input, to.0), 0, "typed at {to:?}");
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_fills_its_box_after_text_shrinks() {
+        check_filled_box((1.5, 120.0), (1.0, 120.0));
+        check_filled_box((1.5, 120.0), (1.0, 80.0));
+    }
+
+    #[test]
+    fn a_draft_fills_a_box_that_grows_with_its_text() {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(5);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, 1.0, 80.0);
+        assert_eq!(scrolled(&input), 0);
+        text_size(&surface, &view, 1.5, 115.0);
+        assert!(scrolled(&input) > 0);
+        assert_eq!(blank_below(&input, 1.5), 0);
+        destroyed(&surface);
+        check_filled_box((1.0, 80.0), (1.5, 120.0));
+    }
+
+    #[test]
+    fn a_draft_scrolled_off_its_caret_moves_only_to_fill_its_box() {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, 1.5, 120.0);
+        scroll_to(&view, Points(40.0));
+        text_size(&surface, &view, 1.0, 80.0);
+        assert_eq!(scrolled(&input), 40);
+        text_size(&surface, &view, 1.5, 120.0);
+        input.send(EM_SETSEL, 0, 0);
+        process(&surface, &view, &input);
+        scroll_to(&view, Points(360.0));
+        assert_eq!(blank_below(&input, 1.5), 0);
+        text_size(&surface, &view, 1.0, 120.0);
+        assert_eq!(blank_below(&input, 1.0), 0);
+        assert_eq!(input.selection(), (0, 0));
         destroyed(&surface);
     }
 

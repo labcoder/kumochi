@@ -21824,7 +21824,8 @@ mod components {
         assert_eq!(ValueFate::of(2, 1, false), ValueFate::Apply);
     }
 
-    /// A stamped value's Debug and a stamped edit's show no text, and a sensitive input keeps none.
+    /// A stamped value's Debug, a stamped edit's and that of the event that carries an edit show
+    /// no text, and a sensitive input keeps none.
     #[test]
     fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
         let value = crate::StampedValue {
@@ -21851,6 +21852,28 @@ mod components {
              splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) }]"
         );
         assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
+        // The event that carries the edit from the input, and the queue entry that carries it on.
+        let event = crate::element::JsEvent::Event(
+            2,
+            EventKind::ChangeText,
+            EventPayload::Text {
+                text: "SENTINEL-9".into(),
+                count: 1,
+                stamp: 4,
+                splice: Some(crate::InputSplice {
+                    start: 0,
+                    end: 2,
+                    inserted: 10,
+                }),
+            },
+        );
+        let shown = format!("{event:?}");
+        assert_eq!(
+            shown,
+            "Event(2, ChangeText, Text { len: 10, count: 1, stamp: 4, \
+             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) })"
+        );
+        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-9"));
         let mut c = input_core();
         apply(
             &mut c,
@@ -21910,6 +21933,8 @@ mod components {
         // The later edit after it: the text between counts as replaced by itself.
         assert_eq!(edit(0, 1, 2).then(edit(4, 5, 0)), Some(edit(0, 4, 4)));
         assert_eq!(edit(0, 0, u32::MAX).then(edit(1, 1, 1)), None);
+        let last = edit(u32::MAX, u32::MAX, 0);
+        assert_eq!(last.then(edit(u32::MAX, u32::MAX, 1)), None);
         assert_eq!(edit(3, 2, 0).then(edit(0, 0, 1)), None);
     }
 
@@ -78485,7 +78510,11 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
         text: "sk-secret".into(),
         count: 3,
         stamp: 0,
-        splice: None,
+        splice: Some(crate::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 9,
+        }),
     };
     assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
     assert_eq!(

@@ -635,6 +635,12 @@ impl Claude {
         std::mem::take(&mut self.picture_loss)
     }
 
+    /// The generation moved, with no lane to move it.
+    #[cfg(test)]
+    pub(crate) fn lose_pictures_for_tests(&mut self) {
+        self.picture_loss = true;
+    }
+
     /// Claude Code's half of the brain's repair of `default_model`, while a launch would be
     /// admitted: [`policy::DEFAULT_MODEL`] at `Low` when `current` is unset or a Claude Code alias
     /// [`policy::MODELS`] doesn't list. A choice on another connection is never moved.

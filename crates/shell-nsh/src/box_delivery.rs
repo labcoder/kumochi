@@ -127,15 +127,24 @@ impl BoxEditor {
         self.delivery.with(Delivery::invalidate);
         if self.delivery.with(|d| d.composing) {
             // The draft sees a composition's edits as one: what they replaced between them.
+            let Some(last) = self.delivery.with(|d| d.last.replace(edit.clone())) else {
+                return false;
+            };
+            let splice = match (last.splice, edit.splice) {
+                (Some(a), Some(b)) => a.then(b),
+                (None, None) => None,
+                // One said nothing, so the two don't join: what each showed is kept now.
+                (known, next) => {
+                    self.draft
+                        .with_untracked(|draft| self.replaced(draft, &last.text, known));
+                    self.replaced(&last.text, &edit.text, next);
+                    None
+                }
+            };
             self.delivery.with(|d| {
-                let splice = match &d.last {
-                    Some(last) => (last.splice.zip(edit.splice)).and_then(|(a, b)| a.then(b)),
-                    None => edit.splice,
-                };
-                d.last = Some(StampedEdit {
-                    splice,
-                    ..edit.clone()
-                });
+                if let Some(last) = &mut d.last {
+                    last.splice = splice;
+                }
             });
             return false;
         }

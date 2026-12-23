@@ -409,6 +409,49 @@ fn an_erase_before_the_press_leaves_an_appended_draft_to_the_clear() {
     assert_eq!(field.draft.get_untracked(), "pple");
 }
 
+/// An erase stays known however many presses follow it: with the first send still out, the box
+/// is emptied and then typed in and pressed again and again, each press from a new source that
+/// custody refuses as busy. The first send's clear still keeps the new draft whole, though it
+/// begins with the sent word. Mutation: keep what the field erased in a list that later presses
+/// push it out of.
+#[test]
+fn a_clear_keeps_a_retyped_draft_after_many_later_presses() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("a"));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    assert!(field.edited(""));
+    for typed in [
+        "a",
+        "ap",
+        "app",
+        "appl",
+        "apple",
+        "apple ",
+        "apple p",
+        "apple pi",
+        "apple pie",
+    ] {
+        assert!(field.edited(typed));
+        field.press(Seen::default());
+    }
+    assert_eq!(desk.posted.borrow().len(), 10, "an erase and nine presses");
+    let clear = desk.custody.sent(permit, 1, "a".into()).clear;
+    let told = BoxTold::Clear {
+        write: clear.expect("the field is cleared"),
+        sent: "a".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "apple pie");
+}
+
 /// Sent words the field erased stay gone for their clear when another write reaches the field
 /// first: the words that write brought are kept whole, though they begin with the sent ones.
 /// Mutation: forget what the field erased once a write lands.
@@ -518,11 +561,12 @@ fn a_late_clear_removes_only_the_original_sent_range() {
 /// The sent words go only while every edit since the press left them whole at the start of the
 /// field; replaced, the draft is new words and stays, counted as an edit; changed in part, the
 /// clear declines. Ranges count UTF-16 units, so one emoji is two. Mutations: count characters,
-/// take the last edit's range for all of them, or strip a prefix a paste cut into.
+/// take the last edit's range for all of them, strip a prefix a paste cut into, or forget what
+/// an edit showed when the next says nothing.
 #[test]
 fn a_clear_follows_what_each_edit_replaced() {
     let (grin, twice) = ("\u{1F600}", "\u{1F600}\u{1F600}");
-    let rows: [(&str, &[Edit<'_>], Option<u32>, &str); 8] = [
+    let rows: [(&str, &[Edit<'_>], Option<u32>, &str); 9] = [
         // Added after an emoji, and the second of two emoji typed over itself.
         (grin, &[("\u{1F600}!", Some((2, 2, 1)))], Some(1), "!"),
         (twice, &[(twice, Some((2, 4, 2)))], None, twice),
@@ -563,6 +607,9 @@ fn a_clear_follows_what_each_edit_replaced() {
             Some(1),
             "apple",
         ),
+        // One letter of them typed over itself, then an append that said nothing: what the
+        // first edit showed stays shown.
+        ("ab", &[("ab", Some((0, 1, 1))), ("abc", None)], None, "abc"),
     ];
     for (row, (sent, edits, answer, left)) in rows.into_iter().enumerate() {
         assert_eq!(
@@ -590,25 +637,42 @@ fn a_range_that_is_not_the_edit_says_nothing() {
 
 /// A composition's edits reach the draft as one, with what they replaced between them: composed
 /// after the sent words it stays an append, and composed over them the commit is new words
-/// though it spells the same. Mutation: keep only the last marked edit's range.
+/// though it spells the same. When one of them says no range, what the others showed is kept:
+/// only a composition none of whose ranges touched the sent words is decided as before them.
+/// Mutations: keep only the last marked edit's range, or drop the ranges an edit that says
+/// nothing can't join.
 #[test]
 fn a_composition_says_what_all_its_edits_replaced() {
-    for (marks, left) in [
+    for (sent, marks, left) in [
         (
+            "sent",
             [
-                ("sent\u{306B}", (4, 4, 1)),
-                ("sent\u{65E5}\u{672C}", (4, 5, 2)),
+                ("sent\u{306B}", Some((4, 4, 1))),
+                ("sent\u{65E5}\u{672C}", Some((4, 5, 2))),
             ],
             "\u{65E5}\u{672C}",
         ),
-        ([("\u{306B}", (0, 4, 1)), ("sent", (0, 1, 4))], "sent"),
+        (
+            "sent",
+            [("\u{306B}", Some((0, 4, 1))), ("sent", Some((0, 1, 4)))],
+            "sent",
+        ),
+        // Typed over the sent letter, then an edit that says nothing.
+        ("a", [("ap", Some((0, 1, 2))), ("apple", None)], "apple"),
+        // An edit that says nothing, then everything there replaced.
+        ("a", [("ab", None), ("apple", Some((0, 2, 5)))], "apple"),
+        // One sent letter typed over itself, then an edit that says nothing: the clear declines.
+        ("ab", [("ab", Some((0, 1, 1))), ("abc", None)], "abc"),
+        // Added after the sent letter, then an edit that says nothing; and none saying anything.
+        ("a", [("ab", Some((1, 1, 1))), ("abc", None)], "bc"),
+        ("a", [("ap", None), ("apple", None)], "pple"),
     ] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let mut desk = Desk::new();
         let field = desk.mount();
         desk.show(field, 0);
-        assert!(field.edited("sent"));
+        assert!(field.edited(sent));
         field.press(Seen::default());
         desk.settle();
         let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
@@ -616,11 +680,11 @@ fn a_composition_says_what_all_its_edits_replaced() {
         };
         let stamp = field.stamp();
         field.begin_composition();
-        for (text, (start, end, inserted)) in marks {
+        for (text, splice) in marks {
             assert!(!field.native_edit(&nsh_core::StampedEdit {
                 text: text.into(),
                 stamp,
-                splice: Some(InputSplice {
+                splice: splice.map(|(start, end, inserted)| InputSplice {
                     start,
                     end,
                     inserted,
@@ -628,12 +692,12 @@ fn a_composition_says_what_all_its_edits_replaced() {
             }));
         }
         assert!(field.end_composition());
-        let write = desk.custody.sent(permit, 1, "sent".into()).clear;
+        let write = desk.custody.sent(permit, 1, sent.into()).clear;
         desk.editors.told(BoxTold::Clear {
             write: write.expect("the field is cleared"),
-            sent: "sent".into(),
+            sent: sent.into(),
         });
-        assert_eq!(field.draft.get_untracked(), left);
+        assert_eq!(field.draft.get_untracked(), left, "{sent}: {marks:?}");
     }
 }
 
