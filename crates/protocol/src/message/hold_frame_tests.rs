@@ -221,10 +221,11 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::LocalUnsent, 71),
         (ErrorKey::LocalTooLong, 72),
         (ErrorKey::LocalRemote, 73),
+        (ErrorKey::LocalOllamaOld, 74),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalRemote));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalOllamaOld));
 }
 
 #[test]

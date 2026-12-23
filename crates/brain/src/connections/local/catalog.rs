@@ -1,6 +1,7 @@
 //! The local server's model list: one bounded `GET /v1/models` to the loopback endpoint, read
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
-//! how large its context is. Before each run also Ollama's `GET /api/tags`, which says whether a model
+//! how large its context is, then `GET /api/version`, `GET /` and `POST /api/show` where it may be an
+//! Ollama too old to answer. Before each run also Ollama's `GET /api/tags`, which says whether a model
 //! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
 //! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. Settings
 //! reads the first two lists for the user to pick from. No credential or word of the user's is sent,
@@ -13,6 +14,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use kumochi_protocol::constants::OLDEST_OLLAMA;
 use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -47,24 +49,85 @@ pub(crate) enum Listed {
 }
 
 /// What the server at `endpoint` lists for `model`, by its exact id, and the context size its list
-/// gives, if any, within one absolute [`CATALOG_DEADLINE`] and while `fence` stays open.
+/// gives, if any, all within one absolute [`CATALOG_DEADLINE`] and while `fence` stays open.
 ///
 /// # Errors
 /// Why the list wasn't read; see [`Failure`]. A revoked fence ends it as [`Failure::Retired`].
+/// [`Failure::OldOllama`] for a listed model on an Ollama that's [`too_old`], which only a server whose
+/// list gives no size is asked about, since Ollama's never does.
 pub(crate) async fn lists(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     model: &LocalModelId,
 ) -> Result<(Listed, Option<u32>), Failure> {
-    let entries = listed(endpoint, fence, budget, CATALOG_DEADLINE).await?;
-    Ok(
-        match entries.iter().find(|entry| entry.id == model.as_str()) {
-            None => (Listed::No, None),
-            Some(entry) if entry.text_only => (Listed::TextOnly, entry.context),
-            Some(entry) => (Listed::Yes, entry.context),
-        },
-    )
+    let by = Instant::now() + CATALOG_DEADLINE;
+    let entries = listed(endpoint, fence, budget, by).await?;
+    let Some(entry) = entries.iter().find(|entry| entry.id == model.as_str()) else {
+        return Ok((Listed::No, None));
+    };
+    if entry.context.is_none() && too_old(endpoint, fence, budget, by, model).await? {
+        return Err(Failure::OldOllama);
+    }
+    let listed = if entry.text_only {
+        Listed::TextOnly
+    } else {
+        Listed::Yes
+    };
+    Ok((listed, entry.context))
+}
+
+/// Whether the server is an Ollama older than [`OLDEST_OLLAMA`]. Other servers answer Ollama's paths
+/// with a version of their own, so an old one counts only from a server that also greets as Ollama
+/// does and answers the name a run would use for `model` with 500, as those versions do for a name they
+/// can't read. One that gives no version, or none that compares, is taken as new enough.
+///
+/// # Errors
+/// Only [`Failure::Retired`], when `fence` was revoked.
+async fn too_old(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    by: Instant,
+    model: &LocalModelId,
+) -> Result<bool, Failure> {
+    let old = async {
+        let about: About = asked(endpoint, fence, budget, by, Ask::Get("/api/version")).await?;
+        if release(&about.version) >= release(OLDEST_OLLAMA) {
+            return Ok(false);
+        }
+        let greets = |bytes: &[u8]| Some(bytes == b"Ollama is running");
+        if !answer(endpoint, fence, budget, by, Ask::Get("/"), greets).await? {
+            return Ok(false);
+        }
+        let named = serde_json::json!({ "model": local_only(model)?.as_str() }).to_string();
+        let show = Ask::Post("/api/show", named);
+        match asked::<IgnoredAny>(endpoint, fence, budget, by, show).await {
+            Err(Failure::Refused { status }) => Ok(status == 500),
+            shown => shown.map(|_| false),
+        }
+    };
+    match old.await {
+        Err(Failure::Retired) => Err(Failure::Retired),
+        old => Ok(old.unwrap_or(false)),
+    }
+}
+
+/// Ollama's `/api/version`.
+#[derive(Deserialize)]
+struct About {
+    version: String,
+}
+
+/// The three numbers of `version`, whatever follows a `-` or `+`; the highest when it can't be
+/// compared, as a development build's `0.0.0` can't.
+fn release(version: &str) -> [u32; 3] {
+    let numbers = version.split(['-', '+']).next().unwrap_or_default();
+    let numbers: Option<Vec<u32>> = numbers.split('.').map(|part| part.parse().ok()).collect();
+    numbers
+        .and_then(|numbers| numbers.try_into().ok())
+        .filter(|numbers| *numbers != [0; 3])
+        .unwrap_or([u32::MAX; 3])
 }
 
 /// One model a server lists, for the user to pick from.
@@ -252,9 +315,8 @@ async fn listed(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
-    deadline: Duration,
+    by: Instant,
 ) -> Result<Vec<Entry>, Failure> {
-    let by = Instant::now() + deadline;
     let listing: Listing = asked(endpoint, fence, budget, by, Ask::Get("/v1/models")).await?;
     Ok(listing.data.0)
 }
@@ -295,12 +357,25 @@ async fn asked<T: DeserializeOwned>(
     by: Instant,
     ask: Ask,
 ) -> Result<T, Failure> {
+    let json = |bytes: &[u8]| serde_json::from_slice(bytes).ok();
+    answer(endpoint, fence, budget, by, ask, json).await
+}
+
+/// As [`asked`], read by `parse`, which gives `None` for an answer it can't read.
+async fn answer<T>(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    by: Instant,
+    ask: Ask,
+    parse: impl FnOnce(&[u8]) -> Option<T>,
+) -> Result<T, Failure> {
     let read = fence.while_open(async {
         if !budget.reserve() {
             return Err(Failure::Spent);
         }
         let bytes = read(endpoint, fence, by, ask).await?;
-        serde_json::from_slice(&bytes).map_err(|_| Failure::Protocol)
+        parse(&bytes).ok_or(Failure::Protocol)
     });
     // The deadline is polled first, so nothing ready after it passes can still count.
     let ended = tokio::select! {
