@@ -614,6 +614,7 @@ voice-install = Install
 voice-remove = Remove
 voice-download-offline = Connect to the internet to download this model.
 voice-microphone = Microphone
+voice-microphone-help = Which one Kumo hears you with
 voice-microphone-default = System default
 voice-microphone-unknown = Microphone access could not be checked.
 voice-microphone-unasked = Kumochi hasn’t asked for microphone access yet.
@@ -732,7 +733,7 @@ settings-help-empty = Type something, or clear the box.
 settings-help-too-long = Use { $max } characters or fewer.
 settings-help-control = Use plain text, without control characters.
 settings-bar-position = Bar position
-settings-bar-position-help = Or drag the bar along any edge
+settings-bar-position-help = Or drag it along any edge
 settings-bar-position-custom = Custom position
 settings-bar-position-nearest = Nearest preset: { $position }
 settings-show-in-taskbar = Show in the taskbar
@@ -777,6 +778,7 @@ settings-working-quit-warning-help = Quitting interrupts the task.
 # The sign-in switch speaks of the system's own setting: Startup apps on Windows, Login Items on a Mac.
 settings-open-at-login-windows = Open when Windows starts
 settings-open-at-login-macos = Open at login
+settings-open-at-login-help = Starts { $app } when you sign in
 settings-login-refused-windows = Windows said no to that one.
 settings-login-refused-macos = macOS said no to that one.
 settings-login-startup-apps = Turned off in Task Manager's Startup apps. Turn it back on there.
@@ -789,6 +791,8 @@ settings-offline = Reconnect to change settings.
 rename-busy = The assistant's name is still saving. Try again in a moment.
 settings-unavailable = Couldn't send that change. Try again in a moment.
 settings-not-saved = Settings not saved
+# In place of a row's description; the reason is in its tooltip.
+settings-row-not-saved = Not saved. Try again.
 error-settings-refused = Couldn't save that setting. Try again.
 error-config-unreadable = Your settings file can't be read, so changes aren't saved. Repair or delete config.toml, then restart.
 

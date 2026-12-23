@@ -4475,6 +4475,23 @@ fn choose_bar_position(
     }
 }
 
+/// Whether screen readers pass over `id`, by its latest style and properties.
+fn unread(items: &[MountItem], id: NodeId) -> bool {
+    let hidden = |of: fn(&MountItem) -> Option<(NodeId, bool)>| {
+        let mut latest = items.iter().rev().filter_map(of);
+        latest
+            .find(|(node, _)| *node == id)
+            .is_some_and(|(_, hidden)| hidden)
+    };
+    hidden(|item| match item {
+        MountItem::ViewStyle { id, style } => Some((*id, style.hidden)),
+        _ => None,
+    }) || hidden(|item| match item {
+        MountItem::ViewProps { id, props } => Some((*id, props.accessibility.hidden)),
+        _ => None,
+    })
+}
+
 fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes: &[&str]) {
     let order = items
         .iter()
@@ -4510,7 +4527,10 @@ fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes:
     let described_by = access.described_by.expect("the picker has notes");
     let described: Vec<_> = order
         .iter()
-        .filter(|&&id| path_from_root(items, id).contains(&described_by))
+        .filter(|&&id| {
+            let path = path_from_root(items, id);
+            path.contains(&described_by) && !path.iter().any(|&around| unread(items, around))
+        })
         .filter_map(|node| {
             items.iter().rev().find_map(|item| match item {
                 MountItem::Text { id, text, .. } if id == node => Some(&*text.text),
@@ -4531,7 +4551,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
 
-    const HELP: &str = "Or drag the bar along any edge";
+    const HELP: &str = "Or drag it along any edge";
     const CUSTOM: &str = "Custom position";
     const NEAREST: &str = "Nearest preset: Top center";
 
@@ -4544,7 +4564,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     let trigger = labelled(&items, "Bar position");
     core.set_tree_order_tracking(true);
     items.extend(core.commit().expect("initial tree order").items);
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, "Nearest preset: Top left"]);
+    assert_bar_position(&items, trigger, CUSTOM, &["Nearest preset: Top left"]);
 
     let update =
         |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, change: PositionUpdate| {
@@ -4570,7 +4590,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(view, Update::Unsolicited);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST]);
+    assert_bar_position(&items, trigger, CUSTOM, &[NEAREST]);
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a new hint isn't a selection"
@@ -4610,7 +4630,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
     clock.advance_to(clock.now() + Duration::from_millis(200));
     core.run_component_tasks();
     items.extend(core.commit().expect("the save shows").items);
-    assert_bar_position(&items, trigger, "Top center", &[HELP, "Saving…"]);
+    assert_bar_position(&items, trigger, "Top center", &["Saving…"]);
 
     update(
         &mut core,
@@ -4624,7 +4644,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
         &items,
         trigger,
         CUSTOM,
-        &[HELP, NEAREST, "Couldn't save that setting. Try again."],
+        &["Couldn't save that setting. Try again."],
     );
     assert!(
         GENERAL_PRESSES.take().is_empty(),

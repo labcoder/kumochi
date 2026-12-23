@@ -41,7 +41,7 @@ adds Kumochi to the apps Windows opens when you sign in, or takes it off. The sw
 Windows has: if you turned Kumochi off in Task Manager's **Startup apps**, it says so, and you turn
 it back on there. **Kumo’s frame rate** offers **Balanced**
 (every refresh when Kumo has your attention, and slower when it's small beside other things) or **Uncapped** (the display's refresh rate everywhere while Kumo is animating). A setting whose save takes a moment shows **Saving…** in place of its description, and a refused
-save goes back to the saved choice and says why there. Nothing on the page moves meanwhile. The description returns once a save of
+save goes back to the saved choice and says **Not saved. Try again.** there; point at it to see why. Nothing on the page moves meanwhile. The description returns once a save of
 that setting succeeds, or once you edit a refused name. Confirmed changes take effect without restarting.
 
 In the GPUI shell's Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous

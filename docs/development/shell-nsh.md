@@ -644,9 +644,12 @@ Settings is drawn as Paper lays it out, from five more:
   rows use that same rule only above 100% text. The microphone keeps a more compact label
   column at 100% so the system default still fits beside it at the narrowest width.
   A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
-  save does. Saving… or the refusal shows in place of the help, in room the row always keeps for
-  the usual refusals; a longer one shows as Settings not saved, whole in its tooltip and for
-  screen readers. Saving… waits 200 ms, so a quick save changes nothing on screen, and an
+  save does. Saving… or "Not saved. Try again." shows in place of the help, in room the row always
+  keeps for that one line. The reason is in the tooltip, and is what screen readers hear. A row
+  names the texts it keeps more room for, and those show whole: a name's length limit, say, whose
+  answer isn't to try again. What the system itself says of a setting (Startup apps holding Kumochi
+  off, a taskbar that wouldn't change) isn't a save's answer, so it takes the help's line. Saving…
+  waits 200 ms, so a quick save changes nothing on screen, and an
   earlier refusal stays until then or the answer. A refusal shows at once. The help comes back
   when the setting's own state drops the refusal: once a save of it succeeds, or once a name or
   the help box is edited or put back with Esc.
@@ -655,6 +658,8 @@ Settings is drawn as Paper lays it out, from five more:
   while the thumb slides to its end, without the slide under reduced motion.
 - `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger,
   always as big as its biggest title, so a pick never moves what is beside or under it.
+  It lays out every title to know that, so it is for the app's own short, fixed lists. A list that
+  can grow or carries names from outside uses `fitting_dropdown`.
   The microphone and the GitHub repository use `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
   than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
   the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:

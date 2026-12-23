@@ -533,7 +533,7 @@ fn frame_rate(
         text.map(|text| catalog().get(text))
     };
     let help = caption(strings.get(Text::AppearanceKumoRateHelp));
-    let notes = setting::saving_notes(help, status, None);
+    let notes = setting::saving_notes(help, status, []);
     setting::row(label.clone(), notes, move |notes| {
         dropdown(
             label,

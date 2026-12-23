@@ -13,7 +13,8 @@ use super::theme::{Size, length};
 
 /// A dropdown named `label` over `titles`, showing the `chosen` one and reporting the place of
 /// the one a person picks. With none chosen, as when the saved one is gone, it shows
-/// `placeholder`, muted, and screen readers hear it as the value.
+/// `placeholder`, muted, and screen readers hear it as the value. Every title is laid out, for the
+/// app's own short lists: one that can grow or names things from outside is a [`fitting_dropdown`].
 pub(crate) fn dropdown(
     label: String,
     titles: Vec<String>,

@@ -1,6 +1,6 @@
 //! The Voice rows shared by the standalone Settings window and the panel.
 
-use kumochi_protocol::message::{ErrorKey, PartState, SttUnload, UserError};
+use kumochi_protocol::message::{PartState, SttUnload, UserError};
 use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::settings::{
     STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
@@ -475,25 +475,34 @@ fn microphone(
     let disabled = move || {
         read().is_none_or(|mic| mic.busy) || screen.with(|s| s.appearance_generation.is_none())
     };
-    let notes = view()
-        .child(line(move || read()?.current().notice().map(local)))
-        .child(line(move || {
-            let mic = read()?;
-            if let (Some(selected), Observation::Available { devices, .. }) =
-                (mic.selected, mic.observed)
-                && !devices.iter().any(|device| device.id == selected)
-            {
-                return Some(local(Text::VoiceMicrophoneSelectedUnavailable));
-            }
-            None
-        }));
+    let notes = line(move || {
+        let mic = read()?;
+        let gone = match &mic.observed {
+            Observation::Available { devices, .. } => mic
+                .selected
+                .as_ref()
+                .is_some_and(|selected| devices.iter().all(|device| device.id != *selected)),
+            _ => false,
+        };
+        let state = [
+            mic.current().notice(),
+            gone.then_some(Text::VoiceMicrophoneSelectedUnavailable),
+            (mic.failed && !mic.chooses()).then_some(Text::VoiceMicrophoneActionFailed),
+        ];
+        let state: Vec<_> = state.into_iter().flatten().map(local).collect();
+        Some(if state.is_empty() {
+            local(Text::VoiceMicrophoneHelp)
+        } else {
+            state.join("\n")
+        })
+    });
     let status = move || {
         let mic = read()?;
-        let failed = mic.failed.then_some(Text::VoiceMicrophoneActionFailed);
+        let failed = (mic.failed && mic.chooses()).then_some(Text::VoiceMicrophoneActionFailed);
         let text = mic.saving.then_some(Text::SettingsSaving).or(failed);
         text.map(local)
     };
-    let notes = saving_notes(notes, status, None);
+    let notes = saving_notes(notes, status, []);
     let control = move |notes: ElementRef| {
         dynamic(move || match inventory.get() {
             Some((revision, Observation::Available { devices, .. })) => {
@@ -583,7 +592,7 @@ pub(super) fn toggle(
 ) -> impl IntoElement {
     row(
         label.clone(),
-        saving_notes(note, move || feedback(&read()), None),
+        saving_notes(note, move || feedback(&read()), []),
         |notes| {
             switch(
                 label,
@@ -725,10 +734,8 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
         })
     };
     let label = local(Text::VoiceFreeMemory);
-    // The shorter refusal's room, so the label stays beside its picker at large text.
-    let room = catalog().error(&ErrorKey::SettingsRefused.into());
     let help = line(move || (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp)));
-    let notes = saving_notes(help, move || feedback(&read()), Some(room));
+    let notes = saving_notes(help, move || feedback(&read()), []);
     row_with_placement(label.clone(), notes, Placement::Beside, |notes| {
         dropdown(
             label,
@@ -872,6 +879,35 @@ mod tests {
         core.run_component_tasks();
         items.extend(core.commit().map_or_default(|batch| batch.items));
         (core, items)
+    }
+
+    /// The microphone's row where the system blocks it and its settings didn't open.
+    struct Blocked;
+
+    impl Component for Blocked {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let mut screen = unplugged();
+            let voice = Arc::make_mut(screen.voice.as_mut().expect("offered"));
+            voice.microphone.observed = Observation::Blocked;
+            voice.microphone.failed = true;
+            microphone(signal(screen), |_| {}, Mode::Settings)
+        }
+    }
+
+    /// Settings that didn't open are no save's refusal: the row says so, under why it is blocked.
+    #[test]
+    fn blocked_microphone_settings_that_fail_to_open_say_so() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(tokens::tokens().expect("the theme reads"));
+        core.mount_root(&Root::new::<Blocked>(|| ()));
+        let items = core.commit().map_or_default(|batch| batch.items);
+        text_id(
+            &items,
+            "Microphone access is blocked.\nThe microphone action could not be completed.",
+        );
     }
 
     /// The control named `label`, with what screen readers hear of it.
@@ -1306,6 +1342,7 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use kumochi_protocol::message::ErrorKey;
             use kumochi_protocol::voice::VoicePart;
 
             let mut voice = VoiceDisplay::installed([670_478_772, 65_051_089]);

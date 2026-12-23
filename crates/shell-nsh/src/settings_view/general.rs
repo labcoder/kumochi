@@ -3,7 +3,7 @@
 use std::fmt;
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
-use kumochi_protocol::message::{DockPosition, MAX_HELP_CHARS, UserError};
+use kumochi_protocol::message::{DockPosition, HelpError, MAX_HELP_CHARS, UserError};
 use kumochi_shell_core::settings::{DockPositionPicker, Field, Settings as Prefs, TaskbarChoice};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -364,7 +364,8 @@ fn name(
         .child(super::line(move || {
             shown.get().state.map(|text| catalog().get(text))
         }));
-    let notes = saving_notes(notes, move || shown.get().status, None);
+    let kept = [strings.get(Text::RenameNameTooLong)];
+    let notes = saving_notes(notes, move || shown.get().status, kept);
     let change = press.clone();
     let submit = press.clone();
     row(label.clone(), notes, move |notes| {
@@ -415,7 +416,9 @@ fn help(
         .child(super::line(move || {
             shown.get().state.map(|text| catalog().get(text))
         }));
-    let notes = saving_notes(notes, move || shown.get().status, None);
+    let kept = [HelpError::Empty, HelpError::TooLong, HelpError::Control];
+    let kept = kept.map(|error| catalog().help_error(error));
+    let notes = saving_notes(notes, move || shown.get().status, kept);
     let change = press.clone();
     let submit = press;
     wrapping_row(label, notes, move |notes| {
@@ -468,16 +471,14 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
         .iter()
         .map(|(_, text)| strings.nearest_dock_preset(*text));
     let longest = hints.max_by_key(String::len).unwrap_or_default();
-    let room = format!("{help}\n{longest}");
-    let notes = view().child(caption(help)).child(super::line(move || {
-        screen.with(|s| {
-            s.general
-                .nearest_position
-                .map(|position| strings.nearest_dock_preset(position))
-        })
-    }));
+    let kept = [help.clone(), longest];
+    let nearest = computed(move || screen.with(|s| s.general.nearest_position));
+    let notes = caption(move || {
+        let hint = nearest.get().map(|near| strings.nearest_dock_preset(near));
+        hint.unwrap_or_else(|| help.clone())
+    });
     let status = move || screen.with(|s| feedback(&s.general.position_save));
-    let notes = saving_notes(notes, status, Some(room));
+    let notes = saving_notes(notes, status, kept);
     row(label.clone(), notes, move |notes| {
         dropdown(
             label,
@@ -514,15 +515,13 @@ fn open_at_login(
             || shown.choice.is_none()
             || screen.with(|s| s.general.login.busy.is_some())
     };
-    // The system's own state isn't a save's, so it stays in the row's resting notes.
+    // The system's own state isn't a save's, so it takes the description's line instead.
     let saves =
         |shown: &Preference<bool>| shown.pending || shown.send_error == Some(Os::WORDS.refused);
     let state = move || shown.with(|shown| feedback(shown).filter(|_| !saves(shown)));
-    let notes = view()
-        .accessibility_live_region(|| LiveRegion::Polite)
-        .child(caption(move || state().unwrap_or_default()));
+    let notes = standing(catalog().with_app(Text::SettingsOpenAtLoginHelp), state);
     let status = move || shown.with(|shown| feedback(shown).filter(|_| saves(shown)));
-    let notes = saving_notes(notes, status, None);
+    let notes = saving_notes(notes, status, [catalog().get(Os::WORDS.refused)]);
     row(label.clone(), notes, move |notes| {
         switch(
             label,
@@ -538,6 +537,13 @@ fn open_at_login(
     })
 }
 
+/// A row's `help`, or what the system itself says of the setting in its place.
+fn standing(help: String, state: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
+    view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(caption(move || state().unwrap_or_else(|| help.clone())))
+}
+
 fn quit_warning(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
@@ -548,7 +554,7 @@ fn quit_warning(
     let unavailable =
         move || screen.with(|s| s.appearance_generation.is_none()) || shown.get().choice.is_none();
     let help = caption(strings.get(Text::SettingsWorkingQuitWarningHelp));
-    let notes = saving_notes(help, move || feedback(&shown.get()), None);
+    let notes = saving_notes(help, move || feedback(&shown.get()), []);
     row(label.clone(), notes, move |notes| {
         switch(
             label,
@@ -569,9 +575,14 @@ fn taskbar(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> im
     let label = strings.get(Text::SettingsShowInTaskbar);
     let display = computed(move || screen.with(|s| s.general.taskbar.clone()));
     let choice = move || screen.with(|s| s.general.taskbar.as_ref().and_then(|state| state.choice));
-    let help = caption(strings.get(Text::SettingsTaskbarHelp));
-    let status = move || display.get().and_then(|state| state.message(&strings));
-    let notes = saving_notes(help, status, None);
+    // What the taskbar itself did isn't a save's answer, so alone it takes the help's line.
+    let saves = |state: &TaskbarDisplay| state.saving || state.save_notice.is_some();
+    let said = move |saved: bool| {
+        let state = display.get().filter(|state| saves(state) == saved);
+        state.and_then(|state| state.message(&catalog()))
+    };
+    let notes = standing(strings.get(Text::SettingsTaskbarHelp), move || said(false));
+    let notes = saving_notes(notes, move || said(true), []);
     row(label.clone(), notes, move |notes| {
         switch(
             label,

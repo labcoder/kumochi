@@ -69,58 +69,61 @@ pub(crate) fn field_height() -> Points {
     px(16.0 + 20.0 * font_scale().max(1.0))
 }
 
-/// What a row says under its label, and the longest text it keeps room for there.
+/// What a row says under its label, and the texts it always keeps room for there.
 pub(crate) struct Notes {
     shown: View,
-    room: Option<String>,
+    kept: Vec<String>,
 }
 
 impl<E: IntoElement> From<E> for Notes {
     fn from(notes: E) -> Self {
         Self {
             shown: view().child(notes),
-            room: None,
+            kept: Vec::new(),
         }
     }
 }
 
 /// Notes as tall whatever the setting's save is doing. `status`, Saving… or why the choice wasn't
-/// kept, shows in place of `resting`, in the room `room` takes or else the usual refusals. A
-/// longer status shows as Settings not saved, whole in the tooltip and for screen readers. A save
-/// done within [`SAVING_AFTER`] changes nothing: what the notes said stays until it is answered.
+/// kept, shows in place of `resting`. A reason shows as "Not saved. Try again.", whole in the
+/// tooltip and for screen readers, unless it is one of the texts the row has `kept` room for. A
+/// save done within [`SAVING_AFTER`] changes nothing: what the notes said stays until it is
+/// answered.
 pub(crate) fn saving_notes(
     resting: impl IntoElement,
     status: impl Fn() -> Option<String> + 'static,
-    room: Option<String>,
+    kept: impl IntoIterator<Item = String>,
 ) -> Notes {
-    let room = room.unwrap_or_else(|| catalog().get(Text::SettingsUnavailable));
-    let most = room.chars().count();
+    let saving = catalog().get(Text::SettingsSaving);
+    let mut kept: Vec<_> = kept.into_iter().collect();
+    kept.push(catalog().get(Text::SettingsRowNotSaved));
+    let whole = kept.clone();
     let told = computed(status);
     let status = signal(told.get_untracked());
     effect(move || {
         let told = told.get();
-        if told.as_ref() == Some(&catalog().get(Text::SettingsSaving)) {
+        if told.as_ref() == Some(&saving) {
             // The effect owns the wait, so an answer before its end drops it.
             drop(set_timeout(SAVING_AFTER, move || status.set(told)));
         } else {
             status.set(told);
         }
     });
-    let long = computed(move || status.get().filter(|text| text.chars().count() > most));
-    let short = move || match long.get() {
-        Some(_) => catalog().get(Text::SettingsNotSaved),
-        None => status.get().unwrap_or_default(),
-    };
+    let reason = computed(move || {
+        let saving = catalog().get(Text::SettingsSaving);
+        status
+            .get()
+            .filter(|text| *text != saving && !whole.contains(text))
+    });
     let resting = view()
         .style_when(move || status.with(Option::is_some), Styled::invisible)
         .child(resting);
-    // The text stays mounted, so the first status changes one a screen reader already knows.
+    // The text stays mounted, so the first status changes one a screen reader already knows. A
+    // reason too long to show is still what it says.
     let said = view()
         .accessibility_live_region(|| LiveRegion::Polite)
         .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
+        .inset_0()
         .overflow_hidden()
         .h(move || {
             if status.with(Option::is_some) {
@@ -129,16 +132,21 @@ pub(crate) fn saving_notes(
                 px(0.0).into()
             }
         })
-        .child(caption(short));
+        .style_when(
+            move || reason.with(Option::is_some),
+            |style| style.opacity(0.0),
+        )
+        .child(caption(move || status.get().unwrap_or_default()));
     let whole = dynamic(move || {
-        long.get().map(|text| {
-            let whole = view().absolute().inset_0().accessible(true);
-            whole.label(text.clone()).tooltip(tooltip(text))
+        reason.get().map(|text| {
+            let short = caption(catalog().get(Text::SettingsRowNotSaved));
+            let seen = view().absolute().inset_0().tooltip(tooltip(text));
+            seen.accessibility_elements_hidden(true).child(short)
         })
     });
     Notes {
         shown: view().child(resting).child(said).child(whole),
-        room: Some(room),
+        kept,
     }
 }
 
@@ -155,7 +163,7 @@ pub(crate) fn row_with_placement<C: IntoElement>(
     };
     let wrapping = move || label_min() > Points::ZERO;
     let described = element_ref();
-    let Notes { shown, room } = notes.into();
+    let Notes { shown, kept } = notes.into();
     let notes = shown.element_ref(&described);
     let named = view()
         .flex_1()
@@ -164,16 +172,18 @@ pub(crate) fn row_with_placement<C: IntoElement>(
         .max_w(relative(1.0))
         .gap(px(2.0))
         .child(body(label));
-    let named = match room {
-        Some(room) => {
-            let room = caption(room).accessibility_elements_hidden(true);
-            named
-                .grid()
-                .grid_cols(1)
-                .child(room.invisible().col_start(1).row_start(2))
-                .child(notes.col_start(1).row_start(2).min_w(px(0.0)))
-        }
-        None => named.child(notes),
+    let named = if kept.is_empty() {
+        named.child(notes)
+    } else {
+        let room = |text| {
+            let room = caption(text).accessibility_elements_hidden(true);
+            room.invisible().col_start(1).row_start(2)
+        };
+        named
+            .grid()
+            .grid_cols(1)
+            .children(kept.into_iter().map(room))
+            .child(notes.col_start(1).row_start(2).min_w(px(0.0)))
     };
     view()
         .flex_row()

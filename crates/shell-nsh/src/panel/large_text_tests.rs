@@ -52,7 +52,7 @@ use crate::platform::tasks_view::{self, TasksState};
 
 use crate::platform::shell::tests::settings_at;
 use crate::platform::shell::tray::{Ask, QuitAction, Ticket};
-use crate::platform::{DockGeometry, TextEngine};
+use crate::platform::{DockGeometry, LoginState, TextEngine};
 use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
@@ -400,7 +400,7 @@ impl Page {
             .rev()
             .filter_map(|item| match item {
                 MountItem::ViewStyle { id, style } => {
-                    (seen.insert(*id) && style.hidden).then_some(*id)
+                    (seen.insert(*id) && (style.hidden || style.opacity == 0.0)).then_some(*id)
                 }
                 _ => None,
             })
@@ -1496,7 +1496,7 @@ impl Saving {
     }
 }
 
-const REFUSED: &str = "Couldn't save that setting. Try again.";
+const REFUSED: &str = "Not saved. Try again.";
 const SAVING: &str = "Saving…";
 
 /// Types, saves and refuses each text field of General.
@@ -1593,21 +1593,88 @@ fn a_quick_save_changes_no_words() {
     assert_eq!(page.words(), rest, "the help is back");
 }
 
-/// A refusal too long for its row shows as Settings not saved, whole for screen readers, and its
-/// row stays where it is.
+/// A refusal shows in a few words, with the reason whole for screen readers.
 #[test]
-fn a_long_refusal_shows_short_and_reads_whole() {
-    let error = ErrorKey::ConfigUnreadable.into();
-    let whole = catalog().error(&error);
-    let mut page = Saving::open(Section::General, 426.0, 2.25);
-    page.show(move |s| Arc::make_mut(&mut s.general).quit_warning.error = Some(error));
-    page.says("Settings not saved");
+fn a_refusal_shows_short_and_reads_whole() {
+    for error in [ErrorKey::SettingsRefused, ErrorKey::ConfigUnreadable] {
+        let error = error.into();
+        let whole = catalog().error(&error);
+        let mut page = Saving::open(Section::General, 426.0, 2.25);
+        page.show(move |s| Arc::make_mut(&mut s.general).quit_warning.error = Some(error));
+        page.says(REFUSED);
+        assert_eq!(page.faults, [""; 0]);
+        assert!(!page.words().contains(&whole));
+        assert!(page.page.items.iter().any(|item| matches!(
+            item,
+            MountItem::Text { text, .. } if text.text == whole
+        )));
+    }
+}
+
+/// At the usual text size the room a row keeps for its save is no taller than what it says at
+/// rest, so nothing on the page shows an empty line. The tests' letters are wider than the app's,
+/// so 580 stands for the panel's usual 520.
+#[test]
+fn no_row_keeps_an_empty_line_at_rest() {
+    let mut found = Vec::new();
+    for width in [580.0, 920.0] {
+        for section in [Section::General, Section::Privacy, Section::Voice] {
+            let page = Saving::open(section, width, 1.0).page;
+            let (hidden, texts) = (page.invisible(), page.texts());
+            let mut rows = BTreeSet::new();
+            for item in &page.items {
+                let MountItem::Text { id, text, .. } = item else {
+                    continue;
+                };
+                if !hidden.contains(id) || text.text != REFUSED {
+                    continue;
+                }
+                let path = path_from_root(&page.items, *id);
+                let row = path[path.len() - 2];
+                rows.insert(row);
+                let bottom = |at: Bounds<Points>| at.origin.y.0 + at.size.height.0;
+                let said = texts
+                    .iter()
+                    .filter(|(id, ..)| path_from_root(&page.items, *id).contains(&row));
+                let words = said.clone().map(|(_, at, _)| bottom(*at));
+                let empty = bottom(page.bounds(row).expect("laid out")) - words.fold(0.0, f32::max);
+                if empty > SLACK.0 {
+                    let said: Vec<_> = said.map(|(.., words)| words).collect();
+                    found.push(format!("{section:?} in {width}: {empty} under {said:?}"));
+                }
+            }
+            let expected = match section {
+                Section::General => 8,
+                Section::Voice => 4,
+                _ => 1,
+            };
+            assert_eq!(rows.len(), expected, "{section:?} rows that save");
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The sign-in and taskbar rows say what they do, or in the same line what the system says of
+/// them, whole: only a save's own refusal is shortened.
+#[test]
+fn the_system_s_own_state_takes_the_description_s_line() {
+    let help = catalog().with_app(Text::SettingsOpenAtLoginHelp);
+    let taskbar = catalog().get(Text::SettingsTaskbarHelp);
+    let mut page = Saving::open(Section::General, 920.0, 1.0);
+    page.says(&help);
+    page.says(&taskbar);
+    page.show(|s| {
+        let general = Arc::make_mut(&mut s.general);
+        general.login.state = Some(LoginState::OffInStartupApps);
+        general.taskbar.as_mut().expect("offered").notice = Some(Text::TaskbarAddFailed);
+    });
+    page.says("Off in System Settings, under Login Items. Turn it on there.");
+    page.says("Couldn't add to the taskbar.");
+    let words = page.words();
+    for gone in [help.as_str(), &taskbar, REFUSED] {
+        assert!(!words.iter().any(|text| text == gone), "{gone}");
+    }
     assert_eq!(page.faults, [""; 0]);
-    assert!(page.page.items.iter().any(|item| matches!(
-        item,
-        MountItem::ViewProps { props, .. }
-            if props.accessibility.label.as_deref() == Some(whole.as_str())
-    )));
 }
 
 /// Whatever a save is doing, no row of Settings moves: not while it waits, not once it is kept or
@@ -1624,6 +1691,14 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         (920.0, 1.0),
     ] {
         let mut page = Saving::open(Section::General, width, scale);
+        for (place, hint) in [(None, Some(Text::BottomCenter)), (Some(0), None)] {
+            page.show(move |s| {
+                let general = Arc::make_mut(&mut s.general);
+                (general.position, general.nearest_position) = (place, hint);
+            });
+            page.check("the bar at another place");
+        }
+        page.show_prefs();
         fields_save(&mut page);
         assert!(
             page.prefs
@@ -1641,7 +1716,7 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         page.prefs.clear_notice();
         page.show_prefs();
         page.check_said(SAVING, |s| s.appearance_saving.kumo_rate = true);
-        page.check_said("The appearance change wasn't saved.", |s| {
+        page.check_said(REFUSED, |s| {
             s.appearance_saving.kumo_rate = false;
             s.appearance_error.kumo_rate = true;
         });
@@ -1669,6 +1744,10 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         });
         page.says(SAVING);
         page.check("the sign-in entry changing");
+        page.check_said("macOS said no to that one.", |s| {
+            let login = &mut Arc::make_mut(&mut s.general).login;
+            (login.busy, login.refused) = (None, true);
+        });
         found.append(&mut page.faults);
 
         let mut page = Saving::open(Section::Privacy, width, scale);

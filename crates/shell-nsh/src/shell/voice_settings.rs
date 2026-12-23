@@ -65,6 +65,11 @@ impl MicrophoneView {
         self.captures && matches!(self.observed, Observation::Available { .. })
     }
 
+    /// Whether the row offers its devices, so that what failed was a save.
+    pub(crate) fn chooses(&self) -> bool {
+        matches!(self.observed, Observation::Available { .. })
+    }
+
     pub(crate) fn current(&self) -> Microphone<'_> {
         match &self.observed {
             Observation::Unknown => Microphone::Unknown,
