@@ -81,3 +81,19 @@ The confirmation starts with **Cancel** focused. Enter on Cancel or Escape close
 without deleting. To confirm with the keyboard, Tab to **Delete**, then press Enter or
 Space; clicking Delete also confirms. Holding Enter as the confirmation opens does not
 delete the task.
+
+## A task linked to an app
+
+In NativeShell, [put Kumo on an app's window](dock.md#put-kumo-on-an-app), then double-tap the
+[shortcut](shortcut.md). **New task** opens with "Linked to" and the app's name over the box.
+Holding to talk from that box starts the linked task too.
+
+- **What the link is.** The app's name, such as Notes, and nothing else: not the window's title,
+  and nothing from inside the app. It is saved with the task, and sent to the task's model.
+- **Before you send,** **Remove link** takes the link off and keeps your words.
+- **After you send,** the open task shows the app's name, and the link can't be taken off. Only
+  deleting the task removes it.
+- **Once for each drop.** The next double tap opens Kumo's chat as usual. So does one after that app
+  has closed. Drop him on an app again to link another task.
+- **No name, no link.** If Kumochi can't tell the app's name, New task opens without a link. A
+  program that runs on a shared runtime, such as Java, can show the runtime's name.

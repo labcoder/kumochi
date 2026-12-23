@@ -13,6 +13,9 @@ that speech, as below, and the drawing stays. One that couldn't be shown takes n
 window's Stop or Clear for Esc stays away while such a drawing would take the press; use its
 row's **Cancel** or **Hide drawing**.
 
+In NativeShell, while you're [carrying Kumo](dock.md#put-kumo-on-an-app), Esc only ends that: he goes
+back to where you took him from. It also cancels a hold to talk that is under way.
+
 Otherwise, Esc does one thing at a time, in this order:
 
 1. If held speech is preparing, recording, transcribing or waiting for its reply to start, it
