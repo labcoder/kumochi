@@ -2227,8 +2227,8 @@ In both the formatted prefix and the finished answer, that room stays with the c
 `nsh-core` finds the Unicode line breaks without the padding, keeping real inline views.
 Only an outer edge at one of those breaks may wrap: after a space, a slash or a hyphen,
 for example, or next to Chinese text, but not before a full stop. DirectWrite gives the
-placeholders break conditions. CoreText gives them the line-break class of an opening
-or closing parenthesis or a nonbreaking hyphen, only in its layout string. The delegate
+placeholders break conditions. CoreText uses unpaired punctuation or a nonbreaking
+hyphen only in its layout string, so a spacer cannot pair with a real bracket. The delegate
 supplies the width. Neither changes the text readers select or copy.
 On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
 blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
