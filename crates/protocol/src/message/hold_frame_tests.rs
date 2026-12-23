@@ -456,6 +456,10 @@ fn screen_hold_states_append_a_redacted_control_tag() {
         (super::ScreenHolds::Off(super::ScreenOff::NotReady), 3),
         (super::ScreenHolds::Off(super::ScreenOff::Unsupported), 3),
         (super::ScreenHolds::Off(super::ScreenOff::TurnedOff), 3),
+        (
+            super::ScreenHolds::TypedOff(super::ScreenOff::ModelCantSee),
+            3,
+        ),
     ] {
         let message = ControlToShell::ScreenHolds(state.clone());
         assert_eq!(postcard::to_allocvec(&message).expect("encodes")[0], 31);
@@ -470,6 +474,11 @@ fn screen_hold_states_append_a_redacted_control_tag() {
         postcard::to_allocvec(&super::ScreenHolds::Off(super::ScreenOff::TurnedOff))
             .expect("encodes"),
         [1, 3]
+    );
+    assert_eq!(
+        postcard::to_allocvec(&super::ScreenHolds::TypedOff(super::ScreenOff::NotReady))
+            .expect("encodes"),
+        [3, 1]
     );
     assert!(postcard::from_bytes::<super::NoticeRevision>(&[0]).is_err());
     assert_eq!(

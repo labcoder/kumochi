@@ -47,7 +47,7 @@ pub(crate) mod pick;
 mod preview;
 pub(crate) use preview::{PreviewShown, previewable};
 #[path = "chat/screen_send.rs"]
-mod screen_send;
+pub(crate) mod screen_send;
 #[path = "chat/stored_drawing.rs"]
 mod stored_drawing;
 #[path = "chat/tasks.rs"]

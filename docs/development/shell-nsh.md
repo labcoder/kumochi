@@ -3708,10 +3708,25 @@ pending change from another source. Ordinary Esc and other watch boundaries do n
 ### A typed send's screen
 
 `shell/chat/screen_send.rs` covers a typed send that asks for the screen, as a hold's release is
-covered ([screen.md](screen.md#a-typed-sends-cover)). The box's check is a `ScreenCheck` taken
-under the current offer; a settle drops it once the offer goes or its target, pair or choice
-moves, and a send that would go now or later, decided in a moved context, is refused rather than
-sent plain; so is one whose context moved while it was covered. A ticked send that waits for its
+covered ([screen.md](screen.md#a-typed-sends-cover)). The pump owns the box's check, a `ScreenCheck`,
+and the box draws `ScreenShown` from it: what a press of the button would tick or why it is off
+(`ScreenWhy`), the check a message now includes, and why the last one was dropped. With the
+show-screen switch off the reason is still the model's (`ScreenHolds::TypedOff`); it's the setting's
+only while the switch isn't known to be saved off. `ScreenInput::Include`
+hands back the offer the button was drawn for, and the pump ticks it only while that is still the
+offer. A message carries at most one picture, so no screen is offered beside an image or while one is
+being chosen; nor is it while Chat is open as a window, which no capture covers yet.
+
+A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
+same model included. One line says so, whatever the cause. It stays with its conversation until that
+box ticks, unticks or sends, so a check dropped while Settings shows is still told on return. A committed clear of Kumo's chat drops it the same way while
+that chat is selected, and takes back a send being covered (`Shell::screen_cleared`). The check counts
+its chat's clears (`Runs::chat_clears`), so a button drawn before the clear and pressed after it ticks
+nothing. A press carries the check its box showed (`Seen`), so one
+made as the check came or went is refused (`TypedScreenOther`), and the next one sends what the box
+then shows. A send that would go now or later, decided in a moved context, is refused rather than
+sent plain; so is one whose context moved while it was covered. `ScreenInput::Remove` takes back the
+send its check was for as well, whether it waits or is being covered. A ticked send that waits for its
 pair, while it registers or Kumo's speech drains, comes back refused if a settle drops the check
 meanwhile. A covered send keeps its custody permit, so its slot takes no other press until it
 goes; then custody clears the field it was pressed at, and a refusal brings its words back with
@@ -3720,7 +3735,8 @@ the words and the check in the box. The lease is
 requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
 Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
 talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.
-Dormant: no view ticks the check until typed screen is on (OSC-1105).
+Dormant: nothing is offered until typed screen is on (`TYPED_SCREEN`, OSC-1105), and no view draws
+the button yet.
 
 ## The dock's keys
 

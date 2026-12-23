@@ -223,7 +223,9 @@ this platform, or the worker found at the session's first screen hold that this 
 capture) or the appended `TurnedOff` (the user's switch, `show_screen`). The appended
 `TypedOnly { model, connection, slug, revision }` is that switch off while the model could take a
 picture: a hold reads it as `TurnedOff` (`ScreenHolds::for_hold`), and a typed message that asks for
-the screen reads it as `On` (`for_typed`), for that message only. The brain sends it only once
+the screen reads it as `On` (`for_typed`), for that message only. The appended `TypedOff` is that
+switch off while no picture could go: a hold reads it as `TurnedOff` too, and a typed message as the
+`ModelCantSee` or `NotReady` it carries. The brain sends either only once
 typed screen is switched on (`TYPED_SCREEN`, OSC-1105) and the switch is known to be saved off, and
 `Off(TurnedOff)` otherwise. A switch that only reads as off, because the file can't be read, its
 value isn't a boolean or a save wasn't confirmed, offers nothing, and neither does one whose save is
