@@ -676,10 +676,12 @@ fn an_undelivered_message_reads_so_only_until_a_later_turn_may_have_carried_it()
 
 /// A later turn takes the mark off a message only when its model is given that message: a cloud
 /// turn never does for words that stayed on this computer, sent on or not, and another local server
-/// never does for this one's. Words that did reach a cloud model are the cloud's from then on.
-/// Mutations: count every later turn; count every local server; leave out words sent on; count a
-/// local message as one a cloud turn read.
+/// never does for this one's. Words that did reach a cloud model are the cloud's from then on. The
+/// same models may be sent it again while it's the newest, and never by Try again once a provider
+/// turned it down. Mutations: count every later turn; count every local server; leave out words
+/// sent on; count a local message as one a cloud turn read; repeat a local message for no one.
 #[test]
+#[expect(clippy::too_many_lines, reason = "one table, read top to bottom")]
 fn only_a_turn_whose_model_could_read_a_message_takes_its_mark() {
     use kumochi_protocol::message::{
         ConnectionKind, Effort, LocalModelId, ModelChoice, ModelSlug, ScreenRecipient,
@@ -712,14 +714,19 @@ fn only_a_turn_whose_model_could_read_a_message_takes_its_mark() {
         ("sent on", Claim::SentOn(&luna), false, [false, true, true]),
         ("reached", Claim::SentOn(&luna), true, [true, true, true]),
     ] {
-        for (at, end) in [
-            RunEnd::Interrupted(Interruption::ReplacedUnsent),
-            failure(DeliveryProof::NotSent),
-            failure(DeliveryProof::NotAccepted),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (at, end, tries) in [
+            (
+                "replaced",
+                RunEnd::Interrupted(Interruption::ReplacedUnsent),
+                Begun::Stored,
+            ),
+            ("not sent", failure(DeliveryProof::NotSent), Begun::Stored),
+            (
+                "not accepted",
+                failure(DeliveryProof::NotAccepted),
+                Begun::Unrepeatable,
+            ),
+        ] {
             for (reader, read) in readers.into_iter().zip(read_by) {
                 let scratch = Scratch::new("mark-by-reader");
                 let mut store = Store::open(&scratch.db()).expect("store");
@@ -730,12 +737,15 @@ fn only_a_turn_whose_model_could_read_a_message_takes_its_mark() {
                         store.begin_routed_turn((main, None), RunId(run), text, None, None, claim);
                     assert_eq!(begun.expect("stored"), LocalBind::Bound);
                 };
-                begin(&mut store, 1, WORDS, claim);
-                if reached {
-                    store.reached_cloud(RunId(1), &luna).expect("marked");
-                }
-                store.end_run(main, RunId(1), &[], end).expect("ended");
-                let event = newest(&store, main);
+                let undelivered = |store: &mut Store, run| {
+                    begin(store, run, WORDS, claim);
+                    if reached {
+                        store.reached_cloud(RunId(run), &luna).expect("marked");
+                    }
+                    store.end_run(main, RunId(run), &[], end).expect("ended");
+                    newest(store, main)
+                };
+                let event = undelivered(&mut store, 1);
                 let marked = |store: &Store| {
                     let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
                     let row = rows.into_iter().find(|row| row.id == event);
@@ -761,6 +771,18 @@ fn only_a_turn_whose_model_could_read_a_message_takes_its_mark() {
                     (read, !read),
                     "{name} {at} {reader:?}"
                 );
+                drop(snapshot);
+
+                let event = undelivered(&mut store, 3);
+                let how = RepeatHow::TryAgain;
+                let again = store.begin_repeat(main, RunId(4), event, how, later, None);
+                let expected = match (name, read) {
+                    _ if tries == Begun::Unrepeatable => tries,
+                    (_, true) => Begun::Stored,
+                    ("sent on", false) => Begun::Unasked,
+                    (_, false) => Begun::Unrepeatable,
+                };
+                assert_eq!(again.expect("answered"), expected, "{name} {at} {reader:?}");
             }
         }
     }
