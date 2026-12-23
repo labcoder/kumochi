@@ -605,6 +605,10 @@ impl FooterScroll {
                     .flatten()
             },
             move |sample| {
+                // A hidden page's footer has no height, so its end isn't one to go to or keep.
+                if sample.size.height <= px(0.0) {
+                    return;
+                }
                 let end = (sample.content_size.height - sample.size.height).max(px(0.0));
                 let (_, previous_end) = scroll.position.replace((sample.offset.y, end));
                 if end != previous_end && scroll.reminder.with(Option::is_none) {
