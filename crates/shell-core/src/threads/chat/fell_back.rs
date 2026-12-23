@@ -8,7 +8,8 @@ use super::Threads;
 use crate::strings::{Strings, Text};
 
 /// What stopped `from`, then the `model` the turn moved to, whether or not it got to answer: the
-/// person may have stopped it first. A reason `from` has no sentence of its own for reads as it not
+/// person may have stopped it first. The brain stores one reason for several causes, so a sentence
+/// has to be true of them all. A reason `from` has no sentence of its own for reads as it not
 /// having been available, which is true of every one.
 #[must_use]
 pub fn fell_back_line(
@@ -20,7 +21,7 @@ pub fn fell_back_line(
     let named = |text| strings.with_provider(text, provider(from));
     let why = match (why, from) {
         (FallbackReason::SignedOut, ConnectionKind::ChatGpt) => {
-            strings.get(Text::PeekChatGptSignedOut)
+            strings.get(Text::FellBackNoChatGptSignIn)
         }
         (FallbackReason::SignedOut, ConnectionKind::ClaudeCode) => {
             strings.get(Text::PeekClaudeSignedOut)
