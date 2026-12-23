@@ -7,6 +7,7 @@ use std::rc::Rc;
 use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::chat_view;
+use crate::platform::screen_view::screen_button;
 use crate::platform::shell::chat::compose::{
     self, Composer, Said, Trailing, and_picture, kept_line,
 };
@@ -532,7 +533,7 @@ pub(crate) struct BoxState {
 }
 
 impl BoxState {
-    /// The box's least height: its image's row, a line of words and row two.
+    /// The box's least height: its picture's row, a line of words and row two.
     fn composer_min(&self) -> Points {
         self.image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
     }
@@ -1064,7 +1065,7 @@ fn composer_plate(
                 editor.press(composer.with_untracked(Composer::seen));
             }
         }))
-        .child(send_row(state, field, attaching, compose))
+        .child(send_row(state, field, &attaching, compose))
         .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
 
@@ -1329,7 +1330,7 @@ fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
 fn send_row(
     state: &BoxState,
     field: ElementRef,
-    attaching: Attaching,
+    attaching: &Attaching,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -1405,7 +1406,8 @@ fn send_row(
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(picture_button(attaching))
+                .child(picture_button(attaching.clone()))
+                .child(screen_button(attaching))
                 .child(picker::model_chip(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),

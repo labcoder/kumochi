@@ -195,7 +195,9 @@ impl Presenter {
             return Ok(());
         }
         self.frames.borrow_mut().expire_retirement(now);
-        if self.frames.borrow().guards_successor(id) {
+        if self.frames.borrow().guards_successor(id)
+            || self.waits_for_older(id).is_some_and(|until| now < until)
+        {
             return Ok(());
         }
         let Some(scene) = self.scenes.get(&id) else {
@@ -400,6 +402,9 @@ impl Presenter {
                             .activation
                             .origin
                             .checked_add(Duration::from_millis(due))?;
+                        let authored = self
+                            .waits_for_older(*id)
+                            .map_or(authored, |until| authored.max(until));
                         let key = DrawKey {
                             run: head.run,
                             scene: *id,

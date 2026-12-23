@@ -590,7 +590,7 @@ is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `Loc
 written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
 again and writes nothing. `ListLocalModels(address)` appends tag 26: it reads what the server at that
 address lists, to pick from, and writes nothing either ([engines](engines.md#the-local-servers-check)).
-No screen sends any of them yet.
+The shell's side is [below](#the-model-server-on-this-computer); no screen uses it yet.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no
@@ -702,6 +702,42 @@ ready and playback is available, independently of Speak answers aloud. These typ
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off
 the UI thread.
+
+## The model server on this computer
+
+`shell_core::settings::local` holds what Settings › Models says of the user's own model server. A view
+draws `Settings::local_section()` and sends each press as `Save::Local(LocalPress)`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Address: none saved
+    Address --> Looking: Find, a loopback address
+    Looking --> Address: nothing answered, with the reason
+    Looking --> Picking: the list arrived
+    Picking --> Saved: Pick
+    Saved --> Saved: Pick, Pictures, Check
+    Saved --> Address: Remove
+```
+
+- **Finding saves nothing.** `Find` sends `ListLocalModels`, and only `Pick` sends `SetLocalServer`.
+- **A list counts only for the address it was read at.** One that arrives after the user typed another
+  address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
+  it sends that list, and from then on never sends an older one. So a list that arrives while a
+  request is unanswered is an older request's, even at the same address, and is dropped.
+- **Only a listed model is picked,** at the address its row was read at, and never one that runs on
+  Ollama's servers.
+- **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
+  that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **One read of an address at a time.** A list read has its own place in the queue of settings
+  answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
+  server and model the user saw, so it's dropped once another is saved. The yes is refused while the
+  list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
+  so with no list a yes can still be given; the brain then sends no pictures.
+- **The saved model always has a row,** even when its server is away or no longer lists it.
+- A dropped connection forgets the server and its list but keeps the typed address.
+- `Debug` prints no address, id or name, since an id can be a path with the user's name in it.
+  `LocalModelId::shown` gives the name to show: the id, or a path's file name.
 
 ## NativeShell appearance
 
