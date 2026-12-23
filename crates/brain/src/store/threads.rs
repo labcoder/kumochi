@@ -477,22 +477,26 @@ struct LocalRow {
 /// Whether thread `t` is kept from every other thread's cloud requests whole, its title included:
 /// its choice is local, or it's a task whose first turn isn't the cloud's, since its title may be
 /// those words, or one holding words no run wrote. Any other turn that isn't the cloud's is left out
-/// by itself ([`CLOUD_EVENT`]). A search asks this of every hit, so both lookups have an index.
+/// by itself ([`CLOUD_EVENT`]). A search asks this of every hit, so both lookups have an index, and
+/// the first is skipped while no turn at all is anyone else's.
 pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
-    AND (EXISTS(SELECT 1 FROM runs l WHERE l.cloud = 0
-                AND l.id = (SELECT min(id) FROM runs WHERE thread = t.id))
+    AND (EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
+         AND EXISTS(SELECT 1 FROM runs l WHERE l.cloud = 0
+                    AND l.id = (SELECT min(id) FROM runs WHERE thread = t.id))
          OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
                    AND w.kind IN ('user', 'assistant_text'))))";
 
 /// Whether event `e` is of a run every cloud model may read, which other threads' cloud requests
-/// ask of each event of a task.
-pub(super) const CLOUD_EVENT: &str =
-    "EXISTS(SELECT 1 FROM runs c WHERE c.id = e.run AND c.cloud = 1)";
+/// ask of each event of a task. While every run is, no event's own is looked up.
+pub(super) const CLOUD_EVENT: &str = "(e.run IS NOT NULL
+    AND (NOT EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
+         OR EXISTS(SELECT 1 FROM runs c WHERE c.id = e.run AND c.cloud = 1)))";
 
 /// When task `t` was last used, as a cloud model may be told it: a turn that isn't the cloud's
 /// doesn't count.
 pub(super) const CLOUD_USE: &str = "CASE
-    WHEN EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
+    WHEN EXISTS(SELECT 1 FROM runs WHERE cloud = 0)
+         AND EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
     THEN coalesce((SELECT e.created_ms FROM events e JOIN runs c ON c.id = e.run
                    WHERE e.thread = t.id AND c.cloud = 1 ORDER BY e.id DESC LIMIT 1), t.created_ms)
     ELSE t.updated_ms END";

@@ -331,7 +331,8 @@ impl Snapshot<'_> {
         Ok(app.and_then(|app| AppName::new(&app).ok()))
     }
 
-    /// The thread's newest `max` deletion notes after `after`, oldest first.
+    /// The thread's newest `max` deletion notes after `after`, oldest first, less any of a task that
+    /// was hidden whole, which no request was told of.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -346,7 +347,7 @@ impl Snapshot<'_> {
         let max = i64::try_from(max).map_err(|_| StoreError::Read)?;
         let mut statement = self.0.prepare(
             "SELECT id, strftime('%Y-%m-%d %H:%M', created_ms / 1000, 'unixepoch', 'localtime')
-             FROM events WHERE thread = ?1 AND id > ?2 AND kind = 'task_deleted'
+             FROM events WHERE thread = ?1 AND id > ?2 AND kind = 'task_deleted' AND body IS NULL
              ORDER BY id DESC LIMIT ?3",
         )?;
         let rows = statement.query_map(params![thread, after, max], |row| {

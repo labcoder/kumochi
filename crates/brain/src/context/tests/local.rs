@@ -766,6 +766,59 @@ fn kumo_quotes_only_the_cloud_turns_of_a_mixed_task() {
     assert!(!format!("{:?}", built.request).contains("secret"));
 }
 
+/// Deleting a task Kumo's requests were told nothing of adds nothing to them either, while the user
+/// still sees its note; deleting one with a cloud start is told as before, whatever came later.
+/// Mutations: tell of every deletion; hold back a mixed task's.
+#[test]
+fn a_hidden_tasks_deletion_is_told_to_the_user_alone() {
+    type Make = fn(&mut World) -> ThreadId;
+    let began_local: Make = |world| {
+        let (task, run) = world.run(None, "ask", None);
+        mark_local(world, run, 7);
+        world.run(Some(task), "cloud", None);
+        task
+    };
+    let now_local: Make = |world| {
+        let (task, _) = world.run(None, "ask", None);
+        on_local(world, task);
+        task
+    };
+    let mixed: Make = |world| {
+        let (task, _) = world.run(None, "ask", None);
+        local_run(world, task, "local", None).0
+    };
+    let cloud: Make = |world| world.run(None, "ask", None).0;
+    for (make, told) in [
+        (began_local, false),
+        (now_local, false),
+        (mixed, true),
+        (cloud, true),
+    ] {
+        let mut world = world("ctx-hidden-deleted");
+        let main = world.main;
+        let task = make(&mut world);
+        world.store.begin_delete(task).expect("hidden");
+        world.store.finish_delete(task).expect("deleted");
+        let (_, run) = world.run(Some(main), "ask", None);
+        let built = world
+            .build(
+                &snapshot(Origin::Kumo, None),
+                (main, run),
+                Supplied::default(),
+                BOUND,
+            )
+            .expect("built");
+        let input = format!("{:?}", built.request.input);
+        assert_eq!(input.contains("a task was deleted"), told);
+        let page = kumochi_protocol::message::PageOf::Events {
+            thread: main,
+            before: None,
+        };
+        let page = world.store.page_for_tests(1, page).expect("a page");
+        assert!(format!("{page:?}").contains("TaskDeleted"), "{page:?}");
+    }
+}
+
 /// A local round is stored only as its calls, each answered once and in order, since that is
 /// the only shape its encoder sends back; anything else writes nothing.
 #[test]

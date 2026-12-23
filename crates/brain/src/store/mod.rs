@@ -87,6 +87,7 @@ pub(crate) use repeat::Begun;
 pub(crate) use scenes::cleared_body;
 pub use scenes::{SceneState, SceneTarget};
 pub use side::Side;
+use threads::LOCAL_THREAD;
 pub use threads::TitleSource;
 pub(crate) use threads::{Claim, LocalBind, LocalClaim, Reader};
 
@@ -890,7 +891,8 @@ impl Store {
 
     /// Deletion's first transaction: from here the thread is hidden, can't be sent as context,
     /// and takes no new work, and a task leaves an untitled note in Kumo's conversation, so its
-    /// title still leaves the files with it. Returns its new generation; anything stamped with an
+    /// title still leaves the files with it. A note of a task no cloud request was told of says so,
+    /// and only the user sees it. Returns its new generation; anything stamped with an
     /// older one is stale. Call [`Store::finish_delete`] once its producers are stopped.
     ///
     /// # Errors
@@ -912,9 +914,13 @@ impl Store {
             .ok_or(StoreError::NoThread)?;
         if kind == "thread" {
             tx.execute(
-                "INSERT INTO events (thread, run, kind, created_ms)
-                 SELECT id, NULL, 'task_deleted', ?1 FROM threads WHERE kind = 'main'",
-                params![now_ms()],
+                &format!(
+                    "INSERT INTO events (thread, run, kind, body, created_ms)
+                     SELECT m.id, NULL, 'task_deleted',
+                         (SELECT '{{\"hidden\":true}}' FROM threads t WHERE t.id = ?2 AND {LOCAL_THREAD}),
+                         ?1 FROM threads m WHERE m.kind = 'main'"
+                ),
+                params![now_ms(), thread],
             )?;
         }
         self.side.prepare_card_removal(&tx, thread)?();
