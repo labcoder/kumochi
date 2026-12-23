@@ -215,6 +215,31 @@ fn an_offer_has_the_work_area_its_window_is_in_now() {
     assert_eq!((offer.watch, offer.area), (watch, moved.caption.work_area));
 }
 
+/// Mutation: take him where the label can't be shown, once it has been elsewhere.
+#[test]
+fn a_release_on_another_display_than_the_window_s_own_sends_him_home() {
+    let mut across = facts(HOST, 0);
+    let bar = PhysicalRect {
+        bottom: 231,
+        ..across.caption.frame
+    };
+    across.caption.work_area.left = 400;
+    across.caption.title_bar = Some(bar);
+    across.caption.buttons = Some(PhysicalRect {
+        left: 8,
+        top: 7,
+        right: 68,
+        bottom: 21,
+    });
+    for (at, seated) in [([500, 210], true), (BAR, false)] {
+        let mut desk = Desk::new(&[across]);
+        assert!(desk.moved(1, [500, 210]), "offered on its own display");
+        let watch = desk.perch.offer().expect("offered").watch;
+        desk.perch.shown(watch);
+        assert_eq!(desk.perch.released(1, at).is_some(), seated);
+    }
+}
+
 /// Mutation: offer a window nobody watches.
 #[test]
 fn a_window_that_can_t_be_watched_is_not_offered() {
