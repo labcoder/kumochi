@@ -69,6 +69,9 @@ pub(super) struct Basis {
     pie: Option<[f64; 2]>,
 }
 impl Basis {
+    pub(super) fn is_pie(&self) -> bool {
+        self.plot.kind == ChartKind::Pie
+    }
     fn bytes(&self) -> usize {
         super::heap::ARC_HEADER + size_of::<Self>() + self.baselines.len() * size_of::<[f64; 2]>()
     }
@@ -351,12 +354,9 @@ fn install(
     let opacity = crate::state::object::visual(&source)
         .and_then(|v| v.opacity)
         .map_or(1.0, crate::Finite::get);
-    // A label that reaches past the chart's frame grows the bounds past it. A pie's sit on their own
-    // slices, though an end may reach past one.
-    let grounded = match drawing.output.first() {
-        Some(Prim::Rect { rect, .. }) => covers(&rect_corners(*rect), drawing.bounds),
-        _ => true,
-    };
+    // A label that reaches past the chart's frame grows the bounds past it.
+    let grounded = matches!(drawing.output.first(), Some(Prim::Rect { rect, .. })
+        if covers(&rect_corners(*rect), drawing.bounds));
     let mut placed = Placed::new(
         Item {
             handle,

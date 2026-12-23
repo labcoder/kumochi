@@ -117,6 +117,13 @@ impl Placed {
         }
     }
 
+    /// Whether this is a pie's series, whose slices keep their own colors under a color track.
+    fn is_pie(&self) -> bool {
+        self.chart_basis
+            .as_ref()
+            .is_some_and(|basis| basis.is_pie())
+    }
+
     fn title_paint_start(&self) -> Option<usize> {
         self.title.map(|_| 1)
     }
@@ -248,7 +255,10 @@ impl LayoutState {
             };
             (
                 &object.item,
-                object.rest,
+                Rest {
+                    color: object.rest.color.filter(|_| !object.is_pie()),
+                    ..object.rest
+                },
                 object.inherited_opacity,
                 label_start,
                 object.paint_scale,
@@ -300,6 +310,11 @@ impl LayoutState {
             .get(&handle)
             .and_then(|id| self.objects.get(id))
             .map(|placed| &*placed.source)
+    }
+
+    /// Whether `track` paints the object `id` names. A color track paints nothing on a pie's series.
+    pub(crate) fn takes(&self, id: &WireId, track: Track) -> bool {
+        track != Track::Color || !self.objects.get(id).is_some_and(Placed::is_pie)
     }
 
     /// Root nodes and edges: the members of a container-less diagram.

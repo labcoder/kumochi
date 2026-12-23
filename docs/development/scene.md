@@ -1153,10 +1153,10 @@ ink from the fill's colour in each frame, by the same pair (see [Words on a reco
 fill](render.md)). Layout decides which those are once, in `Item::grounded`: a diagram node's,
 a callout's and a table's title and column names always, and a filled shape's only when the
 label's whole measured box lies inside the shape's outline. A chart's title, axis and legend
-words count when all of them lie on its frame. A pie's labels always count: the end of one that
-reaches past its slice, onto the frame or the next pie's slice, can be hard to read or lost
-there. A shape's label over a cutout, or only partly on the fill, takes the track's colour, as do
-the words of unfilled shapes, plain text, plated labels, and rows, whose emphasis is only a tint.
+words count when all of them lie on its frame. A shape's label over a cutout, or only partly on
+the fill, takes the track's colour, as do the words of unfilled shapes, plain text, plated labels,
+and rows, whose emphasis is only a tint. A colour track on a pie's series is accepted and paints
+nothing, so its slices and labels keep their own colours.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
 (OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds

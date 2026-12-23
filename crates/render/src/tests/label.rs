@@ -260,11 +260,10 @@ fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_tra
     }
 }
 
-/// Mutation: a chart's frame or a pie's slices left out, where a colour track hides the words on
-/// them; or the frame taken without looking, where a word past its edge takes an ink picked for a
-/// fill that isn't behind it.
+/// Mutation: a chart's frame left out, where a colour track hides the words on it; or taken without
+/// looking, where a word past its edge takes an ink picked for a fill that isn't behind it.
 #[test]
-fn a_chart_s_words_keep_an_ink_apart_from_a_colour_track_on_its_frame_and_its_slices() {
+fn a_chart_s_words_keep_an_ink_apart_from_a_colour_track_on_its_frame() {
     let words = |kind: &str, bounds: &str, title: &str, series: &[&str]| {
         let mut put = vec![format!(
             r#"{{"chart":{{"id":"c","box":{bounds},"kind":"{kind}","title":"{title}",
@@ -301,24 +300,16 @@ fn a_chart_s_words_keep_an_ink_apart_from_a_colour_track_on_its_frame_and_its_sl
         assert!(bars.contains(&(name.to_owned(), true)), "{name}: {bars:?}");
     }
     assert!(bars.iter().all(|(_, filled)| *filled), "{bars:?}");
-    let on = |names: &[&str]| -> Vec<_> {
-        names
-            .iter()
-            .map(|name| ((*name).to_owned(), true))
-            .collect()
-    };
-    // The 60% label reaches past the disc here, and each of two pies has only half of it.
     assert_eq!(
         words("pie", bounds, "pie", &["[60,30,10]"]),
-        on(&["pie", "a 60%", "b 30%", "c 10%"])
-    );
-    assert_eq!(
-        words("pie", bounds, "pie", &["[3,1]", "[1]"]),
-        on(&["pie", "name 0", "name 1", "a 60%", "b 20%", "a 20%"])
-    );
-    assert_eq!(
-        words("pie", "[0,0,400,172]", "pie", &["[40,30,30]"]),
-        on(&["pie", "a 40%", "b 30%", "c 30%"])
+        [
+            ("pie", true),
+            ("a 60%", false),
+            ("b 30%", false),
+            ("c 10%", false)
+        ]
+        .map(|(name, filled)| (name.to_owned(), filled)),
+        "a colour track never paints the slices"
     );
     let small = words(
         "bar",

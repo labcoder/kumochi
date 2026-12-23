@@ -854,6 +854,7 @@ impl SceneView {
         // shortcut: explicit tracks keep the step clock under delayed parents; revisit when model instructions need parent-relative timing.
         for op in &*source.put {
             if let Op::Anim(anim) = op
+                && step.after.takes(&anim.target, anim.track)
                 && let Some(target) = step
                     .after
                     .handle(&anim.target)
