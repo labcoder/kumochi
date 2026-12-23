@@ -4978,8 +4978,9 @@ input's sealed event never carries one. `InputSplice::then` joins two edits into
 that covers both. The macOS backend reports the range its editor is asked to replace
 (`shouldChangeTextInRange`), joined over the edits since its last report, so a composition's
 marks and its commit are one range, and a letter typed over itself is reported though the text
-is the same. A change that reached the text another way says `None`, as does what a composition
-that Escape cancelled leaves; the app's own write is no edit and reports nothing. The Windows
+is the same. A change that reached the text another way says `None`, as do an undo, a redo and
+what a composition that Escape cancelled leaves; the app's own write is no edit, reports
+nothing and drops a range no edit followed. The Windows
 backend reports none yet. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.

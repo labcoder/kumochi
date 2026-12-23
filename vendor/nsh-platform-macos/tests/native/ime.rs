@@ -432,7 +432,7 @@ fn edits() -> Vec<Edit> {
 /// Each edit says the range of the text before it that it replaced, in UTF-16 units, and how
 /// much it put there: typing, the same letter over a selection, a deletion, text outside the
 /// basic plane, and a composition as the one range all its marks and its commit replaced. The
-/// app's own write is no edit, and a cancelled composition says no range.
+/// app's own write is no edit, and a cancelled composition, an undo and a redo say no range.
 fn edit_ranges(window: &NSWindow, root: &NSView) {
     let field = editor(window);
     let edit = |text: &str, range| vec![(text.to_owned(), Some(range))];
@@ -481,6 +481,30 @@ fn edit_ranges(window: &NSWindow, root: &NSView) {
     field.setSelectedRange(NSRange::new(1, 0));
     assert_eq!(commit(window, "c"), "bc");
     assert_eq!(edits(), edit("bc", (1, 1, 1)), "the edit after a cancel");
+
+    // Undo and redo change the text and say no range.
+    shown(root, 23, "ab", None);
+    edits();
+    field.setSelectedRange(NSRange::new(2, 0));
+    assert_eq!(commit(window, "c"), "abc");
+    assert_eq!(edits(), edit("abc", (2, 2, 1)), "typed before an undo");
+    let manager = field.undoManager().expect("the window's undo manager");
+    manager.undo();
+    assert_eq!(editor_text(window), "ab");
+    assert_eq!(edits(), [("ab".to_owned(), None)], "undo");
+    manager.redo();
+    assert_eq!(editor_text(window), "abc");
+    assert_eq!(edits(), [("abc".to_owned(), None)], "redo");
+
+    // An edit the editor asked about and never made says nothing of the next one, once the
+    // app's value matches the text there.
+    let asked = field
+        .shouldChangeTextInRange_replacementString(NSRange::new(0, 1), Some(&NSString::from_str("a")));
+    assert!(asked, "the edit is allowed");
+    shown(root, 24, "abc", None);
+    field.setSelectedRange(NSRange::new(3, 0));
+    assert_eq!(commit(window, "d"), "abcd");
+    assert_eq!(edits(), edit("abcd", (3, 3, 1)), "after a value already shown");
 }
 
 /// Checks composition reporting and commit through real native editors.

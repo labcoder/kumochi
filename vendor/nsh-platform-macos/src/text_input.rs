@@ -2796,12 +2796,12 @@ fn undo_replayed() {
         let Some(input) = cx.user_edit() else {
             continue;
         };
+        // An undo or a redo says no range, whatever the editor asked on the way
+        // (Modified for Kumochi).
+        input.replaced.set(None);
         let text = input.editor.borrow().text();
         if text != *input.known.borrow() {
             cx.changed();
-        } else {
-            // Nothing to report, so nothing was replaced (Modified for Kumochi).
-            input.replaced.set(None);
         }
     }
 }
@@ -3226,8 +3226,6 @@ impl InputState {
         self.restyling.set(false);
     }
 
-    /// Sets the text without reporting it, keeping the caret where it was
-    /// (at the end if it was there).
     /// The user is replacing `range` of the editor's text with `inserted` UTF-16 units
     /// (Modified for Kumochi).
     fn replacing(&self, range: NSRange, inserted: usize) {
@@ -3245,6 +3243,8 @@ impl InputState {
         }));
     }
 
+    /// Sets the text without reporting it, keeping the caret where it was
+    /// (at the end if it was there).
     fn replace_text(&self, text: &str) {
         *self.known.borrow_mut() = text.to_owned();
         self.replaced.set(None);
@@ -3281,7 +3281,12 @@ impl InputState {
     /// reports `stamp` with its edits once it shows the text.
     fn apply_value(&self, text: &str, count: u32, stamp: u64) {
         match ValueFate::of(count, self.count.get(), self.editor.borrow().text() == text) {
-            ValueFate::Shown => self.shown_stamp.set(stamp),
+            ValueFate::Shown => {
+                // An edit the field hasn't reported is part of what the app now takes as
+                // shown (Modified for Kumochi).
+                self.replaced.set(None);
+                self.shown_stamp.set(stamp);
+            }
             ValueFate::Apply => {
                 self.replace_text(text);
                 self.shown_stamp.set(stamp);
@@ -5468,6 +5473,7 @@ pub(crate) fn staged(
             editor.select(start, end);
         }
         *input.known.borrow_mut() = text.to_owned();
+        input.replaced.set(None);
         input.shown_stamp.set(stamp);
         input.applying.set(false);
         input.cx.selection_changed();
