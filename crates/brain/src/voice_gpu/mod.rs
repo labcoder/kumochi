@@ -20,8 +20,8 @@ use kumochi_protocol::frame::FrameError;
 use crate::platform::{self, Container, Mode};
 
 pub use crate::platform::voice_wire::{
-    End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, MAX_TEXT_BYTES,
-    Ready, SpeakFailure,
+    End, GpuVoiceError, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, MAX_TEXT_BYTES, Ready,
+    SpeakFailure,
 };
 pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor, Speech, Spoken};
 

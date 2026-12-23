@@ -1120,30 +1120,55 @@ sequenceDiagram
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
-- **The context size.** A list that gives it makes the server Ready with it, and the next check of
-  the same server replaces it. Ollama's list has none, so each run asks for it instead, and nothing
-  keeps the answer past the run. Its first build finds the size unknown (`Unbuilt::Unsized`) and
-  builds nothing. The coordinator, once it has accepted that build, has the runtime ask
-  (`Effect::SizeLocal`) for the loaded model's `context_length` in
-  [`GET /api/ps`](https://docs.ollama.com/api/ps), and the answer (`LocalSized`) builds the run's
-  request.
+- **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds
+  nothing. The coordinator, once it has accepted that build, has the runtime ask
+  (`Effect::SizeLocal`), and the answer (`LocalSized`) builds the run's request. Nothing keeps it past
+  the run, so no run goes by what an earlier one was told.
+  - **Where the model runs.** Ollama passes some models on to its own servers, under any name, and
+    `/v1/models` doesn't say which. So each run first reads
+    [`GET /api/tags`](https://docs.ollama.com/api/tags): a model with a `remote_host` or `remote_model`
+    fails the run as `LocalRemote`. So does one Ollama passes on by name alone, whose tag is `cloud` or
+    ends in `-cloud`. It's read even for a model `/api/ps` lists, which can still be a loaded model
+    whose name was since given to a remote one, and for a server whose list gave a size, since another
+    server may have taken its port.
+  - A server that answers either `/api/tags` or `/api/ps` is taken for Ollama. There, a model that
+    `/api/tags` doesn't list fails the run as `LocalModelGone`, and a `/api/tags` that can't be read as
+    `LocalUnreadable`. A server that knows neither path, such as `llama-server`, goes on.
+  - **Every request stays on this computer.** Ollama looks a model up again for each request, so a name
+    can come to stand for a remote model after the check, even between two rounds of a run. So each
+    request to Ollama, the load and every round, asks for the model with `:local` after its name, as in
+    `qwen3:8b:local`. Ollama refuses that with a 404 once the model is remote, before it passes anything
+    on, and the run fails as `LocalRefused`. Nothing is tried again by the plain name. Read in Ollama's
+    `internal/modelref/modelref.go` and `server/routes.go` at v0.18.0, v0.40.19 and 8a71c43:
+    `/api/chat` and `/v1/chat/completions` share the one handler that does this. It came with v0.18.0
+    (March 2026). Older versions refuse any such name as invalid with a 400 before they look a model up,
+    so local chat needs v0.18.0 or later. `Served::name` carries the name through the run. Any other
+    server is asked by the model's own id.
+  - **The context size** is the one the server's list gave at its last check. Ollama's list has none, so
+    it's the loaded model's `context_length` in [`GET /api/ps`](https://docs.ollama.com/api/ps).
+  - Known limits: nothing here can tell what any other program on a loopback address passes on, or that
+    another program took the server's port while a run was answering. One that imitates Ollama's lists
+    has to take the `:local` name too.
+  - Ollama gives a size only for a loaded model. One that isn't loaded is loaded first, by the empty
+    `POST /api/chat` Ollama
+    [documents for it](https://github.com/ollama/ollama/blob/main/docs/api.md#load-a-model), and
+    asked about again. That request holds the model's name and nothing of the turn. The turn would
+    load the model anyway, and nothing Kumochi sends with it changes the size Ollama picks, so this
+    adds no second load.
   - The question carries its build's key, so an answer to another build is stale. It holds the run's
     engine slot and the server's own fence, so it ends, its connection closed, with a stopped or
     replaced run and with a retired server.
-  - A server that doesn't know `/api/ps`, or gives no size there, is taken to have 4,096 tokens,
-    Ollama's default on a computer with under 24 GiB of graphics memory. One that can't be reached
-    or doesn't finish its answer fails the run with that reason, before anything of the turn is sent
-    or left out. It has `FIRST_OUTPUT` to answer, as it has for the turn itself.
+  - A server that doesn't know `/api/ps` is asked to load nothing. It, or one that gives no size there,
+    is taken to have 4,096 tokens, Ollama's default on a computer with under 24 GiB of graphics memory.
+    One that can't be reached or doesn't finish its answer, or that refuses to load the model, fails
+    the run with that reason, before anything of the turn is sent or left out. It has one
+    `FIRST_OUTPUT` for all of it, the load included, as it has for the turn itself.
 - **One slot's size.** `llama-server`'s `meta.n_ctx` is already a single slot's, not the whole
   context divided among several, and never over the model's training size, which is `n_ctx_train`
   beside it. Read in llama.cpp's `tools/server/server-context.cpp` at b12774 and v1.2.0:
   `get_res_model_info` fills it from `slot_n_ctx`, which is `n_ctx_slot()`. With a unified cache,
   the default when no slot count is given, the slots share one pool and each reports all of it.
   Kumochi sends one request at a time, so only another program using the server could crowd it.
-- **Known limit.** Ollama gives a size only for a loaded model. So a first message over about 9 KB
-  to one that isn't loaded is refused as `LocalTooLong` each time, whatever the model's real context,
-  and a first answer can leave older turns out, with the line that says so, though later answers
-  read them. To be fixed before `LOCAL_CHAT` turns on.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.

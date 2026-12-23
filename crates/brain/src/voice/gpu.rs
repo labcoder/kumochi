@@ -2,14 +2,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use kumochi_protocol::message::SpokenLanguage;
 use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
 use crate::supervise::Generation;
-use crate::voice_gpu::{
-    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Speech,
-};
+use crate::voice_gpu::{GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech};
 
 #[cfg(test)]
 mod tests;
@@ -63,14 +62,18 @@ impl Resident {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn speak(&self, text: String) -> Result<Speech, GpuVoiceError> {
+    pub(crate) fn speak(
+        &self,
+        language: SpokenLanguage,
+        text: String,
+    ) -> Result<Speech, GpuVoiceError> {
         let mut admission = self.admission();
         if !self.takes_speaks(&admission) {
             return Err(GpuVoiceError::WorkerLost);
         }
         let seq = admission.next;
         admission.next += 1;
-        self.voice.speak_prepared(seq, Lang::English, text)
+        self.voice.speak_prepared(seq, language, text)
     }
 
     pub(crate) fn lost(&self) {

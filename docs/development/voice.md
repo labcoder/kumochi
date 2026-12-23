@@ -790,8 +790,11 @@ installer's bounded reload. A memory refusal leaves the GPU unavailable until a 
 replies never retry the load. Each Speak's end says whether the GPU is at its memory budget. If it
 is and no other Speak starts within 10 seconds (a guess), the voice unloads the same way, as a load
 failure with no reload. One lock admits a Speak or retires the voice, so an unload never lands on a
-Speak that has started. The wait lets a reply finish; a longer pause inside one ends its speech.
-Only `voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
+Speak that has started. The wait lets a reply finish; a longer pause inside one ends its speech. A
+reply also keeps the spoken language it started with (`[voice] spoken_language`; see
+[settings.md](settings.md)), which is separate from the voice that speaks it. Phonon speaks only
+English, so for any other language the CPU route fails the reply's speech and it stays text. Only
+`voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
 finished reply never keeps a retired voice, or its container, from being deleted. Removing or
 repairing the part waits for the owning job to confirm the worker has exited. Elsewhere the worker
 entry refuses before dispatching, and on Windows for another processor a load gets `Unsupported`.
@@ -911,8 +914,9 @@ flowchart LR
   `Pcm { seq, pcm }` replies, mono 16-bit little-endian at `Ready`'s rate, up to 96,000 bytes
   each, then one `Done { seq, end, low_memory }`, where `low_memory` says free memory is under
   `BUDGET_FLOOR` at the end. The worker renders the backbone's `tts` chat template in
-  Rust, fixed to English and the female voice; a test holds it to the pinned template's own
-  rendering. Every `<` in the text gets a space after it, so the text can't name any of the
+  Rust, with the female voice and the template's name for `lang`: American English, Spanish, French
+  or Portuguese, its only one. A test holds the English prompt to the pinned template's own
+  rendering and the others to it. Every `<` in the text gets a space after it, so the text can't name any of the
   backbone's 140 special tokens, which all start with `<`. The prompt decodes from position 0 and
   each audio frame takes one more, and a full context is a native failure, so the bound is
   provable: a token is at least a byte, and the template's 163 bytes, 960 of text and 413
@@ -937,7 +941,7 @@ flowchart LR
   percentages and 24-hour clock notation. It preserves a trailing ellipsis (`…`) as punctuation
   when spelling a number. It leaves alphanumeric identifiers, ISO dates, and dotted tokens
   that don't fit the selected locale's number notation unchanged.
-  The worker still only accepts English. The reply route spells once, then splits its spoken copy
+  The reply route spells once, in the reply's language, then splits its spoken copy
   at clause or word boundaries when possible, or on a character boundary for a long token.
   Each request fits the escaped byte limit. The original segment still has one sample count
   and one 30-second output cap; the resampler spans all of its chunks.

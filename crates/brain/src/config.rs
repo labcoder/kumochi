@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, ConnectionKind, DEFAULT_WARN_ON_WORKING_QUIT,
     DockPosition, ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, ModelChoice,
     OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
-    ShortcutView, SttUnload, ThreadId, UserName,
+    ShortcutView, SpokenLanguage, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -57,6 +57,7 @@ const SCREEN_HOLDS: &str = "screen_holds";
 const SHOW_SCREEN: &str = "show_screen";
 const INSTALLED: &str = "installed";
 const REMOVING: &str = "removing";
+const SPOKEN_LANGUAGE: &str = "spoken_language";
 
 /// Why a settings change was refused.
 #[derive(Debug, thiserror::Error)]
@@ -105,6 +106,7 @@ pub(crate) struct Config {
     github_tuning: GitHubTuning,
     model_tuning: ModelTuning,
     run_tuning: RunTuning,
+    spoken_language: SpokenLanguage,
     oauth_tuning: OAuthTuning,
     token_tuning: TokenTuning,
     drawing_tuning: DrawingTuning,
@@ -227,6 +229,7 @@ impl Config {
             github_tuning: GitHubTuning::from_table(&table),
             model_tuning: ModelTuning::from_table(&table),
             run_tuning: RunTuning::from_table(&table),
+            spoken_language: spoken_language_of(&table),
             oauth_tuning: OAuthTuning::from_table(&table),
             token_tuning: TokenTuning::from_table(&table),
             drawing_tuning: DrawingTuning::from_table(&table),
@@ -252,6 +255,7 @@ impl Config {
             github_tuning: GitHubTuning::default(),
             model_tuning: ModelTuning::default(),
             run_tuning: RunTuning::default(),
+            spoken_language: SpokenLanguage::default(),
             oauth_tuning: OAuthTuning::default(),
             token_tuning: TokenTuning::default(),
             drawing_tuning: DrawingTuning::default(),
@@ -358,6 +362,11 @@ impl Config {
 
     pub(crate) fn run_tuning(&self) -> RunTuning {
         self.run_tuning
+    }
+
+    // shortcut: read once at start; it joins `SettingsView` when a Settings row can change it.
+    pub(crate) fn spoken_language(&self) -> SpokenLanguage {
+        self.spoken_language
     }
 
     pub(crate) fn oauth_tuning(&self) -> OAuthTuning {
@@ -902,6 +911,22 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         warn_on_working_quit,
         help_instructions,
     }
+}
+
+/// The language spoken replies use; an absent or unknown one is English.
+fn spoken_language_of(table: &Table) -> SpokenLanguage {
+    let Some(value) = table
+        .get(VOICE)
+        .and_then(Value::as_table)
+        .and_then(|voice| voice.get(SPOKEN_LANGUAGE))
+    else {
+        return SpokenLanguage::default();
+    };
+    SpokenLanguage::ALL
+        .into_iter()
+        .find(|language| value.as_str() == Some(language.tag()))
+        .or_else(|| invalid(SPOKEN_LANGUAGE))
+        .unwrap_or_default()
 }
 
 /// The saved help instructions; an invalid value reads as none and stays until the user sets it.
