@@ -155,11 +155,8 @@ fn content(
     view()
         .w(px(440.0))
         .h(px(HEIGHT))
-        .style_when(large_text, |style| {
-            style
-                .max_w(|| Length::from(window().width - EDGES * 2.0))
-                .max_h(|| Length::from(window().height - EDGES * 2.0))
-        })
+        .max_w(|| Length::from(window().width - EDGES * 2.0))
+        .max_h(|| Length::from(window().height - EDGES * 2.0))
         .flex_col()
         .gap(px(8.0))
         .p(px(8.0))
@@ -463,8 +460,10 @@ mod tests {
 
     #[test]
     fn only_the_admitted_hosts_chip_opens_the_shared_picker() {
-        let mut core = Core::new(ApproxTextEngine, Size::new(Points(920.0), Points(720.0)));
+        let window = Size::new(Points(920.0), Points(720.0));
+        let mut core = Core::new(ApproxTextEngine, window);
         core.set_environment(Environment {
+            window,
             idiom: Idiom::Desktop,
             ..Environment::default()
         });
