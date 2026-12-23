@@ -96,6 +96,28 @@ struct Desktop {
 }
 
 impl Desktop {
+    /// The peek mounted with whatever `PULL` holds.
+    fn mounted(clock: Clock) -> Self {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_environment(Environment {
+            os: System::MacOs,
+            ..Environment::default()
+        });
+        core.set_access(Arc::new(Access {
+            declared: crate::platform::app::app_capabilities(),
+            ..Access::default()
+        }));
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Peek>(|| ()));
+        Self {
+            core,
+            clock,
+            window: None,
+            layers: Vec::new(),
+            draws: false,
+        }
+    }
+
     /// Runs `frames` frames.
     fn run(&mut self, frames: u32) {
         for _ in 0..frames {
@@ -191,24 +213,7 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     PULL.replace(Some((pulls.clone(), inputs)));
     PLACED.take();
 
-    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
-    core.set_environment(Environment {
-        os: System::MacOs,
-        ..Environment::default()
-    });
-    core.set_access(Arc::new(Access {
-        declared: crate::platform::app::app_capabilities(),
-        ..Access::default()
-    }));
-    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
-    core.mount_root(&Root::new::<Peek>(|| ()));
-    let mut desktop = Desktop {
-        core,
-        clock,
-        window: None,
-        layers: Vec::new(),
-        draws: false,
-    };
+    let mut desktop = Desktop::mounted(clock);
     desktop.run(3);
     let home = pull_body(g).expect("open");
     let sheet = Sheet::new(home, 1.0);
@@ -283,4 +288,32 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     assert_eq!(desktop.draws_him(), [true], "home, and his window gone");
     assert!(desktop.window.is_none());
     assert!(!pulls.away(), "a capture may go ahead");
+}
+
+/// Mutation: hand over once his window has drawn, though the system can't move it yet.
+#[test]
+fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    PLACED.take();
+
+    let mut desktop = Desktop::mounted(clock);
+    desktop.draws = true;
+    desktop.run(5);
+    assert_eq!(desktop.draws_him(), [true, false]);
+    assert!(PLACED.take().is_empty(), "nowhere to put him yet");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+    desktop.run(1);
+    assert_eq!(desktop.draws_him(), [false, true]);
 }
