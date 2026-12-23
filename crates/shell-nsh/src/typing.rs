@@ -801,7 +801,7 @@ fn composer_plate(
         composer,
         ..
     } = shown;
-    let attaching = Attaching::new(shown, field, compose.clone());
+    let attaching = Attaching::new(state, field, compose.clone());
     view()
         .mx(inset)
         .min_h(move || shown.composer_min())

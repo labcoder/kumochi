@@ -50,7 +50,7 @@ pub(crate) struct Attaching {
 
 impl Attaching {
     pub(crate) fn new(
-        state: BoxState,
+        state: &BoxState,
         field: ElementRef,
         compose: impl Fn(compose::Input) + 'static,
     ) -> Self {
