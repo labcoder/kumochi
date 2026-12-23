@@ -26,7 +26,7 @@ use crate::platform::shell::seat::Perched;
 
 thread_local! {
     /// The displays there are, none by default, so no other mounted test meets a sheet.
-    static DISPLAYS: RefCell<Vec<(PhysicalRect, f32)>> = const { RefCell::new(Vec::new()) };
+    pub(crate) static DISPLAYS: RefCell<Vec<(PhysicalRect, f32)>> = const { RefCell::new(Vec::new()) };
     /// Every frame a sheet was sent to.
     static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
@@ -35,7 +35,7 @@ thread_local! {
     static INPUT: Cell<Option<PullInput>> = const { Cell::new(None) };
 }
 
-pub(super) fn display_at(point: PhysicalPoint) -> Option<(PhysicalRect, f32)> {
+pub(crate) fn display_at(point: PhysicalPoint) -> Option<(PhysicalRect, f32)> {
     DISPLAYS.with_borrow(|all| all.iter().copied().find(|(rect, _)| rect.contains(point)))
 }
 

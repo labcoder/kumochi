@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell, DataToShell,
-    HoldFailure, HoldStatus, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm, ModelChoice, ModelSlug,
-    NoticeRevision, PartState, ScreenClass, ScreenHolds, ScreenOff, ScreenRecipient, SettingsOp,
-    ThreadId, ThreadOp, WorkingTask,
+    AppName, CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell,
+    DataToShell, HoldFailure, HoldStatus, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm,
+    ModelChoice, ModelSlug, NoticeRevision, PartState, ScreenClass, ScreenHolds, ScreenOff,
+    ScreenRecipient, SettingsOp, ThreadId, ThreadOp, WorkingTask,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
@@ -217,6 +217,8 @@ struct Hold {
     armed_notice: Option<NoticeRevision>,
     /// The transcript, while it waits for a screen hold's picture.
     words: Option<String>,
+    /// The app named for its new task, which can come before its snapshot does.
+    app: Option<AppName>,
 }
 
 impl Hold {
@@ -685,10 +687,8 @@ impl Brain {
             }
             ControlToBrain::HoldApp { gesture, app } => {
                 let held = self.holds.pending.as_mut();
-                if let Some(hold) = held.filter(|hold| hold.key == key(*gesture))
-                    && let Some(snapshot) = &mut hold.snapshot
-                {
-                    snapshot.app = Some(app.clone());
+                if let Some(hold) = held.filter(|hold| hold.key == key(*gesture)) {
+                    hold.app = Some(app.clone());
                 }
             }
             ControlToBrain::ScreenOfferFor(asked) => {
@@ -889,6 +889,7 @@ impl Brain {
             screen_recipient: None,
             armed_notice: None,
             words: None,
+            app: None,
         });
         if state == PartState::Loading {
             Self::hold_status(key, HoldStatus::Loading, link)?;
@@ -1215,7 +1216,8 @@ impl Brain {
         let Some(mut hold) = self.holds.take() else {
             return Ok(());
         };
-        let snapshot = hold.snapshot.take().expect("decode has a pinned snapshot");
+        let mut snapshot = hold.snapshot.take().expect("decode has a pinned snapshot");
+        snapshot.app = hold.app.take();
         if let Ok(effects) = self.coordinator.submit_hold(snapshot, text.into(), screen) {
             self.apply(effects, Some(link)).map_err(|_| Full)
         } else {

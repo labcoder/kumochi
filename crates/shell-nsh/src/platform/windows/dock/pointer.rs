@@ -1834,8 +1834,7 @@ pub(super) mod tests {
         uncaptured(pointer);
     }
 
-    /// Mutations: take a press on no seat; hold him for a seat he has left; tell its ending twice;
-    /// keep a press the pointer left with.
+    /// Mutations: take a press on no seat; tell its ending twice; keep a press the pointer left with.
     #[test]
     fn a_press_on_the_handle_asks_for_the_seat_it_was_made_on_and_ends_once() {
         use super::super::super::binding::tests::Window;
@@ -1889,7 +1888,7 @@ pub(super) mod tests {
         dock.pointer.grant_pull(dock.proxy.hwnd(), stamp);
         assert!(
             matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Aborted)) if id == stamp),
-            "nobody sits there any more"
+            "no handle is up"
         );
         uncaptured(&dock.pointer);
     }

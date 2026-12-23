@@ -195,8 +195,10 @@ to a panel, a dock move or a display change can re-place it, and a drawing that 
 screen takes the best stage at that moment. "On screen" means any scene the presenter holds,
 including one that hasn't painted yet. A reconnect counts as a cleared screen, so recovered
 drawings take the best stage. A drawing that replaces one still held takes the kept stage,
-which may be smaller than the best one, until the screen clears. The typing panel
-retains its accepted size when re-anchored, like Threads and Settings.
+which may be smaller than the best one, until the screen clears. So does one added beside a held
+drawing: after a panel closes, a second drawing can be drawn smaller than the freed room needs, and
+one that was made smaller while the panel was open stays that size until the stage next changes.
+The typing panel retains its accepted size when re-anchored, like Threads and Settings.
 A retained GPUI display observer refreshes the dock's scale and anchor,
 the drawing stage and a shown overlay's bounds after display changes. Existing views snap
 to the new stage; their scene clocks and prepared geometry stay intact. See
@@ -622,9 +624,11 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
   icon or Open command and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the
-  dock" shows that window on the asked tab instead. The double tap does nothing under a
-  fullscreen app; an unknown fullscreen state counts as clear. Esc restores the previous app
-  only for a peek click or a double tap, never for a tray ask.
+  dock" shows that window on the asked tab instead. A double tap while Kumo sits on an app
+  (`SeatedDoubleTap`) asks for the New task box, with the keyboard in it
+  ([kumo](kumo.md#the-seat)). The double tap does nothing under a fullscreen app; an unknown
+  fullscreen state counts as clear. Esc restores the previous app only for a peek click or a
+  double tap, never for a tray ask.
 - **Leaving.** A departure to another app closes the panel only after its activation. The tray's
   icon closes a wanted panel, and a tray click within 250 ms of a departure's close is that same
   gesture and does nothing. A fullscreen report closes the docked panel itself and leaves the
@@ -1401,7 +1405,8 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   same 750 ms for its notice. shortcut: a Space change inside the 750 ms for any other reason
   keeps the window too; the list can't tell the two apart. A change of the displays is told as
   `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
-  once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
+  once the screens settle. So is Kumochi being shown again after it was hidden, since a window of
+  ours that was hidden before that stays hidden. Only macOS 26.5 is measured. `HostId` is the window's number and
   its process, with no thread.
 - `place_above(own, id)` puts windows of ours directly above the host in the stacking order,
   so the system itself hides them when another window covers the host, and shows them over the
@@ -1441,7 +1446,13 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
   a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
   in front of the host, whatever stands between the two, and never fights for the place
-  directly above. Of several, each has to be the nearest of ours in front of the next. A host that isn't on screen is refused, so a caller that last read it on
+  directly above. Of several, each has to be the nearest of ours in front of the next. `AppKit`
+  says nothing of an order that didn't take, so `stands_above(own, id)` reads the list again for a
+  caller that has to know. An order reaches the list only once `AppKit`'s transaction is
+  committed, so that caller flushes it first (measured on macOS 26.5). The list can also keep one
+  of ours where it stood for a third of a second after it is hidden, so `AppKit` says whether ours
+  are up and the list only how they stand. `place_above` therefore shows one that is hidden; with
+  Kumochi itself hidden the shell doesn't ask it to (`platform/macos/handle.rs`). A host that isn't on screen is refused, so a caller that last read it on
   screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
   when all our windows are brought forward at once, covers the host and not ours until the
   host is next raised.

@@ -394,6 +394,23 @@ impl Boxes {
         *(self.new).get_or_insert_with(|| self.custody.new_draft())
     }
 
+    /// Whether `draft` holds nothing. Custody can't know of an image or a link.
+    fn empty(&self, draft: SlotKey, attached: &Attachments) -> bool {
+        attached.shown(draft).is_none() && self.app(draft).is_none() && self.custody.idle(draft)
+    }
+
+    /// The New draft its box shows: one that waits, once the one before it is empty and its box has
+    /// left. That one waits instead, since a key the box took as it left may still come.
+    fn show_new(&mut self, attached: &Attachments) -> SlotKey {
+        let new = self.new_slot();
+        if self.empty(new, attached)
+            && let Some(at) = (self.queued.iter()).position(|&key| !self.empty(key, attached))
+        {
+            self.new = Some(std::mem::replace(&mut self.queued[at], new));
+        }
+        self.new_slot()
+    }
+
     /// The app the next words from `slot` link their new task to.
     pub(super) fn app(&self, slot: SlotKey) -> Option<&AppName> {
         let held = self.custody.holding().map(|(gesture, _)| gesture);
@@ -436,14 +453,17 @@ impl Boxes {
         self.queued.retain(|key| *key != from);
         match (from, to) {
             (SlotKey::New(_), SlotKey::Task(_)) if self.new == Some(from) => {
-                self.new = (!self.queued.is_empty()).then(|| self.queued.remove(0));
+                let late = |link: &&mut Link| link.slot == from && link.at == LinkAt::Draft;
+                self.new = if let Some(link) = self.links.iter_mut().find(late) {
+                    // Set after the words went, so it's for the next new task, ahead of any that waits.
+                    link.slot = self.custody.new_draft();
+                    Some(link.slot)
+                } else {
+                    (!self.queued.is_empty()).then(|| self.queued.remove(0))
+                };
             }
             (SlotKey::Task(_), SlotKey::New(_)) => {
-                let empty = |new| {
-                    let bare = attached.shown(new).is_none() && self.app(new).is_none();
-                    bare && self.custody.idle(new)
-                };
-                if self.new.is_none_or(empty) {
+                if self.new.is_none_or(|new| self.empty(new, attached)) {
                     self.new = Some(to);
                 } else {
                     self.queued.push(to);
@@ -549,10 +569,6 @@ impl super::Chat {
 
     /// Links the New draft to `app`, in place of any other. A send of it that waits is taken back:
     /// it was pressed before the box showed the link.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the seat's double tap links it (OSC-184)")
-    )]
     pub(in crate::platform::shell) fn link_new(&self, app: AppName) {
         let mut m = self.0.borrow_mut();
         let boxes = &mut m.compose.boxes;
@@ -564,6 +580,13 @@ impl super::Chat {
             at: LinkAt::Draft,
         });
         m.attach_changed(slot);
+    }
+
+    /// Takes any link off the New draft.
+    pub(in crate::platform::shell) fn unlink_new(&self) {
+        let boxes = &mut self.0.borrow_mut().compose.boxes;
+        let slot = boxes.new_slot();
+        boxes.unlink(slot);
     }
 
     /// Custody follows the box before a hold is admitted for it.
@@ -645,7 +668,10 @@ impl Model {
         match target {
             Target::Kumo => Shown::Chat,
             Target::Task(thread) => Shown::Detail(SlotKey::Task(thread)),
-            Target::New => Shown::Detail(self.compose.boxes.new_slot()),
+            Target::New => {
+                let compose = &mut self.compose;
+                Shown::Detail(compose.boxes.show_new(&compose.attached))
+            }
         }
     }
 

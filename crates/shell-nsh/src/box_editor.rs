@@ -42,6 +42,8 @@ pub(crate) struct ReminderLine {
 /// Writes a box remembers the words of until its field reports a stamp, besides the field's last
 /// edit: an edit made on an older one is sent the draft again, unmerged.
 const UNSEEN: usize = 8;
+/// How many presses' sent words the box follows at once.
+const POSTED: usize = 16;
 
 /// Whether a box's field may be typed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,9 +462,6 @@ impl BoxEditor {
             let sent = Sent::Whole(units(&words));
             let input = input(at, words);
             // Only these send words a clear then takes off.
-            // shortcut: a press custody refuses keeps its record until a write lands, and every
-            // edit walks them all; retire the oldest once an edit with no range declines
-            // (OSC-1852).
             let sends = matches!(
                 input,
                 BoxInput::Press { .. }
@@ -472,6 +471,11 @@ impl BoxEditor {
             );
             self.posted.with(|posted| {
                 if sends && posted.iter().all(|(source, _)| *source != at) {
+                    // A press custody refuses never hears of a clear, so the oldest record
+                    // goes past the limit: a clear with no record declines.
+                    if posted.len() == POSTED {
+                        posted.remove(0);
+                    }
                     posted.push((at, sent));
                 }
             });
@@ -619,13 +623,11 @@ impl BoxEditor {
                     _ if rewritten && !draft.is_empty() => {
                         Answer::Applied(Source { edits: 1, ..fresh })
                     }
-                    Some(Sent::Broken) => Answer::Declined(at),
-                    // shortcut: with no word of what the edits replaced (none said its range,
-                    // or a write landed since), a draft that begins with the sent words is
-                    // taken for them and an append, so one retyped over them loses them (sent
-                    // "a", retyped as "apple", keeps "pple"). Decline instead once both
-                    // desktops' fields say what each edit replaced.
-                    _ => match draft.strip_prefix(sent) {
+                    // Only sent words every edit since left whole come off. With no word of
+                    // that (an edit said no range, a write landed since, or the press's record
+                    // is gone) the box is kept whole: it may repeat sent words, never lose new
+                    // ones.
+                    Some(Sent::Whole(_)) => match draft.strip_prefix(sent) {
                         Some(rest) => {
                             let rest = rest.trim_start().to_owned();
                             let edits = u32::from(!rest.is_empty());
@@ -634,6 +636,7 @@ impl BoxEditor {
                         }
                         None => Answer::Declined(at),
                     },
+                    _ => Answer::Declined(at),
                 })
             }
             (Some(cond), None) if write.late => {

@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells; owned file selection; focus rings in scroll views; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells and offscreen Tab stops; owned file selection; focus rings in scroll views; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -34856,6 +34856,64 @@ mod views {
         c.run_frame(crate::time::now());
         let shown = texts(&c.commit().unwrap());
         assert!(shown.contains(&"log in out in out".into()), "{shown:?}");
+    }
+
+    #[component]
+    fn RowsWithFeedback() -> impl IntoElement {
+        let feedback = signal(false);
+        list(3, move |at| {
+            view()
+                .h(move || {
+                    px(match at.index() {
+                        0 if feedback.get() => 1242.0,
+                        1 => 150.0,
+                        _ => 1200.0,
+                    })
+                })
+                .focusable(move || at.index() != 1)
+                .on_press(move |_: &()| feedback.set(!feedback.get_untracked()))
+                .child(text(move || format!("item {}", at.index())))
+        })
+        .estimated_item_size(px(82.0))
+        .flex_1()
+    }
+
+    #[test]
+    fn a_tab_stop_beyond_a_plain_row_moves_with_the_feedback_above_it() {
+        use crate::tailwind::state::FOCUSED;
+
+        let mut c = core();
+        c.set_viewport(size_pt(320.0, 2600.0));
+        c.mount_root(&Root::new::<RowsWithFeedback>(|| ()));
+        let batch = c.commit().unwrap();
+        let first = native_parent(&c, text_node(&batch, "item 0")).unwrap();
+        let next = native_parent(&c, text_node(&batch, "item 2")).unwrap();
+        let cell = native_parent(&c, next).unwrap();
+        let list = native_parent(&c, cell).unwrap();
+        c.set_states(first, FOCUSED);
+        c.set_viewport(size_pt(320.0, 215.0));
+        c.commit();
+        let y = |c: &Core<FakeEngine>| c.measure(next).unwrap().page.y.0;
+        assert_eq!(y(&c), 1350.0);
+        let press = |c: &mut Core<FakeEngine>| {
+            assert!(c.component_event(first, EventKind::Press, &EventPayload::None));
+            c.commit();
+            y(c)
+        };
+        let positions = [press(&mut c), press(&mut c), press(&mut c)];
+        c.set_states(first, 0);
+        c.set_states(next, FOCUSED);
+        c.commit();
+        c.set_scroll_offset(list, point(px(0.0), px(940.0)), u32::MAX);
+        let hidden = c.commit().and_then(|batch| hidden_in(&batch, cell).0);
+        let during = (y(&c), hidden);
+        c.set_scroll_offset(list, point(px(0.0), px(1200.0)), u32::MAX);
+        c.commit();
+        assert_eq!(
+            (positions, during),
+            ([1392.0, 1350.0, 1392.0], (452.0, None))
+        );
+        assert_eq!(y(&c), 192.0);
     }
 
     #[test]

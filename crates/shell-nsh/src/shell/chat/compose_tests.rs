@@ -131,6 +131,72 @@ fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
 }
 
 #[test]
+fn a_finished_turn_whose_draws_were_all_refused_shows_one_chat_notice() {
+    const LINE: &str = "No drawing came back.";
+    let mut opened = chat_open();
+    opened.shell.apply(run_state(1, 7, Phase::Thinking));
+    let before = opened.step().0;
+    let refused = || LinkEvent::DrawingNotice {
+        generation: 1,
+        key: ErrorKey::DrawingNotReturned,
+        thread: ThreadId(1),
+        run: RunId(7),
+    };
+    opened.shell.apply(refused());
+    opened.shell.apply(run_state(1, 7, Phase::Done));
+    let after = opened.step().0;
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(words.iter().filter(|word| word.as_str() == LINE).count(), 1);
+    opened.shell.apply(refused());
+    assert_eq!(opened.step().0, None);
+}
+
+#[test]
+fn a_replacement_loss_wins_over_the_same_turns_generic_notice() {
+    use ErrorKey::{DrawingNotReturned, DrawingReplacementFailed};
+
+    for keys in [
+        [DrawingNotReturned, DrawingReplacementFailed],
+        [DrawingReplacementFailed, DrawingNotReturned],
+    ] {
+        let mut opened = chat_open();
+        opened.shell.apply(run_state(1, 7, Phase::Thinking));
+        opened.step();
+        let notice = |run, key| LinkEvent::DrawingNotice {
+            generation: 1,
+            key,
+            thread: ThreadId(1),
+            run: RunId(run),
+        };
+        opened.shell.apply(notice(6, DrawingNotReturned));
+        assert_eq!(opened.step().0, None, "an older run cannot add a notice");
+        for key in keys {
+            opened.shell.apply(notice(7, key));
+        }
+        opened.shell.apply(run_state(1, 7, Phase::Done));
+        let composer = opened.step().0.expect("the box gets the failure");
+        assert_eq!(
+            composer.drawing_notice,
+            Some(Text::DrawingReplacementFailed)
+        );
+        assert_eq!(
+            opened.shell.peek_drawing_notice(),
+            Some(Text::DrawingReplacementFailed)
+        );
+        let _ = opened.send("draw another");
+        opened
+            .shell
+            .apply(accepted_turn(1, 8, RunOrigin::Typed { turn: 1 }));
+        assert_eq!(opened.step().0.expect("the next turn").drawing_notice, None);
+        for key in keys {
+            opened.shell.apply(notice(7, key));
+        }
+        assert_eq!(opened.step().0, None, "an obsolete notice stays dismissed");
+    }
+}
+
+#[test]
 fn a_late_drawing_failure_shows_in_the_mounted_box() {
     const LINE: &str = "The replacement couldn't be drawn. Your previous drawings were removed.";
     let mut opened = chat_open();

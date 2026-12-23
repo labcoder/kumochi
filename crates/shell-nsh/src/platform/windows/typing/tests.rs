@@ -72,6 +72,114 @@ fn kumochis_own_dialog_over_the_panel_is_not_a_departure() {
     );
 }
 
+/// Whether `window` takes input, as Windows sets it on a dialog's owner.
+#[expect(unsafe_code, reason = "blocks the test's own window as a dialog does")]
+fn enable<const ON: bool>(window: &Window) {
+    // SAFETY: the window is this thread's.
+    let _was = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(window.0, ON) };
+}
+
+/// `opening` serves an activated `panel`, which a dialog blocks, and a window of ours over that
+/// dialog has the front: the one Windows shows a download in.
+fn downloading(opening: u64, panel: &Window) -> Window {
+    serve(opening);
+    let activated = show(opening, |_| Ok(None), || panel.0);
+    assert_eq!(activated, Some(TypingEvent::Activated(opening)));
+    enable::<false>(panel);
+    let download = shown();
+    let front = departure(opening, download.0, |_| panic!("nothing to take back"));
+    assert_eq!(front, Some(Location::Transient));
+    download
+}
+
+/// Windows puts another app in front as a download's window goes: after the pick ended, or with the
+/// file window still open. What takes input then takes the front back, once. With nothing to take
+/// it, or refused, it's a departure. Mutations: forget the download's window; try again; answer with
+/// the blocked panel; take a discarded panel's front back.
+#[test]
+fn the_front_a_closed_download_gave_away_is_taken_back_once() {
+    let untried = |_| panic!("nothing to take back");
+    let other = other_process();
+    let away = Some(Location::Elsewhere(other.0.addr()));
+    let tried = Cell::new(None);
+    let take = |window| {
+        tried.set(Some(window));
+        Ok(None)
+    };
+    let panel = shown();
+    let marker = panel_under(panel.0);
+
+    let download = downloading(1, &panel);
+    enable::<true>(&panel);
+    let still = departure(1, download.0, untried);
+    assert_eq!(still, Some(Location::Transient), "it outlasts the pick");
+    drop(download);
+    assert_eq!(departure(1, other, take), Some(Location::Transient));
+    assert_eq!(tried.take(), Some(panel.0));
+    assert_eq!(departure(1, other, untried), away, "once");
+    assert_eq!(hidden::<false>(1), Some(true));
+
+    let dialog = Window::shown_over(panel.0);
+    enable::<true>(&dialog);
+    drop(downloading(2, &panel));
+    assert_eq!(departure(2, other, take), Some(Location::Transient));
+    assert_eq!(
+        tried.take(),
+        Some(dialog.0),
+        "the file window is still open"
+    );
+    assert_eq!(hidden::<false>(2), Some(true));
+
+    enable::<false>(&dialog);
+    drop(downloading(3, &panel));
+    assert_eq!(departure(3, other, untried), away, "nothing takes input");
+    assert_eq!(hidden::<false>(3), Some(true));
+
+    drop(downloading(4, &panel));
+    enable::<true>(&panel);
+    let refused = departure(4, other, |_| Err(WindowError::Activate));
+    assert_eq!(refused, away, "refused");
+    assert_eq!(hidden::<false>(4), Some(true));
+
+    drop(downloading(5, &panel));
+    enable::<true>(&panel);
+    drop(marker);
+    let gone = departure(5, other, untried);
+    assert_eq!(gone, Some(Location::Elsewhere(0)), "no panel to return to");
+}
+
+/// The front is the user's once they switch while the download shows, whenever it closes, and once
+/// Chat or another of our windows had it since. Mutations: remember the download past the first app
+/// in front, past the panel, or past another window of ours.
+#[test]
+fn a_front_the_user_moved_is_never_taken_back() {
+    let untried = |_| panic!("nothing to take back");
+    let other = other_process();
+    let away = Some(Location::Elsewhere(other.0.addr()));
+    let panel = shown();
+    let _marker = panel_under(panel.0);
+
+    let download = downloading(1, &panel);
+    enable::<true>(&panel);
+    assert_eq!(departure(1, other, untried), away, "the user's switch");
+    drop(download);
+    assert_eq!(departure(1, other, untried), away, "it closed behind them");
+    assert_eq!(hidden::<false>(1), Some(true));
+
+    let menu = shown();
+    for (opening, since, at) in [
+        (2, panel.0, Location::Panel),
+        (3, menu.0, Location::Transient),
+    ] {
+        let download = downloading(opening, &panel);
+        enable::<true>(&panel);
+        assert_eq!(departure(opening, since, untried), Some(at));
+        drop(download);
+        assert_eq!(departure(opening, other, untried), away);
+        assert_eq!(hidden::<false>(opening), Some(true));
+    }
+}
+
 #[test]
 fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
     let (window, proxy) = (shown(), shown());
@@ -116,9 +224,10 @@ fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
         "an invisible field isn't active"
     );
     serve(1);
-    assert_eq!(departure(2), None, "another opening");
+    let untried = |_| panic!("nothing to take back");
+    assert_eq!(departure(2, unrelated, untried), None, "another opening");
     assert_eq!(hidden::<false>(1), Some(true));
-    assert_eq!(departure(1), None, "retired");
+    assert_eq!(departure(1, unrelated, untried), None, "retired");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -14911,12 +14911,7 @@ impl<M: TextEngine> Core<M> {
         // In its parent's viewport, the cells start inside the list's
         // border and padding.
         let inset = outer.map_or((0.0, 0.0), |o| o.inset);
-        let unbound: Vec<Key> = list
-            .slots
-            .iter()
-            .filter(|s| s.ready().is_none() && s.cell != u32::MAX)
-            .map(|s| s.cell)
-            .collect();
+        let slots = list.slots.len();
         let changed = std::mem::take(
             &mut self.nodes[key as usize]
                 .list
@@ -14924,22 +14919,43 @@ impl<M: TextEngine> Core<M> {
                 .expect("list")
                 .items_changed,
         );
-        for cell in unbound {
-            let frame = self.nodes[cell as usize].frame;
+        for index in 0..slots {
+            let list = self.nodes[key as usize].list.as_ref().expect("list");
+            let slot = list.slots[index];
+            let cell = slot.cell;
+            if cell == u32::MAX || slot.ready().is_some() {
+                continue;
+            }
+            let mut frame = self.nodes[cell as usize].frame;
             if frame.size.width.0.is_nan() {
                 // Never placed: nowhere to move it from.
                 self.set_spare(cell, true);
                 continue;
             }
-            let (start, size) = if horizontal {
-                (frame.origin.x.0 - inset.0, frame.size.width.0)
+            let (origin, size) = if horizontal {
+                (&mut frame.origin.x, frame.size.width.0)
             } else {
-                (frame.origin.y.0 - inset.0, frame.size.height.0)
+                (&mut frame.origin.y, frame.size.height.0)
             };
+            if relayout
+                && !changed
+                && !self.nodes[cell as usize].spare
+                && slot.index.is_none()
+                && let Some(i) = slot.placed
+                && slot.rendered == Some(i)
+                && slot.requested == Some(i)
+            {
+                let at = list.to_content(list.item_at(i), list.row_extent(i).max(size));
+                *origin = Points(at + inset.0);
+            }
+            let start = origin.0 - inset.0;
             if start + size <= window_start || start >= window_end {
                 if changed {
                     self.set_spare(cell, true);
                 } else {
+                    if relayout {
+                        self.set_frame(cell, frame);
+                    }
                     self.set_left_behind(cell, true);
                 }
                 continue;

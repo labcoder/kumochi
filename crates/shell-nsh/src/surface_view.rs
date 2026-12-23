@@ -210,8 +210,8 @@ impl ViewState {
             Landing::Settings(target) => {
                 navigation.settings(Some(target));
             }
-            Landing::Tab(tab) => {
-                navigation.choose(tab, Intent::Roved);
+            Landing::Tab(_) | Landing::NewTask => {
+                navigation.choose(landing.tab(), Intent::Roved);
             }
         }
         self.navigation.set(navigation);
@@ -1043,6 +1043,7 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         }
         settings_view::PreferencePress::Grant(press) => SettingsPress::Grant { generation, press },
         settings_view::PreferencePress::Pick(input) => SettingsPress::Pick { generation, input },
+        settings_view::PreferencePress::Local(press) => SettingsPress::Local { generation, press },
         settings_view::PreferencePress::Open(document) => SettingsPress::OpenDocument {
             generation,
             document,

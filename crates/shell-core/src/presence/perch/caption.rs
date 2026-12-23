@@ -50,7 +50,7 @@ pub struct WindowTarget {
     pub(crate) id: HostId,
     pub(crate) frame: PhysicalRect,
     pub work_area: PhysicalRect,
-    pub(crate) monitor_dpi: u32,
+    pub monitor_dpi: u32,
     pub(crate) caption: Caption,
     pub(crate) exclusions: Exclusions,
     pub label: Label,

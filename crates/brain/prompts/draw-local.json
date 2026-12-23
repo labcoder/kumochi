@@ -21,12 +21,12 @@
         "type": "object",
         "properties": {
           "kind": { "type": "string", "enum": ["circle", "square", "rectangle", "text"] },
-          "color": { "type": "string", "enum": ["blue", "red", "orange", "green", "purple", "teal", "accent"] },
+          "color": { "type": "string", "enum": ["blue", "red", "orange", "green", "purple", "teal", "default"] },
           "position": { "type": "string", "enum": ["center", "left", "right", "top", "bottom"] },
           "size": { "type": "string", "enum": ["small", "normal", "large"] },
           "text": { "type": "string" }
         },
-        "required": ["kind"],
+        "required": ["kind", "color", "position"],
         "additionalProperties": false
       }
     }

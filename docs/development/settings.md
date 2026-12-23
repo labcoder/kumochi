@@ -590,7 +590,7 @@ is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `Loc
 written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
 again and writes nothing. `ListLocalModels(address)` appends tag 26: it reads what the server at that
 address lists, to pick from, and writes nothing either ([engines](engines.md#the-local-servers-check)).
-The shell's side is [below](#the-model-server-on-this-computer); no screen uses it yet.
+The shell's side is [below](#the-model-server-on-this-computer).
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no
@@ -711,8 +711,9 @@ the UI thread.
 
 ## The model server on this computer
 
-`shell_core::settings::local` holds what Settings › Models says of the user's own model server. A view
-draws `Settings::local_section()` and sends each press as `Save::Local(LocalPress)`.
+`shell_core::settings::local` holds what Settings › Models says of the user's own model server.
+NativeShell's `settings_view/local.rs` draws `Settings::local_section()` and sends each press as
+`Save::Local(LocalPress)`, only while `LOCAL_CHAT` is on.
 
 ```mermaid
 stateDiagram-v2
@@ -739,8 +740,14 @@ stateDiagram-v2
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
   server and model the user saw, so it's dropped once another is saved. The yes is refused while the
   list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
-  so with no list a yes can still be given; the brain then sends no pictures.
+  so with no list a yes can still be given; the brain then sends no pictures. A saved yes can always
+  be taken back.
 - **The saved model always has a row,** even when its server is away or no longer lists it.
+- **Ready means a turn can be sent.** The server's check doesn't ask where a model runs, so a saved
+  model whose list says it runs on Ollama's servers says that instead.
+- **No answer moves what's under it.** The address's row keeps room for every status it can show
+  (`FINDING`, `SAVED` and `REASONS`). `saving_notes` says "Not saved" for any other, so a new reason a
+  check can give is added there.
 - A dropped connection forgets the server and its list but keeps the typed address.
 - `Debug` prints no address, id or name, since an id can be a path with the user's name in it.
   `LocalModelId::shown` gives the name to show: the id, or a path's file name.

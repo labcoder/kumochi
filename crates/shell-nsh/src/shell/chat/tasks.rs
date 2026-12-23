@@ -456,6 +456,22 @@ impl Pump {
 }
 
 impl Shell {
+    /// The Tasks tab goes to New for the app Kumo was dropped on, linked to it if its name was found
+    /// and to nothing if not.
+    pub(in crate::platform::shell) fn start_linked(&mut self) {
+        match self.pulls.take_dropped() {
+            Some(app) => self.chat.link_new(app),
+            None => self.chat.unlink_new(),
+        }
+        self.retarget(|m| {
+            m.overview.show(Open::New);
+            m.overview.dirty = true;
+            if m.tasks.is_some() {
+                m.intend(Tab::Tasks);
+            }
+        });
+    }
+
     /// Settles the task intent before either view projects its input.
     pub(super) fn follow_task_intent(&mut self, now: Instant) {
         self.deletes_due(now);

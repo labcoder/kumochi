@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::RunId;
 use kumochi_shell_core::escape::{
     self, Activity, AfterClear, AfterPull, Escape, Panel, SpeechEscapeOwner, SpeechPress,
@@ -18,6 +19,7 @@ use kumochi_shell_core::settings::Field;
 use super::pointer::PullInput;
 use super::pull::Origin;
 use super::{EscapeAsk, KeyEffect, Next, Owed, Request, Scenes, Shell, TypingEvent};
+use crate::ui::kumo::display_at;
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
@@ -216,6 +218,11 @@ impl Shell {
         if self.quitting_or_restarting() {
             self.quit_pull(now);
             return None;
+        }
+        if let PullInput::Move(at) = input
+            && let Some((_, scale)) = display_at(PhysicalPoint(at))
+        {
+            self.pulls.over(scale, now);
         }
         self.pulls.step(input, now);
         if input == PullInput::Escaped {
