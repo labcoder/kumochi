@@ -472,6 +472,7 @@ than growing the window with the text. The existing Settings content region owns
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
+| `[voice] spoken_language` | `en`, `es`, `fr` or `pt-BR`; read once at start, and nothing in Settings changes it yet | `en` |
 | `[voice] hold_to_talk` | boolean | `true` |
 | `[voice] show_screen` | boolean | `true`, or `false` when `screen_holds` was refused |
 | `help_instructions` | free text, 1–2000 characters, several lines | absent (none) |

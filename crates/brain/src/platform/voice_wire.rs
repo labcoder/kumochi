@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use kumochi_protocol::message::SpokenLanguage;
 use serde::{Deserialize, Serialize};
 
 use crate::supervise::WorkerLost;
@@ -86,13 +87,6 @@ pub const MAX_PCM_BYTES: usize = 96_000;
 /// How long one Speak may run before it ends [`End::Capped`].
 pub const MAX_SEGMENT_SECONDS: u32 = 30;
 
-/// The language of a Speak's text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Lang {
-    /// American English, the template's default.
-    English,
-}
-
 /// How a Speak ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum End {
@@ -176,7 +170,11 @@ pub(crate) enum VoiceRequest {
     /// Free the voice. The natives stay loaded until the worker exits.
     Unload,
     /// Speak `text` as `seq`, which must be above every earlier Speak's.
-    Speak { seq: u64, lang: Lang, text: String },
+    Speak {
+        seq: u64,
+        lang: SpokenLanguage,
+        text: String,
+    },
     /// End Speak `seq` if it's still speaking.
     Cancel { seq: u64 },
 }
@@ -257,7 +255,9 @@ impl std::fmt::Debug for VoiceReply {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lang, MAX_TEXT_BYTES, SpeakFailure, VoiceReply, VoiceRequest, check_text};
+    use kumochi_protocol::message::SpokenLanguage;
+
+    use super::{MAX_TEXT_BYTES, SpeakFailure, VoiceReply, VoiceRequest, check_text};
 
     #[test]
     fn debug_shows_no_path() {
@@ -273,7 +273,7 @@ mod tests {
         const MARKER: &str = "SENTINEL-7Q";
         let speak = VoiceRequest::Speak {
             seq: 3,
-            lang: Lang::English,
+            lang: SpokenLanguage::English,
             text: format!("say {MARKER}"),
         };
         let pcm = VoiceReply::Pcm {
