@@ -577,8 +577,7 @@ pub(super) fn place(
 
 pub(super) fn hide() -> Option<NativeEvent> {
     let (regions, at) = native::show(None).unwrap_or_default();
-    POINTER
-        .with_borrow_mut(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
+    with_pointer(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
 }
 
 /// Does what `heard` asks: a release the pump can't hear is never replayed, so its preview ends.

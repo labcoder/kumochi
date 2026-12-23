@@ -130,6 +130,10 @@ impl<H: Hosts> Perch<H> {
     }
 
     /// The pull `stamp` took him off his seat, kept for as long as the pull may put him back.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "no input takes him off another app's window yet")
+    )]
     pub(crate) fn lift(&mut self, stamp: u64) {
         if self.seat.is_some() {
             self.lifted = Some(stamp);

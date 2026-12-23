@@ -1127,8 +1127,6 @@ fn a_queued_release_still_drops_when_it_arrives() {
 /// don't re-read the hover on a lost press.
 #[test]
 fn a_press_lost_before_its_preview_tells_the_hover_it_could_not() {
-    let (notices, heard) = async_channel::unbounded();
-    binding::watch(notices);
     let mut open = pointer(Visibility::Open);
     assert_eq!(open.at(Contact::Moved(CARD), AWAY), ENTERED);
     assert_eq!(open.at(Contact::Down([767, 60]), AWAY), None);
@@ -1137,8 +1135,11 @@ fn a_press_lost_before_its_preview_tells_the_hover_it_could_not() {
     assert_eq!(open.watch(Left::Up), Watch::Again);
     assert_eq!(open.watch(Left::Up), Watch::Lost(false));
     assert_eq!(
-        heard.try_recv().ok().and_then(|event| told(Some(event))),
-        LEFT,
+        open.told
+            .drain(..)
+            .map(|event| told(Some(event)))
+            .collect::<Vec<_>>(),
+        [LEFT],
         "the leave the held press hid"
     );
     assert_eq!(
