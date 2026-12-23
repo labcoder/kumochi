@@ -213,10 +213,10 @@ impl Desktop {
 
     /// The system reports his window on screen, `width` points wide.
     fn shown(&mut self, width: f32) {
-        self.reported(width, true, false);
+        self.reported(width, [true, false]);
     }
 
-    fn reported(&mut self, width: f32, visible: bool, minimized: bool) {
+    fn reported(&mut self, width: f32, [visible, minimized]: [bool; 2]) {
         let mut state = WindowState::default();
         (state.visible, state.minimized) = (visible, minimized);
         state.content_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(100.0)));
@@ -429,7 +429,7 @@ fn a_window_that_is_not_on_screen_leaves_him_on_the_peek() {
         (true, true, [true, false]),
         (true, false, [false, true]),
     ] {
-        desktop.reported(width, visible, minimized);
+        desktop.reported(width, [visible, minimized]);
         desktop.run(1);
         assert!(!PLACED.with_borrow(Vec::is_empty), "moved while hidden");
         assert_eq!(desktop.draws_him(), draws, "{visible} {minimized}");
