@@ -3608,6 +3608,51 @@ fn a_pictured_new_task_says_the_app_it_is_linked_to() {
     assert_eq!(*name, DataToBrain::TaskApp { turn: 1, app });
 }
 
+/// A link that changes while a new task's pictured message is covered. A second app takes the message
+/// back, with its words and its check, and the next press sends the screen and that app. Removing the
+/// link lets the message go on, with the screen alone. Mutations: leave the cover standing under a new
+/// link; take the message back at a removal.
+#[test]
+fn a_link_changed_while_a_pictured_new_task_is_covered_keeps_its_screen() {
+    let now = Instant::now();
+    for second in [Some("Mail"), None] {
+        let mut typed = typed_ready(now);
+        assert!(typed.shell.chat.runs_mut().select_thread(None));
+        let app = |name| kumochi_protocol::message::AppName::new(name).expect("a name");
+        typed.shell.chat.link_new(app("Notes"));
+        typed.shell.chat_settle(now);
+        typed.shell.exclusion_turn(now);
+        typed.send_pictured(WORDS, now);
+        if let Some(name) = second {
+            typed.shell.chat.link_new(app(name));
+            drop(typed.told_box(now));
+            assert!(typed.checked(), "the check stays");
+            assert!(given_back(&typed.shell), "nothing is covered");
+            typed.shell.exclusion_turn(now);
+            typed.press(WORDS, now);
+        } else {
+            let (slot, _) = typed.shell.box_slot_for_tests().expect("a box");
+            typed.ask(chat::compose::Input::Unlink(slot), now);
+        }
+        let lease = typed.covered(now);
+        watch_started(&mut typed.shell, lease, now);
+        let sent: Vec<_> = std::iter::from_fn(|| typed.sent.try_recv().ok())
+            .filter_map(|frame| match frame {
+                DataToBrain::TaskApp { app, .. } => Some(app.as_str().to_owned()),
+                DataToBrain::TextSubmit {
+                    screen: ScreenChoice::Screen(_),
+                    thread: None,
+                    ..
+                } => Some("the screen".to_owned()),
+                DataToBrain::TextSubmit { screen, .. } => Some(format!("{screen:?}")),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = second.into_iter().chain(["the screen"]).collect();
+        assert_eq!(sent, expected);
+    }
+}
+
 /// With "Kumo can see what you see" off, holds have no offer, a message without the tick goes as
 /// words alone, and a ticked one asks for its one picture. Mutations: offer the screen to holds
 /// under a typed-only state; ask for the screen without the tick; gate the tick by the switch.
