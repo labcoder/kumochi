@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
-use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
+use crate::platform::shell::chat::compose::{
+    self, Composer, Said, Trailing, and_picture, kept_line,
+};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
     control::{Pressable, RING_REACH, clear, focus_ring},
@@ -1285,16 +1287,23 @@ fn held_row(
         composer,
         ..
     } = *state;
-    let held = computed(move || composer.with(|c| c.held.map(|why| (why, c.held_for))));
+    let held = computed(move || composer.with(|c| Some((c.held?, c.held_for, c.held_pictured))));
     let holds = move || held.with(Option::is_some);
     let live = said_once(composer, holds);
     let strings = catalog();
-    let why = move || match held.get() {
-        Some((Why::DeliveryUnknown, reason)) => {
-            kept_line(&strings, Text::TurnDeliveryUnknown, reason)
-        }
-        Some((Why::NotSent, reason)) => kept_line(&strings, Text::TurnUnsentKept, reason),
-        None => String::new(),
+    let why = move || {
+        held.get().map_or_default(|(why, reason, pictured)| {
+            let text = match why {
+                Why::DeliveryUnknown => Text::TurnDeliveryUnknown,
+                Why::NotSent => Text::TurnUnsentKept,
+            };
+            let said = kept_line(&strings, text, reason);
+            if pictured {
+                and_picture(&strings, &said)
+            } else {
+                said
+            }
+        })
     };
     view()
         .flex_shrink_0()
@@ -2927,10 +2936,15 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// What the draft says, the unsent item with the brain's reason, and the line that shows.
-    type Unsent = (Option<Said>, Option<(Why, Option<ErrorKey>)>, &'static str);
+    /// What the draft says, the unsent item with the brain's reason and whether a picture was lost
+    /// with it, and the line that shows.
+    type Unsent = (
+        Option<Said>,
+        Option<(Why, Option<ErrorKey>, bool)>,
+        &'static str,
+    );
 
-    const UNSENT: [Unsent; 4] = [
+    const UNSENT: [Unsent; 8] = [
         (
             Some(Said::Text(Text::HoldLostRestored)),
             None,
@@ -2943,12 +2957,33 @@ pub(super) mod tests {
         ),
         (
             None,
-            Some((Why::NotSent, None)),
+            Some((Why::NotSent, None, false)),
             "Not sent. Your message is kept.",
         ),
         (
             None,
-            Some((Why::NotSent, Some(ErrorKey::LocalUnsent))),
+            Some((Why::NotSent, None, true)),
+            "Not sent. Your message is kept. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::PictureNotKept)),
+            None,
+            "The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::TurnNotSentPictured)),
+            None,
+            "Not sent. Try again. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::ErrorPictured(ErrorKey::LocalUnsent)),
+            None,
+            "The model changed, so this wasn't sent. You wrote it for the model on this computer. \
+             The picture wasn't kept.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, Some(ErrorKey::LocalUnsent), false)),
             "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
              it for the model on this computer.",
         ),
@@ -2965,13 +3000,15 @@ pub(super) mod tests {
         use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, SlotKey};
 
-        let on = |slot, given_back, held: Option<(Why, Option<ErrorKey>)>| compose::Composer {
-            slot: Some((slot, Custody::default().pane())),
-            given_back,
-            held: held.map(|(why, _)| why),
-            held_for: held.and_then(|(_, reason)| reason),
-            ..compose::Composer::default()
-        };
+        let on =
+            |slot, given_back, held: Option<(Why, Option<ErrorKey>, bool)>| compose::Composer {
+                slot: Some((slot, Custody::default().pane())),
+                given_back,
+                held: held.map(|(why, ..)| why),
+                held_for: held.and_then(|(_, reason, _)| reason),
+                held_pictured: held.is_some_and(|(.., pictured)| pictured),
+                ..compose::Composer::default()
+            };
         for (given_back, held, copy) in UNSENT {
             let (send, updates) = async_channel::unbounded();
             PROJECTED.set(Some(updates));
