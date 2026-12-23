@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
-use crate::presence::frame_rate::{Focus, FrameLoop, kumo_pace};
+use crate::presence::frame_rate::{Focus, FrameLoop, Pace, kumo_pace};
 use crate::strings::Text;
 use crate::voice::level::VoiceLevel;
 use kumochi_protocol::message::{KumoRate, ReplyMood};
@@ -11,6 +11,7 @@ use kumochi_protocol::message::{KumoRate, ReplyMood};
 mod coverage;
 mod expression;
 mod frame;
+mod lift;
 mod look;
 mod math;
 mod neck;
@@ -26,6 +27,7 @@ mod presenter_tests;
 pub use coverage::{Placement as Quad, Span, device_spans, row_hulls};
 pub use expression::{Animator, Mood, Motion};
 pub use frame::{Eye, FrameState};
+pub use lift::{Body, HELD_WIDTH, Lift, PEEK_WIDTH, PERCH_WIDTH};
 pub use look::Look;
 pub use math::{Vec2, v2};
 pub use neck::{GooMismatch, GooShader, MAX_SCALE, Piece, Rect, SNAP_LEN};
@@ -487,8 +489,11 @@ pub struct Presenter {
     /// How long Ready rests between blinks, or `None` for no blink at rest.
     idle_blink: Option<Duration>,
     blink_at: Option<Instant>,
-    /// Whether the last presentation asked for a frame, so the gap since it steps blinks.
+    /// Whether the pose last presented asked for a frame, so the gap since it steps blinks.
     framed: bool,
+    /// Whether the body moves beside its pose, which draws every refresh, even while the pose
+    /// rests.
+    carried: bool,
     frames: FrameLoop,
 }
 
@@ -512,6 +517,7 @@ impl Presenter {
             idle_blink: Some(IDLE_BLINK),
             blink_at: None,
             framed: false,
+            carried: false,
             frames: FrameLoop::default(),
         }
     }
@@ -520,6 +526,16 @@ impl Presenter {
     /// blink at rest, and any blink under way finishes.
     pub fn set_idle_blink(&mut self, gap: Option<Duration>) {
         self.idle_blink = gap;
+    }
+
+    /// Whether the body moves beside its pose, which then draws on every refresh whatever the
+    /// rate, so it never trails the pointer.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the body either moves or stays where it is"
+    )]
+    pub fn set_carried(&mut self, carried: bool) {
+        self.carried = carried;
     }
 
     /// Projects what it's `told` into a drawable pose and a wake request, at `now`. Its owner
@@ -619,7 +635,10 @@ impl Presenter {
             pose.rain_secs = now.saturating_duration_since(fell).as_secs_f32();
         }
         self.framed = next_wake == Wake::Frame;
-        if self.framed {
+        if self.carried {
+            next_wake = Wake::Frame;
+        }
+        if next_wake == Wake::Frame {
             self.frames.want(now);
         } else {
             self.frames.idle();
@@ -667,7 +686,7 @@ impl Presenter {
         now: Instant,
         refresh: Option<Duration>,
     ) -> bool {
-        if let Some(pace) = kumo_pace(rate, focus) {
+        if let Some(pace) = self.pace(rate, focus) {
             self.frames.frame(now, pace, refresh).is_some()
         } else {
             self.frames.uncapped_frame(now, refresh);
@@ -678,7 +697,12 @@ impl Presenter {
     /// When the loop stepping at `rate` for `focus` asks for its next display frame; `None` asks at
     /// once, as every frame does uncapped.
     pub fn request_at(&self, rate: KumoRate, focus: Focus) -> Option<Instant> {
-        kumo_pace(rate, focus).and_then(|pace| self.frames.request_at(pace))
+        self.pace(rate, focus)
+            .and_then(|pace| self.frames.request_at(pace))
+    }
+
+    fn pace(&self, rate: KumoRate, focus: Focus) -> Option<Pace> {
+        kumo_pace(rate, focus).filter(|_| !self.carried)
     }
 
     /// What shows at `at` of the way from the last change's accent to `target`.

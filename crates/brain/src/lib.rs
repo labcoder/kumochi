@@ -235,6 +235,15 @@ impl BrainError {
     }
 }
 
+/// Deletes this edition's worker containers, for the uninstaller. They hold no user data, and a
+/// worker's next start makes its own again.
+///
+/// # Errors
+/// The first failure; each is deleted even when another fails.
+pub fn forget_containers() -> std::io::Result<()> {
+    erase::forget_containers(platform::Container::delete)
+}
+
 /// Ends the runtime [`run`] ran on without waiting for blocking work. Quit and close already
 /// waited for a settings write up to their deadline; one still stuck on a slow disk ends with the
 /// process, and `config.toml` stays whole because it's replaced, never written in place.

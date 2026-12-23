@@ -11,7 +11,7 @@ use kumochi_scene::{
 
 use crate::attach::turns_text;
 
-use super::{Broken, Cut, Effect, Out, Presenter};
+use super::{Broken, Cut, Effect, Frames, Out, Presenter};
 
 /// The listed card's dismissal sent last. The brain ignores one that names an older revision, but a
 /// scene it dismisses gets no more steps, so one that moves on says it ignored this one.
@@ -51,28 +51,50 @@ impl Presenter {
     /// drawn is one, whatever steps wait to be shown.
     pub fn dismiss_targets(&self) -> Vec<DismissTarget> {
         let frames = self.frames.borrow();
-        if !frames.shown || frames.handing_off().is_some() {
-            return Vec::new();
-        }
-        let mut targets = Vec::new();
-        for (id, slot) in frames.slots.iter().flatten().rev() {
-            if !slot.draws_ink() {
-                continue;
-            }
-            if self.watch.shows(*id) {
-                targets.extend(
-                    slot.frame
-                        .items()
-                        .iter()
-                        .rev()
-                        .filter(|item| complete_mark(item))
-                        .map(|item| DismissTarget::Mark(*id, item.handle)),
-                );
-            } else if frames.card(*id).is_some() && self.scenes.contains_key(id) {
-                targets.push(DismissTarget::Card(*id));
-            }
-        }
-        targets
+        self.dismiss_candidates(&frames).collect()
+    }
+
+    /// The picker's targets, with the birth each choice must still match.
+    pub fn dismiss_entries(&self) -> Vec<(DismissTarget, u64)> {
+        self.listable(&self.frames.borrow()).collect()
+    }
+
+    /// Whether the picker could list anything, without collecting its rows.
+    #[must_use]
+    pub fn has_dismiss_target(&self) -> bool {
+        self.listable(&self.frames.borrow()).next().is_some()
+    }
+
+    fn listable<'a>(
+        &'a self,
+        frames: &'a Frames,
+    ) -> impl Iterator<Item = (DismissTarget, u64)> + 'a {
+        self.dismiss_candidates(frames)
+            .filter_map(|target| self.dismiss_birth(target).map(|birth| (target, birth)))
+    }
+
+    fn dismiss_candidates<'a>(
+        &'a self,
+        frames: &'a Frames,
+    ) -> impl Iterator<Item = DismissTarget> + 'a {
+        let live = frames.shown && frames.handing_off().is_none();
+        frames
+            .slots
+            .iter()
+            .flatten()
+            .rev()
+            .filter(move |(_, slot)| live && slot.draws_ink())
+            .flat_map(move |(id, slot)| {
+                let marks = self.watch.shows(*id);
+                let items = if marks { slot.frame.items() } else { &[] };
+                let card = !marks && frames.card(*id).is_some() && self.scenes.contains_key(id);
+                items
+                    .iter()
+                    .rev()
+                    .filter(|item| complete_mark(item))
+                    .map(|item| DismissTarget::Mark(*id, item.handle))
+                    .chain(card.then_some(DismissTarget::Card(*id)))
+            })
     }
 
     /// What tells `target`'s drawing from another under the same id, through its later steps. None

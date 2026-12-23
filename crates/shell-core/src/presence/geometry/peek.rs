@@ -4,6 +4,7 @@ use kumochi_protocol::message::{DockEdge, Permille};
 
 use super::{Position, along_center, rounded};
 use crate::escape::Escape;
+use crate::presence::kumo::Body;
 use crate::presence::line::machine::RowSpans;
 
 /// The centered second-line button's target, in logical pixels on the card.
@@ -31,6 +32,8 @@ pub enum Hit {
     Peek,
     /// The same visible button must still be shown at both ends of the press.
     Action(Action),
+    /// Kumo himself: a press pulls him off, and its release clicks nothing.
+    Kumo,
 }
 
 /// The peek's one button, on its second line.
@@ -71,6 +74,7 @@ impl Press {
             Hit::Bar => self.touch_or_pen.then_some(Click::BarTapped),
             Hit::Peek => Some(Click::OpenTyping),
             Hit::Action(action) => Some(Click::Action(action)),
+            Hit::Kumo => None,
         }
     }
 }
@@ -82,8 +86,20 @@ pub enum Visibility {
     Open,
 }
 
-/// The same placement supplies the paint shapes and the hit rows. Kumo and the trail are not
-/// input shapes, and the panel's window owns its own input.
+/// The drawn cloud's width in its own units, whose floor is at 0.
+pub const KUMO_UNITS: f32 = 1.82;
+
+/// The cloud's base and three lobes, each a centre and half size in its units, y up.
+pub const KUMO_SILHOUETTE: [[f32; 4]; 4] = [
+    [0.01, 0.19, 0.56, 0.19],
+    [-0.542, 0.365, 0.365, 0.365],
+    [-0.021, 0.542, 0.542, 0.542],
+    [0.5625, 0.333, 0.354, 0.354],
+];
+
+/// The same placement supplies the paint shapes and the hit rows. Kumo is an input shape only
+/// where [`Shapes::with_kumo_body`] adds him, the trail never is, and the panel's window owns
+/// its own input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shapes {
     pill: RoundedRect,
@@ -92,6 +108,8 @@ pub struct Shapes {
     panel: RoundedRect,
     band: [i32; 4],
     corridor: [i32; 4],
+    /// Kumo where he takes a press; no width where he takes none.
+    kumo_body: Body,
 }
 
 /// The usable desktop and, where a dock may sit over the menu, the primary display's top.
@@ -253,6 +271,7 @@ impl Position {
             ),
             band: rect([band_start, -rise, band_span, px(24.0)]),
             corridor: rect([band_start, -rise, band_span, card_inset + rise]),
+            kumo_body: Body::default(),
         })
     }
 }
@@ -272,6 +291,42 @@ fn whole(along: i32, scale: f64) -> i32 {
 }
 
 impl Shapes {
+    /// These shapes with Kumo's settled `body` taking its own presses; none takes none.
+    #[must_use]
+    pub fn with_kumo_body(mut self, body: Option<Body>) -> Self {
+        self.kumo_body = body.unwrap_or_default();
+        self
+    }
+
+    /// The columns Kumo's body owns in row `y`: from its leftmost part there to its rightmost, the
+    /// gaps between them too. The parts are the drawn body's without its soft joins, so on the
+    /// peek, at up to 225%, neither outline is over a physical pixel outside the other.
+    fn kumo_span(&self, y: i32) -> Option<[i32; 2]> {
+        let Body {
+            floor: [x, floor],
+            width,
+        } = self.kumo_body;
+        let unit = width / f64::from(KUMO_UNITS);
+        if unit <= 0.0 {
+            return None;
+        }
+        let up = (floor - f64::from(y) - 0.5) / unit;
+        let mut ends: Option<[f64; 2]> = None;
+        for part in KUMO_SILHOUETTE {
+            let [cx, cy, half, radius] = part.map(f64::from);
+            let dy = up - cy;
+            if up < 0.0 || dy.abs() > radius {
+                continue;
+            }
+            let reach = half - radius + (radius * radius - dy * dy).sqrt();
+            let [left, right] = ends.unwrap_or([cx, cx]);
+            ends = Some([left.min(cx - reach), right.max(cx + reach)]);
+        }
+        let [left, right] = ends?;
+        let [left, right] = [left, right].map(|end| rounded(x + end * unit));
+        (left < right).then_some([left, right])
+    }
+
     pub fn pill(&self) -> RoundedRect {
         self.pill
     }
@@ -280,7 +335,7 @@ impl Shapes {
         self.card
     }
 
-    /// Kumo's 64-pixel square, centred on the card's upper side. It owns no input pixels.
+    /// Kumo's 64-pixel square, centred on the card's upper side. The square owns no input.
     pub fn kumo(&self) -> [i32; 4] {
         self.kumo
     }
@@ -330,34 +385,37 @@ impl Shapes {
     }
 
     /// Sorted, disjoint, half-open spans in physical screen coordinates. Only the band is owned
-    /// at rest. When open, the corridor already contains the band.
+    /// at rest. When open, the corridor already contains the band, and Kumo can add a third span.
     pub fn row_spans(&self, y: i32, visibility: Visibility) -> RowSpans {
         let mut rows = RowSpans::default();
         if visibility == Visibility::Rest {
             rows[0] = span(self.band, y);
             return rows;
         }
-        match (span(self.corridor, y), self.card.span(y)) {
-            (Some(a), Some(b)) => {
-                let (left, right) = if a[0] <= b[0] { (a, b) } else { (b, a) };
-                if left[1] < right[0] {
-                    rows[0] = Some(left);
-                    rows[1] = Some(right);
-                } else {
-                    rows[0] = Some([left[0], left[1].max(right[1])]);
+        let mut spans = [span(self.corridor, y), self.card.span(y), self.kumo_span(y)];
+        spans.sort_unstable();
+        let mut last = 0;
+        for [left, right] in spans.into_iter().flatten() {
+            match &mut rows[last] {
+                Some(row) if left <= row[1] => row[1] = row[1].max(right),
+                Some(_) => {
+                    last += 1;
+                    rows[last] = Some([left, right]);
                 }
+                row => *row = Some([left, right]),
             }
-            (a, b) => rows[0] = a.or(b),
         }
         rows
     }
 
-    /// Classify a point using the same rows the proxy owns. The band takes precedence over the
-    /// corridor, so clicking the bar never opens the panel.
+    /// Classify a point using the same rows the proxy owns. The band takes precedence over Kumo
+    /// and the corridor, so clicking the bar never opens the panel, and Kumo over what he stands on.
     pub fn hit(&self, [x, y]: [i32; 2], visibility: Visibility) -> Option<Hit> {
         let contains = |[left, right]: [i32; 2]| (left..right).contains(&x);
         if span(self.band, y).is_some_and(contains) {
             Some(Hit::Bar)
+        } else if visibility == Visibility::Open && self.kumo_span(y).is_some_and(contains) {
+            Some(Hit::Kumo)
         } else if visibility == Visibility::Open
             && (self.bar_or_corridor([x, y]) || self.card.span(y).is_some_and(contains))
         {
@@ -449,6 +507,7 @@ mod tests {
         Action, Click, DisplayTop, DockArea, DockEdge, Escape, Hit, Permille, Position, Press,
         RoundedRect, RowSpans, Shapes, Visibility,
     };
+    use crate::presence::kumo::Body;
     use kumochi_protocol::message::DockPosition;
 
     const NONE: RowSpans = [None; 4];
@@ -527,6 +586,120 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `kumo.wgsl`'s `sd_body`, in its units: how far a point is outside the drawn body.
+    fn drawn(x: f64, y: f64) -> f64 {
+        let smin = |a: f64, b: f64, k: f64| {
+            let h = (k - (a - b).abs()).max(0.0) / k;
+            a.min(b) - h * h * k * 0.25
+        };
+        let q = [(x - 0.01).abs() - 0.54, (y - 0.19).abs() - 0.17];
+        let base = q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0) - 0.02;
+        let lobes = [
+            [-0.542, 0.365, 0.365],
+            [-0.021, 0.542, 0.542],
+            [0.5625, 0.333, 0.354],
+        ];
+        let body = lobes.into_iter().fold(base, |body, [cx, cy, radius]| {
+            smin(body, (x - cx).hypot(y - cy) - radius, 0.05)
+        });
+        -smin(-body, y, 0.03)
+    }
+
+    /// Mutations: a lobe's radius; the floor a row lower.
+    #[test]
+    fn kumo_s_rows_keep_within_a_pixel_of_the_drawn_body() {
+        let side = Position::MiddleLeft
+            .peek_shapes([0, 0, 1440, 900], 1.0)
+            .expect("the display fits it");
+        for (percent, x, floor) in [
+            (100, 900.0, 300.3),
+            (150, 900.25, 300.8),
+            (200, 900.5, 270.06),
+            (225, 900.0, 257.56),
+        ] {
+            let width = 0.64 * f64::from(percent);
+            let floor = [x, floor];
+            let shapes = side.with_kumo_body(Some(Body { floor, width }));
+            let unit = width / 1.82;
+            let outside = |x: i32, y: i32| {
+                let [across, down] = [(x, floor[0]), (y, floor[1])]
+                    .map(|(at, from)| (f64::from(at) + 0.5 - from) / unit);
+                drawn(across, -down) * unit
+            };
+            // Above the card, so a row holds nothing but him.
+            for y in 100..320 {
+                let row = shapes.row_spans(y, Visibility::Open)[0].unwrap_or([900, 900]);
+                for x in (780..row[0]).chain(row[1]..1020) {
+                    assert!(
+                        outside(x, y) >= -1.0,
+                        "drawn, not his: {x}, {y} at {percent}%"
+                    );
+                }
+                if row[0] < row[1] {
+                    let ends = [row[0], row[1] - 1].map(|x| outside(x, y));
+                    assert!(
+                        ends[0].max(ends[1]) <= 1.0,
+                        "his, not drawn: {y} at {percent}%"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Kumo takes only the pixels of his body's outline, over all but the bar, and only when a
+    /// body is given. Mutations: his square; the card before him; him before the bar; him at rest.
+    #[test]
+    fn kumo_owns_his_drawn_body_on_the_open_peek_only_where_he_is_given() {
+        use Visibility::{Open, Rest};
+
+        let body = |x, floor| {
+            Some(Body {
+                floor: [x, floor],
+                width: 64.0,
+            })
+        };
+        let bare = |position: Position| {
+            position
+                .peek_shapes([0, 0, 1440, 900], 1.0)
+                .expect("the display fits it")
+        };
+        let side = bare(Position::MiddleLeft);
+        assert_eq!(side.row_spans(372, Open), NONE);
+        let pulled = side.with_kumo_body(body(200.0, 410.0));
+        assert_eq!(pulled.row_spans(371, Open), NONE, "above his crown");
+        assert_eq!(
+            pulled.row_spans(372, Open),
+            [Some([194, 204]), None, None, None]
+        );
+        assert_eq!(
+            pulled.row_spans(400, Open),
+            [Some([169, 232]), None, None, None]
+        );
+        assert_eq!(pulled.row_spans(372, Rest), NONE);
+        assert_eq!(pulled.hit([194, 372], Rest), None);
+        let hits = [[194, 372], [204, 372], [169, 400], [168, 400]];
+        assert_eq!(
+            hits.map(|at| pulled.hit(at, Open)),
+            [Some(Hit::Kumo), None, Some(Hit::Kumo), None]
+        );
+        assert_eq!(pulled.with_kumo_body(None), side);
+
+        let top = bare(Position::TopCenter);
+        let pulled = top.with_kumo_body(body(720.0, 70.0));
+        assert_eq!(top.hit([720, 40], Open), Some(Hit::Peek));
+        let hits = [[720, 23], [720, 40], [690, 40], [720, 68], [720, 71]];
+        assert_eq!(
+            hits.map(|at| pulled.hit(at, Open)),
+            [Hit::Bar, Hit::Kumo, Hit::Peek, Hit::Kumo, Hit::Peek].map(Some)
+        );
+        assert_eq!(pulled.row_spans(40, Open), top.row_spans(40, Open));
+        let press = Press {
+            hit: Hit::Kumo,
+            touch_or_pen: false,
+        };
+        assert_eq!(press.released_on(Some(press)), None);
     }
 
     #[test]
