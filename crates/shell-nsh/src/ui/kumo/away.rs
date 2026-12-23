@@ -101,6 +101,8 @@ pub(super) fn off_the_peek(
 ) -> Memo<bool> {
     let body = signal(Body::default());
     let live = signal(false);
+    // The one answer to which window shows him, so a commit never has him in both or in neither.
+    let away = computed(move || live.get() && lifted.with(Option::is_some));
     let open: Rc<RefCell<Option<WindowRef>>> = Rc::default();
     let close = {
         let open = Rc::clone(&open);
@@ -139,17 +141,17 @@ pub(super) fn off_the_peek(
         };
         live.set(false);
         let sheet = Sheet::new(home, g.scale);
-        let opened = untracked(|| open_at(sheet, g.scale, body, live, picture.clone()));
+        let opened = untracked(|| open_at(sheet, g.scale, body, (live, away), picture.clone()));
         if opened.is_some() {
             pulls.window_opened();
         }
         open.replace(opened);
     });
-    computed(move || live.get() && lifted.with(Option::is_some))
+    away
 }
 
-/// The window around `body`; `live` once he shows in it. None if it can't open: the peek goes on
-/// drawing him.
+/// The window around `body`, which shows him while he is `away`; `live` once it can. None if it can't
+/// open: the peek goes on drawing him.
 #[expect(
     clippy::cast_precision_loss,
     clippy::as_conversions,
@@ -159,7 +161,7 @@ fn open_at(
     sheet: Sheet,
     scale: f32,
     body: Signal<Body>,
-    live: Signal<bool>,
+    (live, away): (Signal<bool>, Memo<bool>),
     picture: Picture,
 ) -> Option<WindowRef> {
     let [x, y, width, height] = sheet
@@ -172,7 +174,7 @@ fn open_at(
             .attributes(dock_window_attributes())
             .default_size(size(width, height))
             .default_position(WindowPosition::At(point(x, y)))
-            .content(move || content(sheet, scale, body, live, &picture)),
+            .content(move || content(sheet, scale, body, (live, away), &picture)),
     )
 }
 
@@ -180,7 +182,7 @@ fn content(
     sheet: Sheet,
     scale: f32,
     body: Signal<Body>,
-    live: Signal<bool>,
+    (live, away): (Signal<bool>, Memo<bool>),
     picture: &Picture,
 ) -> impl IntoElement + use<> {
     let own = current_window();
@@ -212,7 +214,7 @@ fn content(
             .filter(|points| *points > 0.0)
             .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points);
         let place = sheet.place(body.get(), perch.get()?, scale);
-        Some(if live.get() { place } else { place.vacated() })
+        Some(if away.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
     let cloud = cloud(
