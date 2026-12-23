@@ -23,6 +23,16 @@ pub(super) fn finished(view: &SceneView) -> Option<Occupied> {
     Some([view.card_geometry()?, (shown, shown.0.into())])
 }
 
+/// The place that holds both, exact when the first holds the second.
+pub(super) fn joined(all: Obstacle, next: Obstacle) -> Obstacle {
+    let both = all.0.0.union(next.0.0);
+    if both == all.0.0 {
+        all
+    } else {
+        (CardRect(both), both.into())
+    }
+}
+
 /// A drawing's backing: the card round what it shows, and its colors, in stage logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backing {
@@ -170,19 +180,24 @@ impl Presenter {
         })
     }
 
-    /// Until when a kept drawing's first ink waits to learn how far an older one reaches, if it
-    /// does: an older one that is stopped, failed or gone is not waited for.
+    /// Whether the run that began drawing `id` drew `older` too, which its first step there means is
+    /// written, and still works on it: a stopped or failed one lets its work go.
+    fn siblings(&self, id: SceneId, older: &super::scene::Scene) -> bool {
+        let first = self.scenes.get(&id).and_then(|scene| scene.first);
+        first.is_some_and(|(run, _)| older.worked_by(run))
+    }
+
+    /// Until when a kept drawing's first ink waits to learn how far an older one of its run
+    /// reaches, if it does.
     pub(super) fn waits_for_older(&self, id: SceneId) -> Option<std::time::Instant> {
         let scene = self.scenes.get(&id)?;
-        if scene.view.activated() > 0 || !keeps_others(scene.state.view().header()) {
-            return None;
-        }
-        self.scenes
-            .range(..id)
-            .map(|(_, older)| older)
-            .filter(|older| older.cut == super::Cut::Open && !older.skipping && older.unprepared())
-            .filter_map(|older| older.awaited_until)
-            .max()
+        let (_, until) = scene.first?;
+        let frames = self.frames.borrow();
+        let hidden = frames.handing_off().map(|retirement| retirement.successor);
+        let waits = self.scenes.range(..id).any(|(peer, older)| {
+            (older.unprepared() || hidden == Some(*peer)) && self.siblings(id, older)
+        });
+        (waits && keeps_others(scene.state.view().header())).then_some(until)
     }
 
     /// Where a kept drawing goes, given the drawings already on `screen`.
@@ -196,6 +211,7 @@ impl Presenter {
         let stage = self.drawing_stage.filter(|_| keeps_others(begin))?;
         let frames = self.frames.borrow();
         let successor = frames.handing_off().map(|r| r.successor);
+        let shown = screen.contains(&Some(id));
         let obstacles = self
             .card_slots(&frames)
             .filter(|(peer, slot, _, frozen)| {
@@ -204,6 +220,7 @@ impl Presenter {
                         Some(id) != successor && slot.draws_ink()
                     } else {
                         occupies_band(*peer, slot, &self.selected_cards)
+                            || !shown && self.siblings(id, &self.scenes[peer])
                     }
             })
             .map(|(peer, _, card, _)| (peer, card));
@@ -213,7 +230,7 @@ impl Presenter {
         }
         cards.sort_unstable_by_key(|slot| slot.map(|(peer, _)| peer));
         let older = cards.into_iter().flatten().map(|(_, card)| card);
-        let placed = view.band().filter(|_| screen.contains(&Some(id)));
+        let placed = view.band().filter(|_| shown);
         Some((stage, kept_stage(stage, older, view, placed)))
     }
 

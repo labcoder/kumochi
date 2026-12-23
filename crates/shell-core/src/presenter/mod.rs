@@ -1010,6 +1010,7 @@ impl Presenter {
             self.expire(lane, out);
             return Ok(());
         }
+        let deadline = lane.deadline();
         let Lane {
             run,
             scene: id,
@@ -1025,10 +1026,10 @@ impl Presenter {
             if older.worked_by(run) {
                 let revision = older.state.view().revision();
                 older.drawn_at.get_or_insert(revision);
-                older.awaited_until.get_or_insert(now + DEADLINE);
             }
         }
         let scene = self.scenes.get_mut(&id).ok_or(Broken::Order)?;
+        scene.first.get_or_insert((run, deadline));
         let candidate = result.ok_or(Broken::Step)?.map_err(|_| Broken::Step)?;
         let preparation = scene
             .state

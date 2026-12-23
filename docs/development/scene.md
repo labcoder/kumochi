@@ -220,9 +220,13 @@ drawing is written once its first draw call has ended (`SceneEnd`), once a newer
 same run has a step, or once it was stopped or reopened. A streamed call's `SceneEnd` comes only
 when its whole reply completes, so two drawings of one reply rely on the second rule. Until a
 drawing is written and those steps are prepared it counts by its reserved card, since its next
-step can fill it. A later edit doesn't make it unwritten. If only its preparation is missing, a
-newer kept drawing's first ink waits for it, for at most 250 ms after the newer one's first step
-arrived, and not at all once the older one is stopped, failed or gone.
+step can fill it. A later edit doesn't make it unwritten. The first search counts prepared steps
+too, so an older drawing never grows into a newer one through a step that was already known.
+
+A kept drawing that isn't on screen yet also counts the older drawings of its own run that show no
+ink yet, because their entrance is delayed or their first step hasn't started. Its first ink waits
+while one of them has unprepared steps or is still replacing another drawing, for at most 250 ms
+after its own first step arrived, and not at all once that one is stopped, failed or gone.
 
 If that fails too, the new drawing goes to the bottom of the stage when only empty parts of its
 canvas would cover what the older ones show. Its canvas stays on the stage, and a drawing mostly
@@ -239,8 +243,8 @@ picture's own card, so a forced overlap never hides the older drawing. The prese
 shrinks the new drawing or moves an older one to make room. Recovery and stage changes place up to four drawings in scene order.
 An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
 if the set of cards selected to draw changes, and the drawing about to show for the first time,
-since an older one can have been written after it was placed. A drawing with no ink yet, or a successor hidden
-by a replacement, reserves no space until it appears. An already selected card reserves
+since an older one can have been written after it was placed. Another run's drawing with no ink yet, or a
+successor hidden by a replacement, reserves no space until it appears. An already selected card reserves
 space across an edit only if the newly installed view can supply ink at that time. Surviving
 drawings avoid older live and selected frozen cards in scene order. Only the incoming
 successor replaces its own frozen pictures instead of avoiding them. A drawing that had to overlap can

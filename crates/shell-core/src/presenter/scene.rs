@@ -21,7 +21,7 @@ use kumochi_scene::{
 
 use super::{
     Activation, Effect, Presenter, SceneCache,
-    placement::{Occupied, finished},
+    placement::{Occupied, finished, joined},
 };
 
 impl Presenter {
@@ -106,8 +106,8 @@ pub(super) struct Scene {
     pub(super) theme: Arc<Theme>,
     /// The revision its first draw call was written up to, or zero once it was stopped or reopened.
     pub(super) drawn_at: Option<u32>,
-    /// When a newer kept drawing stops waiting for its steps to be prepared.
-    pub(super) awaited_until: Option<Instant>,
+    /// The run of its first step here, and when its ink stops waiting for that run's older drawings.
+    pub(super) first: Option<(RunId, Instant)>,
 }
 
 /// A prepared result, with the worker's full charge of its layout for when it becomes rest.
@@ -183,16 +183,16 @@ impl Out {
 
 impl Scene {
     pub(super) fn occupied(&self) -> Option<Occupied> {
-        let [reserved, (shown, _)] = finished(&self.view)?;
+        let now = finished(&self.view);
         if self.drawn_at.is_none() || self.unprepared() {
-            return Some([reserved; 2]);
+            return now.map(|[reserved, _]| [reserved; 2]);
         }
-        let all = self
-            .ready
-            .iter()
-            .filter_map(|ready| self.view.card_after(&ready.step.after))
-            .fold(shown.0, |all, card| all.union(card.0));
-        Some([reserved, (kumochi_scene::layout::CardRect(all), all.into())])
+        let ahead = self.ready.iter();
+        ahead
+            .filter_map(|ready| self.view.after(&ready.step.after))
+            .fold(now, |all, next| {
+                Some(all.map_or(next, |all| [0, 1].map(|card| joined(all[card], next[card]))))
+            })
     }
 
     #[expect(
@@ -220,7 +220,7 @@ impl Scene {
         let drawn_at = (state.view().activated() > 0).then_some(0);
         Self {
             drawn_at,
-            awaited_until: None,
+            first: None,
             activation,
             retained,
             paint: rest.paint_work(),
