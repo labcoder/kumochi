@@ -2053,7 +2053,8 @@ delivery, or no recorded delivery), labelled Ask again without the image when it
 move mends it. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
-it to that model only. If the model has changed since, the line changes and nothing goes.
+it to that model only. If the model has changed since, the line changes and nothing goes. A turn that
+fell back wasn't written for that model, so its line starts "I moved this one to the model on this computer."
 The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -2743,6 +2744,11 @@ sequenceDiagram
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
+- **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
+  is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
+  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
+  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -3587,7 +3593,8 @@ gesture or a typed send's turn, whose release the watch was told of. The pump te
   that limit, as GPUI's `marks_limit` does. The pump's due timer ticks the presenter at the
   timer's own `now` (`owner::watchdog_fired_at`), so the marks go at the limit and not a tick
   before;
-- `marks_off` when the current pair's `ScreenHolds` says the setting was turned off: marks that
+- `marks_off` when the current pair's `ScreenHolds` first says the setting was turned off
+  (`Runs::holds_turned_off`), so a typed message's marks outlive later states: marks that
   are up go, and none shows for a hold already released;
 - `source_woke` on `ScreenWoke`.
 
@@ -4884,8 +4891,12 @@ to the draft after any composition ends. A one-line draft then fits again when t
 After reflow, the field restores the scroll offset. If the insertion point was in view, the
 field scrolls just enough to reveal its line. This uses the character's position because
 RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The field then limits the offset to where the last line meets the bottom of the box, because
+RichEdit itself accepts any offset up to the text's height. It does both again when the layout
+changes the box's size, which comes after the new text size.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
-switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
+switch, the typing position in a scrolled draft, a box filled to its last line after text or the
+box changes size, and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
