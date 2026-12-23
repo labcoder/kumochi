@@ -2683,10 +2683,23 @@ pub(super) mod tests {
         if let MountItem::Text { content, .. } = &mut label {
             content.size.width = Points(100.0);
         }
-        let items = vec![frame_item(704, 0.0, 0.0, 104.0, 32.0), label];
+        let items = vec![frame_item(704, 0.0, 0.0, 104.0, 32.0), label.clone()];
         submit(&surface, &MountBatch { items }, &mut state);
         assert_eq!(layer_contents(&layer), Some(old));
         assert!(!layer.masksToBounds(), "the same lines need no clip");
+
+        surface.live_resize(true);
+        if let MountItem::Text { content, .. } = &mut label {
+            content.size.width = Points(80.0);
+        }
+        let items = vec![frame_item(704, 0.0, 0.0, 84.0, 32.0), label];
+        submit(&surface, &MountBatch { items }, &mut state);
+        assert_eq!(layer.bounds().size.width, 84.0);
+        assert_eq!(layer_contents(&layer), Some(old));
+        assert!(!layer.masksToBounds(), "placed after the text batch");
+        surface.live_resize(false);
+        assert_eq!(layer_contents(&layer), Some(old));
+        assert!(!layer.masksToBounds(), "after the drag ends");
     }
 
     #[test]

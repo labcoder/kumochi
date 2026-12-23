@@ -261,10 +261,7 @@ impl Mounter {
         self.live_resize = on;
         if !on {
             for view in std::mem::take(self.unplaced.get_mut()) {
-                view.set_unplaced(false);
-                if self.alive(&view) {
-                    view.moved();
-                }
+                self.place_waiting(&view);
             }
         }
     }
@@ -306,9 +303,18 @@ impl Mounter {
         drop(planned);
         drop(unplaced);
         for view in shown {
-            view.set_unplaced(false);
-            if self.alive(&view) {
-                view.moved();
+            self.place_waiting(&view);
+        }
+    }
+
+    fn place_waiting(&self, view: &NshView) {
+        view.set_unplaced(false);
+        if self.alive(view) {
+            view.moved();
+            if !self.batching.get()
+                && let Some(layer) = view.reusable_text_clip()
+            {
+                layer.setMasksToBounds(false);
             }
         }
     }

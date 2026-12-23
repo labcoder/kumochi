@@ -725,7 +725,7 @@ index d7e763c..d31b86f 100644
              NSEventType::KeyDown,
              NSPoint::new(0.0, 0.0),
 diff --git a/src/mount.rs b/src/mount.rs
-index eb65bca..61c1e7a 100644
+index eb65bca..9b4b27a 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
@@ -763,7 +763,41 @@ index eb65bca..61c1e7a 100644
      }
 
      /// Takes views the surface put off while a batch held the mounter
-@@ -376,6 +382,7 @@ impl Mounter {
+@@ -255,10 +261,7 @@ impl Mounter {
+         self.live_resize = on;
+         if !on {
+             for view in std::mem::take(self.unplaced.get_mut()) {
+-                view.set_unplaced(false);
+-                if self.alive(&view) {
+-                    view.moved();
+-                }
++                self.place_waiting(&view);
+             }
+         }
+     }
+@@ -300,9 +303,18 @@ impl Mounter {
+         drop(planned);
+         drop(unplaced);
+         for view in shown {
+-            view.set_unplaced(false);
+-            if self.alive(&view) {
+-                view.moved();
++            self.place_waiting(&view);
++        }
++    }
++
++    fn place_waiting(&self, view: &NshView) {
++        view.set_unplaced(false);
++        if self.alive(view) {
++            view.moved();
++            if !self.batching.get()
++                && let Some(layer) = view.reusable_text_clip()
++            {
++                layer.setMasksToBounds(false);
+             }
+         }
+     }
+@@ -376,6 +388,7 @@ impl Mounter {
          self.layout_animation = None;
          self.stale_values.clear();
          crate::navigation::end_batch(surface);
@@ -771,7 +805,7 @@ index eb65bca..61c1e7a 100644
          crate::input::release_hidden_focus(surface);
          crate::system::end_batch(surface);
          crate::input::content_moved(surface, None);
-@@ -467,10 +474,22 @@ impl Mounter {
+@@ -467,10 +480,22 @@ impl Mounter {
                  let (Some(parent), Some(child)) = (self.get(*parent), self.get(*child)) else {
                      return;
                  };
@@ -796,7 +830,7 @@ index eb65bca..61c1e7a 100644
                      }
                      ViewKind::InputAccessory => {
                          return crate::text_input::accessory(surface, parent, child);
-@@ -481,16 +500,18 @@ impl Mounter {
+@@ -481,16 +506,18 @@ impl Mounter {
                      .and_then(|b| self.views.get(&b))
                      .filter(|b| b.parent_view().as_ref() == Some(parent));
                  // A move within the parent keeps the focus it holds.
@@ -819,7 +853,7 @@ index eb65bca..61c1e7a 100644
                  if parent.kind() == ViewKind::Stack {
                      crate::navigation::stack_changed(surface, parent, Some(child));
                  }
-@@ -665,7 +686,7 @@ impl Mounter {
+@@ -665,7 +692,7 @@ impl Mounter {
                      if let Some(old) = old {
                          crate::transition::text_changed(surface, view, &old, text);
                      }
@@ -828,7 +862,7 @@ index eb65bca..61c1e7a 100644
                          self.draw_when_shown(view, damage);
                      }
                      crate::access::text_changed(view);
-@@ -813,11 +834,22 @@ impl Mounter {
+@@ -813,11 +840,22 @@ impl Mounter {
                      crate::text_input::config(surface, view, config);
                  }
              }
@@ -856,7 +890,7 @@ index eb65bca..61c1e7a 100644
                      self.stale_values.push(*id);
                  }
              }
-@@ -887,7 +919,9 @@ impl Mounter {
+@@ -887,7 +925,9 @@ impl Mounter {
              // An input edits; a pressable takes the keyboard focus as Tab
              // gives it.
              Command::Focus => match view {
@@ -2136,7 +2170,7 @@ index 8addef1..f535a2a 100644
      fn bidi_ranges_follow_visual_runs() {
          let (engine, layout) = layout("abc אבג xyz", None);
 diff --git a/src/text/raster.rs b/src/text/raster.rs
-index 53d0616..0ca95e3 100644
+index 53d0616..18d4ed8 100644
 --- a/src/text/raster.rs
 +++ b/src/text/raster.rs
 @@ -1,3 +1,4 @@
@@ -2181,7 +2215,7 @@ index 53d0616..0ca95e3 100644
          // SAFETY: the marker is used only for a detached hierarchy: the test
          // opens no window, starts no application or event monitor, and keeps
          // every view on this thread.
-@@ -2582,6 +2586,144 @@ mod tests {
+@@ -2582,6 +2586,157 @@ mod tests {
          &**a as *const IOSurfaceRef
      }
 
@@ -2282,10 +2316,23 @@ index 53d0616..0ca95e3 100644
 +        if let MountItem::Text { content, .. } = &mut label {
 +            content.size.width = Points(100.0);
 +        }
-+        let items = vec![frame_item(704, 0.0, 0.0, 104.0, 32.0), label];
++        let items = vec![frame_item(704, 0.0, 0.0, 104.0, 32.0), label.clone()];
 +        submit(&surface, &MountBatch { items }, &mut state);
 +        assert_eq!(layer_contents(&layer), Some(old));
 +        assert!(!layer.masksToBounds(), "the same lines need no clip");
++
++        surface.live_resize(true);
++        if let MountItem::Text { content, .. } = &mut label {
++            content.size.width = Points(80.0);
++        }
++        let items = vec![frame_item(704, 0.0, 0.0, 84.0, 32.0), label];
++        submit(&surface, &MountBatch { items }, &mut state);
++        assert_eq!(layer.bounds().size.width, 84.0);
++        assert_eq!(layer_contents(&layer), Some(old));
++        assert!(!layer.masksToBounds(), "placed after the text batch");
++        surface.live_resize(false);
++        assert_eq!(layer_contents(&layer), Some(old));
++        assert!(!layer.masksToBounds(), "after the drag ends");
 +    }
 +
 +    #[test]

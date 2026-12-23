@@ -4505,7 +4505,8 @@ from the left. A frame change alone need not mark the text stale, and clearing t
 only requests a redraw. Installing a matching raster or finishing a synchronous draw removes
 the clip. If the same lines fit a narrower box, the mounter can remove it without repainting:
 it checks after all changes in the batch have marked the text stale, requested a draw or
-installed the new picture. Ordinary text scrolls without a clip.
+installed the new picture. During a window drag the frame can arrive after that check, so the
+mounter checks again when it places the waiting view. Ordinary text scrolls without a clip.
 
 The macOS patch also turns AppKit's own window animation off for each of the app's windows the
 backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,
