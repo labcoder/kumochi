@@ -2351,6 +2351,14 @@ fn a_second_drawing_waits_briefly_for_the_firsts_steps() {
     let until = presenter.waits_for_older(next);
     assert_eq!(until, Some(now + ms(250)), "however long admission takes");
 
+    let (mut presenter, now) = live();
+    begin_empty(&mut presenter, LIVE, Others::Clear, now);
+    let _never = commit(&mut presenter, LIVE, 0, row("r0", 10), now).expect("commit");
+    begin_empty(&mut presenter, next, Others::Clear, now);
+    prepare_row(&mut presenter, next, 0, 10, now);
+    let until = presenter.waits_for_older(next);
+    assert_eq!(until, None, "one that keeps nothing doesn't wait");
+
     let (mut presenter, now, generation, _never) = waiting(RUN);
     let scenes = vec![LIVE];
     data(&mut presenter, DataToShell::ScenesRemoved { scenes }, now).expect("removed");
