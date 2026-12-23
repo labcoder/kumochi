@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ControlToBrain, ControlToShell, DockPosition, Incarnation, RunId,
-    SavedChoice, ThreadId, ThreadOp,
+    ChoiceRead, ChoiceRev, ControlToBrain, ControlToShell, DataToShell, DockPosition, Incarnation,
+    RunId, SavedChoice, ThreadId, ThreadOp,
 };
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::runs::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME};
