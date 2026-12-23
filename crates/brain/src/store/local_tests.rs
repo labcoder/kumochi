@@ -690,8 +690,6 @@ fn a_turn_sent_on_is_the_clouds_only_once_it_reached_the_model_it_names() {
             }
             if let Some(end) = end {
                 store.end_run(task, run, &[], end).expect("ended");
-            }
-            if end.is_some() {
                 drop(store);
                 store = opened(&scratch);
             }
