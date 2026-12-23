@@ -881,7 +881,8 @@ with its light. Ready's blink fits in the four seconds. Between them he asks for
 `Place` gives the shader a box that reaches past the 160-point square he is laid out in, because a
 hop's light would otherwise end in a straight edge at the square.
 
-He is mounted only while About shows in a window that is neither hidden nor minimized. Otherwise he
-has no shader, frame or timer. Reduced motion shows the smile, still. Where shaders don't draw he
-keeps the smile's still plain views. About draws its page again only when the documents it
+He is mounted only while About shows in a window that is neither hidden nor minimized, and NativeShell's
+`lifecycle()` isn't `Background`: Windows still calls a window visible while the display is off.
+Otherwise he has no shader, frame or timer. Reduced motion shows the smile, still. Where shaders
+don't draw he keeps the smile's still plain views, with no timer. About draws its page again only when the documents it
 found change, so nothing else on the screen restarts him.

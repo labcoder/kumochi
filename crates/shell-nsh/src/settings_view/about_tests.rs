@@ -8,7 +8,7 @@ use kumochi_shell_core::presence::navigation::Section;
 use nsh_core::desktop::{WindowPlacement, WindowState};
 use nsh_core::element::{Component, Environment, IntoElement, NoEvent, Root, Scope, signal, spawn};
 use nsh_core::geometry::{point, px, size};
-use nsh_core::platform::Os;
+use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{ApproxTextEngine, Bounds, Core, EventKind, MountItem, Points, Size};
 
@@ -238,12 +238,38 @@ fn about_s_kumo_is_still_under_reduced_motion() {
     assert!(frames.iter().all(|frame| *frame == (false, None)));
 }
 
-/// While About isn't shown, or its window is hidden or minimized, there are no frames and no
-/// timers, mid-move too; he is back when it shows again.
+/// Another app in front leaves him mounted and moving.
+#[test]
+fn about_s_kumo_keeps_moving_beside_the_app_in_use() {
+    let (mut page, _) = Page::open(&LIVE());
+    page.core.set_environment(Environment {
+        lifecycle: Lifecycle::Inactive,
+        ..LIVE()
+    });
+    assert_eq!(drawn(&page.settle()), 0);
+    let frames = page.watch(Duration::from_secs(10));
+    assert!(frames.iter().any(|(asked, _)| *asked));
+}
+
+/// Without a shader he is the plain face, with no timer left to wake for.
+#[test]
+fn about_s_kumo_waits_for_nothing_without_a_shader() {
+    let (mut page, _) = Page::open(&LIVE());
+    page.core.set_environment(Environment {
+        shaders: false,
+        ..LIVE()
+    });
+    page.settle();
+    page.watch(Duration::from_secs(1));
+    assert!(page.sleeps());
+}
+
+/// While About isn't shown, its window is hidden or minimized, or the display is off, there are no
+/// frames and no timers, mid-move too; he is back when it shows again.
 #[test]
 fn about_s_kumo_takes_no_frames_out_of_sight() {
     type Set = fn(&mut Page, bool) -> Vec<MountItem>;
-    let cases: [(&str, Set); 3] = [
+    let cases: [(&str, Set); 4] = [
         ("another tab", |page, shown| page.tell(Change::Shown(shown))),
         ("a hidden window", |page, shown| {
             page.core.set_environment(system(shown, false, false));
@@ -251,6 +277,18 @@ fn about_s_kumo_takes_no_frames_out_of_sight() {
         }),
         ("a minimized window", |page, shown| {
             page.core.set_environment(system(true, !shown, false));
+            page.settle()
+        }),
+        // Windows still calls the window visible then.
+        ("a display that is off", |page, shown| {
+            page.core.set_environment(Environment {
+                lifecycle: if shown {
+                    Lifecycle::Active
+                } else {
+                    Lifecycle::Background
+                },
+                ..LIVE()
+            });
             page.settle()
         }),
     ];

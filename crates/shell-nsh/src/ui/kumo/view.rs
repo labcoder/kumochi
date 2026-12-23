@@ -19,11 +19,12 @@ use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
     IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
-    cleanup, color, computed, effect, font_scale, idiom, layout_rtl, next_frame, os, px,
+    cleanup, color, computed, effect, font_scale, idiom, layout_rtl, lifecycle, next_frame, os, px,
     reduce_motion, shader, shaders_available, signal, spawn, timer, timer_until, untracked, view,
     when,
 };
 use nsh_core::geometry::{deg, percentage};
+use nsh_core::platform::Lifecycle;
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
@@ -862,8 +863,8 @@ const BETWEEN_MOVES: Duration = Duration::from_secs(4);
 const EXCITED_FOR: Duration = Duration::from_secs(2);
 
 /// About's large Kumo, who smiles, blinks and hops now and then. He is mounted only while `shown`
-/// holds in a window on screen, so out of sight he costs nothing, and holds still under reduced
-/// motion.
+/// holds in a window on screen and the app isn't in the background (as when the display is off), so
+/// out of sight he costs nothing, and holds still under reduced motion.
 pub(crate) fn about_face(
     shown: impl Fn() -> bool + Copy + 'static,
     appearance: Signal<AppearanceSettings>,
@@ -872,7 +873,7 @@ pub(crate) fn about_face(
     let place = about_place();
     let on_screen = window_on_screen();
     let art = when(
-        move || on_screen.get() && shown(),
+        move || on_screen.get() && lifecycle() != Lifecycle::Background && shown(),
         move || {
             let told = happy_moves();
             live_art(
@@ -931,12 +932,13 @@ fn about_place() -> Place {
     }
 }
 
-/// The smile, with an excited reply's two hops and a finished task's one taking turns over it.
+/// The smile, with an excited reply's two hops and a finished task's one taking turns over it while
+/// there is a shader to draw them.
 fn happy_moves() -> Signal<Told> {
     let smiling = Told::only(SMILING);
     let told = signal(smiling);
     effect(move || {
-        if reduce_motion() {
+        if reduce_motion() || !shaders_available() {
             told.set(smiling);
             return;
         }
