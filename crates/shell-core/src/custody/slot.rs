@@ -866,6 +866,7 @@ impl Slot {
             (!rest.is_empty()).then(|| Unsent {
                 words: rest.into(),
                 back: None,
+                // Never below zero: ending an item withdraws its carry, and one kept only gains.
                 pictures: item.pictures - out.pictures,
                 ..item
             })

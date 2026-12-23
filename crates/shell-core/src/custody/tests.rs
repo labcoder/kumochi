@@ -3090,7 +3090,7 @@ fn a_turned_down_holds_reason_stays_with_its_words() {
 /// landed, behind Restore and once restored, or turned down for a reason; a later loss changes only its
 /// own words' line. A hold with no picture never mentions one. Mutations: keep one record for every
 /// conversation; forget it behind Restore, at a restore or with a reason; spend it for words that
-/// joined later.
+/// joined later, or came after a clear.
 #[test]
 fn a_lost_picture_is_told_of_with_its_words_wherever_they_went() {
     const KUMO: SlotKey = SlotKey::Kumo;
@@ -3149,6 +3149,7 @@ fn a_lost_picture_is_told_of_with_its_words_wherever_they_went() {
         assert_eq!((draft(&c, KUMO), item(&c)), (nothing, (true, pictured)));
         let restore = c.restore(newer, "typed").expect("restores");
         let mut joined = c.clone();
+        let mut cleared = c.clone();
         let _ = apply(&mut c, &restore);
         let restored = (pictured.then_some(Back::Hold), pictured);
         assert_eq!((draft(&c, KUMO), item(&c)), (restored, (false, false)));
@@ -3156,6 +3157,13 @@ fn a_lost_picture_is_told_of_with_its_words_wherever_they_went() {
         let _ = apply(&mut joined, &restore);
         assert_eq!(draft(&joined, KUMO), restored, "only what it carried");
         assert_eq!(item(&joined), (true, !pictured), "and only what joined");
+        let _ = cleared.veto(Veto::ClearMain);
+        for gesture in [2, 3] {
+            assert_eq!(lose(&mut cleared, gesture, !pictured), None);
+        }
+        let applied = Answer::Applied(at(restore.editor, &restore));
+        assert!(cleared.answered(restore.id, applied).is_some(), "undone");
+        assert_eq!(item(&cleared), (true, !pictured), "the same words, later");
 
         let mut c = Custody::default();
         speak(&mut c, 1, pictured);
