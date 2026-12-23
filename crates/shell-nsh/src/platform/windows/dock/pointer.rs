@@ -1465,34 +1465,33 @@ mod tests {
     }
 
     /// Mutations: tell the release before the give-back; tell it whatever the give-back found.
-    #[test]
-    fn a_release_whose_capture_or_escape_isn_t_given_back_is_lost() {
+    fn assert_refused_release_is_lost(
+        refuse: &'static std::thread::LocalKey<Cell<bool>>,
+        notes: usize,
+    ) {
         let _turn = super::super::tests::turn();
-        for (refuse, notes) in [
-            (&native::REFUSE_RELEASE, 0),
-            (&native::REFUSE_ESCAPE_RELEASE, 1),
-        ] {
-            let (dock, g) = open_proxy();
-            let (stamp, told) = captured(&dock, g);
-            refuse.set(true);
-            send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
-            native::OWNER.set(HWND::default());
-            uncaptured(&dock.pointer);
-            send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
-            let noted = std::iter::from_fn(|| told.try_recv().ok())
-                .take_while(|event| match event {
-                    NativeEvent::Noted(note) => *note == UNTRUSTED,
-                    NativeEvent::Pull(id, PullInput::Lost) if *id == stamp => false,
-                    _ => panic!("only the note comes before the one ending"),
-                })
-                .count();
-            assert_eq!(noted, notes);
-            assert!(
-                std::iter::from_fn(|| told.try_recv().ok())
-                    .all(|event| matches!(event, NativeEvent::Pointer(_))),
-                "no second end"
-            );
+        let (dock, g) = open_proxy();
+        let (stamp, told) = captured(&dock, g);
+        refuse.set(true);
+        send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+        native::OWNER.set(HWND::default());
+        uncaptured(&dock.pointer);
+        for _ in 0..notes {
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::Noted(note)) if note == UNTRUSTED));
         }
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::Destroyed(id)) if id == DOCK_SURFACE));
+        send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+        lost_once(&told, stamp);
+    }
+
+    #[test]
+    fn a_release_whose_capture_isn_t_given_back_is_lost() {
+        assert_refused_release_is_lost(&native::REFUSE_RELEASE, 0);
+    }
+
+    #[test]
+    fn a_release_whose_escape_isn_t_given_back_is_lost() {
+        assert_refused_release_is_lost(&native::REFUSE_ESCAPE_RELEASE, 1);
     }
 
     #[test]
