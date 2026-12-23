@@ -202,6 +202,11 @@ the words in the box. Custody holds the words from press to frame, as for any bo
 ([custody.md](custody.md)). A ticked send that would stop a working task is refused locally. Only tests
 tick the check until typed screen is switched on (OSC-1105).
 
+The user's `show_screen` switch is for holds. With it off, a ticked message still asks for its one
+picture, under a `ScreenHolds::TypedOnly` offer ([ipc.md](ipc.md#screen-holds)), and a message without
+the tick carries none. Turning it off still withdraws every picture on its way, a typed one included,
+and a check ticked before it is refused, since the offer's revision moved.
+
 The brain captures only once it has read the turn's thread and found it on the offered model. Words sent
 on from the local model must also have been sent on to that same model and connection. It checks both
 again before it hands the picture over.

@@ -2471,7 +2471,7 @@ async fn availability_carries_exactly_the_listings_image_models() {
 /// The image gate's four states, each from its own condition, and closed again after sign-out.
 #[tokio::test]
 async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be_captured() {
-    use crate::runtime::screen_gate::picture_gate;
+    use crate::runtime::screen_gate::{Consent, picture_gate};
     use kumochi_protocol::message::{ModelName, ScreenHolds, ScreenOff};
     let scratch = Scratch::new("account-image-gate");
     let store = FakeStore::default();
@@ -2495,7 +2495,7 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
             &reported_account(accounts),
             choice.map(|choice| (choice.connection, &choice.model)),
             capture,
-            enabled,
+            Consent::new(enabled, false),
         )
     };
     assert_eq!(

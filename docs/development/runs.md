@@ -968,7 +968,9 @@ either timer, and `Runs::model_due` for a read or write the queue refused, which
 same deadline. Reconnecting clears both the outstanding request and the answer.
 
 Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
-the user's switch stays authoritative. An anonymous `ScreenHolds` can't settle a request.
+the user's switch stays authoritative. A `TypedOnly` state is an offer for its own model, read
+through `typed_screen_notice`, and that switch for every other target and every hold. An anonymous
+`ScreenHolds` can't settle a request.
 Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
 target or the offer ends the current hold's screen release immediately, even if the same
 model returns before dispatch, including while the screen watch starts. A committed

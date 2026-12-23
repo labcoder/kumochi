@@ -406,16 +406,26 @@ fn fixture_engine_appends_a_fieldless_control_tag() {
 fn screen_hold_states_append_a_redacted_control_tag() {
     let model =
         super::ModelName::new(&"\u{1F600}".repeat(super::MAX_MODEL_NAME_CHARS)).expect("valid");
+    let slug = super::ModelSlug::new(&"a".repeat(super::MAX_SLUG_BYTES)).expect("valid");
+    let offered = 1 + 1 + 2 + 4 * super::MAX_MODEL_NAME_CHARS + 1 + 1 + super::MAX_SLUG_BYTES + 10;
+    let typed = super::ScreenHolds::TypedOnly {
+        model: model.clone(),
+        connection: super::ConnectionKind::ClaudeCode,
+        slug: slug.clone(),
+        revision: super::NoticeRevision(std::num::NonZeroU64::MAX),
+    };
+    assert_eq!(postcard::to_allocvec(&typed).expect("encodes")[0], 2);
     for (state, size) in [
         (
             super::ScreenHolds::On {
                 model,
                 connection: super::ConnectionKind::ClaudeCode,
-                slug: super::ModelSlug::new(&"a".repeat(super::MAX_SLUG_BYTES)).expect("valid"),
+                slug,
                 revision: super::NoticeRevision(std::num::NonZeroU64::MAX),
             },
-            1 + 1 + 2 + 4 * super::MAX_MODEL_NAME_CHARS + 1 + 1 + super::MAX_SLUG_BYTES + 10,
+            offered,
         ),
+        (typed, offered),
         (super::ScreenHolds::Off(super::ScreenOff::ModelCantSee), 3),
         (super::ScreenHolds::Off(super::ScreenOff::NotReady), 3),
         (super::ScreenHolds::Off(super::ScreenOff::Unsupported), 3),

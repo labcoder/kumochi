@@ -64,7 +64,7 @@ impl ScreenSend {
 impl Shell {
     /// The check the box's context would be ticked as now; none while no screen is offered.
     pub(super) fn screen_now(&self) -> Option<ScreenCheck> {
-        self.current_offer().map(|offer| ScreenCheck {
+        self.typed_offer().map(|offer| ScreenCheck {
             target: offer.target.1,
             pair: offer.session,
             choice: offer.choice,

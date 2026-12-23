@@ -6,33 +6,65 @@ use kumochi_protocol::message::{
 
 use crate::coordinator::Coordinator;
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the caller supplies the platform's capture and the user's switch"
-)]
+/// What the user lets show the model the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Consent {
+    /// Holds, and typed messages that ask.
+    Standing,
+    /// Only a typed message that asks.
+    Typed,
+    /// Nothing.
+    Off,
+}
+
+impl Consent {
+    /// By the user's switch, and whether typed messages may ask at all.
+    pub(super) const fn new(switch: bool, typed: bool) -> Self {
+        match (switch, typed) {
+            (true, _) => Self::Standing,
+            (false, true) => Self::Typed,
+            (false, false) => Self::Off,
+        }
+    }
+}
+
 pub(super) fn picture_gate(
     coordinator: &Coordinator,
     recipient: Option<(ConnectionKind, &ModelSlug)>,
     capture: bool,
-    enabled: bool,
+    consent: Consent,
 ) -> ScreenHolds {
     if !capture {
         return ScreenHolds::Off(ScreenOff::Unsupported);
     }
-    if !enabled {
+    if consent == Consent::Off {
         return ScreenHolds::Off(ScreenOff::TurnedOff);
     }
-    let Some((kind, slug)) = recipient else {
-        return ScreenHolds::Off(ScreenOff::NotReady);
+    let found = recipient
+        .ok_or(ScreenOff::NotReady)
+        .and_then(|(kind, slug)| coordinator.picture_model(kind, slug));
+    let (route, info) = match found {
+        Ok(found) => found,
+        Err(off) if consent == Consent::Standing => return ScreenHolds::Off(off),
+        // A hold's reason is the user's switch, whatever the model could take.
+        Err(_) => return ScreenHolds::Off(ScreenOff::TurnedOff),
     };
-    match coordinator.picture_model(kind, slug) {
-        Ok((route, model)) => ScreenHolds::On {
-            model: model.display_name.clone(),
-            connection: route.kind,
-            slug: model.slug.clone(),
-            revision: NoticeRevision::FIRST,
-        },
-        Err(off) => ScreenHolds::Off(off),
+    let (model, connection) = (info.display_name.clone(), route.kind);
+    let (slug, revision) = (info.slug.clone(), NoticeRevision::FIRST);
+    if consent == Consent::Typed {
+        ScreenHolds::TypedOnly {
+            model,
+            connection,
+            slug,
+            revision,
+        }
+    } else {
+        ScreenHolds::On {
+            model,
+            connection,
+            slug,
+            revision,
+        }
     }
 }
 

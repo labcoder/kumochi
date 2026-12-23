@@ -383,7 +383,7 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
             &brain.coordinator,
             Some((ConnectionKind::LocalChat, &slug)),
             true,
-            true,
+            super::super::screen_gate::Consent::Standing,
         )
     };
     assert_eq!(now(&brain), Availability::Finding);

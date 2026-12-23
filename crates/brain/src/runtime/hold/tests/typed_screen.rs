@@ -399,6 +399,40 @@ async fn a_typed_screen_turn_takes_stamps_up_to_latest_start() {
     desk.brain.close().await;
 }
 
+/// With the user's switch off, a typed screen turn still hands over its picture and a hold under
+/// the same offer arms nothing. A check ticked before the switch went off is refused. Mutations:
+/// gate typed turns by the switch; let a hold use a typed-only offer; keep the revision.
+#[tokio::test]
+async fn a_switched_off_screen_still_goes_with_a_typed_turn_and_never_with_a_hold() {
+    let scratch = Scratch::new("typed-screen-switched-off");
+    let mut desk = Desk::new(&scratch);
+    let ticked_before = desk.typed(1, "words", 1, FRESH);
+    set(&mut desk.brain, SettingsOp::SetShowScreen(false));
+    let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);
+    desk.brain.screen_holds_changed(&mut link).unwrap();
+    drop(link);
+    let notice = desk.brain.holds.notice;
+    assert!(matches!(
+        gates(&mut desk.output).last(),
+        Some(ScreenHolds::TypedOnly { slug, revision, .. })
+            if *slug == sol().model && Some(*revision) == notice
+    ));
+    assert_eq!(desk.turn(ticked_before), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Unoffered)));
+    assert_eq!(
+        desk.brain.hold_arm(KEY, notice),
+        Err(NoScreen::Unoffered),
+        "a hold reads the switch"
+    );
+    desk.capturing(2);
+    assert_eq!(desk.answer(2, HELD, Outcome::Held), None);
+    let Some(Input::TypedPicture(picture)) = desk.answer(2, HELD, sealed()) else {
+        panic!("no picture");
+    };
+    assert_eq!(picture.recipient, desk.recipient(&sol()));
+    desk.brain.close().await;
+}
+
 /// Later turns wait while a typed turn's read and then its capture are out, and go on once its
 /// refusal is decided. Mutation: drop the wait from the turns' admission, or the capture's from
 /// the wait.

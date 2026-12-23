@@ -215,7 +215,11 @@ name, the route and model a hold's picture goes to and the offer's
 [revision](#notice-revision), or `Off` with `ModelCantSee`,
 `NotReady` (the catalog isn't read, or no model is chosen), `Unsupported` (no display capture on
 this platform, or the worker found at the session's first screen hold that this system can't
-capture) or the appended `TurnedOff` (the user's switch, `show_screen`). It's for the standing
+capture) or the appended `TurnedOff` (the user's switch, `show_screen`). The appended
+`TypedOnly { model, connection, slug, revision }` is that switch off while the model could take a
+picture: a hold reads it as `TurnedOff` (`ScreenHolds::for_hold`), and a typed message that asks for
+the screen reads it as `On` (`for_typed`), for that message only. The brain sends it only once
+typed screen is switched on (`TYPED_SCREEN`, OSC-1105), and `Off(TurnedOff)` until then. It's for the standing
 notice and for which hold message the shell sends: `ScreenHoldRecognized` only while it's `On`,
 otherwise `VoiceHoldRecognized`. It spoke for `screen_holds` and the window under the pointer
 until the shell began sending screen holds. Both changed in one commit, so the notice never spoke
@@ -336,8 +340,8 @@ out-of-date `On` costs at most the lease.
 
 ## Notice revision
 
-`NoticeRevision` names one `On`. The brain counts it up on each connection, from 1, whenever what
-the gate authorizes changes: a different route or model, the gate closing, a new sign-in on the
+`NoticeRevision` names one `On` or `TypedOnly`. The brain counts it up on each connection, from 1, whenever what
+the gate authorizes changes: a different route or model, the gate closing, the user's switch, a new sign-in on the
 route, or, for a Claude Code offer only, a move of Claude Code's generation. A new display name
 alone keeps it, and a new connection starts again from 1. A 0 doesn't decode.
 
