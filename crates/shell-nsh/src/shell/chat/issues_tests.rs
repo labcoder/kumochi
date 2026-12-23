@@ -553,7 +553,8 @@ fn file_issue_sends_one_consent_with_the_offered_approval() {
 fn the_file_issue_confirmation_can_scroll_to_its_consequence() {
     use crate::platform::chat_view::{Conversation, Moves, content};
     use nsh_core::element::{
-        Component, Environment, IntoElement, NoEvent, Root, Scope, computed, element_ref, signal,
+        Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, Styled, computed,
+        element_ref, signal, view,
     };
     use nsh_core::geometry::{point, px, size};
     use nsh_core::platform::{Idiom, Os};
@@ -570,18 +571,22 @@ fn the_file_issue_confirmation_can_scroll_to_its_consequence() {
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let offer = OFFER.take().expect("the issue offer");
-            content(
+            let (history, recovery) = content(
                 Conversation::new(offer.shell.chat.clone()),
                 element_ref(),
                 || true,
                 signal(Some(offer.visit)),
                 |_, _| panic!("reading the confirmation sends nothing"),
                 || panic!("reading the confirmation opens nothing"),
-                Moves {
-                    manage_usage: computed(|| false),
-                    pick_model: computed(|| false),
-                },
-            )
+                (
+                    Moves {
+                        manage_usage: computed(|| false),
+                        pick_model: computed(|| false),
+                    },
+                    || false,
+                ),
+            );
+            view().size_full().child(history).child(recovery)
         }
     }
     let (offer, _) = offered();

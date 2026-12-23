@@ -87,11 +87,15 @@ impl Component for App {
             visit,
             |_, _| {},
             || {},
-            Moves {
-                manage_usage: computed(|| true),
-                pick_model: computed(|| true),
-            },
+            (
+                Moves {
+                    manage_usage: computed(|| true),
+                    pick_model: computed(|| true),
+                },
+                || false,
+            ),
         )
+        .0
     }
 }
 
