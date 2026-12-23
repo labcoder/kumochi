@@ -20,7 +20,7 @@ use nsh_core::{
     AccessibilityRole, Bounds, Core, EventKind, MountItem, NodeId, Points, Size, ViewKind,
 };
 
-use super::tests::{activate_tab, path_from_root, tab_node};
+use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::erase::Screen;
@@ -31,6 +31,8 @@ use crate::platform::settings_view::{
 };
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
 use crate::platform::shell::connections::{Inline, Projection};
+use crate::ui::control::RING_REACH;
+use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
 
 const SECTIONS: [(Section, &str); 8] = [
@@ -79,7 +81,18 @@ impl Component for FullSettings {
         header.navigate(None, panel.view, |n| {
             n.settings(Some(SettingsTarget::Section(section)))
         });
-        bodies
+        // The panel's own clip, as `Panel::content` puts it around them.
+        crate::platform::typing_view::composer_layer(
+            || {
+                let Size { width, height } = nsh_core::element::window();
+                Some(ComposerFrame {
+                    glass: [0.0, 0.0, width.0, height.0, 22.0],
+                    panel: [0.0, 0.0, width.0, height.0, 22.0],
+                    opacity: 1.0,
+                })
+            },
+            bodies,
+        )
     }
 }
 
@@ -349,6 +362,71 @@ impl Page {
                 }
                 MountItem::Input { id, .. } if seen.insert(*id) => Some((*id, self.bounds(*id)?)),
                 _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the keyboard can reach `id`, by Tab or by an arrow key in its group.
+    fn takes_focus(&self, id: NodeId) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id: of, props } if *of == id => Some(
+                    matches!(
+                        props.accessibility.role,
+                        AccessibilityRole::Radio | AccessibilityRole::Tab
+                    ) || props.focus_stop(self.core.listens(id, EventKind::Press)),
+                ),
+                MountItem::Input { id: of, .. } if *of == id => Some(true),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    /// Whether the panel's own edge cuts `id`, which no scroll brings back. The narrowest panel's
+    /// header and a list longer than the panel do this at larger text.
+    fn cut_by_the_panel(&self, id: NodeId, at: Bounds<Points>) -> bool {
+        let extent = Bounds::new(nsh_core::Point::default(), self.extent);
+        let scrolls = self.items.iter().any(|item| {
+            matches!(item, MountItem::Create { id: scroll, kind: ViewKind::Scroll }
+                if path_from_root(&self.items, id).contains(scroll))
+        });
+        !scrolls && !within(at, extent)
+    }
+
+    /// What is wrong with the focus ring of `id`: hidden, or past a side of the window.
+    fn ring_fault(&mut self, id: NodeId) -> Option<String> {
+        let at = self.bounds(id)?;
+        let reach = px(RING_REACH);
+        ring_fault(&mut self.core, id).or_else(|| {
+            (at.left() < reach || at.right() + reach > self.extent.width)
+                .then(|| "past the window's side".to_owned())
+        })
+    }
+
+    /// Every control Tab or an arrow key can reach whose focus ring isn't whole and outside it.
+    fn hidden_rings(&mut self) -> Vec<String> {
+        let words = self.texts();
+        // The picker's search keeps the focus: Tab and the arrows tint its rows instead.
+        let rows = self.picker().split_off(1.min(self.picker().len()));
+        self.controls()
+            .into_iter()
+            .filter(|&(id, at)| self.takes_focus(id) && !self.cut_by_the_panel(id, at))
+            .filter(|&(id, _)| {
+                !path_from_root(&self.items, id)
+                    .iter()
+                    .any(|around| rows.contains(around))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|(id, at)| {
+                let fault = self.ring_fault(id)?;
+                let label = words
+                    .iter()
+                    .find(|(text, ..)| path_from_root(&self.items, *text).contains(&id))
+                    .map(|(.., words)| words.as_str());
+                Some(format!("{label:?} at {at:?}: {fault}"))
             })
             .collect()
     }
@@ -654,4 +732,47 @@ fn the_section_list_keeps_each_name_on_one_line() {
             }
         }
     }
+}
+
+#[test]
+fn every_settings_control_shows_its_focus_ring_outside_it() {
+    let mut found = Vec::new();
+    for width in WIDTHS {
+        for scale in [1.0, 2.25] {
+            for (section, name) in SECTIONS {
+                for other in [false, true] {
+                    let mut page = Page::mount((section, other), width, scale, false);
+                    found.extend(
+                        page.hidden_rings()
+                            .into_iter()
+                            .map(|fault| format!("{name} in {width} at {scale}×: {fault}")),
+                    );
+                }
+            }
+            for (open, title) in [
+                ("Clear…", "Clear Kumo’s chat?"),
+                ("Delete…", "Delete everything in this profile?"),
+            ] {
+                let mut page = Page::mount((Section::Privacy, false), width, scale, false);
+                page.press(open);
+                let [_, body] = page.question(title);
+                if page.takes_focus(body)
+                    && let Some(fault) = page.ring_fault(body)
+                {
+                    found.push(format!("{title} in {width} at {scale}×: its text: {fault}"));
+                }
+                found.extend(
+                    page.hidden_rings()
+                        .into_iter()
+                        .map(|fault| format!("{open} in {width} at {scale}×: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
 }

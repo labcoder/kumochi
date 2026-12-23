@@ -19,7 +19,7 @@ use nsh_core::{AccessibilityState, RevealOptions, ScrollAlignment};
 use kumochi_shell_core::button::Size as ButtonSize;
 
 use super::button::{Kind, compact, growing};
-use super::control::{clear, pressable_view};
+use super::control::{clear, focus_ring, pressable_view};
 use super::setting::{field_height, large_text};
 use super::text::{caption, muted};
 use super::theme::text_input;
@@ -174,7 +174,8 @@ fn content(
                 .px(px(10.0))
                 .rounded_md()
                 .border_1()
-                .border_color(|| theme().input),
+                .border_color(|| theme().input)
+                .focus_visible(focus_ring),
         )
         .child(
             view()

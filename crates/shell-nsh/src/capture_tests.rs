@@ -12,7 +12,7 @@ use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
 
 const HOLD: CaptureFor = CaptureFor::Gesture(GestureId(7));
-const ADMITTED: Admission = Admission::Screen(TalkHeld([None; 2]), None);
+const ADMITTED: Admission = Admission::Screen(TalkHeld([None; 4]), None);
 /// The acquire's bound and the lease's lifetime, written out so a change shows here.
 const BOUND: Duration = Duration::from_millis(250);
 const LIFETIME: Duration = Duration::from_secs(3);

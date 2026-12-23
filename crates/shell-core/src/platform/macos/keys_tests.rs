@@ -11,7 +11,7 @@ use super::{
     Flags, KeysRefused, MacKeys, Port, Raw, Scope, Tap, admit, exact, keyboard_ticks, unanswered,
 };
 use crate::input::hold::{Fence, Intent};
-use crate::input::shortcut;
+use crate::input::shortcut::{self, Wants};
 use crate::input::{Edge, Event, Gesture, Key, PhysicalKey};
 use crate::platform::delivery::{EventTime, Refusal};
 use crate::platform::mac_focused::Focused;
@@ -200,10 +200,10 @@ fn focused(told: &Told, deadline: Option<Instant>) -> Scope {
         focused,
         front: Box::new(|| true),
         tell: Box::new(move |event, at| {
-            heard.borrow_mut().push((event, at));
-            None
+            heard.borrow_mut().push((event, at.instant));
+            Wants::Keys(None)
         }),
-        deadline,
+        wants: Wants::Keys(deadline),
     }
 }
 
@@ -228,7 +228,7 @@ fn a_claimed_plain_escape_retires_the_deadline_and_scope_without_ordinary_delive
     keys.on_claimed_plain_escape(|at| {
         assert_eq!(tap.deadline.get(), None, "the live deadline is disarmed");
         assert_eq!(
-            tap.scope.borrow().as_ref().and_then(|scope| scope.deadline),
+            tap.scope.borrow().as_ref().and_then(Scope::deadline),
             None,
             "the focused deadline is retired"
         );
