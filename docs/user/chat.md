@@ -157,4 +157,4 @@ screenshot can't be taken, a line says so, nothing is sent and your words stay. 
 working, stop it first.
 
 The button is off, and hovering over it says why, while the model can't take screenshots, Chat is
-open as a window, or your screen setting is still being saved.
+open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.

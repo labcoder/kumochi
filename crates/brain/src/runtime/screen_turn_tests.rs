@@ -362,8 +362,8 @@ async fn an_image_frame_before_queued_registration_ends_the_pair() {
     }
 }
 
-/// Stopping pictured turns is taken and ignored while every screen turn is refused: it neither
-/// ends the pair nor reaches the coordinator. Mutation: it ends the pair.
+/// Stopping pictured turns has no coordinator input of its own: the typed picture's owner takes it
+/// first. It doesn't end the pair. Mutation: it ends the pair.
 #[test]
 fn cancel_pictured_is_ignored() {
     use kumochi_protocol::message::ControlToBrain;
