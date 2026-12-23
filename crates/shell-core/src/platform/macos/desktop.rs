@@ -308,7 +308,7 @@ fn rect(area: PhysicalRect) -> Option<[i32; 4]> {
 ///
 /// # Errors
 /// [`Unreadable::Displays`] when Quartz fails, or lists as many displays as it was asked for.
-fn screens() -> Result<Vec<Screen>, Unreadable> {
+pub(super) fn screens() -> Result<Vec<Screen>, Unreadable> {
     let mut ids = [0; MAX_DISPLAYS];
     let capacity = u32::try_from(MAX_DISPLAYS).unwrap_or(0);
     let mut count = 0_u32;
