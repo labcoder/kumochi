@@ -797,6 +797,8 @@ states from `ui::control::Pressable`, set once there:
   even when a hotkey opened the window. Welcome's Esc doesn't need that focus: it listens on the
   app window's content root, where a key starts when nothing is focused, so it still works after
   the focused button disables. A text field still shows its focus, since it takes typing.
+  A question focuses Cancel as it mounts (`after_render`): any later and the dialog's first
+  control has the focus until then, and one in the question's text scrolls it down to itself.
   With Windows' Underline access keys on (`SPI_GETKEYBOARDCUES`, Settings > Accessibility >
   Keyboard), focus shows at all times, as Win32 then draws focus rectangles: at open, in a window
   a click opened, and after a press. Tooltips still wait for the keyboard. The Windows backend
