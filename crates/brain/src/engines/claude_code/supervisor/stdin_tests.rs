@@ -301,6 +301,8 @@ impl Write for SlowPipe {
 /// Claude Code, answers its control requests before it reads them, starts, and ends with `last`. Both
 /// control lines are let through under the held send; the seed only when `seeded`, before the start.
 /// A `stuck` teardown can't be confirmed, so it gives the send up with no receipt.
+#[expect(clippy::too_many_lines, reason = "one round, told from start to end")]
+#[expect(clippy::fn_params_excessive_bools, reason = "the test's own table")]
 async fn marks_of_a_round(last: Option<&str>, seeded: bool, stuck: bool) -> usize {
     use std::sync::Arc;
 

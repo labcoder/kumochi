@@ -410,7 +410,7 @@ fn input_debug_shows_no_chunk_bytes() {
     let bytes = format!("{marker:?}");
     for (input, expected) in [
         (Input::Chunk(marker.clone()), "Chunk { bytes: 11 }"),
-        (Input::Seed(marker.clone()), "Seed { bytes: 11 }"),
+        (Input::Seed(marker), "Seed { bytes: 11 }"),
     ] {
         let shown = format!("{input:?}");
         assert_eq!(shown, expected);
