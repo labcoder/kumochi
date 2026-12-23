@@ -2158,6 +2158,22 @@ fn a_late_edit_reaches_only_the_untouched_editor_that_took_its_words() {
     assert_eq!(parked(&c, SlotKey::Kumo), "mine");
 }
 
+#[test]
+fn a_late_conflict_keeps_the_latest_whole_version_for_restore() {
+    let mut c = Custody::default();
+    let first = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    assert_eq!(c.leave(first, "abc".into()), None);
+    let window = typed(boxed(&mut c, 2, SlotKey::Kumo), 1);
+    let late = c.late(typed(first, 2), "aBc".into()).unwrap();
+    assert_eq!(c.late(typed(first, 3), "aBC".into()), None);
+    assert_eq!(c.answered(late.id, Answer::Conflict(window)), None);
+    assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+    assert_eq!(
+        c.restore(window, "a日本c").unwrap().words.as_str(),
+        "aBC\n\na日本c"
+    );
+}
+
 /// Late edits that come while a late write is out wait for its answer, the newest whole field
 /// only: applied, they follow it as the next late write; declined, they're dropped. Mutation: drop
 /// them, keep the first, or follow a declined write.
@@ -2406,6 +2422,74 @@ fn spoken_words_come_home_without_replacing_a_draft() {
     assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
     assert_eq!(parked(&c, SlotKey::Kumo), "mine");
     assert_eq!(c.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+/// Spoken words given back are told apart from any other draft while they stand untouched: parked,
+/// filled in, or left by a field that would have taken them, and across a leave and a takeover.
+/// An edit, a send, a press that took them along and another draft end that; words that wait as
+/// the item never begin it. Mutations: forget the generation or the edits; keep it past a send.
+#[test]
+fn given_back_words_are_known_until_they_are_edited_or_sent() {
+    let parked_back = || {
+        let mut c = Custody::default();
+        assert!(!c.given_back(SlotKey::Kumo));
+        assert_eq!(c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD), None);
+        assert!(c.given_back(SlotKey::Kumo), "parked");
+        let (kumo, _) = mount(&mut c, 1, PANEL, Field::Box, SlotKey::Kumo);
+        assert!(c.given_back(SlotKey::Kumo), "taken over");
+        (c, kumo)
+    };
+
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let fill = c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD);
+    assert!(!c.given_back(SlotKey::Kumo), "not before the field took it");
+    let filled = apply(&mut c, &fill.expect("offered"));
+    assert!(c.given_back(SlotKey::Kumo), "filled");
+    assert_ne!(filled, kumo);
+    assert_eq!(c.leave(filled, "spoken".into()), None);
+    assert!(c.given_back(SlotKey::Kumo), "left untouched");
+    let (kumo, _) = mount(&mut c, 2, PANEL, Field::Box, SlotKey::Kumo);
+    assert_eq!(c.leave(typed(kumo, 1), "spoken on".into()), None);
+    assert!(!c.given_back(SlotKey::Kumo), "edited");
+
+    let mut c = Custody::default();
+    let kumo = boxed(&mut c, 1, SlotKey::Kumo);
+    let _ = c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD);
+    assert_eq!(c.leave(kumo, Content::default()), None);
+    assert!(c.given_back(SlotKey::Kumo), "parked by the leave");
+
+    let mut c = Custody::default();
+    let kumo = typed(boxed(&mut c, 1, SlotKey::Kumo), 1);
+    let fill = c.spoken_home(SlotKey::Kumo, "spoken".into(), &CLOUD);
+    let fill = fill.expect("offered");
+    assert_eq!(c.answered(fill.id, Answer::Declined(typed(kumo, 2))), None);
+    assert!(!c.given_back(SlotKey::Kumo), "behind Restore");
+
+    // A press counts the field's edits, sent or not.
+    let (mut c, kumo) = parked_back();
+    let waits = Facts {
+        admission: Admission::Wait,
+        ..facts()
+    };
+    let waiting = c.press(typed(kumo, 1), Kind::Plain, &waits);
+    assert_eq!(waiting, Pressed::Waiting);
+    assert!(!c.given_back(SlotKey::Kumo), "edited, then pressed");
+
+    let (mut c, kumo) = parked_back();
+    let pressed = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert!(c.given_back(SlotKey::Kumo), "not sent yet");
+    let sent = c.sent(pressed, 1, "spoken".into());
+    assert!(!c.given_back(SlotKey::Kumo), "sent");
+    let _ = apply(&mut c, &sent.clear.expect("a clear"));
+    assert!(!c.given_back(SlotKey::Kumo), "and cleared");
+
+    let (mut c, kumo) = parked_back();
+    let pressed = permit(c.press(kumo, Kind::Plain, &facts()));
+    assert_eq!(c.leave(kumo, "spoken".into()), None);
+    assert!(!c.given_back(SlotKey::Kumo), "gone with the press");
+    let _ = c.sent(pressed, 1, "spoken".into());
+    assert!(!c.given_back(SlotKey::Kumo), "and sent");
 }
 
 /// A box that leaves before it answers a fill keeps its own draft, and the spoken words wait as the

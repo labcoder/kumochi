@@ -12,7 +12,7 @@ use nsh_core::element::{
     Accessible, ElementTarget, Interactive, IntoElement, ParentElement, Signal, Styled, computed,
     dynamic, input_modality, px, view, when,
 };
-use nsh_core::geometry::Length;
+use nsh_core::geometry::{Length, relative};
 use nsh_core::platform::InputModality;
 
 use super::super::erase::Screen;
@@ -23,7 +23,7 @@ use crate::platform::{Login as _, LoginState, LoginWords, Os};
 use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{row, title, wrapping_row};
+use crate::ui::setting::{field_height, row, title, wrapping_row};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::ui::theme::{LiveAppearance, text_input};
@@ -359,7 +359,7 @@ fn name(
             .on_blur(move || press(GeneralPress::Name(field, NameInput::Save)))
             .accessibility_described_by(move || Some(notes))
             .w(px(150.0))
-            .h(px(36.0))
+            .h(field_height)
             .px(px(12.0))
             .rounded_md()
             .border_1()
@@ -409,6 +409,7 @@ fn help(
             .on_blur(move || submit(GeneralPress::Help(HelpInput::Save)))
             .accessibility_described_by(move || Some(notes))
             .w(px(280.0))
+            .max_w(relative(1.0))
             .h(px(88.0))
             .p(px(8.0))
             .rounded_md()

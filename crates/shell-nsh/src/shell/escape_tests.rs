@@ -381,6 +381,7 @@ fn started(shell: &mut Shell, segment: u32) {
         finished: segment.checked_sub(1).map(SegmentId),
         silent: false,
         heard: false,
+        unspoken: [0; kumochi_shell_core::speaker::SEGMENT_WORDS],
     };
     shell.chat.runs_mut().frontier(level, Instant::now());
 }

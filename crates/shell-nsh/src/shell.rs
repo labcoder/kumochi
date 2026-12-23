@@ -918,7 +918,7 @@ pub(crate) struct Shell {
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
-    dismissal_sample: Option<(DismissSample, bool)>,
+    dismissal_sample: Option<(DismissSample, Option<bool>)>,
     dismissal_available: bool,
     panel_placement: Option<panel_placement::PendingPanel>,
     /// The draw-timing fixture's question, until it is asked.
@@ -2056,25 +2056,23 @@ impl Shell {
             .panel()
             .and_then(|panel| self.dismissal_connection(panel.opening.id()));
         let drawing = match (&self.scenes, panel) {
-            (Scenes::Drawn(drawings), Some(connection)) => Some((drawings, connection)),
+            (Scenes::Drawn(drawings), Some(_)) => Some(drawings),
             _ => None,
         };
-        let sample = drawing.and_then(|(drawings, _)| drawings.dismissal_sample());
+        let sample = drawing.and_then(|drawings| drawings.dismissal_sample());
         let previous = self.dismissal_sample;
         if previous.map(|(sample, _)| sample) == sample {
             return;
         }
-        self.dismissal_sample = sample.zip(drawing).map(|(sample, (drawings, connection))| {
+        self.dismissal_sample = sample.zip(drawing).map(|(sample, drawings)| {
             let display = previous
                 .filter(|(old, _)| old.display == sample.display)
-                .map_or_else(
-                    || drawings.dismissal_display(connection),
-                    |(_, display)| display,
-                );
+                .and_then(|(_, display)| display)
+                .or_else(|| drawings.dismissal_display());
             (sample, display)
         });
-        let available = self.dismissal_sample.is_some_and(|(_, display)| display)
-            && drawing.is_some_and(|(drawings, _)| drawings.presenter().has_dismiss_target());
+        let available = matches!(self.dismissal_sample, Some((_, Some(true))))
+            && drawing.is_some_and(|drawings| drawings.presenter().has_dismiss_target());
         if std::mem::replace(&mut self.dismissal_available, available) != available {
             self.owed
                 .push(Owed::Next(Next::DismissAvailable(available)));

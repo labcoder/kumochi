@@ -916,7 +916,7 @@ impl Mount {
                                     .child(
                                         view().flex_1().min_h(px(0.0)).child(typing_view::field(
                                             field,
-                                            boxed,
+                                            &boxed,
                                             wide,
                                             view()
                                                 .size_full()
