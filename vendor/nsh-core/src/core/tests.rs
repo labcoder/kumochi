@@ -50024,66 +50024,6 @@ fn retaining_a_form_does_not_mount_far_rows_of_its_nested_scroll() {
     assert!(made(&c, 358));
 }
 
-/// Mutations: measure a scrolled view's ring against the panel around its scroll view as if it
-/// were not scrolled; let the scroll view's own edge go.
-#[test]
-fn a_ring_below_the_fold_stays_outside_unless_the_content_would_cut_it() {
-    let inside = |index: u32, indent: f32| {
-        let mut c = core();
-        apply(
-            &mut c,
-            vec![
-                Op::Create {
-                    id: 2,
-                    tag: Tag::View,
-                },
-                style_op(
-                    2,
-                    &[
-                        ("height", StyleValue::Number(100.0)),
-                        ("overflow", StyleValue::Str("hidden")),
-                    ],
-                ),
-                Op::Insert {
-                    parent: ROOT_ID,
-                    child: 2,
-                    before: None,
-                },
-                Op::Create {
-                    id: 3,
-                    tag: Tag::Scroll,
-                },
-                style_op(3, &[("height", StyleValue::Number(100.0))]),
-                Op::Insert {
-                    parent: 2,
-                    child: 3,
-                    before: None,
-                },
-            ],
-        );
-        apply(&mut c, child_view(4, 3, 400.0, &[]));
-        for row in 0..8 {
-            apply(&mut c, child_view(10 + 2 * row, 4, 50.0, &[]));
-        }
-        let id = 10 + 2 * index;
-        apply(
-            &mut c,
-            vec![class_op(
-                id,
-                &format!("mx-[{indent}px] focus:outline-2 focus:outline-offset-2 focus:outline-white"),
-            )],
-        );
-        c.commit().unwrap();
-        c.set_states(id, crate::tailwind::state::FOCUSED);
-        c.commit();
-        c.nodes[c.key(id).unwrap() as usize].ring_inside
-    };
-    assert!(!inside(1, 4.0), "in view");
-    assert!(!inside(5, 4.0), "below the fold");
-    assert!(inside(5, 0.0), "against the content's side");
-    assert!(inside(7, 4.0), "against the content's end");
-}
-
 /// A scroll view of height 100 holding `rows` rows of `height` points in a
 /// wrapper (id 4), the rows' ids `10 + 2 * i`, committed (and what waits
 /// made) at the top.
@@ -70680,6 +70620,46 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
     );
     let style = view_style_of(&c.commit().unwrap(), 4).unwrap();
     assert_eq!(style.outline.offset, px(-2.0));
+}
+
+/// The panel around the scroll view clips only what shows in it, however far down its content the
+/// focus is.
+#[test]
+fn a_focus_ring_below_the_fold_of_a_clipping_panel_stays_outside() {
+    use crate::tailwind::state::FOCUSED;
+    for (padding, offset) in [(4.0, 0.0), (0.0, -2.0)] {
+        let mut c = core();
+        let panel = [
+            ("width", StyleValue::Number(200.0)),
+            ("height", StyleValue::Number(100.0)),
+            ("overflow", StyleValue::Str("hidden")),
+        ];
+        add(&mut c, 2, Tag::View, ROOT_ID, &panel);
+        let scroll = [
+            ("width", StyleValue::Number(200.0)),
+            ("height", StyleValue::Number(100.0)),
+            ("padding", StyleValue::Number(padding)),
+        ];
+        add(&mut c, 3, Tag::Scroll, 2, &scroll);
+        for id in [4, 5] {
+            apply(
+                &mut c,
+                vec![
+                    Op::Create { id, tag: Tag::View },
+                    class_op(id, "w-full h-40 focus:outline-2"),
+                    Op::Insert {
+                        parent: 3,
+                        child: id,
+                        before: None,
+                    },
+                ],
+            );
+        }
+        c.commit().unwrap();
+        c.set_states(5, FOCUSED);
+        let style = view_style_of(&c.commit().unwrap(), 5).unwrap();
+        assert_eq!(style.outline.offset, px(offset), "padding {padding}");
+    }
 }
 
 /// A bubble sized by its content in a 200pt column, holding wrapping text
