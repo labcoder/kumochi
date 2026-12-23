@@ -3238,6 +3238,93 @@ fn a_link_that_waits_for_the_next_new_task_never_joins_words_that_came_back() {
     assert_eq!(chat.linked(), None);
 }
 
+/// "came back" waits behind New's draft, whose link was removed and whose box, at the source, left.
+fn behind_a_removed_link() -> (Opened, Source) {
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(1);
+    let source = chat.sent(field, "came back");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (source, _) = chat.mount(2);
+    chat.link("Notes");
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    let (slot, _) = chat.shell.box_slot_for_tests().expect("a box");
+    chat.ask(Input::Unlink(slot));
+    drop(chat.step());
+    let open = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+    assert_eq!(open, Some(slot), "its field is still there");
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    (chat, source)
+}
+
+/// With nothing left in any New draft, New stays on the one it shows. Mutation: go to any that waits.
+#[test]
+fn an_empty_new_draft_never_gives_way_to_another() {
+    let (mut chat, _) = behind_a_removed_link();
+    let (field, _) = chat.mount(3);
+    let shown = chat.projected().map(|(slot, _)| slot);
+    let source = Source { edits: 1, ..field };
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    for _ in 0..2 {
+        assert_eq!(chat.projected().map(|(slot, _)| slot), shown);
+    }
+}
+
+/// Words that came back behind New's linked draft show once its link is off and its box has left; an
+/// open box keeps its draft. Mutations: leave them waiting; change the draft under the open box; forget
+/// the empty draft, and a key that comes late for it.
+#[test]
+fn words_that_waited_behind_a_link_show_once_it_is_removed() {
+    let (mut chat, source) = behind_a_removed_link();
+    let (field, words) = chat.mount(3);
+    assert_eq!(words, "came back");
+    // The box before took one more key as it left: the draft it was for waits in turn.
+    let source = Source { edits: 1, ..source };
+    let words = "x".into();
+    let _ = chat.boxed(BoxInput::Late { source, words });
+    let source = chat.sent(field, "came back");
+    named(&mut chat, 6, 8, 2, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    assert_eq!(chat.mount(4).1, "x");
+}
+
+/// Words that waited bring their own link when New's draft before them becomes a task. Mutation: take
+/// any draft's link for the one set on New.
+#[test]
+fn words_that_waited_keep_their_own_link() {
+    let mut chat = chat_open();
+    let field = chat.new_from_notes();
+    let source = chat.sent(field, "first");
+    named(&mut chat, 5, 7, 1, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (field, _) = chat.mount(2);
+    let source = Source { edits: 1, ..field };
+    let words = "second".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    named(&mut chat, 5, 7, 1, Some(ErrorKey::LocalOff));
+    let (field, words) = chat.mount(3);
+    assert_eq!((chat.linked(), &*words), (None, "second"));
+    let source = chat.sent(field, "second");
+    named(&mut chat, 6, 8, 2, None);
+    let words = "".into();
+    let _ = chat.boxed(BoxInput::Leave { source, words });
+    assert!(chat.shell.chat.runs_mut().select_thread(None));
+    let (_, words) = chat.mount(4);
+    assert_eq!(
+        (chat.linked().as_deref(), &*words),
+        (Some("Notes"), "first")
+    );
+}
+
 /// A New draft with only a link isn't empty, so one that rolls back waits behind it. An erase takes
 /// the link. Mutations: ask custody alone whether the draft is empty; keep it through an erase.
 #[test]
