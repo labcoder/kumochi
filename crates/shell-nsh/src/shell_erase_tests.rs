@@ -2095,6 +2095,7 @@ fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
         },
     });
     let section = shell.prefs.voice_section(shell.voice_host());

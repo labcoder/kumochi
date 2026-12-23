@@ -1117,6 +1117,7 @@ async fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
                     key: ErrorKey::VoiceCorrupt,
                     installed: true,
                 },
+                multilingual: None,
             }
         );
         assert!(!spoke(&mut shell).await, "nothing loaded speaks");
