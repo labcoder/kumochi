@@ -22,8 +22,8 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          cargo build --locked --profile bundle -p kumochi-brain --bin kumochid
-          cargo test --locked --profile bundle -p kumochi-brain --lib --no-run --message-format=json > build.json
+          cargo build --locked --release --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-shell-nsh -p kumochi-brain
+          cargo test --locked --release --features kumochi-protocol/gate-identity,kumochi-brain/gate-fixture -p kumochi-brain --lib --no-run --message-format=json > build.json
           exe=$(grep -o '"executable":"[^"]*"' build.json | tail -1 | cut -d'"' -f4 | sed 's/\\\\/\\/g')
           echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
       - name: Pinned libraries
@@ -33,17 +33,41 @@ jobs:
           curl -sSfLO "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/$name"
           echo "c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183  $name" | sha256sum -c
           mkdir lib && tar xjf "$name" -C lib
-          find lib \( -name sherpa-onnx-c-api.dll -o -name onnxruntime.dll \) -exec cp {} target/bundle/ \;
-          ls -l target/bundle/*.dll target/bundle/kumochid.exe
+          find lib \( -name sherpa-onnx-c-api.dll -o -name onnxruntime.dll \) -exec cp {} target/release/ \;
+          ls -l target/release/*.dll target/release/*.exe
       - name: Check
         shell: pwsh
         run: |
-          $env:CHECK_EXE = "$PWD\target\bundle\kumochid.exe"
-          $env:CHECK_MODELS = "$env:LOCALAPPDATA\check-models"
+          $root = "$env:LOCALAPPDATA\check"
+          New-Item -ItemType Directory "$root\bin", "$root\profile\local", "$root\profile\roaming\Kumochi Gate" | Out-Null
+          Copy-Item target\release\*.dll, target\release\kumochid.exe "$root\bin"
+          Copy-Item target\release\kumochi-nsh.exe "$root\bin\kumochi.exe"
+          $env:KUMOCHI_GATE_LOCALAPPDATA = "$root\profile\local"
+          $env:KUMOCHI_GATE_APPDATA = "$root\profile\roaming"
+          $env:CHECK_EXE = "$root\bin\kumochid.exe"
+          $env:CHECK_MODELS = "$root\profile\local\Kumochi Gate\models"
           Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
           & $env:TEST_EXE voice::supertonic::check::real_files --exact --ignored --nocapture --test-threads=1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Logs
-        if: always()
-        shell: bash
-        run: find "$LOCALAPPDATA" -maxdepth 4 -path '*umochi*' -name '*.log' -exec sh -c 'echo "== $1"; tail -40 "$1"' _ {} \;
+      - name: App
+        shell: pwsh
+        run: |
+          $root = "$env:LOCALAPPDATA\check"
+          $env:KUMOCHI_GATE_LOCALAPPDATA = "$root\profile\local"
+          $env:KUMOCHI_GATE_APPDATA = "$root\profile\roaming"
+          Set-Content "$root\profile\roaming\Kumochi Gate\config.toml" @"
+          onboarded = true
+          [voice]
+          talk_back = true
+          spoken_language = "es"
+          installed = ["speech-input", "spoken-replies-multilingual"]
+          "@
+          $app = Start-Process "$root\bin\kumochi.exe" -WorkingDirectory "$root\bin" -PassThru
+          $done = $false
+          for ($n = 0; $n -lt 60 -and -not $done; $n++) {
+            Start-Sleep 5
+            $done = [bool](Get-ChildItem "$root\profile\local" -Recurse -Filter *.log | Select-String 'check: done')
+          }
+          Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Select-Object Name, Id
+          Get-ChildItem "$root\profile\local" -Recurse -Filter *.log | ForEach-Object { "== $($_.Name)"; Get-Content $_.FullName -Tail 90 }
+          if (-not $done) { exit 1 }

@@ -469,8 +469,10 @@ impl Brain {
             Selected::Account { engine, asks } => {
                 drop((engine, asks));
                 tracing::info!("gate fixture engine active");
-                let fixture = crate::engines::fixture::Fixture::parse("0 fail")
-                    .expect("the gate fixture's one line is an event");
+                let fixture = crate::engines::fixture::Fixture::parse(include_str!(
+                    "../voice/supertonic/check.txt"
+                ))
+                .expect("the gate fixture's one line is an event");
                 let engine: Box<dyn Engine> = Box::new(fixture);
                 (engine, mpsc::unbounded_channel().1, Some(Ready::fixture()))
             }

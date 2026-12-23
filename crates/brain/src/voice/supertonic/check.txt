@@ -1,0 +1,5 @@
+# Made-up Spanish answer: a long first sentence, then short ones. Every message gets it.
+200 text El tren sale muy temprano y conviene dejar la maleta lista esta noche junto a la puerta con el abrigo y los zapatos y las llaves de casa y el billete.
+50 text  Tus notas están guardadas.
+50 text  Hoy hace sol y por la tarde quizá llueva un poco.
+50 text  La receta lleva dos huevos y algo más de harina.
