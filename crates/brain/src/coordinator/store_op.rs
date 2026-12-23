@@ -313,7 +313,7 @@ pub struct LocalArrival {
     /// The turn's screen was taken for this server's model, which takes pictures, so a turn for
     /// it may keep it.
     pub(crate) screen: bool,
-    /// Its model's context size; none until a run asks for one its list didn't give.
+    /// Its model's context size; none until the run has asked the server.
     pub(crate) window: Option<crate::context::window::Window>,
 }
 

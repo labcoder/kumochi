@@ -499,8 +499,9 @@ impl Coordinator {
         self.admit_built(key, made, effects)
     }
 
-    /// Asks the local server the run arrived under how large its context is, before anything is
-    /// built to fit it. The run's deadline allows for a server busy with another answer.
+    /// Asks the local server the run arrived under whether its model runs on this computer and how
+    /// large its context is, before anything is built to fit it. The run's deadline allows for a server
+    /// busy with another answer.
     fn ask_size(&mut self, key: BuildKey, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         let current = self.current(key.run)?;
         let local = current.arrived.local().ok_or(Stale)?;

@@ -412,7 +412,7 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     brain.close().await;
 }
 
-/// The size a server's list gives counts from the moment the server is Ready, and a later check of
+/// The size a server's list gives is kept from the moment the server is Ready, and a later check of
 /// the same server replaces it, whether or not anything else about it changed.
 #[tokio::test]
 async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
@@ -440,8 +440,6 @@ async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
         };
         brain.account_input(checked, None).expect("handled");
         assert_eq!(size(&brain), context);
-        let arrival = brain.local.server.as_ref().expect("a server").arrival();
-        assert_eq!(brain.coordinator.local_arrival(), Some(&arrival));
     }
     brain.close().await;
 }

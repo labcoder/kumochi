@@ -31,7 +31,7 @@ pub(super) struct LocalServer {
     model: LocalModelId,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
-    /// Its model's context size, when its list gives one; a turn asks for it otherwise.
+    /// Its model's context size, when its list gives one; a run asks for it otherwise.
     context: Option<u32>,
     pub(super) fence: Fence,
 }
@@ -55,7 +55,7 @@ impl LocalServer {
             endpoint: self.endpoint,
             model: self.model.clone(),
             screen: false,
-            window: self.context.map(|size| Window::of(Some(size))),
+            window: None,
         }
     }
 
@@ -360,8 +360,6 @@ impl Brain {
                 {
                     Some(server) if server.pictures == pictures => {
                         server.context = context;
-                        let arrival = server.arrival();
-                        self.coordinator.set_local_arrival(Some(arrival));
                         return Ok(());
                     }
                     Some(server) => {
@@ -385,18 +383,18 @@ impl Brain {
         self.report_local(Availability::Unavailable(reason), link)
     }
 
-    /// Asks the server `local` names for its model's context size, which its list doesn't give, for
-    /// the build `key`, and answers [`Input::LocalSized`]. Dropping the [`Cancel`] ends the question
-    /// and closes its connection.
+    /// Asks the server `local` names whether its model runs on this computer and how large its context
+    /// is, for the build `key`, and answers [`Input::LocalSized`]. Dropping the [`Cancel`] ends the
+    /// question and closes its connection.
     pub(super) fn size_local(&self, key: BuildKey, local: &LocalArrival) -> Cancel {
         let server = self.local.server.as_ref();
         let server = server.filter(|server| server.matches(local));
-        let asked = server.map(|server| (server.endpoint, server.fence.clone()));
+        let asked = server.map(|server| (server.endpoint, server.fence.clone(), server.context));
         let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
         Cancel::spawn(None, async move {
             let size = match asked {
-                Some((endpoint, fence)) => {
-                    catalog::sized(endpoint, &fence, &Budget::default(), &model).await
+                Some((endpoint, fence, listed)) => {
+                    catalog::sized(endpoint, &fence, &Budget::default(), &model, listed).await
                 }
                 None => Err(Failure::Retired),
             };
@@ -433,7 +431,8 @@ mod tests;
 impl Brain {
     /// Replaces the local server, or removes it with `None`, without a check: the old one's
     /// fence is revoked first, so nothing built for it connects, writes or reads again, and only
-    /// then is the change reported, its hold fence applied before this returns.
+    /// then is the change reported, its hold fence applied before this returns. Its runs arrive as if
+    /// the server had already said its context size, so they ask it nothing first.
     pub(super) fn set_local_server(
         &mut self,
         server: Option<(LoopbackEndpoint, LocalModelId)>,
@@ -456,6 +455,12 @@ impl Brain {
                 fence: Fence::default(),
             })
             .ready();
-        self.report_local(Availability::Ready(ready), None)
+        self.report_local(Availability::Ready(ready), None)?;
+        let arrival = self.local.server.as_ref().map(|server| LocalArrival {
+            window: Some(Window::of(server.context)),
+            ..server.arrival()
+        });
+        self.coordinator.set_local_arrival(arrival);
+        Ok(())
     }
 }

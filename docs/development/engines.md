@@ -1115,13 +1115,25 @@ sequenceDiagram
   with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
-- **The context size.** A list that gives it makes the server Ready with it, and the next check of
-  the same server replaces it. Ollama's list has none, so each run asks for it instead, and nothing
-  keeps the answer past the run. Its first build finds the size unknown (`Unbuilt::Unsized`) and
-  builds nothing. The coordinator, once it has accepted that build, has the runtime ask
-  (`Effect::SizeLocal`) for the loaded model's `context_length` in
-  [`GET /api/ps`](https://docs.ollama.com/api/ps), and the answer (`LocalSized`) builds the run's
-  request.
+- **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds
+  nothing. The coordinator, once it has accepted that build, has the runtime ask
+  (`Effect::SizeLocal`), and the answer (`LocalSized`) builds the run's request. Nothing keeps it past
+  the run, so no run goes by what an earlier one was told.
+  - **Where the model runs.** Ollama passes some models on to its own servers, under any name, and
+    `/v1/models` doesn't say which. So each run first reads
+    [`GET /api/tags`](https://docs.ollama.com/api/tags): a model with a `remote_host` or `remote_model`
+    fails the run as `LocalRemote`. So does one Ollama passes on by name alone, whose tag is `cloud` or
+    ends in `-cloud`. It's read even for a model `/api/ps` lists, which can still be a loaded model
+    whose name was since given to a remote one, and for a server whose list gave a size, since another
+    server may have taken its port.
+  - A server that answers `/api/ps` is taken for Ollama. There, a model that `/api/tags` doesn't list
+    fails the run as `LocalModelGone`, and a `/api/tags` that can't be read as `LocalUnreadable`. A
+    server that knows neither path, such as `llama-server`, goes on.
+  - **The context size** is the one the server's list gave at its last check. Ollama's list has none, so
+    it's the loaded model's `context_length` in [`GET /api/ps`](https://docs.ollama.com/api/ps).
+  - Known limits: the check comes once, before the run's first request, so a model given to Ollama's
+    servers while that run still answers isn't caught until the next one. And nothing here can tell
+    what any other program on a loopback address passes on.
   - Ollama gives a size only for a loaded model. One that isn't loaded is loaded first, by the empty
     `POST /api/chat` Ollama
     [documents for it](https://github.com/ollama/ollama/blob/main/docs/api.md#load-a-model), and

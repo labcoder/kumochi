@@ -1,9 +1,9 @@
 //! The local server's model list: one bounded `GET /v1/models` to the loopback endpoint, read
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
-//! how large its context is. For a server whose list gives no size, also Ollama's `GET /api/ps`,
-//! which says it for a loaded model, and the empty `POST /api/chat` that loads one. No credential or
-//! word of the user's is sent, and no id, byte or status text is logged or kept. See
-//! docs/development/engines.md, "The local server's check".
+//! how large its context is. Before each run also Ollama's `GET /api/tags`, which says whether a model
+//! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
+//! the empty `POST /api/chat` that loads one. No credential or word of the user's is sent, and no id,
+//! byte or status text is logged or kept. See docs/development/engines.md, "The local server's check".
 
 use std::fmt;
 use std::future::poll_fn;
@@ -65,36 +65,98 @@ pub(crate) async fn lists(
     )
 }
 
-/// The context size the server at `endpoint` runs `model` with, for a server whose list gives none:
+/// The context size the server at `endpoint` runs `model` with, asked before a run sends it anything,
+/// once the server is known not to pass it on to Ollama's servers: the one its list gave, `listed`, or
 /// what Ollama's `/api/ps` says of the loaded model, once an empty chat has loaded one that wasn't.
-/// The turn would load it anyway, with the same options, so with the same size. `None` from a server
-/// that doesn't know `/api/ps` or gives no size there. All of it, the load included, has as long as a
-/// server has to start the turn itself, [`FIRST_OUTPUT`].
+/// The turn would load it anyway, with the same options, so with the same size. `None` when no size is
+/// given. All of it, the load included, has as long as a server has to start the turn itself,
+/// [`FIRST_OUTPUT`].
+///
+/// `/api/tags` goes first and every time: a name loaded here can since have been given to a remote
+/// model, and `/api/ps` still lists it then.
 ///
 /// # Errors
-/// As [`lists`], when the server wasn't reached, didn't finish an answer, or refused to load the
-/// model.
+/// [`Failure::Remote`] for a model that runs on Ollama's servers. On a server that answers `/api/ps`,
+/// [`Failure::Unlisted`] for one `/api/tags` doesn't list and [`Failure::Protocol`] when that can't be
+/// read. Otherwise as [`lists`], when the server wasn't reached, didn't finish an answer, or refused
+/// to load the model.
 pub(crate) async fn sized(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     model: &LocalModelId,
+    listed: Option<u32>,
 ) -> Result<Option<u32>, Failure> {
     let by = Instant::now() + FIRST_OUTPUT;
-    let running = async || match loaded(endpoint, fence, budget, by, model).await {
-        Err(Failure::Refused { .. } | Failure::Protocol) => Ok(Some(0)),
-        known => known,
+    let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
+    let remote = known(tags)?.map(|tags| tags.remote(model));
+    if remote == Some(Some(true)) {
+        return Err(Failure::Remote);
+    }
+    let Some(mut size) = known(loaded(endpoint, fence, budget, by, model).await)? else {
+        return Ok(listed);
     };
-    let mut size = running().await?;
+    match remote {
+        None => return Err(Failure::Protocol),
+        Some(None) => return Err(Failure::Unlisted),
+        Some(_) if cloud_named(model) => return Err(Failure::Remote),
+        Some(_) => {}
+    }
+    if listed.is_some() {
+        return Ok(listed);
+    }
     if size.is_none() {
         let empty = serde_json::json!({ "model": model.as_str(), "messages": [] }).to_string();
         let load = Ask::Post("/api/chat", empty);
         match asked::<IgnoredAny>(endpoint, fence, budget, by, load).await {
-            Ok(_) | Err(Failure::Protocol) => size = running().await?,
+            Ok(_) | Err(Failure::Protocol) => {}
             Err(failure) => return Err(failure),
         }
+        size = known(loaded(endpoint, fence, budget, by, model).await)?.flatten();
     }
     Ok(size.filter(|&size| size > 0))
+}
+
+/// The answer of a server that knows the path it was asked for; `None` from one that doesn't, which
+/// refuses it or answers something else.
+fn known<T>(answer: Result<T, Failure>) -> Result<Option<T>, Failure> {
+    match answer {
+        Err(Failure::Refused { status: 400..500 } | Failure::Protocol) => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
+/// Ollama's `/api/tags`: `{ "models": [ { "model": …, "remote_host": …, "remote_model": … }, … ] }`,
+/// the last two only for a model that runs on Ollama's servers.
+#[derive(Deserialize)]
+struct Tags {
+    models: Vec<Tag>,
+}
+
+#[derive(Deserialize)]
+struct Tag {
+    model: String,
+    remote_host: Option<String>,
+    remote_model: Option<String>,
+}
+
+impl Tags {
+    /// Whether any entry with `model`'s exact id says it runs elsewhere; `None` when it isn't listed.
+    fn remote(&self, model: &LocalModelId) -> Option<bool> {
+        let named = |at: &Option<String>| at.as_deref().is_some_and(|at| !at.is_empty());
+        let entries = self.models.iter().filter(|tag| tag.model == model.as_str());
+        entries
+            .map(|tag| named(&tag.remote_host) || named(&tag.remote_model))
+            .reduce(|one, other| one || other)
+    }
+}
+
+/// Whether Ollama sends `model` to its own servers by its name alone: a tag that is `cloud` or ends
+/// in `-cloud`.
+fn cloud_named(model: &LocalModelId) -> bool {
+    let tag = model.as_str().rsplit_once(':').map(|(_, tag)| tag.trim());
+    let tag = tag.unwrap_or_default().to_ascii_lowercase();
+    tag == "cloud" || tag.ends_with("-cloud") && !tag.contains('/')
 }
 
 /// The context size `model` is loaded with, zero when none is given; `None` when it isn't loaded.
@@ -106,9 +168,6 @@ async fn loaded(
     model: &LocalModelId,
 ) -> Result<Option<u32>, Failure> {
     let running: Running = asked(endpoint, fence, budget, by, Ask::Get("/api/ps")).await?;
-    if running.models.len() > MAX_LISTED {
-        return Err(Failure::Protocol);
-    }
     let models = running.models.iter();
     let sizes = models
         .filter(|loaded| loaded.model == model.as_str())

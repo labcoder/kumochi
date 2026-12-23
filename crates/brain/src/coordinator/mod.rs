@@ -731,8 +731,8 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
-    /// Ask a local server for its model's context size, which its list doesn't give; it reports
-    /// `LocalSized`. `CancelEngine` ends it.
+    /// Ask a local server whether its model runs on this computer and how large its context is; it
+    /// reports `LocalSized`. `CancelEngine` ends it.
     SizeLocal {
         /// The build that waits for it.
         key: BuildKey,
