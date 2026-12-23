@@ -1828,7 +1828,7 @@ index 6c63e63..67cc290 100644
      /// ([`Core::attachment_baselines`]).
      baselines: &'a [(Key, Points)],
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..8ceb704 100644
+index f7b1e56..68cbfc4 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1910,7 +1910,7 @@ index f7b1e56..8ceb704 100644
 @@ -6017,6 +6067,35 @@ fn hit_testing_a_list_row_follows_its_instant_scroll() {
      );
  }
-
+ 
 +#[test]
 +fn scroll_to_end_measures_a_row_that_grew_while_its_cell_was_spare() {
 +    let mut c = core();
@@ -2056,17 +2056,18 @@ index f7b1e56..8ceb704 100644
  /// In a native app (no base), a relative image or video source loads
  /// nothing for an app with capabilities: the platforms read it against the
  /// working directory.
-@@ -21462,7 +21612,8 @@ mod components {
+@@ -21462,7 +21612,9 @@ mod components {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "Ada".into(),
 -                count: 1
 +                count: 1,
 +                stamp: 0,
++                splice: None,
              }
          ));
          assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
-@@ -21504,6 +21655,362 @@ mod components {
+@@ -21504,6 +21656,422 @@ mod components {
          );
      }
  
@@ -2233,17 +2234,24 @@ index f7b1e56..8ceb704 100644
 +        assert_ne!(input, first[0].0, "the input is made again");
 +        assert_eq!((text.as_str(), stamp), ("", 7));
 +        c.input_changed(input, "a", 1);
++        let splice = Some(crate::InputSplice {
++            start: 0,
++            end: 0,
++            inserted: 1,
++        });
 +        let typed = EventPayload::Text {
 +            text: "a".into(),
 +            count: 1,
 +            stamp: 7,
++            splice,
 +        };
 +        assert!(c.component_event(input, EventKind::ChangeText, &typed));
 +        assert_eq!(
 +            RESTAMPED.with_borrow(Clone::clone),
 +            [crate::StampedEdit {
 +                text: "a".into(),
-+                stamp: 7
++                stamp: 7,
++                splice,
 +            }]
 +        );
 +    }
@@ -2260,7 +2268,8 @@ index f7b1e56..8ceb704 100644
 +        assert_eq!(ValueFate::of(2, 1, false), ValueFate::Apply);
 +    }
 +
-+    /// A stamped value's Debug and a stamped edit's show no text, and a sensitive input keeps none.
++    /// A stamped value's Debug, a stamped edit's and that of the event that carries an edit show
++    /// no text, and a sensitive input keeps none.
 +    #[test]
 +    fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
 +        let value = crate::StampedValue {
@@ -2274,10 +2283,41 @@ index f7b1e56..8ceb704 100644
 +        let edit = crate::StampedEdit {
 +            text: "SENTINEL-8".into(),
 +            stamp: 4,
++            splice: Some(crate::InputSplice {
++                start: 0,
++                end: 2,
++                inserted: 10,
++            }),
 +        };
 +        let shown = format!("{:?}", [edit]);
-+        assert_eq!(shown, "[StampedEdit { len: 10, stamp: 4 }]");
++        assert_eq!(
++            shown,
++            "[StampedEdit { len: 10, stamp: 4, \
++             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) }]"
++        );
 +        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
++        // The event that carries the edit from the input, and the queue entry that carries it on.
++        let event = crate::element::JsEvent::Event(
++            2,
++            EventKind::ChangeText,
++            EventPayload::Text {
++                text: "SENTINEL-9".into(),
++                count: 1,
++                stamp: 4,
++                splice: Some(crate::InputSplice {
++                    start: 0,
++                    end: 2,
++                    inserted: 10,
++                }),
++            },
++        );
++        let shown = format!("{event:?}");
++        assert_eq!(
++            shown,
++            "Event(2, ChangeText, Text { len: 10, count: 1, stamp: 4, \
++             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) })"
++        );
++        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-9"));
 +        let mut c = input_core();
 +        apply(
 +            &mut c,
@@ -2319,6 +2359,27 @@ index f7b1e56..8ceb704 100644
 +            inserted: 1,
 +        };
 +        assert_eq!(replace.selection((3, 6)), (2, 5));
++    }
++
++    #[test]
++    fn two_edits_join_into_the_one_range_that_covers_both() {
++        let edit = |start, end, inserted| crate::InputSplice {
++            start,
++            end,
++            inserted,
++        };
++        // A letter typed over itself, then four more after it.
++        assert_eq!(edit(0, 1, 1).then(edit(1, 1, 4)), Some(edit(0, 1, 5)));
++        // An append, then a Backspace inside it.
++        assert_eq!(edit(1, 1, 4).then(edit(4, 5, 0)), Some(edit(1, 1, 3)));
++        // The later edit before the earlier one.
++        assert_eq!(edit(2, 3, 1).then(edit(0, 1, 1)), Some(edit(0, 3, 3)));
++        // The later edit after it: the text between counts as replaced by itself.
++        assert_eq!(edit(0, 1, 2).then(edit(4, 5, 0)), Some(edit(0, 4, 4)));
++        assert_eq!(edit(0, 0, u32::MAX).then(edit(1, 1, 1)), None);
++        let last = edit(u32::MAX, u32::MAX, 0);
++        assert_eq!(last.then(edit(u32::MAX, u32::MAX, 1)), None);
++        assert_eq!(edit(3, 2, 0).then(edit(0, 0, 1)), None);
 +    }
 +
 +    #[test]
@@ -2429,7 +2490,7 @@ index f7b1e56..8ceb704 100644
      /// Measures its box when pressed (and a ref no element carries).
      #[component]
      fn Ruler() -> impl IntoElement {
-@@ -25598,6 +26105,804 @@ mod components {
+@@ -25598,6 +26166,804 @@ mod components {
              .collect()
      }
  
@@ -3234,7 +3295,7 @@ index f7b1e56..8ceb704 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -35533,6 +36838,222 @@ mod rust_windows {
+@@ -35533,6 +36899,222 @@ mod rust_windows {
          ));
      }
  
@@ -3457,7 +3518,7 @@ index f7b1e56..8ceb704 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +45024,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +45085,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -3473,7 +3534,7 @@ index f7b1e56..8ceb704 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +45043,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +45104,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -3522,7 +3583,7 @@ index f7b1e56..8ceb704 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -48674,6 +50232,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
+@@ -48674,6 +50293,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
      assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
  }
  
@@ -3653,7 +3714,7 @@ index f7b1e56..8ceb704 100644
  /// A scroll view of height 100 holding `rows` rows of `height` points in a
  /// wrapper (id 4), the rows' ids `10 + 2 * i`, committed (and what waits
  /// made) at the top.
-@@ -59104,6 +60786,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
+@@ -59104,6 +60847,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
      assert_eq!(scrolled(&batch), 0.0);
  }
  
@@ -3717,7 +3778,7 @@ index f7b1e56..8ceb704 100644
  /// A text whose lines change just ahead of its width stops being measured
  /// ahead: it would be typeset twice per width.
  #[test]
-@@ -69215,6 +70954,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
+@@ -69215,6 +71015,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
      assert_eq!(style.outline.offset, px(-2.0));
  }
  
@@ -3826,7 +3887,7 @@ index f7b1e56..8ceb704 100644
  /// A bubble sized by its content in a 200pt column, holding wrapping text
  /// above a horizontal scroll (or a plain view) of `wide` points: the frames
  /// of the bubble and of the text (#4182).
-@@ -76545,3 +78386,312 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +78447,319 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -3922,6 +3983,11 @@ index f7b1e56..8ceb704 100644
 +        text: "sk-secret".into(),
 +        count: 3,
 +        stamp: 0,
++        splice: Some(crate::InputSplice {
++            start: 0,
++            end: 0,
++            inserted: 9,
++        }),
 +    };
 +    assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
 +    assert_eq!(
@@ -3931,6 +3997,7 @@ index f7b1e56..8ceb704 100644
 +            text: String::new(),
 +            count: 3,
 +            stamp: 0,
++            splice: None,
 +        })
 +    );
 +    // An ordinary input's events pass as they are, without a copy.
@@ -4025,6 +4092,7 @@ index f7b1e56..8ceb704 100644
 +            text: "sk-marker".into(),
 +            count: 1,
 +            stamp: 0,
++            splice: None,
 +        };
 +        assert!(c.component_event(input, EventKind::ChangeText, &changed));
 +        for key in ["k", "Enter"] {
@@ -4517,7 +4585,7 @@ index 990d828..1d5998c 100644
              rtl: false,
              pixel_ratio: 1.0,
 diff --git a/src/element/events.rs b/src/element/events.rs
-index 171f156..dfa642f 100644
+index 171f156..0c53bcc 100644
 --- a/src/element/events.rs
 +++ b/src/element/events.rs
 @@ -1,3 +1,4 @@
@@ -4594,15 +4662,21 @@ index 171f156..dfa642f 100644
  pub(crate) fn overlay_position(p: &EventPayload) -> Option<Cow<'_, OverlayPosition>> {
      use crate::overlay::Placement;
      let placement = match string(p, "placement")? {
-@@ -562,6 +618,16 @@ pub(crate) fn layout(p: &EventPayload) -> Option<Cow<'_, Bounds<Points>>> {
+@@ -562,6 +618,22 @@ pub(crate) fn layout(p: &EventPayload) -> Option<Cow<'_, Bounds<Points>>> {
      }
  }
  
 +pub(crate) fn stamped_edit(p: &EventPayload) -> Option<Cow<'_, crate::StampedEdit>> {
 +    match p {
-+        EventPayload::Text { text, stamp, .. } => Some(Cow::Owned(crate::StampedEdit {
++        EventPayload::Text {
++            text,
++            stamp,
++            splice,
++            ..
++        } => Some(Cow::Owned(crate::StampedEdit {
 +            text: text.clone(),
 +            stamp: *stamp,
++            splice: *splice,
 +        })),
 +        _ => None,
 +    }
@@ -4611,7 +4685,7 @@ index 171f156..dfa642f 100644
  pub(crate) fn text(p: &EventPayload) -> Option<Cow<'_, str>> {
      match p {
          EventPayload::Text { text, .. } => Some(Cow::Borrowed(text)),
-@@ -662,6 +728,13 @@ pub(crate) fn caret(p: &EventPayload) -> Option<Cow<'_, CaretEvent>> {
+@@ -662,6 +734,13 @@ pub(crate) fn caret(p: &EventPayload) -> Option<Cow<'_, CaretEvent>> {
      }))
  }
  
@@ -5436,7 +5510,7 @@ index d7eb1a0..c6c704f 100644
      /// Where the text of an input goes (inside padding and border).
      InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..0694615 100644
+index c1d8952..fe2033a 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
@@ -5463,7 +5537,7 @@ index c1d8952..0694615 100644
  pub enum EventPayload {
      /// No data.
      None,
-@@ -1396,6 +1400,10 @@ pub enum EventPayload {
+@@ -1396,6 +1400,12 @@ pub enum EventPayload {
          /// based on an older edit is stale and must not overwrite newer
          /// typing.
          count: u32,
@@ -5471,10 +5545,12 @@ index c1d8952..0694615 100644
 +        /// this ([`StampedValue`]); 0 before any stamped value, and for an
 +        /// input whose value is plain.
 +        stamp: u64,
++        /// What the edit replaced, when the input knows ([`StampedEdit::splice`]).
++        splice: Option<InputSplice>,
      },
      /// Touches (`onTouch`).
      Touch(Box<TouchEvent>),
-@@ -1487,6 +1495,37 @@ pub enum EventPayload {
+@@ -1487,6 +1497,45 @@ pub enum EventPayload {
      Json(crate::JsonValue),
  }
  
@@ -5490,6 +5566,14 @@ index c1d8952..0694615 100644
 +                        .field("path_count", &paths.len())
 +                        .field("failed", &error.is_some())
 +                        .finish(),
++                    // An input's text is the user's: its length (Modified for Kumochi).
++                    Self::Text { text, count, stamp, splice } => f
++                        .debug_struct("Text")
++                        .field("len", &text.len())
++                        .field("count", count)
++                        .field("stamp", stamp)
++                        .field("splice", splice)
++                        .finish(),
 +                    $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
 +                    $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
 +                        $(.field(stringify!($field), $field))+.finish(),)+
@@ -5502,7 +5586,7 @@ index c1d8952..0694615 100644
 +            Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
 +            Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
 +            PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
-+            Error { message }, Text { text, count, stamp }, FileDropAt { uris, page_position },
++            Error { message }, FileDropAt { uris, page_position },
 +            Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
 +            Native { name, data },
 +        )
@@ -5512,7 +5596,7 @@ index c1d8952..0694615 100644
  impl EventPayload {
      /// An input's `onCaretMove`: the caret's `bounds` in the input's
      /// coordinates (its border box, the input's own scrolling applied), as
-@@ -1841,6 +1880,9 @@ pub enum PasteBehavior {
+@@ -1841,6 +1890,9 @@ pub enum PasteBehavior {
      /// Inserts nothing: the app does what it wants with `onPaste`'s text,
      /// images and files.
      Report,
@@ -5522,7 +5606,7 @@ index c1d8952..0694615 100644
  }
  
  /// A bar button UIKit draws itself, with the system's look, symbol or
-@@ -2127,9 +2169,18 @@ pub enum ImageProp {
+@@ -2127,9 +2179,18 @@ pub enum ImageProp {
  /// A behavior property of a scroll view or list.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum ScrollProp {
@@ -5541,7 +5625,7 @@ index c1d8952..0694615 100644
      /// `snapToInterval`: stops at multiples of this length (0: off).
      #[prop(js = "snapToInterval", on = SCROLLING)]
      SnapInterval(Points),
-@@ -3653,6 +3704,176 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
+@@ -3653,6 +3714,200 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
          .rposition(|b| b.style == DialogButtonStyle::Default)
  }
  
@@ -5560,7 +5644,7 @@ index c1d8952..0694615 100644
 +    pub stage: Option<InputStage>,
 +}
 +
-+/// A replacement in UTF-16 units, relative to the input before a join.
++/// A replacement in UTF-16 units, relative to the input's text before it.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub struct InputSplice {
 +    /// First replaced position.
@@ -5582,6 +5666,25 @@ index c1d8952..0694615 100644
 +            }
 +        };
 +        (map(a, b), map(b, a))
++    }
++
++    /// The one replacement that covers this one and then `next`, which is relative to the text
++    /// this one made: text between the two counts as replaced by itself.
++    pub fn then(self, next: Self) -> Option<Self> {
++        let made = self.start.checked_add(self.inserted)?;
++        let start = self.start.min(next.start);
++        let end = self.end.checked_add(next.end.max(made) - made)?;
++        let grown = |edit: Self| {
++            Some(i64::from(edit.inserted) - i64::from(edit.end.checked_sub(edit.start)?))
++        };
++        let inserted = i64::from(end.checked_sub(start)?) + grown(self)? + grown(next)?;
++        let inserted = u32::try_from(inserted).ok()?;
++        start.checked_add(inserted)?;
++        Some(Self {
++            start,
++            end,
++            inserted,
++        })
 +    }
 +}
 +
@@ -5695,6 +5798,10 @@ index c1d8952..0694615 100644
 +    pub text: String,
 +    /// The stamp the input showed.
 +    pub stamp: u64,
++    /// The range of the text before the edit that it replaced, and how much it put there: an
++    /// edit that types `a` over a selected `a` says so, though the text is the same. `None`
++    /// when the input can't say, never a guess from the two texts.
++    pub splice: Option<InputSplice>,
 +}
 +
 +impl std::fmt::Debug for StampedEdit {
@@ -5702,6 +5809,7 @@ index c1d8952..0694615 100644
 +        f.debug_struct("StampedEdit")
 +            .field("len", &self.text.len())
 +            .field("stamp", &self.stamp)
++            .field("splice", &self.splice)
 +            .finish()
 +    }
 +}
@@ -5718,7 +5826,7 @@ index c1d8952..0694615 100644
  /// A non-style property of a host node.
  #[derive(Debug, Clone, PartialEq, HostProps)]
  pub enum Prop {
-@@ -3876,6 +4097,8 @@ pub enum Prop {
+@@ -3876,6 +4131,8 @@ pub enum Prop {
      /// `value`: the text, controlled by JS.
      #[prop(js = "value", on = INPUT, shared)]
      Value(String),
@@ -5727,7 +5835,7 @@ index c1d8952..0694615 100644
      /// `defaultValue`: the initial text.
      #[prop(js = "defaultValue", once, on = INPUT)]
      DefaultValue(String),
-@@ -3888,6 +4111,10 @@ pub enum Prop {
+@@ -3888,6 +4145,10 @@ pub enum Prop {
      /// `masked`: the text is hidden (passwords).
      #[prop(js = "masked", on = INPUT)]
      Secure(bool),
@@ -5738,7 +5846,7 @@ index c1d8952..0694615 100644
      /// `keyboardType`: the keyboard layout.
      #[prop(js = "keyboardType", on = INPUT)]
      KeyboardType(KeyboardType),
-@@ -4315,6 +4542,8 @@ pub enum NativeProp {
+@@ -4315,6 +4576,8 @@ pub enum NativeProp {
      /// What a web view or video loads, as Rust sets it (TS sets `src`,
      /// `html` and `baseUrl`).
      Source(WebSource),
@@ -5747,7 +5855,7 @@ index c1d8952..0694615 100644
      /// `src` of a web view or video: the URL it loads.
      #[prop(js = "src", on = WEBVIEW | VIDEO, shared)]
      Src(Option<Arc<str>>),
-@@ -4645,7 +4874,16 @@ mod tests {
+@@ -4645,7 +4908,16 @@ mod tests {
                  Some((name, value.parse().ok()?))
              })
              .collect();
@@ -5764,7 +5872,7 @@ index c1d8952..0694615 100644
              let prop = kind.prop_name().trim_start_matches("on");
              let mut name = String::new();
              for (i, c) in prop.chars().enumerate() {
-@@ -4662,7 +4900,7 @@ mod tests {
+@@ -4662,7 +4934,7 @@ mod tests {
          }
          assert_eq!(
              codes.len(),
@@ -7281,10 +7389,10 @@ index 2452ff3..46bc024 100644
  };
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
-index 0000000..ae3a283
+index 0000000..3112d92
 --- /dev/null
 +++ b/src/sensitive.rs
-@@ -0,0 +1,1037 @@
+@@ -0,0 +1,1041 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Sensitive inputs (`Input::sensitive`: a password, an API key): their text never leaves the
 +//! native editor through events, values, commands, the core or its layout. The app reads it once,
@@ -7492,6 +7600,7 @@ index 0000000..ae3a283
 +                text: String::new(),
 +                count: *count,
 +                stamp: *stamp,
++                splice: None,
 +            })
 +        }
 +        (EventKind::KeyPress, EventPayload::Map(entries)) => match entries.as_slice() {
@@ -8072,6 +8181,7 @@ index 0000000..ae3a283
 +            text: MARKER.into(),
 +            count: 3,
 +            stamp: 5,
++            splice: None,
 +        };
 +        for kind in [
 +            EventKind::ChangeText,
@@ -8087,6 +8197,7 @@ index 0000000..ae3a283
 +                text: String::new(),
 +                count: 3,
 +                stamp: 5,
++                splice: None,
 +            })
 +        );
 +        let press = |key: &str| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
@@ -8170,6 +8281,7 @@ index 0000000..ae3a283
 +            text: MARKER.into(),
 +            count: 1,
 +            stamp: 0,
++            splice: None,
 +        };
 +        assert_eq!(
 +            seal(EventKind::PasteRequest, &pasted),
@@ -9593,7 +9705,7 @@ index 0000000..ac7675b
 +    }
 +}
 diff --git a/src/core/reconciliation_tests.rs b/src/core/reconciliation_tests.rs
-index 8eb4741..d339f3f 100644
+index 8eb4741..a609d81 100644
 --- a/src/core/reconciliation_tests.rs
 +++ b/src/core/reconciliation_tests.rs
 @@ -1,3 +1,4 @@
@@ -9601,83 +9713,91 @@ index 8eb4741..d339f3f 100644
  //! Regression probes for batched reconciliation cleanup.
  //! Counts protect the algorithm independently of machine speed/profile.
  
-@@ -177,7 +178,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
+@@ -177,7 +178,9 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "typed".into(),
 -                count: 1
 +                count: 1,
 +                stamp: 0,
++                splice: None,
              }
          ));
          c.commit();
-@@ -202,7 +204,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
+@@ -202,7 +205,9 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "latest".into(),
 -                count: 2
 +                count: 2,
 +                stamp: 0,
++                splice: None,
              }
          ));
          let batch = c.commit().unwrap();
-@@ -237,7 +240,8 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
+@@ -237,7 +242,9 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "stale".into(),
 -                count: 2
 +                count: 2,
 +                stamp: 0,
++                splice: None,
              }
          ));
          assert_eq!(HITS.with(Cell::get), hits);
-@@ -282,7 +286,8 @@ fn removing_and_replacing_nested_regions_keeps_resource_counts_at_a_plateau() {
+@@ -282,7 +289,9 @@ fn removing_and_replacing_nested_regions_keeps_resource_counts_at_a_plateau() {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "stale".into(),
 -                count: 1
 +                count: 1,
 +                stamp: 0,
++                splice: None,
              }
          ));
          change(&mut c, |controls| controls.detail.set(true));
-@@ -345,7 +350,8 @@ fn an_event_looks_only_at_its_nodes_handlers() {
+@@ -345,7 +354,9 @@ fn an_event_looks_only_at_its_nodes_handlers() {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "typed".into(),
 -                count: 1
 +                count: 1,
 +                stamp: 0,
++                splice: None,
              }
          ));
          visits.push(c.components.handler_visits.get() - before);
-@@ -434,7 +440,8 @@ fn cleanup_keeps_slots_and_adopted_bindings_and_retires_replaced_targets() {
+@@ -434,7 +445,9 @@ fn cleanup_keeps_slots_and_adopted_bindings_and_retires_replaced_targets() {
          EventKind::ChangeText,
          &EventPayload::Text {
              text: "kept".into(),
 -            count: 1
 +            count: 1,
 +            stamp: 0,
++            splice: None,
          }
      ));
      c.commit();
-@@ -560,7 +567,8 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
+@@ -560,7 +573,9 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "stale".into(),
 -                count: 1
 +                count: 1,
 +                stamp: 0,
++                splice: None,
              }
          ));
          {
-@@ -581,7 +589,8 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
+@@ -581,7 +596,9 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "current".into(),
 -                count: 1
 +                count: 1,
 +                stamp: 0,
++                splice: None,
              }
          ));
          let batch = c.commit().unwrap();

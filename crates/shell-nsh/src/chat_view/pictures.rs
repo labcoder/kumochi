@@ -553,4 +553,4 @@ fn drawing(exe: PathBuf) -> Draw {
 
 #[cfg(test)]
 #[path = "pictures_tests.rs"]
-mod tests;
+pub(super) mod tests;

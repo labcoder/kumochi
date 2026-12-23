@@ -180,6 +180,7 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
                 text: "typed".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         c.commit();
@@ -206,6 +207,7 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
                 text: "latest".into(),
                 count: 2,
                 stamp: 0,
+                splice: None,
             }
         ));
         let batch = c.commit().unwrap();
@@ -242,6 +244,7 @@ fn initial_regions_and_retained_keyed_rows_do_not_scan_host_bindings() {
                 text: "stale".into(),
                 count: 2,
                 stamp: 0,
+                splice: None,
             }
         ));
         assert_eq!(HITS.with(Cell::get), hits);
@@ -288,6 +291,7 @@ fn removing_and_replacing_nested_regions_keeps_resource_counts_at_a_plateau() {
                 text: "stale".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         change(&mut c, |controls| controls.detail.set(true));
@@ -352,6 +356,7 @@ fn an_event_looks_only_at_its_nodes_handlers() {
                 text: "typed".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         visits.push(c.components.handler_visits.get() - before);
@@ -442,6 +447,7 @@ fn cleanup_keeps_slots_and_adopted_bindings_and_retires_replaced_targets() {
             text: "kept".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         }
     ));
     c.commit();
@@ -569,6 +575,7 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
                 text: "stale".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         {
@@ -591,6 +598,7 @@ fn shrinking_and_reexpanding_native_cells_releases_static_child_bindings() {
                 text: "current".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         let batch = c.commit().unwrap();
