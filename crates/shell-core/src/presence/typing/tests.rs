@@ -314,9 +314,31 @@ fn only_an_accepted_send_of_the_words_still_in_the_box_clears_it() {
 }
 
 #[test]
+fn a_screen_check_falls_when_its_chat_is_cleared_and_stands_when_its_offer_moves() {
+    let ticked = ScreenCheck {
+        target: 3,
+        clears: 0,
+        pair: 7,
+        choice: 2,
+        notice: NoticeRevision::FIRST,
+    };
+    let cleared = ScreenCheck {
+        clears: 1,
+        ..ticked
+    };
+    assert!(!ticked.stands(cleared));
+    let restamped = ScreenCheck {
+        notice: NoticeRevision::FIRST.next(),
+        ..ticked
+    };
+    assert!(ticked.stands(restamped));
+}
+
+#[test]
 fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
     let ticked = ScreenCheck {
         target: 3,
+        clears: 0,
         pair: 7,
         choice: 2,
         notice: NoticeRevision::FIRST,

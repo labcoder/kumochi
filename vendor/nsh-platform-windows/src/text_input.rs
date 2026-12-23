@@ -2525,7 +2525,7 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     surface.event(
         view.id(),
         EventKind::ChangeText,
-        EventPayload::Text { text, count, stamp },
+        EventPayload::Text { text, count, stamp, splice: None },
     );
     true
 }
@@ -2669,7 +2669,7 @@ fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool)
     let count = input.count.get();
     let stamp = input.shown_stamp.get();
     send(surface, view, EventKind::SubmitEditing, || {
-        EventPayload::Text { text, count, stamp }
+        EventPayload::Text { text, count, stamp, splice: None }
     });
     if blur && !input.is_sensitive() {
         set_focus(surface, None);
@@ -4675,6 +4675,7 @@ mod tests {
                         text: "你".into(),
                         count: 1,
                         stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -4718,6 +4719,7 @@ mod tests {
                         text: "a你".into(),
                         count: 2,
                         stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -4768,6 +4770,7 @@ mod tests {
             text: text.into(),
             count,
             stamp,
+            splice: None,
         }
     }
 
@@ -5032,6 +5035,7 @@ mod tests {
                         text: "a你b".into(),
                         count: 1,
                         stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -5065,6 +5069,7 @@ mod tests {
                         text: "a你好b".into(),
                         count: 2,
                         stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -5100,6 +5105,7 @@ mod tests {
                     text: "a你好!b".into(),
                     count: 3,
                     stamp: 0,
+                    splice: None,
                 },
             )]
         );
@@ -6614,6 +6620,7 @@ mod tests {
                     text: "a你b".into(),
                     count: 1,
                     stamp: 0,
+                    splice: None,
                 },
             )]
         );

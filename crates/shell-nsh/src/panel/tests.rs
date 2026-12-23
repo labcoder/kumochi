@@ -31,12 +31,11 @@ use crate::words::catalog;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
-    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
     use kumochi_protocol::message::Incarnation;
     use kumochi_shell_core::link::Session;
     use std::sync::atomic::Ordering;
 
-    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
     let now = Instant::now();
     let due = now + ANSWER;
     let (stop, _stopped) = async_channel::bounded(1);
@@ -315,6 +314,7 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
         text: "on".into(),
         count: 1,
         stamp: core.input_stamp(labelled(&items, "pump")),
+        splice: None,
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let mut shown = turn(&mut core);
@@ -370,6 +370,7 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
         text: "on".into(),
         count: 1,
         stamp: core.input_stamp(labelled(&items, "pump")),
+        splice: None,
     };
     core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
     let shown = core.commit().expect("New shown").items;
@@ -2461,6 +2462,7 @@ fn switching_tabs_keeps_the_edited_field_mounted() {
             text: draft.into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         }
     ));
     for tab in ["Tasks", "Settings", "Chat"] {
@@ -2860,6 +2862,7 @@ fn typing_in_the_short_dock_returns_to_the_scrolled_away_composer() {
             text,
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         }
     ));
     let edited = settle_recovery_panel(&mut core);
@@ -3108,6 +3111,7 @@ fn answer_local_draft_in_the_short_dock(answer: LocalAnswer) {
         text: RECOVERY_DRAFT.into(),
         count: 0,
         stamp,
+        splice: None,
     };
     let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
@@ -3323,6 +3327,7 @@ fn show_local_reminder(
         text: RECOVERY_DRAFT.into(),
         count: 0,
         stamp: core.input_stamp(input),
+        splice: None,
     };
     assert!(core.component_event(input, EventKind::SubmitEditing, &submit));
     let Some(BoxInput::Press { source, words, .. }) = take_box() else {
@@ -3408,6 +3413,7 @@ fn recovery_panel_cases(
                 text: draft.into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             }
         ));
         items.extend(settle_recovery_panel(&mut core));
@@ -5004,6 +5010,7 @@ fn general_sends_its_presses_under_their_settings_view() {
             text: "Momo".into(),
             count: 1,
             stamp: core.input_stamp(kumo),
+            splice: None,
         }
     ));
     let quit = catalog().with_app(Text::QuitApp);

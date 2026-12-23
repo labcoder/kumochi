@@ -323,3 +323,162 @@ fn a_dock_of_another_scale_ends_the_seat() {
     assert_eq!(rig.ask(Ask::Scale(2.0)), [Told::Seat(None)]);
     assert_eq!(rig.windows.watches.get(), 0);
 }
+
+/// Mutations: lift him for a press made before his host moved; keep following his host in the hand;
+/// settle him under other windows, or by hand; give back a seat whose window went; forget a dock
+/// that opened meanwhile; keep the seat after a miss; end the pull before its seat is told.
+#[test]
+fn a_pull_off_his_seat_gives_it_back_or_ends_it_before_the_pull_is_told() {
+    let lifted = || {
+        let mut rig = Rig::new();
+        let (watch, seat) = rig.seated();
+        assert!(!rig.desk.perch.lift(7, seat.revision - 1), "an older press");
+        assert!(rig.desk.perch.lift(7, seat.revision));
+        assert!(!rig.desk.perch.lift(8, seat.revision + 1), "in the hand");
+        let held = sheet().frame(body(400.0));
+        let pose = rig.pose(body(400.0), None);
+        assert_eq!(pose, [Own::Stand(None), Own::Place(held)], "above all");
+        let moved = Some(Reading::Seen(facts(HOST, 50)));
+        assert_eq!(rig.changed(watch, moved), [], "he is in the hand");
+        assert_eq!(rig.windows.own.take(), []);
+        (rig, watch, seat)
+    };
+    let escaped = Told::Pull(PullInput::Escaped);
+    let gone = || vec![Told::Seat(None), Told::Pull(PullInput::Escaped)];
+
+    let (mut rig, _, first) = lifted();
+    let told = rig.ask(Ask::Step(7, PullInput::Escaped));
+    let [Told::Seat(Some(seat)), Told::Pull(PullInput::Escaped)] = told[..] else {
+        panic!("his seat, then the end: {told:?}");
+    };
+    assert_eq!(seat.body, body(550.0), "where it is now");
+    assert!(seat.revision > first.revision);
+    assert_eq!(rig.windows.own.take(), [Own::Stand(Some(HOST))]);
+    let settling = Own::Place(sheet().frame(body(560.0)));
+    assert_eq!(rig.pose(body(560.0), Some(seat.revision)), [settling]);
+
+    let (mut rig, watch, _) = lifted();
+    assert_eq!(rig.changed(watch, Some(Reading::Covered)), []);
+    assert_eq!(rig.ask(Ask::Step(7, PullInput::Escaped)), [escaped]);
+    assert_eq!(rig.windows.own.take(), [Own::Hide], "with his host");
+    let back = rig.changed(watch, Some(Reading::Seen(facts(HOST, 0))));
+    assert!(matches!(back[..], [Told::Seat(Some(_))]), "{back:?}");
+
+    let (mut rig, watch, _) = lifted();
+    assert_eq!(rig.changed(watch, None), []);
+    assert_eq!(rig.ask(Ask::Step(7, PullInput::Escaped)), gone());
+    assert_eq!(rig.windows.watches.get(), 0);
+
+    let (mut rig, _, _) = lifted();
+    assert_eq!(rig.ask(Ask::Dock([true, false])), []);
+    assert_eq!(rig.ask(Ask::Step(7, PullInput::Escaped)), gone());
+
+    let (mut rig, _, _) = lifted();
+    assert_eq!(rig.ask(Ask::Scale(2.0)), [Told::Seat(None)]);
+    assert_eq!(rig.ask(Ask::Step(7, PullInput::Escaped)), gone());
+
+    let (mut rig, _, _) = lifted();
+    rig.windows.windows.take();
+    let up = PullInput::Up(AWAY);
+    let told = rig.ask(Ask::Step(7, up));
+    assert_eq!(told, [Told::Seat(None), Told::Pull(up)], "a miss");
+    assert_eq!(rig.windows.watches.get(), 0);
+}
+
+/// Mutations: let a press take him as he settles; leave the grip on him in the hand, hidden, on the
+/// way home, or once a pull ended before the view moved him; count him raised, or the grip gone, when that failed; grip him as he sat before; keep a seat whose window the grip has under its host's.
+#[test]
+fn a_press_can_take_him_only_as_he_sits_still_where_he_is() {
+    let mut rig = Rig::new();
+    let (watch, seat) = rig.seated();
+    let grip = |rig: &Rig| rig.windows.grip.get();
+    assert_eq!(grip(&rig), None, "landed, not there yet");
+    rig.pose(body(480.0), Some(seat.revision));
+    assert_eq!(grip(&rig), None, "settling");
+    rig.pose(seat.body, Some(seat.revision));
+    assert_eq!(grip(&rig), Some((HOST, seat)));
+
+    let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, 50))));
+    let [Told::Seat(Some(moved))] = told[..] else {
+        panic!("the pump hears where he is: {told:?}");
+    };
+    assert_eq!(grip(&rig), Some((HOST, moved)));
+    rig.windows.clings.set(true);
+    rig.changed(watch, Some(Reading::Covered));
+    assert!(!rig.windows.clings.get(), "asked at once");
+    assert!(grip(&rig).is_some(), "the system kept it");
+    rig.ask(Ask::Still);
+    assert_eq!(grip(&rig), None, "hidden");
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert_eq!(grip(&rig), None, "still hidden");
+    rig.changed(watch, Some(Reading::Seen(facts(HOST, 50))));
+    let (_, seat) = grip(&rig).expect("back");
+
+    assert!(rig.desk.perch.lift(7, seat.revision));
+    assert!(grip(&rig).is_some(), "until its own press is held");
+    rig.ask(Ask::Step(7, PullInput::Move(BAR)));
+    assert_eq!(grip(&rig), None, "in the hand");
+    rig.pose(body(600.0), None);
+    rig.ask(Ask::Step(7, PullInput::Escaped));
+    assert_eq!(grip(&rig), None, "not back yet");
+    let revision = rig.desk.perch.revision();
+    rig.pose(seat.body, Some(revision));
+    assert!(grip(&rig).is_some());
+    rig.windows.grip.set(None);
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert!(grip(&rig).is_some(), "once a capture is over");
+    rig.ask(Ask::Dock([true, false]));
+    assert_eq!(grip(&rig), None, "on the way home");
+
+    let mut rig = Rig::new();
+    let (_, seat) = rig.seated();
+    assert!(rig.desk.perch.lift(7, seat.revision));
+    rig.windows.stuck.set(true);
+    let raises = |rig: &mut Rig| {
+        rig.ask(Ask::Step(7, PullInput::Move(BAR)));
+        rig.windows.own.take()
+    };
+    assert_eq!(raises(&mut rig), [Own::Stand(None)], "with no pose yet");
+    rig.windows.stuck.set(false);
+    assert_eq!(raises(&mut rig), [Own::Stand(None)], "tried again");
+    assert_eq!(raises(&mut rig), [], "above every window");
+
+    for ending in [PullInput::Up(AWAY), PullInput::Escaped, PullInput::Lost] {
+        let mut rig = Rig::new();
+        let (watch, seat) = rig.seated();
+        rig.pose(seat.body, Some(seat.revision));
+        assert!(rig.desk.perch.lift(7, seat.revision));
+        rig.windows.windows.take();
+        rig.windows.reading.set(None);
+        rig.windows.notices.tell(watch, HostChange::Gone);
+        rig.ask(Ask::Step(7, ending));
+        assert_eq!(grip(&rig), None, "over with no pose: {ending:?}");
+    }
+
+    let mut rig = Rig::new();
+    let (_, seat) = rig.seated();
+    rig.windows.buried.set(true);
+    let own = rig.pose(seat.body, Some(seat.revision));
+    assert_eq!(
+        own.last(),
+        Some(&Own::Stand(Some(HOST))),
+        "put back: {own:?}"
+    );
+    assert!(grip(&rig).is_some());
+
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.buried.set(true);
+    let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, 50))));
+    assert!(matches!(told[..], [Told::Seat(Some(seat))] if seat.body == body(550.0)));
+    let again = [
+        Own::Place(sheet().frame(body(550.0))),
+        Own::Stand(Some(HOST)),
+    ];
+    assert_eq!(
+        rig.windows.own.take(),
+        [again, again].concat(),
+        "looked at again"
+    );
+    assert!(grip(&rig).is_some());
+}

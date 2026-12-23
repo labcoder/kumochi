@@ -664,6 +664,10 @@ pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 /// no setting, saved choice or job can reach one until a release turns it on.
 pub const LOCAL_CHAT: bool = false;
 
+/// The oldest Ollama that can answer: the first that takes a name it runs only on this computer
+/// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.
+pub const OLDEST_OLLAMA: &str = "0.18.0";
+
 /// Whether a typed send may ask for the screen. Off: the shell offers no screen check and the
 /// brain admits no typed screen turn; both sides flip together when it ships (OSC-1105 E/F).
 // shortcut: dormant until the owner accepts typed screen (OSC-1105).

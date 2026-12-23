@@ -64,8 +64,8 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalMoved, LocalUnfinished,
-LocalRefused or LocalUnreadable),
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalOllamaOld, LocalMoved,
+LocalUnfinished, LocalRefused or LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
@@ -76,8 +76,8 @@ input; even whitespace is a newer draft. No frame resends a turn automatically. 
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
 the composer at the same selection and no newer turn or edit has replaced it. Only
-LocalNotAnswering, LocalModelGone, LocalTooLong and LocalRemote prove that server never had the
-turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
+LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote and LocalOllamaOld prove that server
+never had the turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
 delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
 ends LocalUnfinished. A Tasks card
 reply is a claimed turn, so its words come back only through custody (see Claimed turns).
@@ -1034,7 +1034,8 @@ same deadline. Reconnecting clears both the outstanding request and the answer.
 
 Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
 the user's switch stays authoritative. A `TypedOnly` state is an offer for its own model, read
-through `typed_screen_notice`, and that switch for every other target and every hold. An anonymous
+through `typed_screen_notice`, and a `TypedOff` one is a refusal for its own model. Both are the
+user's switch for every hold, and `NotReady` for a typed message on any other target. An anonymous
 `ScreenHolds` can't settle a request.
 Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
 target or the offer ends the current hold's screen release immediately, even if the same

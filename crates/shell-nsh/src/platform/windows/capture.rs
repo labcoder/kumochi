@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use windows::Win32::Foundation::HWND;
 
 use super::binding::{self, Kind};
-use super::dock::PROXY;
+use super::dock::{PROXY, handle};
 use crate::platform::capture::{Held, Op, Reply};
 use crate::platform::shell::seat;
 
@@ -75,6 +75,20 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
     let Some(index) = index else {
         return Reply::Failed;
     };
+    let current = HELD.with_borrow(|receipts| {
+        let life = receipts[index]
+            .as_ref()
+            .map(|(life, _)| Held { life: *life });
+        life.is_some() && life == held
+    });
+    // The handle on him has no slot: it is off the screen before his window is covered, and back
+    // once that is over.
+    if (slot, op, current) == (Slot::Kumo, Op::Exclude, true) {
+        KUMO.set(window.as_ref().map(|(_, witness)| Rc::clone(witness)));
+        if !handle::retire() || handle::shown().is_some() {
+            return Reply::Failed;
+        }
+    }
     let (reply, over) = HELD.with_borrow_mut(|receipts| {
         let receipt = &mut receipts[index];
         let Some((_, affinity)) = receipt
@@ -86,9 +100,6 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
         let reply = if affinity.gone() {
             Reply::Gone
         } else {
-            if (slot, op) == (Slot::Kumo, Op::Exclude) {
-                KUMO.set(window.as_ref().map(|(_, witness)| Rc::clone(witness)));
-            }
             let applied = window.and_then(|(hwnd, witness)| match op {
                 Op::Exclude => affinity.exclude(hwnd, &witness).ok(),
                 Op::Snapshot | Op::Restore => affinity.restore(hwnd, &witness).ok(),
@@ -104,7 +115,8 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
         }
         (reply, over)
     });
-    if over && slot == Slot::Kumo && KUMO.take().is_some() {
+    // The end of a window that is gone says nothing of one that took its place.
+    if over && slot == Slot::Kumo && KUMO.take().is_some() && reply == Reply::Done {
         seat::uncovered();
     }
     reply
@@ -207,6 +219,9 @@ mod tests {
         use kumochi_shell_core::platform::presence::shown;
         use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 
+        // Windows can leave him where he was when he is raised; he then goes right behind the dock.
+        let dock = Window::shown_topmost();
+        let _dock = dock_under(dock.0);
         let (first, second) = (Window::top_level(), Window::top_level());
         let under = Window::top_level();
         // SAFETY: a plain read of this process's id.

@@ -14,11 +14,10 @@ use super::{Frames, Presenter, paint::Slot, preview::restage_preview};
 
 type Obstacle = (CardRect, CardBand);
 
-/// A drawing's backing: the card [`LayoutState::place_in_band`] fits for it, and its
-/// colors, in stage logical pixels.
+/// A drawing's backing: the card round what it shows, and its colors, in stage logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backing {
-    /// The card rect, the placed extent plus [`kumochi_scene::layout::CARD_PAD`] each side.
+    /// The card rect, what is drawn plus [`kumochi_scene::layout::CARD_PAD`] each side.
     pub card: CardRect,
     /// Its fill, drawn at [`kumochi_scene::theme::PLATE_OPACITY`]: the drawing palette's surface.
     pub surface: Rgb,
@@ -34,7 +33,7 @@ pub const BACKING_RADIUS: f32 = 12.0;
 
 impl Backing {
     /// The backing of `view` in `theme`, or none when it isn't a standalone diagram. The card is
-    /// the one [`SceneView::card`] gives, so the backing and the ink share one fit.
+    /// the one [`SceneView::card`] gives, so the backing and the ink share one place.
     pub(super) fn of(view: &SceneView, theme: &Theme) -> Option<Self> {
         let card = view.card()?;
         view.layout().standalone_diagram().then_some(Self {
@@ -267,7 +266,7 @@ impl Presenter {
             .filter(|(_, slot, _)| slot.draws_ink());
         for (place, (id, _, picture)) in cards.iter_mut().zip(drawn) {
             *place = match picture {
-                Some(picture) => picture.card_geometry().map(|(card, _)| card),
+                Some(picture) => picture.card(),
                 None => self.scenes.get(&id).and_then(|scene| scene.view.card()),
             };
         }

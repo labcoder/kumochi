@@ -191,10 +191,13 @@ The default 10-second startup and 2-second final-PCM drain bounds can be shorten
 connection's tuning. Expiry is terminal but never releases an unconfirmed device owner.
 
 `EventsChanged { thread }` (data tag 24) says a thread's stored events changed with no run frame,
-such as a held turn's picture marked sent, or that a stored turn tied a task to its local model. The
+such as a held turn's picture marked sent, a stored turn that tied a task to its local model, an
+issue draft whose run is already over, or Kumo's note that a task was stopped. The
 brain sends a picture's only on the hold's own connection, after queuing the write, so any page read
 that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
-tied task's once the turn is stored. The shell gives it to both the panel and the chat; each rereads
+tied task's, a draft's and a note's once it is stored. A draft whose run goes on is read when that run
+ends, so its card never shows above live text that came before it. The shell gives it to both the panel
+and the chat; each rereads
 its newest page only if that thread is open, replacing
 its cached rows so older ones reload through pagination, or, where a window holds rows already read,
 updating them page by page and dropping any the store took away, and the frame's credit comes back once.
@@ -220,7 +223,9 @@ this platform, or the worker found at the session's first screen hold that this 
 capture) or the appended `TurnedOff` (the user's switch, `show_screen`). The appended
 `TypedOnly { model, connection, slug, revision }` is that switch off while the model could take a
 picture: a hold reads it as `TurnedOff` (`ScreenHolds::for_hold`), and a typed message that asks for
-the screen reads it as `On` (`for_typed`), for that message only. The brain sends it only once
+the screen reads it as `On` (`for_typed`), for that message only. The appended `TypedOff` is that
+switch off while no picture could go: a hold reads it as `TurnedOff` too, and a typed message as the
+`ModelCantSee` or `NotReady` it carries. The brain sends either only once
 typed screen is switched on (`TYPED_SCREEN`, OSC-1105) and the switch is known to be saved off, and
 `Off(TurnedOff)` otherwise. A switch that only reads as off, because the file can't be read, its
 value isn't a boolean or a save wasn't confirmed, offers nothing, and neither does one whose save is
@@ -942,7 +947,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalRemote`, tag 73 after `LocalTooLong`'s 72; an
+  the end of `ErrorKey` (the newest is `LocalOllamaOld`, tag 74 after `LocalRemote`'s 73; an
   older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
