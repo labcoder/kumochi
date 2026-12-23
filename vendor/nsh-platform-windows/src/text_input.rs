@@ -3998,6 +3998,118 @@ mod tests {
         destroyed(&surface);
     }
 
+    fn typed_draft(surface: &Rc<Surface>, words: &str) -> (NshView, Rc<InputState>) {
+        let (view, input) = multiline(surface, 20.0, (460.0, 120.0));
+        let mut cfg = input.config.borrow().clone();
+        cfg.locale = Some(nsh_core::platform::Locale::EN_US);
+        cfg.style.font_size = Points(14.0);
+        cfg.style.color = Color(0xf5f3_ffff);
+        cfg.selection_color = Some(Color(0x6659_e9ff));
+        config(surface, &view, &cfg);
+        focus(&view);
+        for c in words.chars() {
+            char_input(surface, &c.to_string());
+        }
+        assert_eq!(input.text(), words);
+        (view, input)
+    }
+
+    fn selected_format(input: &InputState) -> windows::Win32::UI::Controls::RichEdit::CHARFORMAT2W {
+        use windows::Win32::UI::Controls::RichEdit::{
+            CHARFORMAT2W, EM_GETCHARFORMAT, SCF_SELECTION,
+        };
+        let mut cf = CHARFORMAT2W::default();
+        cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+        input.send(
+            EM_GETCHARFORMAT,
+            SCF_SELECTION as usize,
+            &mut cf as *mut _ as isize,
+        );
+        cf
+    }
+
+    #[test]
+    fn a_draft_changes_ink_from_dusk_to_day() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "words");
+        let ink = |at| {
+            input.send(EM_SETSEL, at, at as isize + 1);
+            selected_format(&input).Base.crTextColor
+        };
+        assert_eq!(ink(0), colorref(Color(0xf5f3_ffff)));
+        input.send(EM_SETSEL, 5, 5);
+        let mut cfg = input.config.borrow().clone();
+        cfg.style.color = Color(0x1b1a_2bff);
+        cfg.selection_color = Some(Color(0x8174_edff));
+        config(&surface, &view, &cfg);
+        assert_eq!(input.text(), "words");
+        assert_eq!(ink(3), colorref(cfg.style.color));
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        let end = words.len() as u32;
+        let visible = || {
+            assert!(line_count(&input) > 6);
+            assert_eq!(input.selection(), (end, end));
+            let client = input.client();
+            let y = editor(&input).position(end).y;
+            let scroll = scrolled(&input);
+            assert!(scroll > 0);
+            assert!(
+                (client.top..client.bottom).contains(&y),
+                "caret at {y}, client {client:?}, scrolled {scroll}"
+            );
+        };
+        visible();
+        let mut cfg = input.config.borrow().clone();
+        cfg.style.font_size = Points(21.0);
+        cfg.style.line_height = Points(30.0);
+        config(&surface, &view, &cfg);
+        resize(&view, (460.0, 120.0));
+        visible();
+        assert_eq!(input.text(), words);
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_applies_the_latest_text_size_after_composition() {
+        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "ab");
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "n");
+        process(&surface, &view, &input);
+        for scale in [1.25, 1.5] {
+            let mut cfg = input.config.borrow().clone();
+            cfg.style.font_size = Points(14.0 * scale);
+            cfg.style.line_height = Points(20.0 * scale);
+            config(&surface, &view, &cfg);
+            assert_eq!(input.composed_text().as_deref(), Some("n"));
+            assert_eq!(input.selection(), (3, 3));
+            assert_eq!(input.committed_text(), "ab");
+        }
+        input.send(EM_SETSEL, 2, 3);
+        replace_selection(&input, "ん");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(input.committed_text(), "abん");
+        assert_eq!(input.selection(), (3, 3));
+        input.send(EM_SETSEL, 0, 1);
+        let height = selected_format(&input).Base.yHeight;
+        let mut pf = PARAFORMAT2::default();
+        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        input.send(EM_GETPARAFORMAT, 0, &mut pf as *mut _ as isize);
+        let twips = 1440.0 / richedit::dpi(surface.hwnd());
+        assert_eq!(height, (21.0 * twips).round() as i32);
+        assert_eq!(pf.dyLineSpacing, (30.0 * twips).round() as i32);
+        destroyed(&surface);
+    }
+
     #[test]
     fn multiline_scrollbars_have_native_overflow_ranges() {
         for editable in [false, true] {

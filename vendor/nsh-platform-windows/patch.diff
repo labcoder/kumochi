@@ -9988,7 +9988,7 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..7232cf6 100644
+index d0da5e7..315032b 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -10634,7 +10634,7 @@ index d0da5e7..7232cf6 100644
      for hwnd in crate::app_window::hwnds(surface).into_iter().chain([host]) {
          if hwnd.is_invalid() {
              continue;
-@@ -2030,10 +2275,20 @@ fn update_ime(surface: &Surface) {
+@@ -2030,9 +2275,19 @@ fn update_ime(surface: &Surface) {
          let on = shown.is_some_and(|w| hwnd == w || hwnd == host);
          // SAFETY: plain calls on the surface's live windows; a null context
          // with no flags detaches the IME, IACE_DEFAULT restores the window's own.
@@ -10642,21 +10642,20 @@ index d0da5e7..7232cf6 100644
 -            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 });
 +        let done = unsafe {
 +            ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 })
-+        }
+         }
 +        .as_bool();
 +        if sensitive
 +            .as_ref()
 +            .is_some_and(|(_, w)| hwnd == *w || hwnd == host)
 +        {
 +            detached &= done && !on;
-         }
-     }
++        }
++    }
 +    if let Some((input, _)) = sensitive {
 +        input.ime_off.set(detached);
-+    }
+     }
  }
  
- /// `Command::CommitComposition`: the IME finishes what it composes, as when
 @@ -2100,8 +2355,11 @@ pub(crate) fn ime(
      wparam: WPARAM,
      lparam: LPARAM,
@@ -10831,11 +10830,11 @@ index d0da5e7..7232cf6 100644
 -        return focus_selecting(surface, view);
 +    if is_sensitive(view) {
 +        return defer_focus(surface, view, true);
-     }
--    let view = view.clone();
++    }
 +    if try_auto_focus(surface, view) {
 +        return;
-+    }
+     }
+-    let view = view.clone();
 +    defer_focus(surface, view, true);
 +    let target = view.downgrade();
      let mut frames = 0;
@@ -10844,15 +10843,15 @@ index d0da5e7..7232cf6 100644
 -        if view.attached() {
 -            focus_selecting(surface, &view);
 +        let Some(view) = pending(surface, |v, _| target.ptr_eq(v)) else {
-+            return false;
+             return false;
 +        };
 +        if is_sensitive(&view) || try_auto_focus(surface, &view) {
-             return false;
-         }
--        frames < 30 && view.state().input.is_some()
++            return false;
++        }
 +        if frames < 30 && view.state().input.is_some() {
 +            return true;
-+        }
+         }
+-        frames < 30 && view.state().input.is_some()
 +        cancel_pending(surface, &view);
 +        false
      });
@@ -11421,7 +11420,7 @@ index d0da5e7..7232cf6 100644
      Ok(())
  }
  
-@@ -3353,6 +3878,126 @@ mod tests {
+@@ -3353,6 +3878,238 @@ mod tests {
          assert!((y + h - 48.0).abs() < 0.01);
      }
  
@@ -11545,10 +11544,122 @@ index d0da5e7..7232cf6 100644
 +        destroyed(&surface);
 +    }
 +
++    fn typed_draft(surface: &Rc<Surface>, words: &str) -> (NshView, Rc<InputState>) {
++        let (view, input) = multiline(surface, 20.0, (460.0, 120.0));
++        let mut cfg = input.config.borrow().clone();
++        cfg.locale = Some(nsh_core::platform::Locale::EN_US);
++        cfg.style.font_size = Points(14.0);
++        cfg.style.color = Color(0xf5f3_ffff);
++        cfg.selection_color = Some(Color(0x6659_e9ff));
++        config(surface, &view, &cfg);
++        focus(&view);
++        for c in words.chars() {
++            char_input(surface, &c.to_string());
++        }
++        assert_eq!(input.text(), words);
++        (view, input)
++    }
++
++    fn selected_format(input: &InputState) -> windows::Win32::UI::Controls::RichEdit::CHARFORMAT2W {
++        use windows::Win32::UI::Controls::RichEdit::{
++            CHARFORMAT2W, EM_GETCHARFORMAT, SCF_SELECTION,
++        };
++        let mut cf = CHARFORMAT2W::default();
++        cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
++        input.send(
++            EM_GETCHARFORMAT,
++            SCF_SELECTION as usize,
++            &mut cf as *mut _ as isize,
++        );
++        cf
++    }
++
++    #[test]
++    fn a_draft_changes_ink_from_dusk_to_day() {
++        let surface = Surface::new(Default::default());
++        let (view, input) = typed_draft(&surface, "words");
++        let ink = |at| {
++            input.send(EM_SETSEL, at, at as isize + 1);
++            selected_format(&input).Base.crTextColor
++        };
++        assert_eq!(ink(0), colorref(Color(0xf5f3_ffff)));
++        input.send(EM_SETSEL, 5, 5);
++        let mut cfg = input.config.borrow().clone();
++        cfg.style.color = Color(0x1b1a_2bff);
++        cfg.selection_color = Some(Color(0x8174_edff));
++        config(&surface, &view, &cfg);
++        assert_eq!(input.text(), "words");
++        assert_eq!(ink(3), colorref(cfg.style.color));
++        destroyed(&surface);
++    }
++
++    #[test]
++    fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
++        let surface = Surface::new(Default::default());
++        let words = "a line of words that wraps in the draft ".repeat(20);
++        let (view, input) = typed_draft(&surface, &words);
++        let end = words.len() as u32;
++        let visible = || {
++            assert!(line_count(&input) > 6);
++            assert_eq!(input.selection(), (end, end));
++            let client = input.client();
++            let y = editor(&input).position(end).y;
++            let scroll = scrolled(&input);
++            assert!(scroll > 0);
++            assert!(
++                (client.top..client.bottom).contains(&y),
++                "caret at {y}, client {client:?}, scrolled {scroll}"
++            );
++        };
++        visible();
++        let mut cfg = input.config.borrow().clone();
++        cfg.style.font_size = Points(21.0);
++        cfg.style.line_height = Points(30.0);
++        config(&surface, &view, &cfg);
++        resize(&view, (460.0, 120.0));
++        visible();
++        assert_eq!(input.text(), words);
++        destroyed(&surface);
++    }
++
++    #[test]
++    fn a_draft_applies_the_latest_text_size_after_composition() {
++        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
++        let surface = Surface::new(Default::default());
++        let (view, input) = typed_draft(&surface, "ab");
++        input.with_editor(Editor::start_composition);
++        replace_selection(&input, "n");
++        process(&surface, &view, &input);
++        for scale in [1.25, 1.5] {
++            let mut cfg = input.config.borrow().clone();
++            cfg.style.font_size = Points(14.0 * scale);
++            cfg.style.line_height = Points(20.0 * scale);
++            config(&surface, &view, &cfg);
++            assert_eq!(input.composed_text().as_deref(), Some("n"));
++            assert_eq!(input.selection(), (3, 3));
++            assert_eq!(input.committed_text(), "ab");
++        }
++        input.send(EM_SETSEL, 2, 3);
++        replace_selection(&input, "ん");
++        input.with_editor(Editor::end_composition);
++        process(&surface, &view, &input);
++        assert_eq!(input.committed_text(), "abん");
++        assert_eq!(input.selection(), (3, 3));
++        input.send(EM_SETSEL, 0, 1);
++        let height = selected_format(&input).Base.yHeight;
++        let mut pf = PARAFORMAT2::default();
++        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
++        input.send(EM_GETPARAFORMAT, 0, &mut pf as *mut _ as isize);
++        let twips = 1440.0 / richedit::dpi(surface.hwnd());
++        assert_eq!(height, (21.0 * twips).round() as i32);
++        assert_eq!(pf.dyLineSpacing, (30.0 * twips).round() as i32);
++        destroyed(&surface);
++    }
++
      #[test]
      fn multiline_scrollbars_have_native_overflow_ranges() {
          for editable in [false, true] {
-@@ -3672,7 +4317,7 @@ mod tests {
+@@ -3672,7 +4429,7 @@ mod tests {
          let mut text = String::new();
          for (count, c) in "你好世界，再见".chars().enumerate() {
              text.push(c);
@@ -11557,7 +11668,7 @@ index d0da5e7..7232cf6 100644
              let caret = e.position(input.selection().1);
              assert!(
                  at_corner(caret),
-@@ -3793,6 +4438,7 @@ mod tests {
+@@ -3793,6 +4550,7 @@ mod tests {
                      EventPayload::Text {
                          text: "你".into(),
                          count: 1,
@@ -11565,7 +11676,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -3805,7 +4451,7 @@ mod tests {
+@@ -3805,7 +4563,7 @@ mod tests {
  
          // Replacing a selection while composing reports only the composition
          // text until commit.
@@ -11574,7 +11685,7 @@ index d0da5e7..7232cf6 100644
          surface.take_events();
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
-@@ -3835,6 +4481,7 @@ mod tests {
+@@ -3835,6 +4593,7 @@ mod tests {
                      EventPayload::Text {
                          text: "a你".into(),
                          count: 2,
@@ -11582,7 +11693,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -3873,6 +4520,209 @@ mod tests {
+@@ -3873,6 +4632,209 @@ mod tests {
          assert_eq!(input.count.get(), 2);
      }
  
@@ -11792,7 +11903,7 @@ index d0da5e7..7232cf6 100644
      #[test]
      fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
          let surface = Surface::new(Default::default());
-@@ -3906,7 +4756,7 @@ mod tests {
+@@ -3906,7 +4868,7 @@ mod tests {
              ..Default::default()
          };
          config(&surface, &view, &cfg);
@@ -11801,7 +11912,7 @@ index d0da5e7..7232cf6 100644
          // Stamp surrounding runs with a different sentinel LCID so we can prove
          // coalesced and ended-unseen commits retarget only the committed spans.
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
-@@ -3945,6 +4795,7 @@ mod tests {
+@@ -3945,6 +4907,7 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 1,
@@ -11809,7 +11920,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -3977,6 +4828,7 @@ mod tests {
+@@ -3977,6 +4940,7 @@ mod tests {
                      EventPayload::Text {
                          text: "a你好b".into(),
                          count: 2,
@@ -11817,7 +11928,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -4011,6 +4863,7 @@ mod tests {
+@@ -4011,6 +4975,7 @@ mod tests {
                  EventPayload::Text {
                      text: "a你好!b".into(),
                      count: 3,
@@ -11825,7 +11936,7 @@ index d0da5e7..7232cf6 100644
                  },
              )]
          );
-@@ -4029,7 +4882,7 @@ mod tests {
+@@ -4029,7 +4994,7 @@ mod tests {
          input.with_editor(Editor::start_composition);
          replace_selection(&input, "n");
          process(&surface, &view, &input);
@@ -11834,7 +11945,7 @@ index d0da5e7..7232cf6 100644
          assert_eq!(input.text(), "n");
  
          // Cancel the first composition and immediately start a second one in
-@@ -4124,7 +4977,7 @@ mod tests {
+@@ -4124,7 +5089,7 @@ mod tests {
      fn a_resized_field_wraps_its_lines_at_its_new_width() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
@@ -11843,7 +11954,7 @@ index d0da5e7..7232cf6 100644
          let e = editor(&input);
          let inside = |input: &InputState| {
              let client = input.client();
-@@ -4172,7 +5025,7 @@ mod tests {
+@@ -4172,7 +5137,7 @@ mod tests {
          let pressed = |first: (f32, f32)| {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, 20.0, first);
@@ -11852,7 +11963,7 @@ index d0da5e7..7232cf6 100644
              resize(&view, (300.0, 60.0));
              for kind in [PointerKind::Down, PointerKind::Up] {
                  let event = ItemPointer {
-@@ -4206,7 +5059,7 @@ mod tests {
+@@ -4206,7 +5171,7 @@ mod tests {
      fn end_goes_to_the_end_of_the_line_shown() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
@@ -11861,7 +11972,7 @@ index d0da5e7..7232cf6 100644
          resize(&view, (300.0, 60.0));
          focus_editor(&input);
          input.send(EM_SETSEL, 0, 0);
-@@ -4244,7 +5097,7 @@ mod tests {
+@@ -4244,7 +5209,7 @@ mod tests {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
              let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
@@ -11870,7 +11981,7 @@ index d0da5e7..7232cf6 100644
              let mut text = AttributedText::default();
              text.push(
                  &lines,
-@@ -4286,7 +5139,7 @@ mod tests {
+@@ -4286,7 +5251,7 @@ mod tests {
          };
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
@@ -11879,7 +11990,7 @@ index d0da5e7..7232cf6 100644
          assert_eq!((input.client().left, input.client().top), (20, 30));
          // A composer laid out 50 points higher (the list above it shrank).
          view.state_mut().frame.origin.y = Points(-20.0);
-@@ -4422,6 +5275,20 @@ mod tests {
+@@ -4422,6 +5387,20 @@ mod tests {
      /// the same D2D / GDI rendering path as [`InputState::record`], and returns
      /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
      fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
@@ -11900,7 +12011,7 @@ index d0da5e7..7232cf6 100644
          use windows::Win32::Graphics::{
              Direct2D::{
                  Common::{
-@@ -4539,26 +5406,16 @@ mod tests {
+@@ -4539,26 +5518,16 @@ mod tests {
              )
              .expect("CopyFromBitmap");
              let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
@@ -11930,7 +12041,7 @@ index d0da5e7..7232cf6 100644
          }
      }
  
-@@ -4584,7 +5441,7 @@ mod tests {
+@@ -4584,7 +5553,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
          );
@@ -11939,7 +12050,7 @@ index d0da5e7..7232cf6 100644
          (view, input, cfg)
      }
  
-@@ -4615,6 +5472,69 @@ mod tests {
+@@ -4615,6 +5584,69 @@ mod tests {
          assert!(!acetate_off(&input));
      }
  
@@ -12009,7 +12120,7 @@ index d0da5e7..7232cf6 100644
      #[test]
      fn families() {
          assert_eq!(family(Some("ui-monospace")), "Consolas");
-@@ -4691,6 +5611,9 @@ mod tests {
+@@ -4691,6 +5723,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -12019,7 +12130,7 @@ index d0da5e7..7232cf6 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -4884,6 +5807,8 @@ mod tests {
+@@ -4884,6 +5919,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -12028,7 +12139,7 @@ index d0da5e7..7232cf6 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -4897,6 +5822,8 @@ mod tests {
+@@ -4897,6 +5934,8 @@ mod tests {
                  id: 30,
                  text: "A".into(),
                  count: 0,
@@ -12037,7 +12148,7 @@ index d0da5e7..7232cf6 100644
              },
              MountItem::Command {
                  id: 30,
-@@ -4985,7 +5912,7 @@ mod tests {
+@@ -4985,7 +6024,7 @@ mod tests {
          input.follow(&view);
  
          // Editing the text marks RichEdit dirty and re-records once.
@@ -12046,7 +12157,7 @@ index d0da5e7..7232cf6 100644
          draw_once();
          assert_eq!(input.record_count.get(), after_focus + 1);
  
-@@ -5239,6 +6166,10 @@ mod tests {
+@@ -5239,6 +6278,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -12057,7 +12168,7 @@ index d0da5e7..7232cf6 100644
          let surface = Surface::new(Default::default());
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
-@@ -5446,6 +6377,7 @@ mod tests {
+@@ -5446,6 +6489,7 @@ mod tests {
                  EventPayload::Text {
                      text: "a你b".into(),
                      count: 1,
@@ -12065,7 +12176,7 @@ index d0da5e7..7232cf6 100644
                  },
              )]
          );
-@@ -5713,7 +6645,7 @@ mod tests {
+@@ -5713,7 +6757,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
          );
@@ -12074,7 +12185,7 @@ index d0da5e7..7232cf6 100644
          focus(&view);
          set_selection(&view, 5, 5);
  
-@@ -5814,7 +6746,7 @@ mod tests {
+@@ -5814,7 +6858,7 @@ mod tests {
          // cannot identify the edited span: only the actual inserted run must get
          // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
          // single-step undo remains intact.
