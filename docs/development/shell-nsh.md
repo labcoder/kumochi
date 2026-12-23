@@ -2515,6 +2515,11 @@ sequenceDiagram
   still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
   second speaker stop. A refused send still seals the pair.
 
+  The next pump settle also ends a writing answer whose run is fenced, in Chat or a task.
+  It keeps the partial text, lays it out as finished Markdown, shows Stopped and changes
+  the scrolled-up reader's button to Latest. Waiting for `Interrupted` would leave the
+  caret running: a fenced run's later states no longer publish an answer.
+
   The speaker can move on before the pump applies `RunEnd` or names the next run. Each settle
   keeps coverage for a stoppable run, a retiring adoption and cuts ahead of the control stream.
   Those early cuts belong to outstanding inputs, not a history: fewer than `MAX_PENDING_TURNS`

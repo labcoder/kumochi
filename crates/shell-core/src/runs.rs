@@ -1075,7 +1075,11 @@ impl Runs {
     pub fn stoppable(&self) -> Option<RunId> {
         self.live
             .map(|live| live.run)
-            .filter(|run| *run > self.fence && self.owned_disposition(*run) == RunDisposition::Live)
+            .filter(|&run| !self.output_fenced(run))
+    }
+
+    pub fn output_fenced(&self, run: RunId) -> bool {
+        run <= self.fence || self.owned_disposition(run) == RunDisposition::Stopped
     }
 
     /// Whether `run` is the live run and its terminal `RunState` came before its `RunEnd`.
@@ -2013,10 +2017,7 @@ impl Runs {
 
     /// The view `run`'s data goes to, if it isn't fenced or older than the view.
     fn view(&mut self, run: RunId) -> Option<&mut Shown> {
-        if run <= self.fence
-            || self.owned_disposition(run) == RunDisposition::Stopped
-            || self.shown.as_ref().is_some_and(|shown| run < shown.run)
-        {
+        if self.output_fenced(run) || self.shown.as_ref().is_some_and(|shown| run < shown.run) {
             return None;
         }
         if self.shown.as_ref().is_none_or(|shown| run > shown.run) {
