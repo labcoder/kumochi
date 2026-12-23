@@ -2405,6 +2405,7 @@ struct PanelWithoutModel<const LOCAL_DRAFT: bool, const REDOCK: bool>;
 struct PanelWithoutModelProps {
     task: Option<String>,
     card: bool,
+    stopped: bool,
 }
 
 thread_local! {
@@ -2416,6 +2417,11 @@ enum Redock {
     Arrive(Option<Tab>),
     Admit,
     ShowRecovery,
+    ReadOlder,
+    /// The message came back over an image that can't go any more.
+    KeepMessage,
+    /// Enter was pressed over that image.
+    RefuseSend,
 }
 
 impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
@@ -2425,12 +2431,16 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
     type Event = NoEvent;
 
     fn view(
-        PanelWithoutModelProps { task, card }: Self::Props,
+        PanelWithoutModelProps {
+            task,
+            card,
+            stopped,
+        }: Self::Props,
         _: Scope<NoEvent>,
     ) -> impl IntoElement {
-        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        use crate::platform::shell::chat::tasks::{Cards, Opened, Stopped, StoppedBy};
         use crate::platform::shell::chat::{Chat, Input};
-        use kumochi_protocol::message::ThreadId;
+        use kumochi_protocol::message::{RunId, ThreadId};
         use kumochi_shell_core::tasks::Group;
 
         let thread = if task.is_some() {
@@ -2467,7 +2477,11 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
                     id: thread,
                     title,
                     group: Some(Group::Earlier),
-                    stopped: None,
+                    stopped: stopped.then_some(Stopped {
+                        run: RunId(5),
+                        by: StoppedBy::Unknown,
+                        refused: None,
+                    }),
                     app: None,
                 },
                 ..Cards::default()
@@ -2501,7 +2515,12 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
             RECOVERY_BOX.set(Some((tell, reports)));
         }
         if REDOCK {
-            self::REDOCK.set(Some(redock_steps(panel, stopped, chat, conversation)));
+            self::REDOCK.set(Some(redock_steps(
+                panel,
+                stopped,
+                chat,
+                (conversation, state),
+            )));
         }
         bodies
     }
@@ -2511,7 +2530,7 @@ fn redock_steps(
     panel: Rc<Panel>,
     stopped: async_channel::Receiver<()>,
     chat: crate::platform::shell::chat::Chat,
-    conversation: crate::platform::chat_view::Conversation,
+    (conversation, state): (crate::platform::chat_view::Conversation, ViewState),
 ) -> Sender<Redock> {
     let (tell, steps) = async_channel::unbounded();
     drop(spawn(async move {
@@ -2533,6 +2552,19 @@ fn redock_steps(
                     (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
                 }
                 Redock::Admit => panel.finish(opening, TypingEvent::Activated(opening), now),
+                Redock::ReadOlder => conversation.fixture_reads_older(),
+                Redock::KeepMessage => {
+                    state.composer(crate::platform::shell::chat::compose::Composer {
+                        online: true,
+                        held: Some(kumochi_shell_core::custody::Why::NotSent),
+                        held_for: Some(kumochi_protocol::message::ErrorKey::ImageUnavailable),
+                        image: Some(crate::platform::attach_view::tests::refused_image()),
+                        ..Default::default()
+                    });
+                }
+                Redock::RefuseSend => {
+                    state.fixture_refuses(kumochi_shell_core::strings::Text::AttachChoose)
+                }
                 Redock::ShowRecovery => {
                     chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
                     conversation.changed();
@@ -2830,7 +2862,8 @@ fn a_footer_hidden_with_its_page_is_not_scrolled() {
     }
 }
 
-/// Moves each viewport where its last command put it, as the platform does, until none is asked.
+/// Moves each viewport where its last command put it, and no further than its end, as the platform
+/// does, until none is asked.
 fn follow_scrolls(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, from: usize) {
     let mut seen = from;
     while seen < items.len() {
@@ -2846,7 +2879,10 @@ fn follow_scrolls(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, from:
             .collect();
         seen = items.len();
         for (id, y) in asked {
-            core.set_scroll_offset(id, point(px(0.0), y), 0);
+            let end = recovery_scroll_chain(items, &[id])
+                .first()
+                .map_or(y, |&(_, end)| end);
+            core.set_scroll_offset(id, point(px(0.0), y.min(end)), 0);
         }
         items.extend(settle_recovery_panel(core));
     }
@@ -2893,7 +2929,9 @@ fn an_open_task_keeps_its_conversation_and_box_at_every_dock_height() {
         for (width, height) in panels {
             for scale in [1.0, 1.5, 2.25] {
                 for card in [false, true] {
-                    assert_task_shares_its_dock((title, card), size(px(width), px(height)), scale);
+                    let extent = size(px(width), px(height));
+                    assert_task_shares_its_dock((title, card), extent, scale);
+                    assert_carry_on_scrolls_back((title, card), extent, scale);
                 }
             }
         }
@@ -3006,6 +3044,262 @@ fn assert_task_shares_its_dock(
     }
 }
 
+/// A stopped task's Carry on scrolls away with the heading, and stays a Tab stop the page can show.
+fn assert_carry_on_scrolls_back(
+    (title, card): (&'static str, bool),
+    extent: Size<Points>,
+    scale: f32,
+) {
+    let case = format!("{title:?}, {extent:?}, text x{scale}, card {card}");
+    let environment = Environment {
+        font_scale: scale,
+        ..shown_at(Os::Windows, extent, 1.0)
+    };
+    let (mut core, mut items) =
+        mount_task_panel::<false, false>(&environment, (Some(title), card, true));
+    follow_scrolls(&mut core, &mut items, 0);
+    let (page, end) = shared_parts(&items, title).page;
+    let button = pressable(&items, "Carry on");
+    let order = items.iter().rev().find_map(|item| match item {
+        MountItem::TreeOrder(order) => Some(order),
+        _ => None,
+    });
+    assert!(
+        order.is_some_and(|order| order.contains(&button)),
+        "{case}: Tab reaches Carry on"
+    );
+    let view = visible_frame(&core, page);
+    let below = visible_frame(&core, button).top() - view.top();
+    let at = (end + below).max(px(0.0)).min(end);
+    core.set_scroll_offset(page, point(px(0.0), at), 0);
+    let shown = visible_frame(&core, button);
+    assert!(
+        shown.top() >= view.top() && shown.top() < view.bottom(),
+        "{case}: Carry on {shown:?} can't be scrolled into {view:?}"
+    );
+}
+
+/// The control that holds `label`.
+fn pressable(items: &[MountItem], label: &str) -> NodeId {
+    let path = path_from_root(items, items_text(items, label));
+    path[path.len() - 2]
+}
+
+/// Mutation: let the page follow its end while the name is edited.
+#[test]
+fn renaming_a_task_keeps_its_editor_in_view_in_a_short_dock() {
+    let title = "Focus check task";
+    for (height, card, scrolled) in [
+        (600.0, true, false),
+        (444.0, false, true),
+        (444.0, true, true),
+        (444.0, true, false),
+    ] {
+        let environment = Environment {
+            font_scale: 2.25,
+            ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+        };
+        let (mut core, mut items) =
+            mount_panel_without_model::<false, false>(&environment, (Some(title), card));
+        follow_scrolls(&mut core, &mut items, 0);
+        let page = shared_parts(&items, title).page.0;
+        let rename = pressable(&items, "Rename");
+        let hidden = visible_frame(&core, page).top() - visible_frame(&core, rename).top();
+        if scrolled {
+            let end = shared_parts(&items, title).page.1;
+            core.set_scroll_offset(page, point(px(0.0), end - hidden), 0);
+            items.extend(settle_recovery_panel(&mut core));
+        }
+        let pressed = items.len();
+        activate_tab(&mut core, rename);
+        for _ in 0..3 {
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+        }
+        follow_scrolls(&mut core, &mut items, pressed);
+        let field = labelled(&items, "Rename");
+        let asked: Vec<_> = items[pressed..]
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command { id, command } if *id == field => Some(command),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(asked[..], [Command::Focus, Command::SelectAll]),
+            "{height}, card {card}: {asked:?}"
+        );
+        let (editor, view) = (visible_frame(&core, field), visible_frame(&core, page));
+        assert!(
+            editor.top() >= view.top() && editor.bottom() <= view.bottom(),
+            "{height}, card {card}: {editor:?} is out of {view:?}"
+        );
+    }
+}
+
+/// Mutation: give Latest a slot of its own in a tight page as it comes.
+#[test]
+fn latest_comes_without_moving_the_words_in_a_short_dock() {
+    let title = "Focus check task";
+    for (height, scale) in [
+        (600.0, 1.0),
+        (600.0, 2.25),
+        (444.0, 2.25),
+        (336.0, 2.25),
+        (264.0, 1.5),
+    ] {
+        for card in [false, true] {
+            let case = format!("{height}, text x{scale}, card {card}");
+            let environment = Environment {
+                font_scale: scale,
+                ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+            };
+            let (mut core, mut items) =
+                mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+            let redock = REDOCK.take().expect("mounted dock");
+            follow_scrolls(&mut core, &mut items, 0);
+            items.extend(settle_recovery_panel(&mut core));
+            let Shared { list, page, .. } = shared_parts(&items, title);
+            let words = visible_frame(&core, list);
+            let from = items.len();
+            redock.try_send(Redock::ReadOlder).expect("leave the end");
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+            follow_scrolls(&mut core, &mut items, from);
+            assert_eq!(visible_frame(&core, list), words, "{case}: the words stay");
+            let latest = visible_frame(&core, pressable(&items, "Latest ↓"));
+            let view = visible_frame(&core, page.0);
+            if !card || height < 600.0 {
+                assert!(
+                    latest.top() >= view.top() && latest.bottom() <= view.bottom(),
+                    "{case}: Latest {latest:?} is out of {view:?}"
+                );
+            }
+        }
+    }
+}
+
+/// OSC-1955: a message that came back, an image that can't go and Enter's refusal over the box.
+/// Mutation: leave the box's rows out of what its page may take.
+#[test]
+fn a_refused_image_keeps_a_tasks_box_whole_at_large_text() {
+    let title = "Focus check task";
+    for height in [600.0, 444.0] {
+        for scale in [1.0, 1.5, 2.25] {
+            for card in [false, true] {
+                let environment = Environment {
+                    font_scale: scale,
+                    ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+                };
+                let (mut core, mut items) =
+                    mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+                let redock = REDOCK.take().expect("mounted dock");
+                for step in [Redock::KeepMessage, Redock::RefuseSend] {
+                    redock.try_send(step).expect("the box's state");
+                    items.extend(settle_recovery_panel(&mut core));
+                    items.extend(next_frame(&mut core));
+                    items.extend(settle_recovery_panel(&mut core));
+                    follow_scrolls(&mut core, &mut items, 0);
+                    assert_box_is_whole(&core, &items, title, &format!("{environment:?}, {card}"));
+                }
+            }
+        }
+    }
+}
+
+/// The whole box is in view, or as much of its end as the dock has room for.
+fn assert_box_is_whole(core: &Core<TextEngine>, items: &[MountItem], title: &str, case: &str) {
+    let parts = shared_parts(items, title);
+    let (shown, clip) = (
+        visible_frame(core, parts.composer),
+        visible_frame(core, parts.footer),
+    );
+    let page = visible_frame(core, parts.page.0).size.height;
+    assert!(
+        shown.bottom() + px(4.0) <= clip.bottom() + px(0.5)
+            && (shown.top() >= clip.top() || page <= px(0.5)),
+        "{case}: the box {shown:?} is cut by {clip:?}, with {page:?} for the page"
+    );
+}
+
+/// Mutation: split the scrolling before the rows over the box are counted.
+#[test]
+fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
+    let environment = shown_at(Os::Windows, size(px(403.0), px(320.0)), 1.0);
+    let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+    let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+    let input = labelled(&items, "Message Kumo");
+    let lines = px(3.0 * 20.0 + 6.0 + 28.0 + 8.0);
+    let read = |core: &Core<TextEngine>, items: &[MountItem]| {
+        let list = labelled(items, "Conversation with Kumo");
+        let page = *recovery_scroll_chain(items, &path_from_root(items, list))
+            .last()
+            .expect("the conversation has a page");
+        visible_frame(core, page.0).size.height
+    };
+    assert!(read(&core, &items) >= lines);
+    assert_eq!(
+        recovery_action(&items).2[1].1,
+        px(0.0),
+        "the card has its room"
+    );
+    show_local_reminder(&mut core, &mut items, input, &receipt, || {
+        recovery_box_input(&reports)
+    });
+    assert!(
+        read(&core, &items) >= lines,
+        "the reminder leaves the conversation {:?}",
+        read(&core, &items)
+    );
+    for scale in [1.5, 2.25] {
+        let environment = Environment {
+            font_scale: scale,
+            ..shown_at(Os::Windows, size(px(520.0), px(600.0)), 1.0)
+        };
+        let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
+        let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
+        let input = labelled(&items, "Message Kumo");
+        let from = items.len();
+        show_local_reminder(&mut core, &mut items, input, &receipt, || {
+            recovery_box_input(&reports)
+        });
+        follow_scrolls(&mut core, &mut items, from);
+        assert_box_is_whole(&core, &items, "Kumo", &format!("reminder x{scale}"));
+    }
+}
+
+/// Mutation: count a whole line back for a cut name.
+#[test]
+fn a_task_name_has_its_second_line_back_as_soon_as_it_fits() {
+    let title = "Plan the long trip to Lisbon and Porto in March";
+    let environment = |scale: f32, height: f32| Environment {
+        font_scale: scale,
+        ..shown_at(Os::Windows, size(px(340.0), px(height)), 1.0)
+    };
+    let name = |core: &Core<TextEngine>, items: &[MountItem]| {
+        visible_frame(core, items_text(items, title)).size.height
+    };
+    for scale in [1.0, 1.5, 2.25] {
+        let (mut core, mut items) = mount_panel_without_model::<false, false>(
+            &environment(scale, 360.0),
+            (Some(title), false),
+        );
+        let cut = name(&core, &items);
+        for step in 1..=60_u16 {
+            let grown = environment(scale, 360.0 + 5.0 * f32::from(step));
+            resize_recovery_panel(&mut core, &grown);
+            items.extend(settle_recovery_panel(&mut core));
+            let (fresh, mounted) =
+                mount_panel_without_model::<false, false>(&grown, (Some(title), false));
+            assert_eq!(name(&core, &items), name(&fresh, &mounted), "{grown:?}");
+        }
+        assert!(
+            name(&core, &items) > cut,
+            "text x{scale}: the name never grew"
+        );
+    }
+}
+
 #[test]
 fn a_task_name_is_cut_to_one_line_before_its_heading_scrolls() {
     let title = "Plan the long trip to Lisbon and Porto in March";
@@ -3058,7 +3352,7 @@ fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let reminder = items_text(&items, LOCAL_DRAFT_WARNING);
     assert!(matches!(recovery_action(&items).2.as_slice(),
         [(card_id, card_end), (footer_id, footer_end)]
-            if *card_id == card && *footer_id == footer && *card_end > px(0.0) && *footer_end > px(0.0)
+            if *card_id == card && *footer_id == footer && *card_end == px(0.0) && *footer_end > px(0.0)
     ));
     assert_visible_warning_start(&mut core, &items[before_warning..], footer, reminder);
 
@@ -3366,6 +3660,13 @@ fn mount_panel_without_model<const LOCAL_DRAFT: bool, const REDOCK: bool>(
     environment: &Environment,
     (task, card): (Option<&'static str>, bool),
 ) -> (Core<TextEngine>, Vec<MountItem>) {
+    mount_task_panel::<LOCAL_DRAFT, REDOCK>(environment, (task, card, false))
+}
+
+fn mount_task_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
+    environment: &Environment,
+    (task, card, stopped): (Option<&'static str>, bool, bool),
+) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), environment.window);
     core.set_content_culling(true);
     core.set_tree_order_tracking(true);
@@ -3375,6 +3676,7 @@ fn mount_panel_without_model<const LOCAL_DRAFT: bool, const REDOCK: bool>(
         move || PanelWithoutModelProps {
             task: task.map(str::to_owned),
             card,
+            stopped,
         },
     ));
     let mut items = settle_recovery_panel(&mut core);

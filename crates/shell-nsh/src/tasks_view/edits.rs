@@ -11,7 +11,7 @@ use nsh_core::element::{
     Accessible, Element, FluentBuilder, Interactive, IntoElement, ParentElement, Styled, effect,
     element_ref, px, request_animation_frame, signal, use_context, view, when,
 };
-use nsh_core::{EllipsizeMode, LiveRegion, SubmitBehavior};
+use nsh_core::{EllipsizeMode, LiveRegion, RevealOptions, SubmitBehavior};
 
 use super::{Face, TasksState, caption};
 use crate::platform::shell::chat::TasksInput;
@@ -140,6 +140,7 @@ fn editor(
     drop(request_animation_frame(move |_| {
         field.focus();
         field.select_all();
+        field.reveal(RevealOptions::default().animated(false));
     }));
     let escape = use_context::<focus::Escape>();
     let ended = send.clone();

@@ -66,7 +66,7 @@ impl Component for Boxed {
             ((), ()),
             (
                 (),
-                crate::platform::typing_view::Room::new(&state, || false),
+                crate::platform::typing_view::Room::new(&state, || false, || false),
             ),
             events,
         )
@@ -292,6 +292,16 @@ fn shown(chip: Option<(AttachId, Chip)>, off: Option<NoPick>, press: Press) -> I
         off,
         press,
     }
+}
+
+/// An image that can't go any more, until the user chooses.
+pub(in crate::platform) fn refused_image() -> ImageShown {
+    let (id, _) = picked("a.png");
+    shown(
+        Some((id, Chip::Blocked(Text::AttachRemovedCameBack))),
+        None,
+        Press::Kept(Text::AttachChoose),
+    )
 }
 
 /// Each state's picture button and Send, whether each is off, and what the row says. Mutations:

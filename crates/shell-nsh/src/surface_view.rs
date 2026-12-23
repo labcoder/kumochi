@@ -77,6 +77,11 @@ impl ViewState {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn fixture_refuses(self, text: Text) {
+        self.refusal.set(Some(text));
+    }
+
     /// Each host's box and each card's reply field, as custody's editors.
     pub(super) fn editors(self) -> Editors {
         self.tasks.editors
@@ -884,9 +889,11 @@ impl Mount {
             });
         };
         let conversation = chat.as_ref().map(|mount| mount.conversation);
-        let room = typing_view::Room::new(&boxed, move || {
-            conversation.is_some_and(Conversation::carded)
-        });
+        let room = typing_view::Room::new(
+            &boxed,
+            move || conversation.is_some_and(Conversation::carded),
+            move || tasks.renaming.with(Option::is_some),
+        );
         let choose = move |tab, intent| {
             if tab == Tab::Tasks && !inactive(Tab::Tasks) {
                 room.show_heading();

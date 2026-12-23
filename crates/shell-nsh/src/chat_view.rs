@@ -176,6 +176,15 @@ pub(crate) struct Conversation {
 }
 
 impl Conversation {
+    /// The reader left the end of a conversation read to its newest message.
+    #[cfg(test)]
+    pub(crate) fn fixture_reads_older(self) {
+        let mut page = self.chat.with(|chat| Self::page(chat, None));
+        page.tail = Tail::Newest;
+        self.page.set(page);
+        self.reading.set(Reading::Paused);
+    }
+
     /// Whether a card says why Kumo can't answer now.
     pub(crate) fn carded(self) -> bool {
         self.page.with(|p| p.card.is_some())
@@ -936,8 +945,17 @@ pub(crate) fn content(
                 .child(list.rows()),
         )
         .child(when(
-            move || recovery.with(Option::is_none),
-            move || latest(list, shares_footer),
+            move || recovery.with(Option::is_none) || shares_footer(),
+            move || {
+                latest(list, move || {
+                    LIST_BOTTOM
+                        + if shares_footer() {
+                            FLOATING_HEIGHT
+                        } else {
+                            0.0
+                        }
+                })
+            },
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
@@ -952,7 +970,7 @@ pub(crate) fn content(
                     view()
                         .flex_col()
                         .flex_shrink(0.0)
-                        .child(latest(list, || false))
+                        .child(when(move || !shares_footer(), move || latest(list, || 0.0)))
                         .child(card::card(list, shown, shares_footer)),
                 )
         })
@@ -962,9 +980,10 @@ pub(crate) fn content(
 
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
 /// with it resized the list each time arriving at the end hid it, moving the extent under the
-/// reader's thumb, and an overlay would cover the last line (OSC-1735). A `tight` page has no
-/// height to spare for an empty slot, and scrolls by it instead of resizing the list.
-fn latest(list: List, tight: impl Fn() -> bool + 'static) -> impl IntoElement {
+/// reader's thumb, and an overlay would cover the last line (OSC-1735). It lies `over` the list's
+/// blank end, so its ring and a label taller than it don't make the page longer. A page with
+/// no height to spare for a slot has all of it over the list, and Latest still moves nothing.
+fn latest(list: List, over: impl Fn() -> f32 + 'static) -> impl IntoElement {
     let conversation = list.conversation;
     let shown = computed(move || {
         conversation.page.with(|p| match p.tail {
@@ -973,14 +992,11 @@ fn latest(list: List, tight: impl Fn() -> bool + 'static) -> impl IntoElement {
             Tail::Unknown => false,
         })
     });
-    let height = move || {
-        px(if tight() && !shown.get() {
-            0.0
-        } else {
-            FLOATING_HEIGHT
-        })
-    };
-    view().h(height).items_center().child(when(
+    let slot = view()
+        .h(px(FLOATING_HEIGHT))
+        .style_with(move |s| s.mt(px(-over())).mb(px(over().min(LIST_BOTTOM))))
+        .pointer_events(nsh_core::PointerEvents::BoxNone);
+    slot.items_center().child(when(
         move || shown.get(),
         move || {
             let visit = list.visit.get();

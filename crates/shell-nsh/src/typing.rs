@@ -606,7 +606,7 @@ const CHIP_MIN: f32 = 64.0;
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
     height: Signal<Option<Points>>,
-    /// What the box leaves at its smallest, once laid out.
+    /// What the box at its smallest and its rows leave, once laid out.
     spare: Memo<Option<Points>>,
     /// What the question and the kept message over the box take.
     rows: Signal<Points>,
@@ -618,20 +618,34 @@ pub(crate) struct Room {
     short_name: Signal<bool>,
     carded: Memo<bool>,
     shares_footer: Memo<bool>,
+    /// The heading's name is being edited, so its new height scrolls nothing.
+    naming: Memo<bool>,
     page: ElementRef,
 }
 
 impl Room {
-    pub(crate) fn new(state: &BoxState, carded: impl Fn() -> bool + 'static) -> Self {
+    pub(crate) fn new(
+        state: &BoxState,
+        carded: impl Fn() -> bool + 'static,
+        naming: impl Fn() -> bool + 'static,
+    ) -> Self {
         let state = *state;
         let height = signal(None::<Points>);
-        let spare = computed(move || Some((height.get()? - state.minimum_room()).max(px(0.0))));
+        let (rows, refusal, refused) = (signal(px(0.0)), signal(px(0.0)), signal(false));
+        let spare = computed(move || {
+            let said = if refused.get() {
+                refusal.get()
+            } else {
+                px(0.0)
+            };
+            Some((height.get()? - state.minimum_room() - rows.get() - said).max(px(0.0)))
+        });
         let room = Self {
             height,
             spare,
-            rows: signal(px(0.0)),
-            refusal: signal(px(0.0)),
-            refused: signal(false),
+            rows,
+            refusal,
+            refused,
             heading: signal(px(0.0)),
             tight: signal(false),
             short_name: signal(false),
@@ -641,15 +655,17 @@ impl Room {
                     .get()
                     .is_some_and(|spare| spare < reading_min() + chat_view::recovery_viewport_min())
             }),
+            naming: computed(naming),
             page: element_ref(),
         };
         effect(move || {
-            let (Some(all), Some(left)) = (room.over_rows(), room.beside_card()) else {
+            let (Some(all), Some(left)) = (room.spare.get(), room.beside_card()) else {
                 return;
             };
-            let line = length(Size::LeadingTitle, 26.0);
+            let line = length(Size::LeadingTitle, 26.0) * font_scale();
+            // The name's row is never shorter than the buttons beside it.
             let cut = if room.short_name.get_untracked() {
-                px(line * font_scale())
+                px((2.0 * line).max(COMPACT_ICON) - line.max(COMPACT_ICON))
             } else {
                 px(0.0)
             };
@@ -672,7 +688,7 @@ impl Room {
 
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
-        Self::new(&BoxState::fixture("", signal(true)), || false)
+        Self::new(&BoxState::fixture("", signal(true)), || false, || false)
     }
 
     /// Whether a recovery card has no room of its own, so it scrolls with the box.
@@ -692,21 +708,13 @@ impl Room {
 
     /// The least height the conversation's list takes.
     pub(crate) fn list_min(self) -> Points {
-        self.over_rows()
+        self.spare
+            .get()
             .map_or(px(0.0), |left| left.min(reading_min()))
     }
 
     pub(crate) fn show_heading(self) {
         self.page.scroll_to(point(px(0.0), px(0.0)), false);
-    }
-
-    fn over_rows(self) -> Option<Points> {
-        let refusal = if self.refused.get() {
-            self.refusal.get()
-        } else {
-            px(0.0)
-        };
-        Some((self.spare.get()? - self.rows.get() - refusal).max(px(0.0)))
     }
 
     fn beside_card(self) -> Option<Points> {
@@ -715,7 +723,7 @@ impl Room {
         } else {
             px(0.0)
         };
-        Some((self.over_rows()? - card).max(px(0.0)))
+        Some((self.spare.get()? - card).max(px(0.0)))
     }
 
     /// Latest's slot, which the card holds while it shows.
@@ -745,7 +753,7 @@ impl Room {
         heading: impl IntoElements,
         conversation: impl IntoElements,
     ) -> impl IntoElement {
-        rest_at_end(self.page, seat, || false);
+        rest_at_end(self.page, seat, move || self.naming.get_untracked());
         scroll()
             .element_ref(&self.page)
             .keep_content_mounted()
@@ -1174,6 +1182,7 @@ fn notice_rows(
     effect(move || {
         if reminder.with(Option::is_some) {
             footer.reading.with(|_| ());
+            room.height.with(|_| ());
             warning.reveal(RevealOptions::default().animated(false));
         }
     });
