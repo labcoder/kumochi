@@ -5,7 +5,9 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::{ControlToBrain, GestureId, RunId, RunOrigin, WorkingTask};
+use kumochi_protocol::message::{
+    ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
+};
 use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
@@ -13,7 +15,7 @@ use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::{Runs, TaskReplacement};
-use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
@@ -141,12 +143,45 @@ pub(crate) struct Composer {
     pub(crate) slot: Option<(SlotKey, Pane)>,
     /// Why that slot holds an unsent item, shown with Restore.
     pub(crate) held: Option<Why>,
-    /// What to say of that slot's draft while it is a lost hold's words, untouched.
-    pub(crate) given_back: Option<Text>,
+    /// The brain's reason for turning that item down.
+    pub(crate) held_for: Option<ErrorKey>,
+    /// What to say of that slot's draft while it is words that came back, untouched.
+    pub(crate) given_back: Option<Said>,
     /// That slot's image and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
     /// The screen button and its chip; none where no typed message can include the screen.
     pub(crate) screen: Option<ScreenShown>,
+}
+
+/// A line beside the box: the shell's own, or the brain's reason in the words of its error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    Text(Text),
+    Error(ErrorKey),
+}
+
+impl From<Text> for Said {
+    fn from(text: Text) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl Said {
+    pub(crate) fn words(self, strings: &Strings) -> String {
+        match self {
+            Self::Text(text) => strings.get(text),
+            Self::Error(key) => strings.error(&key.into()),
+        }
+    }
+}
+
+/// `text` about words that are kept, then the brain's reason for turning them down.
+pub(crate) fn kept_line(strings: &Strings, text: Text, reason: Option<ErrorKey>) -> String {
+    let kept = strings.get(text);
+    match reason {
+        Some(key) => format!("{kept} {}", strings.error(&key.into())),
+        None => kept,
+    }
 }
 
 /// What ends the message box's second row.
@@ -209,6 +244,7 @@ impl fmt::Debug for Composer {
             .field("chip", &self.chip)
             .field("slot", &self.slot)
             .field("held", &self.held)
+            .field("held_for", &self.held_for)
             .field("given_back", &self.given_back)
             .field("image", &self.image)
             .field("screen", &self.screen)
@@ -556,7 +592,8 @@ impl Shell {
     pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
         match *event {
             LinkEvent::TextReady { generation } => {
-                (self.chat.0.borrow_mut()).box_heard(Some(Heard::Ready { pair: generation }));
+                let ready = Heard::Ready { pair: generation };
+                (self.chat.0.borrow_mut()).box_heard(Some(ready), None);
                 self.canned_resumed();
             }
             LinkEvent::RunState {
@@ -572,7 +609,7 @@ impl Shell {
             {
                 let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
                 let mut m = self.chat.0.borrow_mut();
-                m.box_heard(heard);
+                m.box_heard(heard, error.as_ref().map(UserError::key));
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);
                 }
@@ -591,13 +628,14 @@ impl Shell {
                 // settles its ledger.
                 drop(m.runs.refused(turn, thread, reason.as_ref()));
                 m.carry_on_refused(generation, turn);
-                m.box_heard(Some(Heard::Refused {
+                let refused = Heard::Refused {
                     pair: generation,
                     turn,
                     target: thread,
-                }));
+                };
+                m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
                 let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
-                if let Some((_, _, editor)) = pictured {
+                if let Some((_, _, editor)) = pictured.filter(|_| reason.is_none()) {
                     let text = Text::TypedScreenFailed;
                     m.tell(super::boxed::BoxTold::Kept { editor, text });
                 }
@@ -663,9 +701,10 @@ impl Shell {
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
         let screen = slot.and_then(|_| m.screen_shown(offered));
         let drafts = &m.compose.boxes;
-        let (slot, held, given_back) = (
+        let (slot, held, held_for, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),
             slot.and_then(|slot| drafts.custody.held(slot)),
+            slot.and_then(|slot| drafts.custody.held_for(slot)),
             slot.and_then(|slot| drafts.given_back(slot)),
         );
         // Another task's run asks before it stops, so Send stays for it.
@@ -690,6 +729,7 @@ impl Shell {
             ),
             slot,
             held,
+            held_for,
             given_back,
             image,
             screen,
@@ -718,7 +758,7 @@ impl Shell {
     }
 
     /// What the last composer says of the box's draft, and why its slot holds an unsent item.
-    pub(crate) fn box_says_for_tests(&self) -> (Option<Text>, Option<Why>) {
+    pub(crate) fn box_says_for_tests(&self) -> (Option<Said>, Option<Why>) {
         let m = self.chat.0.borrow();
         let shown = m.compose.shown.as_ref().expect("the box shows");
         (shown.given_back, shown.held)

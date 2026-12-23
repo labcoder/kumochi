@@ -1,9 +1,9 @@
 //! The dock's keys on the Mac: shell-core's event tap feeding the shared [`Hold`], whose talk Esc
-//! is a Carbon hot key on the default chord's keys + Esc, for that chord's holds alone. Plain Esc
-//! is the pointer's own lease, which the keys never hold. `REPORT` wires `Keys`, so `watch` makes
-//! the tap once, and the shortcut router uses it as its listener: a chord counts only on the
-//! router's lease. A refused tap, as without Input Monitoring, or a lost one tells the pump
-//! `KeysLost` and loses the hold, and a lost hold drops the tap.
+//! is a Carbon hot key: Esc with the held chord's modifiers, the default's or the saved custom
+//! one's. Plain Esc is the pointer's own lease, which the keys never hold. `REPORT` wires `Keys`,
+//! so `watch` makes the tap once, and the shortcut router uses it as its listener: a chord counts
+//! only on the router's lease. A refused tap, as without Input Monitoring, or a lost one tells the
+//! pump `KeysLost` and loses the hold, and a lost hold drops the tap.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -33,9 +33,12 @@ struct Chord;
 impl ChordKeys for Chord {
     type Talk = MacEscape;
 
-    fn take_talk(&self, talk: &mut TalkEscape<MacEscape>) -> bool {
+    fn take_talk(&self, talk: &mut TalkEscape<MacEscape>, custom: Option<ShortcutChord>) -> bool {
         MainThreadMarker::new().is_some_and(|mtm| {
-            let register = || MacEscape::register_talk(mtm, talk_pressed);
+            let register = || match custom {
+                Some(chord) => MacEscape::register_with_chord(mtm, chord, talk_pressed),
+                None => MacEscape::register_talk(mtm, talk_pressed),
+            };
             talk.acquire(register).is_ok()
         })
     }

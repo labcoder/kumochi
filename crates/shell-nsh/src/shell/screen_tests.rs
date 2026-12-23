@@ -3560,31 +3560,35 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
 #[test]
 fn a_switched_off_screen_goes_only_with_a_ticked_message() {
     let now = Instant::now();
-    let mut typed = typed_ready(now);
-    let [mut off, _] = defaulted(1, &luna());
-    let LinkEvent::Settings { view, .. } = &mut off else {
-        unreachable!("a pair's settings");
-    };
-    view.show_screen = false;
-    typed.shell.apply(off);
-    let ScreenHolds::On {
-        model,
-        connection,
-        slug,
-        revision,
-    } = on()
-    else {
-        unreachable!();
-    };
-    typed.shell.apply(LinkEvent::ScreenHolds {
-        generation: 1,
-        state: ScreenHolds::TypedOnly {
+    let switched_off = || {
+        let mut typed = typed_ready(now);
+        let [mut off, _] = defaulted(1, &luna());
+        let LinkEvent::Settings { view, .. } = &mut off else {
+            unreachable!("a pair's settings");
+        };
+        view.show_screen = false;
+        typed.shell.apply(off);
+        let ScreenHolds::On {
             model,
             connection,
             slug,
-            revision: revision.next(),
-        },
-    });
+            revision,
+        } = on()
+        else {
+            unreachable!();
+        };
+        typed.shell.apply(LinkEvent::ScreenHolds {
+            generation: 1,
+            state: ScreenHolds::TypedOnly {
+                model,
+                connection,
+                slug,
+                revision: revision.next(),
+            },
+        });
+        typed
+    };
+    let mut typed = switched_off();
     assert!(
         typed.shell.current_offer().is_none(),
         "a hold is voice only"
@@ -3594,15 +3598,7 @@ fn a_switched_off_screen_goes_only_with_a_ticked_message() {
         &typed.turns()[..],
         [DataToBrain::TextSubmit { screen: ScreenChoice::None, text, .. }] if text == "plain words"
     ));
-    typed.shell.apply(LinkEvent::RunState {
-        generation: 1,
-        run: RunId(4),
-        thread: ThreadId(1),
-        phase: Phase::Done,
-        error: None,
-        origin: Some(RunOrigin::Typed { turn: 1 }),
-    });
-    drop(typed.told_box(now));
+    let mut typed = switched_off();
     typed.send_pictured(WORDS, now);
     let lease = typed.covered(now);
     watch_started(&mut typed.shell, lease, now);
@@ -3616,7 +3612,7 @@ fn a_switched_off_screen_goes_only_with_a_ticked_message() {
     else {
         panic!("one pictured turn: {turns:?}");
     };
-    assert_eq!(release.notice, revision.next());
+    assert_eq!(release.notice, NoticeRevision::FIRST.next());
 }
 
 /// Esc while a pictured send is covered writes nothing, even once the cover answers; the watch
@@ -4197,6 +4193,38 @@ fn a_moved_target_refuses_a_send_that_saw_the_check_and_a_settle_clears_it() {
 /// The brain refusing a pictured turn brings its words home once, through custody, into the field
 /// its clear emptied, with the one notice. Mutations: drop the notice; let `Runs` give a claimed
 /// turn's words back too.
+/// A pictured turn the brain turned down for a reason says that reason beside its words, not that the
+/// screen couldn't be included. Mutation: tell the box the screen's notice whatever the reason.
+#[test]
+fn a_pictured_turn_refused_for_a_reason_says_the_reason_alone() {
+    use chat::boxed::BoxTold;
+    use chat::compose::{Said, Told};
+    use kumochi_protocol::message::ErrorKey;
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    drop(typed.told_box(now));
+    typed.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+        reason: Some(ErrorKey::ScreenUnavailable.into()),
+    });
+    let told = typed.told_box(now);
+    let [Told::Box(BoxTold::Write(write))] = &told[..] else {
+        panic!("the words alone: {told:?}");
+    };
+    typed.apply(write, now);
+    drop(typed.told_box(now));
+    assert_eq!(
+        typed.shell.box_says_for_tests().0,
+        Some(Said::Error(ErrorKey::ScreenUnavailable))
+    );
+}
+
 #[test]
 fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
     use chat::boxed::BoxTold;
