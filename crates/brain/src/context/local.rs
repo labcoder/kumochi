@@ -101,16 +101,11 @@ fn assemble(
     let segments = runs(snapshot, items, current)?;
     for (at, segment) in segments.iter().rev().enumerate() {
         let mut input = render(snapshot, run, segment, None, picture, &[], &mut reached)?;
-        let said = |last: &InputItem| {
-            matches!(
-                last,
-                InputItem::Message {
-                    role: Role::Assistant,
-                    ..
-                }
-            )
-        };
-        if at > 0 && !input.last().is_some_and(said) {
+        let role = input.last().map(|last| match last {
+            InputItem::Message { role, .. } => Some(*role),
+            _ => None,
+        });
+        if at > 0 && role.is_some_and(|role| role != Some(Role::Assistant)) {
             input.push(InputItem::Message {
                 role: Role::Assistant,
                 text: NO_REPLY.to_owned(),
