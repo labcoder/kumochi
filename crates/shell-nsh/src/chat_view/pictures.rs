@@ -15,7 +15,7 @@ use kumochi_shell_core::svg_check::{CheckedSvg, check};
 use kumochi_shell_core::svg_draw::{
     Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
-use kumochi_shell_core::threads::chat::RowKey;
+use kumochi_shell_core::threads::chat::{Mapping, RowKey};
 use nsh_core::element::{ImageSrc, Memo, Owner, Signal, Stored, signal, spawn, stored};
 
 use super::answer::diagram::Kind;
@@ -140,6 +140,8 @@ struct Card {
 
 /// A diagram's place: its answer, and how many of the answer's come before it.
 pub(super) type Place = (RowKey, usize);
+/// A diagram whose button was pressed, and the rows it was in.
+pub(super) type Pressed = (Place, Mapping);
 
 struct Store {
     draw: Option<Draw>,
@@ -531,22 +533,39 @@ fn drawing(exe: PathBuf) -> Draw {
         let Ok(svg) = check(source) else {
             return Drawn::Refused;
         };
-        let started = Instant::now();
-        loop {
-            return match draw_in_worker(SvgWorker::new(&exe), svg, form.fit, cancel) {
-                Ok(picture) => Drawn::Picture(Shown::new(picture, svg, form.ink)),
-                Err(DrawError::Busy) if started.elapsed() < TIME => {
-                    thread::sleep(SLOT_LOOK);
-                    continue;
-                }
-                Err(DrawError::Busy | DrawError::Cancelled) => Drawn::Unknown,
-                Err(why) => {
-                    tracing::debug!(%why, "a diagram stays code");
-                    Drawn::Refused
-                }
-            };
+        match attempts(TIME, || {
+            draw_in_worker(SvgWorker::new(&exe), svg, form.fit, cancel)
+        }) {
+            Ok(picture) => Drawn::Picture(Shown::new(picture, svg, form.ink)),
+            Err(DrawError::Busy | DrawError::Cancelled) => Drawn::Unknown,
+            Err(why) => {
+                tracing::debug!(%why, "a diagram stays code");
+                Drawn::Refused
+            }
         }
     })
+}
+
+/// Runs `draw`, again while the worker's slot is taken, for up to `wait`, and once more if it runs out
+/// of time, since that counts the worker's start, which can be slow the first time.
+fn attempts<T>(
+    wait: Duration,
+    mut draw: impl FnMut() -> Result<T, DrawError>,
+) -> Result<T, DrawError> {
+    let mut started = Instant::now();
+    let mut late = false;
+    loop {
+        match draw() {
+            Err(DrawError::Busy) if started.elapsed() < wait => thread::sleep(SLOT_LOOK),
+            Err(DrawError::Busy) if late => return Err(DrawError::TimedOut),
+            Err(DrawError::TimedOut) if !late => {
+                tracing::debug!("a diagram ran out of time and is drawn once more");
+                late = true;
+                started = Instant::now();
+            }
+            drawn => return drawn,
+        }
+    }
 }
 
 #[cfg(test)]

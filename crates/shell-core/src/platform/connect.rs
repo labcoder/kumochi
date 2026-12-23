@@ -482,6 +482,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::ScreenOfferAnswered(_)
             | ControlToShell::LocalServer(_)
             | ControlToShell::LocalModels { .. }
+            | ControlToShell::MovedToLocal { .. }
             | ControlToShell::FixtureEngineActive
             | ControlToShell::ShellTuning { .. }
             | ControlToShell::HoldScreen { .. }

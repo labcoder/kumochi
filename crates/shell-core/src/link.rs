@@ -21,10 +21,10 @@ use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionOp, ConnectionsView, ControlToBrain,
     ControlToShell, DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView,
-    HoldStatus, Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase,
-    RunId, RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
-    TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
-    VoicePreviewState,
+    HoldStatus, Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelName,
+    Narration, Phase, RunId, RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp,
+    SettingsView, ShellTuning, TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError,
+    VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
@@ -317,6 +317,12 @@ pub enum LinkEvent {
     TaskCounts {
         generation: u64,
         counts: TaskCounts,
+    },
+    /// The model on this computer now answers `run`, from connection `generation`'s control pipe.
+    MovedToLocal {
+        generation: u64,
+        run: RunId,
+        model: ModelName,
     },
     /// A run asked to move the typed input, from connection `generation`'s control pipe.
     Focus {
@@ -3952,6 +3958,18 @@ fn watch<const SCOPED: bool>(
                         key: ErrorKey::DrawingReplacementFailed,
                         thread,
                         run,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::MovedToLocal { run, model })) => {
+                if events
+                    .send_blocking(LinkEvent::MovedToLocal {
+                        generation,
+                        run,
+                        model,
                     })
                     .is_err()
                 {

@@ -1965,6 +1965,7 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Heard(level)));
         }
         let stops = self.chat.hold_stops();
+        let local = self.chat.runs().answering_locally().map(str::to_owned);
         let key = copy::Key::project(
             view.facts.mood(now),
             view.notice.map(|row| row.title.as_str()),
@@ -1977,6 +1978,7 @@ impl Shell {
             self.hold.failed(now).map(|(_, text)| text),
             self.attention.working(),
         )
+        .answered_by(local.as_deref())
         .glance_line(self.peek_drawing_notice(), self.marks_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
@@ -3167,6 +3169,7 @@ impl Shell {
             // `chat_heard` took it.
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::LinkPreview { .. }
+            | LinkEvent::MovedToLocal { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.

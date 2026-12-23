@@ -1,10 +1,12 @@
-use std::io::{PipeReader, PipeWriter, Write as _};
+use std::io::{ErrorKind, PipeReader, PipeWriter, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::{DrawError, Exit, Fit, Refusal, Slot, SvgWorker, draw_in_worker, exchange, retire};
+use super::{
+    DrawError, Exit, Fit, Refusal, Slot, SvgWorker, draw_in_worker, exchange, retire, unstarted,
+};
 use crate::svg_check::{CheckedSvg, check};
 use crate::worker::{Cancel, End, Stop};
 
@@ -163,6 +165,30 @@ fn one_deadline_covers_the_write_the_read_and_the_exit() {
     }
 }
 
+/// A drawing that ran out of time is tried again, and what is known to fail isn't.
+#[test]
+fn a_known_failure_stays_one_past_the_deadline() {
+    let refused = Plays {
+        reply: &[3],
+        exits: false,
+        ..WELL
+    };
+    let (drawn, ..) = run(refused, small(), within(Duration::from_millis(300)));
+    assert_eq!(drawn, Err(DrawError::Refused(Refusal::Incomplete)));
+
+    let late = within(Duration::ZERO);
+    for (kind, why) in [
+        (ErrorKind::Interrupted, DrawError::TimedOut),
+        (ErrorKind::PermissionDenied, DrawError::Unavailable),
+    ] {
+        assert_eq!(unstarted(&kind.into(), &late), why);
+    }
+    let gave_up = ErrorKind::Interrupted.into();
+    assert_eq!(unstarted(&gave_up, &within(SOON)), DrawError::Unavailable);
+    late.cancel.cancel();
+    assert_eq!(unstarted(&gave_up, &late), DrawError::Cancelled);
+}
+
 #[test]
 fn a_reply_with_bytes_after_it_or_out_of_bounds_ends_the_worker_at_once() {
     const TRAILING: [u8; 14] = [0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3, 4, 5];
@@ -186,7 +212,11 @@ fn a_cancel_stops_a_drawing_at_once_even_after_its_reply() {
         exits: false,
         ..WELL
     };
-    for plays in [silent, lingers] {
+    let refused = Plays {
+        reply: &[3],
+        ..lingers
+    };
+    for plays in [silent, lingers, refused] {
         let stop = within(SOON);
         let cancel = stop.cancel.clone();
         std::thread::spawn(move || {
