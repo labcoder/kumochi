@@ -20,6 +20,10 @@ const MAX_ITEMS: usize = 32;
 pub enum SmallError {
     #[error("Invalid drawing fields.")]
     Invalid,
+    #[error(
+        "Shapes beside links are not drawn, and one has words no link names. Put every box in links, a standalone one as `from` alone, and call draw again."
+    )]
+    LooseBox,
     #[error("Drawing arguments are too large.")]
     TooLarge,
     #[error("Nothing to draw.")]
@@ -121,6 +125,12 @@ struct Link {
     to: Option<Text>,
     #[serde(default, deserialize_with = "present")]
     stage: Option<NonZeroUsize>,
+}
+
+impl Link {
+    fn stage(&self) -> usize {
+        self.stage.map_or(1, NonZeroUsize::get)
+    }
 }
 
 #[derive(Deserialize)]
@@ -465,14 +475,15 @@ fn expand_inner<'a>(
     let mut notes = Vec::new();
     let links = nonempty(links, "Ignored empty links.", &mut notes);
     // Links win over shapes, so a shape that doesn't read never refuses them.
-    let shapes = match shapes {
-        Some(raw)
-            if links.is_some() && serde_json::from_str::<[IgnoredAny; 0]>(raw.get()).is_err() =>
-        {
+    let shapes = match (shapes, &links) {
+        (Some(raw), Some(links)) if serde_json::from_str::<[IgnoredAny; 0]>(raw.get()).is_err() => {
+            if read_shapes(&raw).is_ok_and(|shapes| names_more(&shapes, links)) {
+                return Err(SmallError::LooseBox);
+            }
             notes.push("Used links and skipped the shapes.");
             None
         }
-        raw => nonempty(
+        (raw, _) => nonempty(
             raw.map(|raw| read_shapes(&raw)).transpose()?,
             "Ignored empty shapes.",
             &mut notes,
@@ -487,8 +498,8 @@ fn expand_inner<'a>(
             let chosen = target(&links)?;
             // An addition may go on with the numbers this answer's drawing began.
             let first = chosen
-                .and_then(|_| links.first()?.stage)
-                .map_or(1, NonZeroUsize::get);
+                .and_then(|_| links.iter().map(Link::stage).min())
+                .unwrap_or(1);
             let (graph, begin, replace) =
                 link_target(new_name, chosen, &alt, redraw.then_some(&*links), &mut ids)?;
             (link_stages(graph, &links, first, &mut ids)?, begin, replace)
@@ -530,6 +541,19 @@ fn expand_inner<'a>(
     Ok(Expansion {
         plan: Plan::Draw(records),
         notes,
+    })
+}
+
+/// Whether a shape has words that no link names, so skipping it would lose them.
+fn names_more(shapes: &[Shape], links: &[Link]) -> bool {
+    let mut words = shapes.iter().filter_map(|shape| shape.text.as_ref());
+    words.any(|words| {
+        let words = words.as_str().trim();
+        let names = |name: &Text| name.as_str() == words;
+        !words.is_empty()
+            && !links
+                .iter()
+                .any(|link| names(&link.from) || link.to.as_ref().is_some_and(names))
     })
 }
 
@@ -619,10 +643,7 @@ fn link_target<'a>(
         (_, error) => error,
     })?;
     if let Some(links) = redraw {
-        if links
-            .iter()
-            .any(|link| link.stage.map_or(1, NonZeroUsize::get) != 1)
-        {
+        if links.iter().any(|link| link.stage() != 1) {
             return Err(SmallError::RedrawStage);
         }
         if !graph.covered_by(links) {
@@ -658,10 +679,15 @@ fn link_stages<'a>(
     first: usize,
     ids: &mut Ids<'_>,
 ) -> Result<Vec<Vec<Value>>, SmallError> {
+    let mut later = links.iter().skip_while(|link| link.stage() == 1);
+    if later.any(|link| link.stage.is_none()) {
+        return Err(SmallError::Stage);
+    }
+    let mut links: Vec<_> = links.iter().collect();
+    links.sort_by_key(|link| link.stage());
     let mut stages = Vec::new();
     for link in links {
-        let stage = link.stage.map_or(1, NonZeroUsize::get);
-        let at = stage.checked_sub(first).ok_or(SmallError::Stage)?;
+        let at = link.stage().checked_sub(first).ok_or(SmallError::Stage)?;
         if at == stages.len() && at < MAX_STEPS {
             stages.push(Vec::new());
         } else if at + 1 != stages.len() {

@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
@@ -42,6 +42,8 @@ mod about_tests;
 mod connections_view;
 #[path = "settings_view/general.rs"]
 mod general;
+#[path = "settings_view/local.rs"]
+mod local;
 #[path = "settings_view/models.rs"]
 mod models;
 #[path = "settings_view/preview.rs"]
@@ -74,6 +76,7 @@ pub(super) enum PreferencePress {
     /// A press on a permission row.
     Grant(GrantPress),
     Pick(PickInput),
+    Local(LocalPress),
     Open(Document),
 }
 
