@@ -131,7 +131,9 @@ impl Panel {
 
     fn close_and_refocus(self: &Rc<Self>) {
         self.close_dismissal();
-        if let Some(opening) = self.opening.get() {
+        if let Some(opening) = self.opening.get()
+            && self.dismiss_button.get().is_some()
+        {
             let panel = Rc::downgrade(self);
             self.root.run(|| {
                 drop(request_animation_frame(move |_| {
