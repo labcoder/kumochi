@@ -719,6 +719,14 @@ nothing settles.
   one, the budget must fit both the mask and future surface, but only the mask stays charged.
   An active trail is never replaced by a warm. An unused mask can be evicted under pressure,
   and a real draw still prepares missing resources and decides admission.
+- **Give-back.** Windows' heaps keep part of what a dropped device freed. So `GIVE_BACK_AFTER`
+  (25 s) after the stage let its device go, it asks for that memory back. Any way of letting go
+  counts: a retire, a refused open, a warm's end or a loss. The time runs from the end of that
+  turn, after its cleanup, and the thread wakes for it once while it lives. A stage in use again by
+  then doesn't ask until its next let-go. `platform::GIVE_BACK` asks every low-fragmentation heap in
+  the process (`HeapOptimizeResources`), which return what they can. It is none on other systems,
+  since only Windows was measured, and nothing wakes there. The numbers are under "Memory across a
+  host's life".
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -1748,8 +1756,8 @@ flowchart LR
 ```
 
 - **Owner.** `LayoutState::standalone_diagram` (scene) is the only eligibility rule, and
-  `Backing::of` reads it with the view's own card and the palette of the scene the view
-  belongs to, so a look change never recolours a shown drawing's card. `Frames::sample`
+  `Backing::of` reads it with the view's own card, which fits what is drawn (scene.md,
+  "Canvas and overlay placement"), and the palette of the scene the view belongs to, so a look change never recolours a shown drawing's card. `Frames::sample`
   resolves it into the picture's slot once a bound, from the live scene's palette, a frozen
   picture's kept slot or the preview's request palette; `Frames::backing` is what the painter
   reads, and `Frames::card` hands over the card every placed picture was given, backed or not.
@@ -1926,5 +1934,15 @@ shell's numbers, and the fixture draws no labels, so the label raster and its pa
   thread takes back under 1 MiB more there, so what stays is not the stage's. After the second
   retire and the shutdown, +5.4 to +5.8 MiB stays. Process totals can't tell the driver's
   deferred releases from allocator retention.
+- Later changes raised what stays to +15.5 to +16.6 MiB 30 seconds after the first retire and
+  +10.6 to +10.9 MiB after the second (23 December 2026, three runs). Most of the first rise came
+  with the independent device ("A device lost mid-frame"). A test that asked the heaps to give
+  memory back at that point, 30 seconds in, was left with +14.8 to +14.9 and +9.0 to +9.2 MiB,
+  against limits of 15 and 10. The call took at most 0.12 ms, with nothing else busy. The stage now
+  asks by itself (**Give-back**, above). Asked 10 seconds in, it was left with +14.9 to +15.0 and
+  +10.1 to +11.2 MiB. After a second retire about 4 MiB more comes back late, and in all three
+  logged runs that was between 23 and 24 seconds. So it asks at 25, which left +14.7 to +14.9 and
+  +8.9 to +9.2 MiB. That leaves about a second to spare and is not a measured best: the bench reads
+  at 30.
 - The first open of a process took 83 to 152 ms to its first present. "First present" is the
   stage's answer, not ink on the display; the first-ink bar is measured outside the process.

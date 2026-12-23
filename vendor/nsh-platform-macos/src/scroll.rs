@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
 //! Scroll views: offsets, wheel / trackpad / keyboard scrolling,
 //! snapping, sticky cells, zooming, the core's scroll requests, scroll
 //! events.
@@ -2690,28 +2690,37 @@ pub(crate) fn config(
 /// the next frame, once the rest of the batch (the `ScrollBy` that keeps
 /// the visible content in place) is applied.
 pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>) {
-    let (past, zooms) = {
+    let zooms = {
         let mut state = view.state_mut();
         let Some(s) = state.scroll.as_mut() else {
             return;
         };
         s.content = (size.width.0, size.height.0);
-        let (p, zooms) = (pos(s), s.behavior.zooms());
-        let (min, max) = limits(&state);
-        (
-            p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5,
-            zooms,
-        )
+        s.behavior.zooms()
     };
     if zooms {
         // Centered content moves with its size.
         apply_offset(surface, view);
     }
+    resized(surface, view);
+    update_overlays(view);
+    crate::access::scroll_bar::moved(view);
+}
+
+/// The content or the viewport changed size: an offset now past the end goes
+/// back to it on the next frame, as [`content`] says.
+pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
+    let past = {
+        let state = view.state();
+        let Some(s) = &state.scroll else {
+            return;
+        };
+        let (p, (min, max)) = (pos(s), limits(&state));
+        p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5
+    };
     if past {
         ensure_ticking(surface, view);
     }
-    update_overlays(view);
-    crate::access::scroll_bar::moved(view);
 }
 
 /// `ScrollBy`: the core keeps the visible content in place (items above

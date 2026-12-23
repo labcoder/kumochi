@@ -14,8 +14,8 @@ use kumochi_shell_core::threads::chat::{
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
-    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
+    ListLayout, Memo, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString, Signal,
+    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
     provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
@@ -115,7 +115,6 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 /// One list cell's inputs.
 #[derive(Clone, PartialEq)]
 struct Cell {
-    index: usize,
     key: RowKey,
     row: Row,
     previous: Option<Row>,
@@ -130,6 +129,7 @@ struct Page {
     mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
+    list_keys: HashMap<RowKey, RowKey>,
     tail: Tail,
     older: bool,
     assistant: String,
@@ -180,7 +180,7 @@ impl Conversation {
     }
 
     fn with_pictures(chat: Chat, pictures: Pictures) -> Self {
-        let page = signal(Self::page(&chat));
+        let page = signal(Self::page(&chat, None));
         pictures.follow(chat.stretch());
         let today = signal(chat.day(now_ms()));
         Self {
@@ -213,7 +213,7 @@ impl Conversation {
         self.life.get().map(|(_, thread)| thread)
     }
 
-    fn page(chat: &Chat) -> Page {
+    fn page(chat: &Chat, previous: Option<&Page>) -> Page {
         let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
             let tail = threads.chat_tail();
             (
@@ -234,15 +234,29 @@ impl Conversation {
                     .to_owned(),
             )
         });
+        let life = chat.reading_life();
+        let alias = chat.handoff();
+        let mut list_keys = HashMap::new();
+        if let Some(handoff) = &alias {
+            list_keys.extend(handoff.keys.iter().map(|&(live, stored)| (stored, live)));
+        }
+        if let Some(old) = previous.filter(|old| old.life == life && !old.list_keys.is_empty()) {
+            for &(key, _) in &rows {
+                if let Some(&live) = old.list_keys.get(&key) {
+                    list_keys.insert(key, live);
+                }
+            }
+        }
         Page {
-            life: chat.reading_life(),
+            life,
             sent: chat.sent(),
             mapping,
             rows,
             tail,
             older,
             assistant,
-            alias: chat.handoff(),
+            alias,
+            list_keys,
             writing: chat.writing(),
             card: chat.card(),
         }
@@ -291,7 +305,12 @@ impl Conversation {
     fn publish(self) {
         let page = self.chat.with(|chat| {
             let version = chat.version();
-            (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
+            (self.version.get_untracked() != version).then(|| {
+                (
+                    version,
+                    self.page.with_untracked(|old| Self::page(chat, Some(old))),
+                )
+            })
         });
         if let Some((version, page)) = page {
             let retired = self.page.with_untracked(|old| old.life != page.life);
@@ -395,6 +414,9 @@ impl Conversation {
         if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
         }
+        if matches!(key, RowKey::Notice(Notice::ModelChanged, Some(_))) {
+            self.version.get();
+        }
         self.chat.with(|chat| {
             chat.read(|threads, _, shown| match key {
                 RowKey::Day(day) => (
@@ -419,8 +441,6 @@ impl Conversation {
                         .into(),
                     false,
                 ),
-                // shortcut: a line drawn before its connection's catalog arrives keeps the model's
-                // id until the row is drawn again; make the catalog a signal if that shows.
                 RowKey::Notice(Notice::ModelChanged, Some(id)) => threads
                     .events
                     .iter()
@@ -662,7 +682,6 @@ impl List {
         self.conversation.page.with(|p| {
             let &(key, row) = p.rows.get(index)?;
             Some(Cell {
-                index,
                 key,
                 row,
                 previous: index.checked_sub(1).map(|i| p.rows[i].1),
@@ -672,10 +691,14 @@ impl List {
         })
     }
 
-    fn cell(self, cell: &Cell, first_visible: Signal<bool>) -> impl IntoElement + use<> {
+    fn cell(
+        self,
+        at: Position,
+        cell: &Cell,
+        first_visible: Signal<bool>,
+    ) -> impl IntoElement + use<> {
         let visit = self.visit.get();
         let &Cell {
-            index,
             key,
             row,
             previous,
@@ -688,7 +711,7 @@ impl List {
             _ => 8.0,
         };
         let mut view = view()
-            .native_id(&self.tag.with(|host| format!("{host}:{index}")))
+            .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
@@ -715,11 +738,13 @@ impl List {
                 move || c.page.with(|p| p.rows.len()),
                 move |at| {
                     let cell = computed(move || self.cell_of(at.index()));
-                    dynamic(move || cell.with(|c| c.as_ref().map(|c| self.cell(c, first_visible))))
+                    dynamic(move || {
+                        cell.with(|c| c.as_ref().map(|c| self.cell(at, c, first_visible)))
+                    })
                 },
             )
             .element_ref(&self.element)
-            .native_id(&self.tag.get())
+            .native_id(self.tag)
             .viewability(Viewability {
                 item_visible_threshold: Some(percentage(1.0)),
                 ..Default::default()
@@ -735,7 +760,7 @@ impl List {
                 c.page.with(|p| {
                     p.rows
                         .iter()
-                        .map(|&(key, _)| p.alias.as_ref().map_or(key, |alias| alias.live(key)))
+                        .map(|&(key, _)| p.list_keys.get(&key).copied().unwrap_or(key))
                         .collect::<Vec<_>>()
                 })
             })

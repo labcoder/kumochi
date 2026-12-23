@@ -6,6 +6,7 @@ use kumochi_shell_core::custody::{
     Answer, EditorId, Entered, Facts, Kind, Offer, Pane, Pressed, Reader, Source, Why, Write,
 };
 
+use super::stop::typed_state;
 use super::*;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
@@ -170,17 +171,128 @@ fn a_new_pair_with_no_close_heard_brings_the_old_pairs_turn_home_and_the_next_pr
     );
 }
 
+/// The words `told` writes into a field.
+fn written(told: &[BoxTold]) -> Vec<&str> {
+    (told.iter())
+        .filter_map(|told| match told {
+            BoxTold::Write(write) => Some(write.words.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Says whether the brain kept run 5's turn; one it didn't keep then fails.
+#[expect(clippy::fn_params_excessive_bools, reason = "the wire's own flag")]
+fn settled(chat: &mut Opened, kept: bool) {
+    let _ = chat.shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(5),
+        kept,
+    });
+    if !kept {
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Failed));
+    }
+}
+
+/// Esc never throws a sent message away: its words come back if the brain refuses it, never kept it
+/// or is lost before it says, and stay in the chat once it did. Mutation: end the claim at Esc.
 #[test]
-fn esc_ends_the_claim_so_a_later_refusal_brings_nothing_home() {
-    let mut chat = chat_open();
-    let (field, _) = chat.mount(1);
-    let _ = chat.sent(field, "stopped");
-    chat.ask(chat.shell.stop_for_tests());
-    drop(chat.step());
-    refused(&mut chat, 1, 1);
-    let (composer, told) = chat.step();
-    assert!(told.is_empty(), "{told:?}");
-    assert_eq!(composer.and_then(|c| c.held), None);
+fn a_stopped_messages_words_come_back_unless_the_brain_kept_it() {
+    for (named, kept) in [
+        (false, Some(false)),
+        (false, None),
+        (true, Some(false)),
+        (true, Some(true)),
+        (true, None),
+    ] {
+        let case = format!("named {named}, kept {kept:?}");
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let _ = chat.sent(field, "stopped");
+        if named {
+            let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+        }
+        chat.ask(chat.shell.stop_for_tests());
+        if named {
+            let _ = chat.shell.apply(typed_state(5, 1, Phase::Interrupted));
+        }
+        assert_eq!(written(&chat.box_told()), [""; 0], "{case}: not said yet");
+        match kept {
+            Some(kept) if named => settled(&mut chat, kept),
+            Some(_) => refused(&mut chat, 1, 1),
+            None => {}
+        }
+        if kept != Some(false) {
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        }
+        let expected: &[&str] = if kept == Some(true) {
+            &[]
+        } else {
+            &["stopped"]
+        };
+        assert_eq!(written(&chat.box_told()), expected, "{case}");
+    }
+}
+
+/// What another connection's brain kept or didn't says nothing of this one's run of the same number.
+/// Mutation: take the word from any connection.
+#[test]
+fn a_kept_word_from_another_connection_settles_nothing() {
+    for kept in [true, false] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let _ = chat.sent(field, "mine");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+        let _ = chat.shell.apply(LinkEvent::TurnKept {
+            generation: 2,
+            run: RunId(5),
+            kept,
+        });
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Failed));
+        assert_eq!(written(&chat.box_told()), [""; 0], "kept {kept}");
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        assert_eq!(written(&chat.box_told()), ["mine"], "kept {kept}");
+    }
+}
+
+/// A second message sent before the brain saved the first leaves the first one's words to the
+/// brain's word: never kept, or the brain lost before it said, they wait behind Restore. Mutation:
+/// end the first claim as the second is sent.
+#[test]
+fn a_replaced_messages_words_wait_behind_restore_unless_the_brain_kept_it() {
+    for kept in [Some(false), Some(true), None] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let field = chat.sent(field, "first");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+        let field = chat.sent(field, "second");
+        let _ = chat.shell.apply(typed_state(5, 1, Phase::Interrupted));
+        let _ = chat.shell.apply(typed_state(6, 2, Phase::Thinking));
+        if let Some(kept) = kept {
+            settled(&mut chat, kept);
+        }
+        let _ = chat.shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(6),
+            kept: true,
+        });
+        if kept.is_none() {
+            let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        }
+        assert_eq!(
+            written(&chat.box_told()),
+            [""; 0],
+            "{kept:?}: not over the field"
+        );
+        let held = chat.shell.box_says_for_tests().1.is_some();
+        assert_eq!(held, kept != Some(true), "{kept:?}");
+        let told = chat.boxed(BoxInput::Restore {
+            source: field,
+            field: String::new(),
+        });
+        let expected: &[&str] = if held { &["first"] } else { &[] };
+        assert_eq!(written(&told), expected, "{kept:?}");
+    }
 }
 
 #[test]
@@ -331,9 +443,18 @@ fn box_inputs_and_tells_print_no_words() {
     assert!(!printed.contains(&bytes[1..bytes.len() - 1]));
 }
 
+/// The brain's word, never the error alone, says whether a failed turn's words come home. Mutation:
+/// bring them home by the error.
 #[test]
-fn only_a_failure_runs_heard_names_unkept_brings_a_named_turns_words_home() {
-    for (run, key, home) in [(5, Some(ErrorKey::LocalOff), true), (6, None, false)] {
+fn only_a_failure_the_brain_says_it_never_kept_brings_a_named_turns_words_home() {
+    for (run, key, home) in [
+        (5, Some(ErrorKey::LocalOff), true),
+        (5, None, true),
+        (6, Some(ErrorKey::LocalOff), false),
+        (6, Some(ErrorKey::SignInNeeded), false),
+        (6, Some(ErrorKey::LocalMoved), false),
+        (6, None, false),
+    ] {
         let mut chat = chat_open();
         let (field, _) = chat.mount(1);
         let cleared = chat.sent(field, "named");
@@ -348,6 +469,11 @@ fn only_a_failure_runs_heard_names_unkept_brings_a_named_turns_words_home() {
         let _ = chat.shell.apply(state(Phase::Thinking, None));
         assert!(chat.box_told().is_empty());
         let error = key.map(|key| UserError::new(key, Vec::new(), Vec::new()).expect("bounded"));
+        let _ = chat.shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(run),
+            kept: !home,
+        });
         let _ = chat.shell.apply(state(Phase::Failed, error));
         let told = chat.box_told();
         if home {
@@ -461,6 +587,13 @@ fn named(chat: &mut Opened, run: u64, thread: u64, turn: u32, failed: Option<Err
         ),
         None => (Phase::Thinking, None),
     };
+    if failed.is_some() {
+        let _ = chat.shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(run),
+            kept: false,
+        });
+    }
     let _ = chat.shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RunId(run),
@@ -710,6 +843,94 @@ fn an_unanswered_clear_or_erase_keeps_typed_words_gone_when_the_brain_is_lost() 
     }
 }
 
+/// A stopped or replaced message still waiting for the brain's word goes with the clear or erase that
+/// covers it, whether that was answered, the brain was lost first, or it says meanwhile that it never
+/// kept the message. A task's message outlives a clear of Kumo's chat. Mutations: leave a stopped or
+/// replaced claim out; bring the words home while the request is unanswered; cover a task on a clear.
+#[test]
+fn a_confirmed_clear_or_erase_takes_stopped_and_replaced_words_it_covers() {
+    use kumochi_protocol::message::{ClearChatOutcome, EraseState};
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+
+    for replaced in [false, true] {
+        for (task, erase) in [(false, false), (false, true), (true, false), (true, true)] {
+            for end in ["answered", "lost", "unkept"] {
+                let case = format!("replaced {replaced}, task {task}, erase {erase}, {end}");
+                let mut chat = chat_open();
+                let thread = if task { TASK.thread } else { ThreadId(1) };
+                if task {
+                    assert!(chat.shell.chat.runs_mut().select_thread(Some(thread)));
+                }
+                let state = |phase| LinkEvent::RunState {
+                    generation: 1,
+                    run: RunId(5),
+                    thread,
+                    phase,
+                    error: None,
+                    origin: Some(RunOrigin::Typed { turn: 1 }),
+                };
+                let (field, _) = chat.mount(1);
+                let field = chat.sent(field, MARK);
+                let _ = chat.shell.apply(state(Phase::Thinking));
+                if replaced {
+                    let _ = chat.sent(field, "second");
+                } else {
+                    chat.ask(chat.shell.stop_for_tests());
+                }
+                let _ = chat.shell.apply(state(Phase::Interrupted));
+                let asked = if erase {
+                    let mut runs = chat.shell.chat.runs_mut();
+                    runs.confirm_erase(Models::Keep, &KeyPaste::default(), |_| true)
+                        .is_ok()
+                } else {
+                    let mut runs = chat.shell.chat.runs_mut();
+                    runs.confirm_clear_main_chat(|_| true).is_ok()
+                };
+                assert!(asked, "{case}");
+                if end == "answered" {
+                    let _ = chat.shell.apply(if erase {
+                        LinkEvent::ProfileErase {
+                            generation: 1,
+                            request: Some(1),
+                            state: EraseState::Restarting,
+                            maintenance: false,
+                        }
+                    } else {
+                        LinkEvent::MainChatCleared {
+                            generation: 1,
+                            request: 1,
+                            thread: ThreadId(1),
+                            outcome: ClearChatOutcome::CleanupPending {
+                                last_run: Some(RunId(5)),
+                            },
+                        }
+                    });
+                }
+                if end == "unkept" {
+                    let _ = chat.shell.apply(LinkEvent::TurnKept {
+                        generation: 1,
+                        run: RunId(5),
+                        kept: false,
+                    });
+                    let _ = chat.shell.apply(state(Phase::Failed));
+                } else {
+                    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+                }
+                let told = chat.box_told();
+                let written = written(&told).iter().any(|words| words.contains(MARK));
+                let slot = if task {
+                    SlotKey::Task(thread)
+                } else {
+                    SlotKey::Kumo
+                };
+                let held = (chat.shell.chat).custody(|custody| custody.held(slot).is_some());
+                assert_eq!(written || held, task && !erase, "{case}: {told:?}");
+            }
+        }
+    }
+}
+
 /// A task works, so a press of `words` at the field's first edit asks; returns that source.
 fn asking(chat: &mut Opened, words: &str) -> Source {
     let (field, _) = chat.mount(1);
@@ -948,7 +1169,7 @@ fn a_press_with_no_brain_keeps_its_words_as_offline() {
 }
 
 #[test]
-fn esc_on_a_drawing_shell_ends_the_claim_too() {
+fn esc_on_a_drawing_shell_leaves_the_words_to_the_brains_word_too() {
     let (painter, _stage) = stage::painter();
     let mut chat = chat_open_with(|link| {
         Shell::drawing(
@@ -962,9 +1183,7 @@ fn esc_on_a_drawing_shell_ends_the_claim_too() {
     chat.ask(chat.shell.stop_for_tests());
     drop(chat.step());
     refused(&mut chat, 1, 1);
-    let (composer, told) = chat.step();
-    assert!(told.is_empty(), "{told:?}");
-    assert_eq!(composer.and_then(|c| c.held), None);
+    assert_eq!(written(&chat.box_told()), ["stopped"]);
 }
 
 /// Kumo's box over run 7's queued speech, with "over speech" pressed at its first edit.
@@ -2113,6 +2332,283 @@ fn a_brain_lost_after_it_stored_the_held_turn_gives_nothing_back() {
     assert_eq!(hold_says(&chat), None);
 }
 
+/// The thinking hold's run on `thread` fails, its turn never kept, for `error`.
+fn unkept(chat: &mut Opened, thread: ThreadId, error: Option<ErrorKey>) {
+    let _ = chat.shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(5),
+        kept: false,
+    });
+    held_failed(chat, thread, error);
+}
+
+/// The thinking hold's run on `thread` fails for `error`.
+fn held_failed(chat: &mut Opened, thread: ThreadId, error: Option<ErrorKey>) {
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread,
+        phase: Phase::Failed,
+        error: error.map(Into::into),
+        origin: None,
+    });
+}
+
+/// Spoken words the brain never kept come home to the conversation they were for, New included,
+/// whether they or the failure is heard first: the peek says they are in the box, and the box gives
+/// the brain's reason, or says the same as the peek when it gave none. Mutations: drop them at the
+/// failure; take only words heard before it; leave New's in a task that was never made.
+#[test]
+fn a_hold_the_brain_never_kept_gives_its_words_back() {
+    let plain = Said::Text(Text::HoldLostRestored);
+    let reason = ErrorKey::ModelUnavailable;
+    for (aimed, thread) in [
+        (Some(ThreadId(1)), ThreadId(1)),
+        (Some(ThreadId(9)), ThreadId(9)),
+        (None, ThreadId(7)),
+    ] {
+        for (error, line) in [(None, plain), (Some(reason), Said::Error(reason))] {
+            for late in [false, true] {
+                let case = format!("{aimed:?}, {error:?}, late {late}");
+                let mut chat = chat_open();
+                assert!(chat.shell.chat.runs_mut().select_thread(aimed), "{case}");
+                drop(chat.step());
+                let _ = chat.mount(1);
+                let before = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+                hold_tests::thinking_in(&mut chat.shell, thread);
+                if !late {
+                    held_words(&mut chat, MARK);
+                }
+                unkept(&mut chat, thread, error);
+                if late {
+                    let told = chat.box_told();
+                    assert!(told.is_empty(), "{case}: no words yet: {told:?}");
+                    held_words(&mut chat, MARK);
+                }
+                let told = chat.box_told();
+                let [BoxTold::Fill(write)] = told.as_slice() else {
+                    panic!("{case}: the words come home as one fill: {told:?}");
+                };
+                assert_eq!(write.words.as_str(), MARK, "{case}");
+                assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored), "{case}");
+                chat.apply(write);
+                drop(chat.step());
+                let slot = chat.shell.box_slot_for_tests().map(|(slot, _)| slot);
+                assert_eq!(slot, before, "{case}");
+                assert_eq!(
+                    chat.shell.box_says_for_tests(),
+                    (Some(line), None),
+                    "{case}"
+                );
+                let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+                let told = chat.box_told();
+                assert!(told.is_empty(), "{case}: only once: {told:?}");
+            }
+        }
+    }
+}
+
+/// A hold the brain refuses after it recognized the words, before any run, gives them back the same
+/// way, whichever is heard first. One refused with no words says only why, and a later loss of the
+/// brain adds nothing. Mutations: drop the words at the refusal; tell a refused hold's loss.
+#[test]
+fn a_hold_refused_before_any_run_gives_its_words_back() {
+    use kumochi_protocol::message::{HoldFailure, HoldStatus};
+    for aimed in [Some(ThreadId(1)), Some(ThreadId(9)), None] {
+        for reason in [HoldFailure::Busy, HoldFailure::ChoiceChanged] {
+            for words in [Some(false), Some(true), None] {
+                let case = format!("{aimed:?}, {reason:?}, late {words:?}");
+                let mut chat = chat_open();
+                assert!(chat.shell.chat.runs_mut().select_thread(aimed), "{case}");
+                drop(chat.step());
+                let _ = chat.mount(1);
+                hold_tests::sent(&mut chat.shell);
+                if words == Some(false) {
+                    held_words(&mut chat, MARK);
+                }
+                let _ = chat.shell.apply(LinkEvent::VoiceHold {
+                    generation: 1,
+                    gesture: GestureId(1),
+                    status: HoldStatus::Failed(reason),
+                });
+                if words == Some(true) {
+                    held_words(&mut chat, MARK);
+                }
+                let told = chat.box_told();
+                if words.is_some() {
+                    let [BoxTold::Fill(write)] = told.as_slice() else {
+                        panic!("{case}: the words come home as one fill: {told:?}");
+                    };
+                    assert_eq!(write.words.as_str(), MARK, "{case}");
+                    chat.apply(write);
+                    drop(chat.step());
+                    let says = Text::HoldLostRestored;
+                    assert_eq!(hold_says(&chat), Some(says), "{case}");
+                    let line = chat.shell.box_says_for_tests();
+                    assert_eq!(line, (Some(says.into()), None), "{case}");
+                } else {
+                    assert!(told.is_empty(), "{case}: {told:?}");
+                }
+                let before = hold_says(&chat);
+                let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+                let told = chat.box_told();
+                assert!(told.is_empty(), "{case}: only once: {told:?}");
+                assert_eq!(hold_says(&chat), before, "{case}: the loss adds nothing");
+            }
+        }
+    }
+}
+
+/// A hold that an unanswered clear or Delete everything may cover gives no words back when the brain
+/// never kept it; one whose input was only revoked, as an Esc does, gives them back. Mutations: skip
+/// the privacy request; drop a revoked hold's words.
+#[test]
+fn an_erased_hold_the_brain_never_kept_gives_nothing_back() {
+    use kumochi_shell_core::key_paste::KeyPaste;
+    use kumochi_shell_core::runs::Models;
+    for by in ["nothing", "revoke", "clear", "erase"] {
+        let mut chat = chat_open();
+        let _ = chat.mount(1);
+        hold_tests::thinking_in_chat(&mut chat.shell);
+        held_words(&mut chat, MARK);
+        match by {
+            "revoke" => assert!(chat.shell.link.revoke_input_of(GestureId(1))),
+            "clear" => {
+                let mut runs = chat.shell.chat.runs_mut();
+                assert!(runs.confirm_clear_main_chat(|_| true).is_ok());
+            }
+            "erase" => {
+                let mut runs = chat.shell.chat.runs_mut();
+                let asked = runs.confirm_erase(Models::Keep, &KeyPaste::default(), |_| true);
+                assert!(asked.is_ok());
+            }
+            _ => {}
+        }
+        unkept(&mut chat, ThreadId(1), None);
+        let fills = chat.box_told().len();
+        assert_eq!(
+            fills,
+            usize::from(matches!(by, "nothing" | "revoke")),
+            "{by}"
+        );
+    }
+}
+
+/// While a clear is unanswered, a refused hold's words stay gone, told before the refusal or after it,
+/// and a loss, the link's or the shell's own, says nothing of them. Mutations: skip the clear at a
+/// hold's status, or at its words; tell the peek before the clear's words are dropped, at either loss.
+#[test]
+fn an_unanswered_clear_keeps_a_refused_or_lost_holds_words_gone() {
+    use kumochi_protocol::message::{HoldFailure, HoldStatus};
+    let says = Some(Text::HoldLostRestored);
+    for cleared in [true, false] {
+        for end in ["refused", "refused first", "lost", "ended here"] {
+            let case = format!("cleared {cleared}, {end}");
+            let mut chat = chat_open();
+            let _ = chat.mount(1);
+            hold_tests::sent(&mut chat.shell);
+            if end != "refused first" {
+                held_words(&mut chat, MARK);
+            }
+            if cleared {
+                let mut runs = chat.shell.chat.runs_mut();
+                assert!(runs.confirm_clear_main_chat(|_| true).is_ok(), "{case}");
+            }
+            match end {
+                "lost" => drop(chat.shell.apply(LinkEvent::State(LinkState::Reconnecting))),
+                "ended here" => drop(chat.shell.end_session()),
+                _ => drop(chat.shell.apply(LinkEvent::VoiceHold {
+                    generation: 1,
+                    gesture: GestureId(1),
+                    status: HoldStatus::Failed(HoldFailure::ChoiceChanged),
+                })),
+            }
+            if end == "refused first" {
+                held_words(&mut chat, MARK);
+            }
+            assert_eq!(chat.box_told().is_empty(), cleared, "{case}");
+            assert_eq!(hold_says(&chat) == says, !cleared, "{case}");
+        }
+    }
+}
+
+/// A hold's words stay out of the box when its answer fails, stored or with no word on it yet.
+/// Mutation: bring back every failed hold's words.
+#[test]
+fn a_kept_holds_failure_gives_nothing_back() {
+    let kumo = ThreadId(1);
+    for stored in [true, false] {
+        let mut chat = chat_open();
+        let _ = chat.mount(1);
+        hold_tests::thinking_in_chat(&mut chat.shell);
+        held_words(&mut chat, MARK);
+        if stored {
+            held_stored(&mut chat);
+        }
+        held_failed(&mut chat, kumo, Some(ErrorKey::ModelUnavailable));
+        let told = chat.box_told();
+        assert!(told.is_empty(), "stored {stored}: {told:?}");
+        assert_eq!(hold_says(&chat), None, "stored {stored}");
+    }
+}
+
+/// Stop or Esc on a hold whose words were heard, before the brain named its run or after, gives them
+/// back once the brain says it won't keep them, also when it names the run only then, and the peek says
+/// where they are. Mutations: drop them at the press; take only a named run's word; miss the run named
+/// late.
+#[test]
+fn a_stopped_hold_the_brain_never_kept_gives_its_words_back() {
+    use kumochi_protocol::message::HoldStatus;
+    for named in ["before", "late", "never"] {
+        for esc in [true, false] {
+            let case = format!("named {named}, esc {esc}");
+            let mut chat = chat_open();
+            let _ = chat.mount(1);
+            if named == "before" {
+                hold_tests::thinking_in_chat(&mut chat.shell);
+            } else {
+                hold_tests::sent(&mut chat.shell);
+            }
+            held_words(&mut chat, MARK);
+            if esc {
+                let panel = kumochi_shell_core::escape::Panel::Open;
+                let _ = chat.shell.escape(panel, Instant::now());
+            } else {
+                chat.ask(chat.shell.stop_for_tests());
+            }
+            let told = chat.box_told();
+            assert!(told.is_empty(), "{case}: before the word: {told:?}");
+            if named == "late" {
+                let _ = chat.shell.apply(LinkEvent::RunState {
+                    generation: 1,
+                    run: RunId(5),
+                    thread: ThreadId(1),
+                    phase: Phase::Thinking,
+                    error: None,
+                    origin: Some(RunOrigin::Hold {
+                        gesture: GestureId(1),
+                    }),
+                });
+            }
+            if named == "never" {
+                let _ = chat.shell.apply(LinkEvent::VoiceHold {
+                    generation: 1,
+                    gesture: GestureId(1),
+                    status: HoldStatus::Cancelled,
+                });
+            } else {
+                unkept(&mut chat, ThreadId(1), None);
+            }
+            let told = chat.box_told();
+            let [BoxTold::Fill(write)] = told.as_slice() else {
+                panic!("{case}: the words come home as one fill: {told:?}");
+            };
+            assert_eq!(write.words.as_str(), MARK, "{case}");
+            assert_eq!(hold_says(&chat), Some(Text::HoldLostRestored), "{case}");
+        }
+    }
+}
+
 /// Words from an older pair, or for another hold, are not kept for this one's loss; its own words,
 /// told after them, are. Mutations: drop the `HoldWords` route; ignore the frame's pair or gesture.
 #[test]
@@ -2142,8 +2638,9 @@ fn held_words_from_another_pair_or_hold_are_not_kept() {
     );
 }
 
-/// A task's hold gives its words back to that task's box, and to nobody once the box shows
-/// another conversation. Mutation: send every hold's words to Kumo's slot.
+/// A task's hold gives its words back to that task's box, also once the box shows another
+/// conversation, when the peek says nothing of a box that hasn't got them. Mutations: send every
+/// hold's words to Kumo's slot; tell the peek wherever they went.
 #[test]
 fn a_lost_task_holds_words_go_only_to_that_tasks_box() {
     let task = ThreadId(9);
@@ -2167,18 +2664,30 @@ fn a_lost_task_holds_words_go_only_to_that_tasks_box() {
 
     let mut chat = chat_open();
     assert!(chat.shell.chat.runs_mut().select_thread(Some(task)));
-    let _ = chat.mount(1);
+    let (field, _) = chat.mount(1);
     hold_tests::thinking_in(&mut chat.shell, task);
     held_words(&mut chat, MARK);
-    // Moving the box ends the hold, and the words kept for its loss with it.
+    // Moving the box ends the hold, and its words stay the task's.
     assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
     drop(chat.step());
     let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
     let told = chat.box_told();
-    assert!(told.is_empty(), "a moved box gets nothing: {told:?}");
-    for slot in [SlotKey::Kumo, SlotKey::Task(task)] {
-        assert_eq!(chat.shell.chat.custody(|c| c.held(slot)), None, "{slot:?}");
-    }
+    let [BoxTold::Fill(write)] = told.as_slice() else {
+        panic!("the words come home to the task's box: {told:?}");
+    };
+    assert_eq!((write.if_at, write.words.as_str()), (Some(field), MARK));
+    assert_eq!(chat.shell.chat.custody(|c| c.held(SlotKey::Kumo)), None);
+    assert_eq!(hold_says(&chat), None);
+
+    let mut chat = chat_open();
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(task)));
+    let _ = chat.mount(1);
+    hold_tests::thinking_in(&mut chat.shell, task);
+    held_words(&mut chat, MARK);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(ThreadId(1))));
+    drop(chat.step());
+    unkept(&mut chat, task, None);
+    assert_eq!(chat.box_told().len(), 1, "the task's box gets them");
     assert_eq!(hold_says(&chat), None);
 }
 

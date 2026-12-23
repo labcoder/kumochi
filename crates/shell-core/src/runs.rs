@@ -137,7 +137,8 @@ const UNPROVEN: [ErrorKey; 4] = [
     ErrorKey::LocalUnreadable,
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
-/// named for New was never made.
+/// named for New was never made. A box's claimed turn goes by `TurnKept` instead, whatever the error;
+/// the GPUI shell, which goes at cut-over (OSC-874), has only these.
 const UNKEPT: [ErrorKey; 3] = [
     ErrorKey::ConfigUnreadable,
     ErrorKey::LocalOff,
@@ -451,6 +452,8 @@ pub struct Runs {
     /// The newest named run's submission, until that run's first terminal `RunState`.
     named: Option<(RunId, Submitted)>,
     recovery: Option<(RunId, Submitted)>,
+    /// The run whose turn the brain said it never kept, just before that run's failure.
+    unkept: Option<RunId>,
     /// How many of the oldest submitted turns Esc cancelled.
     cancelled: usize,
     /// Data frames, with their size, for runs not named yet. Their credit is withheld, so the
@@ -494,6 +497,7 @@ impl fmt::Debug for Runs {
             .field("submitted", &self.submitted)
             .field("named", &self.named)
             .field("recovery", &self.recovery)
+            .field("unkept", &self.unkept)
             .field("cancelled", &self.cancelled)
             .field("held", &self.held.len())
             .field("target", &self.target)
@@ -1429,8 +1433,8 @@ impl Runs {
         self.pending_stops.clear();
         self.forget_texts(|_| true);
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
-        // shortcut: a new thread stopped or failed before answering loses its target here even
-        // when its turn was stored; a stored-turn ack in RunState would keep it.
+        // shortcut: the GPUI shell doesn't read `TurnKept`, so there a new thread stopped or failed
+        // before answering loses its target here even when its turn was stored; it goes at cut-over.
         if !self.durable {
             self.back_to_kumo();
         }
@@ -1653,11 +1657,22 @@ impl Runs {
         self.submitted.clear();
         self.named = None;
         self.recovery = None;
+        self.unkept = None;
         self.repeating = None;
         self.cancelled = 0;
         self.held.clear();
         self.gone.clear();
         self.drawing.disconnected();
+    }
+
+    /// The brain never kept `run`'s turn; its failure comes next.
+    pub fn turn_unkept(&mut self, run: RunId) {
+        self.unkept = Some(run);
+    }
+
+    /// The brain kept `run`'s turn, so the thread it named for New is made, however the run ends.
+    pub fn turn_kept(&mut self, run: RunId) {
+        self.durable |= self.selected_admission == Some(run);
     }
 
     /// A `RunState`. A run newer than any before answers only its matching typed turn once,
@@ -1811,6 +1826,7 @@ impl Runs {
             shown.thread = Some(thread);
             shown.done = true;
         }
+        let unkept = phase == Phase::Failed && self.unkept == Some(run);
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
             self.end(run, |live| live.state_ended = true);
             if let Some(old) = self.superseded.as_mut().filter(|old| old.run == run) {
@@ -1829,11 +1845,12 @@ impl Runs {
                 && self.thread() == Some(thread)
             {
                 if !submitted.answering
-                    && error.is_some_and(|error| {
-                        [&UNKEPT[..], &RECONNECT, &UNPROVEN]
-                            .iter()
-                            .any(|keys| keys.contains(&error.key()))
-                    })
+                    && (unkept
+                        || error.is_some_and(|error| {
+                            [&UNKEPT[..], &RECONNECT, &UNPROVEN]
+                                .iter()
+                                .any(|keys| keys.contains(&error.key()))
+                        }))
                 {
                     applied.restore = submitted.text.filter(|_| !submitted.claimed);
                 } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
@@ -1848,7 +1865,7 @@ impl Runs {
                 .chain(self.named.as_ref().map(|(_, submitted)| submitted))
                 .any(|submitted| submitted.thread == Some(thread));
             if phase == Phase::Failed
-                && error.is_some_and(|error| UNKEPT.contains(&error.key()))
+                && (unkept || error.is_some_and(|error| UNKEPT.contains(&error.key())))
                 && !self.durable
                 && self.target == Target::Task(thread)
                 && !owed

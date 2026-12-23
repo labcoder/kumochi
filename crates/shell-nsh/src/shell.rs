@@ -2709,8 +2709,8 @@ impl Shell {
         }
         // A lost hold reads the target the box shows before `Runs` forget the pair's main chat.
         if !self.quit && matches!(event, LinkEvent::State(_)) {
-            self.hold_lost();
             self.chat.forget_unconfirmed();
+            self.hold_lost();
         }
         self.erase_heard(&event);
         if self.quit {
@@ -2851,6 +2851,7 @@ impl Shell {
             });
         }
         self.compose_heard(&event);
+        self.spoken_told(Instant::now());
         self.ask_fixture();
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
@@ -3136,6 +3137,7 @@ impl Shell {
             | LinkEvent::TaskAttention { .. }
             | LinkEvent::TaskCounts { .. }
             | LinkEvent::TurnRefused { .. }
+            | LinkEvent::TurnKept { .. }
             | LinkEvent::TextReady { .. }
             // None of the shipped NativeShell flows asks the brain to move input.
             | LinkEvent::Focus { .. }
@@ -3244,12 +3246,12 @@ impl Shell {
         Some(Act::End(self.link.clone(), session))
     }
 
-    /// The shell ends the pair itself: a lost hold's words go home, and what a clear or
-    /// erase may have removed goes, while `Runs` still know the pair, then the chat forgets it.
+    /// The shell ends the pair itself: what a clear or erase may have removed goes, and a lost
+    /// hold says what became of its words, while `Runs` still know the pair, then the chat forgets it.
     fn pair_lost(&mut self) {
         self.reset_drawing_notices();
-        self.hold_lost();
         self.chat.forget_unconfirmed();
+        self.hold_lost();
         self.attention.disconnected();
         self.chat.disconnected();
     }

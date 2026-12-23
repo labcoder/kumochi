@@ -506,6 +506,7 @@ mod tests {
                                 choice: None,
                                 task: None,
                                 last_line: String::new(),
+                                app: None,
                             }],
                             next: None,
                         },

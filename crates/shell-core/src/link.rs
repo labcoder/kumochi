@@ -296,6 +296,12 @@ pub enum LinkEvent {
         /// Why, when the brain said: a repeat the store refused.
         reason: Option<UserError>,
     },
+    /// Whether the brain kept this run's turn, from the control pipe. One it never kept fails next.
+    TurnKept {
+        generation: u64,
+        run: RunId,
+        kept: bool,
+    },
     /// The brain changed a listed thread, from the control pipe.
     ThreadsChanged,
     /// The current pair's committed notice, not a run phase or a list read.
@@ -3876,6 +3882,18 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
+            Ok(Some(ControlToShell::TurnKept { run, kept })) => {
+                if events
+                    .send_blocking(LinkEvent::TurnKept {
+                        generation,
+                        run,
+                        kept,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             Ok(Some(ControlToShell::ThreadsChanged)) => {
                 if events.send_blocking(LinkEvent::ThreadsChanged).is_err() {
                     return;
@@ -4188,7 +4206,8 @@ fn watch<const SCOPED: bool>(
             Ok(Some(
                 ControlToShell::NoVisual { .. }
                 | ControlToShell::AnthropicKeyCheck { .. }
-                | ControlToShell::LocalServer(_),
+                | ControlToShell::LocalServer(_)
+                | ControlToShell::LocalModels { .. },
             )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]

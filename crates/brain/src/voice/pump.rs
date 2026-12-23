@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::gpu::Resident;
+use super::supertonic;
 use super::tts::{Speak, TtsError, TtsEvent, TtsHandle};
 
 /// TTS events one Speak's channel holds before the TTS thread parks [guess].
@@ -42,6 +43,9 @@ struct Active {
     segment: SegmentId,
     generation: u32,
     events: mpsc::Receiver<TtsEvent>,
+    /// The Supertonic this Speak uses, if it does: once that retires, no more of its audio is
+    /// forwarded, however long ago it was made.
+    supertonic: Option<Weak<supertonic::Resident>>,
     first_pcm: Option<Instant>,
     /// The rate and text to speak again on the CPU if the GPU fails; `None` once that can't happen.
     retry: Option<(u32, String)>,
@@ -57,6 +61,9 @@ pub(crate) struct Pump {
     /// The GPU voice the run speaks with, or `None` for the CPU's. Weak: only the voice's owner
     /// keeps it, and its container, alive.
     gpu: Option<Weak<Resident>>,
+    /// The CPU voice for what Phonon can't speak, as the runtime last found it. Weak for the same
+    /// reason.
+    supertonic: Option<Weak<supertonic::Resident>>,
     /// Whether any of the run's audio was forwarded, after which it never changes voice.
     heard: bool,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
@@ -88,6 +95,7 @@ impl Pump {
             run: None,
             language: SpokenLanguage::default(),
             gpu: None,
+            supertonic: None,
             heard: false,
             credit: 0,
             active: None,
@@ -97,6 +105,11 @@ impl Pump {
 
     pub(crate) fn set_output(&mut self, output: OutputMode) {
         self.output = output;
+    }
+
+    /// The voice the next Speaks use for what Phonon can't speak.
+    pub(crate) fn set_supertonic(&mut self, voice: Option<&Arc<supertonic::Resident>>) {
+        self.supertonic = voice.map(Arc::downgrade);
     }
 
     /// The TTS handle the pump reads, for loads and unloads.
@@ -127,12 +140,18 @@ impl Pump {
         let generation = self.tts.generation();
         // A lost GPU voice or a busy owner drops the Speak, which closes `events`: the segment
         // fails like any stream that ends early.
+        let mut supertonic = None;
         let dispatched = match self.gpu.as_ref().map(Weak::upgrade) {
             Some(None) => {
                 tracing::warn!("the reply's GPU voice is gone; the segment fails");
                 false
             }
             gpu => {
+                let gpu = gpu.flatten();
+                supertonic = self
+                    .supertonic
+                    .clone()
+                    .filter(|_| gpu.is_none() && self.language != SpokenLanguage::English);
                 let speak = Speak {
                     segment: segment.0,
                     generation,
@@ -140,7 +159,8 @@ impl Pump {
                     text,
                     language: self.language,
                     out,
-                    gpu: gpu.flatten(),
+                    gpu,
+                    supertonic: supertonic.as_ref().and_then(Weak::upgrade),
                 };
                 let sent = self.tts.try_speak(speak).is_ok();
                 if !sent {
@@ -153,6 +173,7 @@ impl Pump {
             segment,
             generation,
             events,
+            supertonic,
             first_pcm: (dispatched && self.output == OutputMode::Conducted)
                 .then(|| Instant::now() + FIRST_PCM_LIMIT),
             retry,
@@ -238,8 +259,18 @@ impl Pump {
                 active.first_pcm = None;
                 self.held = Some(event);
             }
-            if self.credit == 0 && matches!(self.held, Some(TtsEvent::Pcm { .. })) {
-                return future::pending().await;
+            if matches!(self.held, Some(TtsEvent::Pcm { .. })) {
+                let retired = |voice: &Weak<supertonic::Resident>| {
+                    voice.upgrade().is_none_or(|voice| !voice.usable())
+                };
+                if active.supertonic.as_ref().is_some_and(retired) {
+                    let segment = active.segment;
+                    self.stop();
+                    return (run, closed(segment));
+                }
+                if self.credit == 0 {
+                    return future::pending().await;
+                }
             }
             let mut event = self.held.take().expect("an event was just held");
             match &mut event {

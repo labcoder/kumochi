@@ -30,6 +30,7 @@ impl LinkEvent {
             | Self::TaskCounts { generation, .. }
             | Self::ThreadDeleted { generation, .. }
             | Self::TurnRefused { generation, .. }
+            | Self::TurnKept { generation, .. }
             | Self::VoiceHold { generation, .. }
             | Self::CaptureDone { generation, .. }
             | Self::ScreenHolds { generation, .. }

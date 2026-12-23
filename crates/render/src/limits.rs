@@ -53,6 +53,10 @@ pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// warms at each hold's and run's start, never at rest, so this is only what a burst of use
 /// leaves held behind it.
 pub const WARM_IDLE: Duration = Duration::from_secs(120);
+/// How long after a stage let its device go it asks for the freed memory back. On the reference
+/// machine the last of a second close's memory came free 23 to 24 s after it, so this leaves about
+/// a second; it is not a measured best (docs/development/render.md).
+pub const GIVE_BACK_AFTER: Duration = Duration::from_secs(25);
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
 /// release of up to about 2 s, which an open can wait behind, and a second more.
 pub const OPEN_DEADLINE: Duration = Duration::from_secs(3);
@@ -275,7 +279,7 @@ pub const MITER_LIMIT: f32 = StrokeOptions::DEFAULT_MITER_LIMIT;
 pub const DASH: [f32; 2] = display::DASH;
 /// How far a halo reaches past the ink on each side, in primitive units; a dashed ink's halo
 /// runs this far past each dash end too.
-pub const HALO: f32 = 2.0;
+pub const HALO: f32 = display::HALO;
 const _: () = assert!(
     DASH[0] + 2.0 * HALO >= DASH[0] + DASH[1],
     "a dashed halo's window (ON + 2 * GROW) must cover the whole gap, or the halo under a dashed line breaks"

@@ -239,6 +239,7 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
                         choice: None,
                         task: None,
                         last_line: String::new(),
+                        app: None,
                     }],
                     next: None,
                 },
@@ -3328,6 +3329,107 @@ fn retiring_hidden_chat_drops_mounted_history_and_live_text_without_a_display_fr
     );
 }
 
+fn store_answer(m: &mut Mounted, run: RunId, id: u64, text: &str) {
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: text.into(),
+            cut: false,
+        }];
+        events.extend(threads.events.iter().cloned());
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next: None,
+            },
+            1,
+        );
+    });
+}
+
+#[test]
+fn latest_reaches_the_bottom_of_an_answer_that_finished_out_of_view() {
+    let mut m = stored(&[(PageEventKind::User, &"A line to read.\n".repeat(50))]);
+    m.core.set_viewport(Size::new(px(480.0), px(1800.0)));
+    stream(&mut m, "First line.");
+    m.change(Change::Publish);
+    m.core.set_viewport(Size::new(px(480.0), px(240.0)));
+    m.settle();
+    m.scroll(160.0);
+    let at = m.reading(HistoryEdge::Inside);
+    let answer = format!("First line.{}", "\nMore lines.".repeat(40));
+    store_answer(&mut m, RunId(7), 2, &answer);
+    m.change(Change::Publish);
+    m.assert_at(at);
+    m.press("Latest ↓");
+    let list = m.core.measure(m.list()).unwrap();
+    let copy = m.core.measure(m.control(COPY_ANSWER).unwrap()).unwrap();
+    assert_eq!(
+        copy.page.y + copy.frame.size.height + px(super::LIST_BOTTOM),
+        list.page.y + list.frame.size.height
+    );
+}
+
+#[test]
+fn finishing_an_answer_never_shrinks_the_list_past_the_older_passage_being_read() {
+    let mut m = Mounted::new(0);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(None), 1..=1, None));
+    m.change(Change::Publish);
+    let start = |m: &mut Mounted, run, text: &str| {
+        m.chat.fixture_update(|_, runs| {
+            runs.apply_state(run, MAIN, Phase::Answering, None);
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run,
+                    delta: text.into(),
+                },
+                1,
+            );
+        });
+        m.change(Change::Publish);
+    };
+    let answer = "A long answer with several lines. ".repeat(60);
+    start(&mut m, RunId(7), &answer);
+    store_answer(&mut m, RunId(7), 2, &answer);
+    m.change(Change::Publish);
+    start(&mut m, RunId(8), "Later answer");
+    m.scroll(m.end() - 180.0);
+    let at = m.reading(HistoryEdge::Inside);
+    assert_eq!(at.event, EventId(2));
+    for width in [350.0, 480.0] {
+        m.core.set_viewport(Size::new(px(width), px(240.0)));
+        m.settle();
+    }
+    m.assert_at(at);
+    let list = m.list();
+    let sample = m.physical_sample();
+    let bottom = sample.offset.y + sample.size.height;
+    store_answer(&mut m, RunId(8), 3, "Later answer");
+    m.changes.try_send(Change::Publish).expect("mounted list");
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::ScrollContent { id, size } = item
+            && *id == list
+        {
+            assert!(
+                size.height >= bottom,
+                "{size:?} clips the viewport at {bottom:?}"
+            );
+        }
+    });
+    assert_eq!(m.window(), (1, 3), "the new answer is stored");
+    m.assert_at(at);
+}
+
 #[test]
 fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
     let mut m = Mounted::new(0);
@@ -3375,6 +3477,91 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
         m.selected_message(),
         "You: Row 1 with text that wraps at a narrow width."
     );
+}
+
+#[test]
+fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
+    let mut m = Mounted::new(4);
+    assert_eq!(m.window(), (51, 250));
+    m.chat.fixture_update(|threads, _| {
+        let last = &mut threads.events[0];
+        last.kind = PageEventKind::AssistantText;
+        last.text = "```\nlet x = 1;\n```".into();
+    });
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    m.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    m.core.set_access(Arc::new(nsh_core::access::Access {
+        declared: crate::platform::app::app_capabilities(),
+        granted: None,
+    }));
+    stream(&mut m, "Later answer");
+    m.change(Change::Publish);
+    let copy = m.control("Copy code").expect("code block");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    let header = m.parents[&copy];
+    assert_eq!(m.styles[&header].0, 1.0);
+
+    m.chat.fixture_update(|threads, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(251),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: "Later answer".into(),
+            cut: false,
+        }];
+        events.extend(threads.events.iter().take(49).cloned());
+        let next = events.last().map(|e| e.id);
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (52, 251), "the older answer moved up one row");
+    assert_eq!(m.control("Copy code"), Some(copy), "the same Tab stop");
+    assert!(m.focus_stops().contains(&copy));
+    assert_eq!(m.styles[&header].0, 1.0, "still showing keyboard focus");
+    m.press_node(copy);
+    assert_eq!(clipboard.text().as_deref(), Some("let x = 1;"));
+}
+
+#[test]
+fn a_mounted_model_change_names_the_model_as_soon_as_its_catalog_arrives() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+
+    let connection = ConnectionKind::ChatGpt;
+    let model = ModelSlug::new("gpt-a").unwrap();
+    let choice = Some(ModelChoice {
+        connection,
+        model: model.clone(),
+        effort: Effort::Low,
+    });
+    let mut m = stored(&[(PageEventKind::ModelChanged { choice }, "")]);
+    assert!(m.words().contains(&"Now on gpt-a · Low"));
+    let info = ModelInfo {
+        slug: model,
+        display_name: ModelName::new("Luna").unwrap(),
+        supported_efforts: None,
+    };
+    m.chat.set_models(std::iter::once((connection, &info)));
+    m.change(Change::Publish);
+    assert!(m.words().contains(&"Now on Luna"));
 }
 
 #[test]
@@ -4784,6 +4971,7 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
                 state: TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: None,
         };
         threads.receive(
             DataToShell::ThreadList {
