@@ -1,6 +1,8 @@
 //! The comparison offline: recorded-shape streams from in-memory peers on both routes, the count
 //! on a scratch disk, and one wrong drawing for each thing the scorer checks.
 
+mod decide;
+
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
@@ -14,9 +16,10 @@ use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
 
 use super::cases::{CASES, Case};
-use super::ledger::{Grant, Ledger, Refused, TOTAL};
+use super::ledger::{Grant, Ledger, PER_ACCOUNT, Refused, TOTAL};
 use super::{
-    ANSWER_BYTES, Answer, Ask, Pair, Route, Session, judge, picks, prepare, request, tools, unready,
+    ANSWER_BYTES, Answer, Ask, Pair, Route, Session, judge, offers, picks, prepare, request, tools,
+    unready,
 };
 use crate::connections::anthropic::key::AnthropicKey;
 use crate::connections::anthropic::tls::{Script, Scripted};
@@ -170,12 +173,12 @@ fn open(path: &Path, budget: u32) -> Result<Ledger, Refused> {
         place: "here".to_owned(),
         tool: "one".to_owned(),
     };
-    Ledger::open(path, &grant, budget)
+    Ledger::open(path, &grant, budget, PER_ACCOUNT)
 }
 
 fn pairs(only: Option<&str>) -> Vec<Pair> {
-    let tools = tools(FILE).expect("a tool file");
-    prepare(&tools, &picks(only).expect("known picks")).expect("every body builds")
+    let offers = offers(FILE).expect("a tool file");
+    prepare(&offers, &picks(only, &CASES).expect("known picks")).expect("every body builds")
 }
 
 async fn run<C: Connect>(
@@ -588,7 +591,10 @@ fn a_spent_budget_a_damaged_ledger_and_a_grant_missing_or_for_another_run_start_
             place: place.to_owned(),
             tool: tool.to_owned(),
         };
-        assert_eq!(Ledger::open(&path, &grant, 1).expect_err(place), want);
+        assert_eq!(
+            Ledger::open(&path, &grant, 1, PER_ACCOUNT).expect_err(place),
+            want
+        );
     }
     for torn in [
         "chatgpt\nchat",
@@ -953,7 +959,7 @@ fn the_page_shows_a_drawing_wider_than_its_canvas_whole() {
 
 #[test]
 fn both_tools_get_the_same_question() {
-    let offered = tools(FILE).expect("a tool file");
+    let offered = tools(FILE, Route::ChatGpt).expect("a tool file");
     let built_in = model_schemas(Origin::Kumo)
         .into_iter()
         .find(|tool| tool.name == "draw")
@@ -979,7 +985,7 @@ fn both_tools_get_the_same_question() {
 
 #[test]
 fn the_saved_drawing_is_listed_with_its_call_and_result() {
-    let tool = tools(FILE).expect("a tool file")[1].clone();
+    let tool = tools(FILE, Route::ChatGpt).expect("a tool file")[1].clone();
     let request = request(case("change-saved"), Route::ChatGpt, tool).expect("a request");
     let body = crate::engines::responses::body(&request).expect("a body");
     let input = body["input"].as_array().expect("items");
@@ -1044,6 +1050,6 @@ fn only_a_tool_a_budget_within_the_approval_and_known_picks_are_taken() {
         r#"{"description":"Draws.","parameters":[]}"#,
         r#"{"description":"Draws.","parameters":{},"name":"draw"}"#,
     ] {
-        assert!(tools(bad).is_none(), "{bad}");
+        assert!(offers(bad).is_none(), "{bad}");
     }
 }

@@ -1,4 +1,7 @@
-//! The comparison's eight questions, what each starts from and what its answer must show.
+//! The comparison's eight questions, what each starts from and what its answer must show, and the
+//! forms the twelve in [`super::decide`] add.
+
+use crate::connections::marks_check::Desk;
 
 /// What the user already has when the question arrives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +13,8 @@ pub(super) enum Given {
     Rows,
     /// A generated screen with an error that reads ACCESS DENIED.
     Error,
+    /// The generated desk, as this question pictures it.
+    Desk(Desk),
 }
 
 /// What an answer is checked against.
@@ -20,6 +25,25 @@ pub(super) enum Want {
     RowBoxed,
     /// These words in the reply, and no drawing.
     Said(&'static str),
+    /// Marks on the desk's picture.
+    Marked(Marks),
+    /// A drawing built in at least this many steps. Its questions come with no picture, so one
+    /// on the screen is refused.
+    Drawn(usize),
+}
+
+/// The marks a question about the desk wants.
+#[derive(Debug)]
+pub(super) struct Marks {
+    /// One mark at least sits on one of these things.
+    pub(super) on: &'static [usize],
+    /// Things a mark may also touch as evidence. A mark that touches none of either list is a
+    /// stray.
+    pub(super) beside: &'static [usize],
+    /// The fewest steps that put a mark.
+    pub(super) steps: usize,
+    /// Words the reply or a step's say must hold, in lower case and without commas.
+    pub(super) said: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

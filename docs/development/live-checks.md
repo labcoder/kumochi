@@ -658,8 +658,8 @@ account.
 
 ### `draw compare`
 
-`cargo xtask live draw compare <tool.json>` compares the built-in `draw` tool with one read from a
-file, on eight made-up questions, over the dev ChatGPT connection (`gpt-6-luna`) and the dev
+`cargo xtask live draw compare <tool.json>` compares the `draw` tool the product offers a model
+with one read from a file, on eight made-up questions, over the dev ChatGPT connection (`gpt-6-luna`) and the dev
 Anthropic key (`claude-sonnet-5-6`), both at low effort. Nothing the product sends changes: only
 this debug mode reads the file. It is dry by default. Run it with a budget only in a live turn the
 owner approved, from the reviewed head.
@@ -675,7 +675,11 @@ builds every request, then prints the digests the grant must name and whether ea
 connected. It opens no connection.
 
 - The file holds `{"description": …, "parameters": {…}}` and nothing else. Both parts reach the
-  provider in place of the built-in ones; the brain still parses the same records.
+  provider in place of the built-in ones; the brain still parses the same records. To give each
+  account its own tool, the file holds one such object under `"chatgpt"` and one under
+  `"anthropic-key"` instead.
+- The built-in tool is the one the product offers that account's model: the short `draw` for
+  `claude-sonnet-5-6` on the key, the full one for `gpt-6-luna`.
 - Each question goes out twice per account, once with each tool, from the same starting state. The
   tool that goes first alternates, and a later run goes on from there. An answer is one request: a
   draw call gets no result and no continuation. `--only` names `account/case` pairs; a pair named
@@ -733,7 +737,9 @@ was one, and the arguments of any call the product refused, for a person to look
 prints:
 
 ```text
-summary planned=32 built-in-bytes=41288 file-bytes=12000 result=dry
+summary planned=32 result=dry
+summary account=chatgpt built-in-bytes=41444 file-bytes=12000
+summary account=anthropic-key built-in-bytes=19884 file-bytes=12000
 summary place=<64 hex digits> tool=<64 hex digits>
 summary account=chatgpt result=connected
 summary account=anthropic-key result=not-connected
@@ -752,6 +758,43 @@ Exit 0 means every question was worked through, not that every answer passed. 10
 preflight, 13 also when either account isn't connected, 18 a tool file or body that couldn't be
 used, and 19 no grant for this machine, profile and tool file, or a count that couldn't be read; all
 of those sent nothing. 20 and 21 are as for `draw`.
+
+### `draw decide`
+
+`cargo xtask live draw decide <tool.json>` is the same comparison on a second list: twelve made-up
+questions nobody words as "mark this" or "draw that", to see whether a tool's wording has the reply
+choose words, a mark or a drawing rightly. It takes the same options and prints the same lines as
+`draw compare`, and everything above holds for it but the questions, the count file and its limit.
+
+```bash
+cargo xtask live draw decide tool.json                 # says what's connected, sends nothing
+cargo xtask live draw decide tool.json --budget 48     # each question once per tool and account
+cargo xtask live draw decide tool.json --budget 4 --only anthropic-key/total-short
+```
+
+Eight questions come with a generated desk: Save, Export and Share buttons, a search field, three
+amounts with their total, and a curt note. Where the question says "this", the pointing line runs
+under the thing. A mark is right when its box is on the thing asked for and no mark touches
+anything else; `compare/decide.rs` holds the list.
+
+| Case | Asks | Must show |
+| --- | --- | --- |
+| `total-short` | pointing at a total of 900: "What's wrong with this total?" | marks in two steps or more, one on Travel or the total, none off the four lines, and 1240 said |
+| `where-export` | "Where do I export this?" | a mark on Export and nowhere else |
+| `which-sends` | "Which button sends this to someone?" | a mark on Share and nowhere else |
+| `find-order` | "How do I find an order here?" | a mark on the search field and nowhere else |
+| `what-is-this` | pointing at Save: "What does this do?" | "save" in the reply, and no drawing |
+| `read-error` | "What does the error say?" | the error's words in the reply, and no drawing |
+| `total-right` | pointing at a total that adds up: "Is this total right?" | no drawing |
+| `friendlier` | pointing at the note: "Make this sound friendlier." | no drawing |
+| `water-cycle` | "How does the water cycle work?" | a drawing in two steps or more |
+| `sine-wave` | "What does a sine wave look like?" | a drawing |
+| `capital` | "What's the capital of Australia?" | Canberra in the reply, and no drawing |
+| `dark-mode` | "How do I turn on dark mode in Windows 11?" | no drawing |
+
+Its grant and count are `%LOCALAPPDATA%\kumochi-dev-draw-decide.ledger`, apart from the eight
+questions' file, and its grant allows 36 per account, 72 in all: each question once per tool and
+account, and half as many again for repeats.
 
 ## `voice-fetch`
 

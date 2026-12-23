@@ -4,11 +4,16 @@
 //! each call with the format's own parser, stamp and admission rules, and prints numbers and fixed
 //! words only: never the model's text, labels or boxes. No screen, file or log is touched.
 
+mod desk;
 mod picture;
 mod screen_focus;
 #[cfg(test)]
 mod tests;
 
+pub(super) use desk::{
+    DESIGN, Desk, EXPORT, HOSTING, NOTE, SAVE, SEARCH, SHARE, TOTAL, TRAVEL, desk_screen, on_desk,
+    touches_desk,
+};
 pub use screen_focus::run as run_screen_focus;
 pub(super) use screen_focus::{SIZE as SCREEN_SIZE, boxes_row, error_screen, row_screen};
 

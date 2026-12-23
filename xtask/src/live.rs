@@ -102,7 +102,8 @@ enum Check {
     Marks,
     ScreenFocus(u32),
     Draw,
-    /// The brain's arguments: the tool file, the request budget and any `account/case` picks.
+    /// The brain's arguments: `decide` for the twelve decision questions, the tool file, the
+    /// request budget and any `account/case` picks.
     DrawCompare(Vec<String>),
     VoiceFetch,
     ChatGptText(u32),
@@ -173,12 +174,12 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
                 .context("screen-focus needs a request budget from 0 to 30")?,
             _ => bail!("usage: cargo xtask live screen-focus [--budget N]"),
         })
-    } else if let [command, compare, tool, options @ ..] = words
+    } else if let [command, list, tool, options @ ..] = words
         && command == "draw"
-        && compare == "compare"
+        && (list == "compare" || list == "decide")
         && !inner
     {
-        Check::DrawCompare(draw_compare(tool, options)?)
+        Check::DrawCompare(draw_compare(list, tool, options)?)
     } else {
         Check::ALL
         .into_iter()
@@ -201,7 +202,7 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
                 ))
         })
         .context(
-            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N",
+            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare | decide <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N",
         )?
     };
     Ok(if inner {
@@ -211,9 +212,10 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
     })
 }
 
-/// The comparison's arguments for the brain, dry unless a budget is given. The brain checks the
-/// picks, and its own count on disk holds the approval whatever budget is given here.
-fn draw_compare(tool: &str, options: &[String]) -> Result<Vec<String>> {
+/// The comparison's arguments for the brain, dry unless a budget is given: `list` is `compare`
+/// for the eight questions or `decide` for the twelve. The brain checks the picks, and its own
+/// count on disk holds the approval whatever budget is given here.
+fn draw_compare(list: &str, tool: &str, options: &[String]) -> Result<Vec<String>> {
     let (budget, only) = match options {
         [] => ("0", None),
         [flag, budget] if flag == "--budget" => (budget.as_str(), None),
@@ -221,15 +223,19 @@ fn draw_compare(tool: &str, options: &[String]) -> Result<Vec<String>> {
             (budget.as_str(), Some(only))
         }
         _ => bail!(
-            "usage: cargo xtask live draw compare <tool.json> [--budget N [--only <account>/<case>,...]]"
+            "usage: cargo xtask live draw {list} <tool.json> [--budget N [--only <account>/<case>,...]]"
         ),
     };
+    let decide = list == "decide";
+    let most = if decide { 72 } else { 48 };
     ensure!(
-        budget.parse::<u32>().is_ok_and(|budget| budget <= 48),
-        "draw compare needs a request budget from 0 to 48"
+        budget.parse::<u32>().is_ok_and(|budget| budget <= most),
+        "draw {list} needs a request budget from 0 to {most}"
     );
-    Ok([tool.to_owned(), budget.to_owned()]
+    Ok(decide
+        .then(|| list.to_owned())
         .into_iter()
+        .chain([tool.to_owned(), budget.to_owned()])
         .chain(only.cloned())
         .collect())
 }
@@ -921,7 +927,7 @@ mod tests {
             let error = entry(ProductIdentity::DEV, &args(list)).expect_err("refused");
             assert_eq!(
                 format!("{error:#}"),
-                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N"
+                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare | decide <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N"
             );
         }
     }
@@ -986,6 +992,25 @@ mod tests {
             assert!(entry(ProductIdentity::DEV, &compare(options)).is_err());
         }
         assert!(entry(ProductIdentity::DEV, &args(&["draw", "compare"])).is_err());
+        let decide = |options: &[&str]| args(&[&["draw", "decide", "tool.json"], options].concat());
+        for identity in [ProductIdentity::RELEASE, ProductIdentity::GATE] {
+            assert!(entry(identity, &decide(&["--budget", "48"])).is_err());
+        }
+        for (options, want) in [
+            (&[][..], &["decide", "tool.json", "0"][..]),
+            (&["--budget", "72"], &["decide", "tool.json", "72"]),
+            (
+                &["--budget", "4", "--only", "anthropic-key/total-short"],
+                &["decide", "tool.json", "4", "anthropic-key/total-short"],
+            ),
+        ] {
+            assert_eq!(
+                entry(ProductIdentity::DEV, &decide(options)).expect("debug"),
+                Entry::Prepare(Check::DrawCompare(args(want)))
+            );
+        }
+        assert!(entry(ProductIdentity::DEV, &decide(&["--budget", "73"])).is_err());
+        assert!(entry(ProductIdentity::DEV, &args(&["draw", "decide"])).is_err());
     }
 
     #[test]

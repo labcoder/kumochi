@@ -1,6 +1,7 @@
-//! `kumochid --draw-check compare <tool file> <budget> [<account>/<case>,...]`, behind
-//! `cargo xtask live draw compare`: the built-in `draw` tool beside one read from a file, on the
-//! eight questions in [`cases`], through the user's own `ChatGPT` connection and Anthropic key.
+//! `kumochid --draw-check compare [decide] <tool file> <budget> [<account>/<case>,...]`, behind
+//! `cargo xtask live draw compare` and `draw decide`: the built-in `draw` tool beside one read from
+//! a file, on the eight questions in [`cases`] or the twelve in [`decide`], through the user's own
+//! `ChatGPT` connection and Anthropic key.
 //! Each answer is one request, counted on disk before it's sent ([`ledger`]) and never retried,
 //! played as the product plays a call and scored on what the finished drawing shows ([`seen`]).
 //! Nothing is sent without a grant a person wrote beforehand for this machine, Dev profile and
@@ -10,6 +11,7 @@
 //! and screen in it is made up.
 
 mod cases;
+mod decide;
 mod ledger;
 mod page;
 mod seen;
@@ -34,7 +36,7 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 use self::cases::{CASES, Case, Given, SAVED, SAVED_ASK, Want};
-use self::ledger::{Grant, Ledger, Refused, TOTAL};
+use self::ledger::{Grant, Ledger, PER_ACCOUNT, Refused};
 use self::seen::{Painted, Seen, Stage};
 use super::{EFFORT, INSTRUCTIONS, REFUSED, STOPPED, UNBUILT};
 use crate::connections::anthropic::error::{Failure as KeyFailure, Kind};
@@ -46,7 +48,7 @@ use crate::connections::catalog::DEFAULT_SLUG;
 use crate::connections::clock::{Clock as _, SystemClock};
 use crate::connections::error::VaultError;
 use crate::connections::marks_check::{
-    DISPLAY, SCREEN_SIZE, account_refusal, error_screen, outcome, row_screen,
+    DISPLAY, SCREEN_SIZE, account_refusal, desk_screen, error_screen, outcome, row_screen,
 };
 use crate::connections::model::budget::Budget;
 use crate::connections::model::conn::{Connect, ModelClient, Tls};
@@ -60,12 +62,13 @@ use crate::context::{
     ToolSchema,
 };
 use crate::coordinator::PictureRoutes;
-use crate::dispatch::model_schemas;
+use crate::dispatch::{fit_draw, model_schemas};
 use crate::drawing::{CallEnd, Remaining};
 use crate::engines::anthropic::{Mapper, encode::admitted_body};
 use crate::engines::responses::{Round, body, wipe_images};
 use crate::engines::{CallId, DRAW, Finish, Tokens, ToolName, TurnEvent};
 use crate::platform::credential::{account_here, admitted_store, native_session_lock_path};
+use crate::screen::InkBounds;
 
 /// The key's model.
 const KEY_MODEL: &str = "claude-sonnet-5-6";
@@ -122,8 +125,27 @@ impl Route {
 
 type Pick = (Route, &'static Case);
 
+/// A list of questions and the approval it runs under, counted in a file of its own.
+struct Set {
+    cases: &'static [Case],
+    ledger: &'static str,
+    per_account: u32,
+}
+
+const EIGHT: Set = Set {
+    cases: &CASES,
+    ledger: "draw-compare",
+    per_account: PER_ACCOUNT,
+};
+const DECIDE: Set = Set {
+    cases: &decide::CASES,
+    ledger: "draw-decide",
+    per_account: decide::PER_ACCOUNT,
+};
+
 /// What a run was asked for.
 struct Ask {
+    set: &'static Set,
     tool: PathBuf,
     budget: u32,
     picks: Vec<Pick>,
@@ -131,25 +153,31 @@ struct Ask {
 
 impl Ask {
     fn parse(args: &[OsString]) -> Option<Self> {
+        let (set, args) = match args {
+            [word, rest @ ..] if word == "decide" => (&DECIDE, rest),
+            _ => (&EIGHT, args),
+        };
         let (tool, budget, only) = match args {
             [tool, budget] => (tool, budget, None),
             [tool, budget, only] => (tool, budget, Some(only.to_str()?)),
             _ => return None,
         };
+        let total = set.per_account * 2;
         Some(Self {
+            set,
             tool: tool.into(),
-            budget: budget.to_str()?.parse().ok().filter(|n| *n <= TOTAL)?,
-            picks: picks(only)?,
+            budget: budget.to_str()?.parse().ok().filter(|n| *n <= total)?,
+            picks: picks(only, set.cases)?,
         })
     }
 }
 
 /// The questions to ask and where: every one on both accounts, or the `account/case` pairs
 /// named, in order, where a pair named twice is asked twice.
-fn picks(only: Option<&str>) -> Option<Vec<Pick>> {
+fn picks(only: Option<&str>, cases: &'static [Case]) -> Option<Vec<Pick>> {
     let Some(only) = only else {
         return Some(
-            CASES
+            cases
                 .iter()
                 .flat_map(|case| Route::ALL.map(|route| (route, case)))
                 .collect(),
@@ -160,26 +188,47 @@ fn picks(only: Option<&str>) -> Option<Vec<Pick>> {
             let (route, case) = pick.split_once('/')?;
             Some((
                 Route::ALL.into_iter().find(|known| known.name() == route)?,
-                CASES.iter().find(|known| known.name == case)?,
+                cases.iter().find(|known| known.name == case)?,
             ))
         })
         .collect()
 }
 
-/// A tool file: what the provider is told about `draw`, and nothing else.
+/// What the provider is told about `draw`, and nothing else.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ToolFile {
+struct Told {
     description: String,
     parameters: Map<String, Value>,
 }
 
-/// The two tools compared, in [`ARMS`] order.
-fn tools(file: &str) -> Option<[ToolSchema; 2]> {
-    let file: ToolFile = serde_json::from_str(file).ok()?;
-    let built_in = model_schemas(Origin::Kumo)
-        .into_iter()
-        .find(|tool| tool.name == DRAW)?;
+/// A tool for each account, where the product gives their models different ones.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Each {
+    chatgpt: Told,
+    #[serde(rename = "anthropic-key")]
+    key: Told,
+}
+
+/// A tool file: one tool for both accounts, or one for each under its name.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolFile {
+    One(Told),
+    Each(Each),
+}
+
+/// The two tools compared on `route`, in [`ARMS`] order: the one the product offers its model,
+/// and the file's.
+fn tools(file: &str, route: Route) -> Option<[ToolSchema; 2]> {
+    let file = match (serde_json::from_str(file).ok()?, route) {
+        (ToolFile::One(told), _) => told,
+        (ToolFile::Each(each), Route::ChatGpt) => each.chatgpt,
+        (ToolFile::Each(each), Route::AnthropicKey) => each.key,
+    };
+    let offered = fit_draw(model_schemas(Origin::Kumo), route.choice().as_ref());
+    let built_in = offered.into_iter().find(|tool| tool.name == DRAW)?;
     Some([
         built_in,
         ToolSchema {
@@ -213,11 +262,22 @@ impl Pair {
     }
 }
 
+/// Each account's two tools, in [`Route::ALL`] order.
+type Offers = [[ToolSchema; ARMS.len()]; Route::ALL.len()];
+
+fn offers(file: &str) -> Option<Offers> {
+    Some([
+        tools(file, Route::ChatGpt)?,
+        tools(file, Route::AnthropicKey)?,
+    ])
+}
+
 /// Every pick with both tools' requests.
-fn prepare(tools: &[ToolSchema; ARMS.len()], picks: &[Pick]) -> Option<Vec<Pair>> {
+fn prepare(offers: &Offers, picks: &[Pick]) -> Option<Vec<Pair>> {
     picks
         .iter()
         .map(|&(route, case)| {
+            let tools = &offers[route.index()];
             let body = |tool: &ToolSchema| encode(&request(case, route, tool.clone())?, route);
             Some(Pair {
                 case,
@@ -260,14 +320,14 @@ fn request(case: &Case, route: Route, tool: ToolSchema) -> Option<ModelRequest> 
         input,
         tools: vec![tool],
     };
-    if let Some(jpeg) = screen(case.given) {
+    if let Some((jpeg, ink)) = screen(case.given) {
         let geometry = Geometry {
             display: DISPLAY,
             picture: SCREEN_SIZE,
         };
         let jpeg = Jpeg::sealed(Zeroizing::new(jpeg), SCREEN_SIZE, None);
         request
-            .add_screen(&Screen::Picture(jpeg, None, geometry), true, Attached::Hold)
+            .add_screen(&Screen::Picture(jpeg, ink, geometry), true, Attached::Hold)
             .ok()?;
     }
     Some(request)
@@ -323,12 +383,13 @@ fn starting(given: Given) -> Stage {
     stage
 }
 
-/// The generated picture that goes with the question.
-fn screen(given: Given) -> Option<Vec<u8>> {
+/// The generated picture that goes with the question, and where the pointer went on it.
+fn screen(given: Given) -> Option<(Vec<u8>, Option<InkBounds>)> {
     match given {
         Given::Nothing | Given::Saved => None,
-        Given::Rows => row_screen(),
-        Given::Error => error_screen(),
+        Given::Rows => Some((row_screen()?, None)),
+        Given::Error => Some((error_screen()?, None)),
+        Given::Desk(desk) => desk_screen(desk),
     }
 }
 
@@ -689,7 +750,7 @@ impl Judged {
         page::figure(
             &caption,
             &drawn,
-            screen(pair.case.given).as_deref(),
+            screen(pair.case.given).as_ref().map(|(jpeg, _)| &**jpeg),
             self.refused.as_deref(),
         )
     }
@@ -716,10 +777,15 @@ fn judge(case: &Case, answer: &Answer) -> Judged {
                 Want::RowBoxed => vec!["row"],
                 Want::Said(words) => {
                     let said = answer.text.to_lowercase().contains(words);
-                    [(said, "words"), (answer.draws.is_empty(), "no-drawing")]
-                        .into_iter()
-                        .filter_map(|(right, name)| (!right).then_some(name))
-                        .collect()
+                    lacking([(said, "words"), (answer.draws.is_empty(), "no-drawing")])
+                }
+                Want::Marked(want) => decide::marked(want, &stage.puts(), &answer.text),
+                Want::Drawn(steps) => {
+                    let puts = stage.puts();
+                    lacking([
+                        (!puts.is_empty(), "drawing"),
+                        (puts.len() >= *steps, "steps"),
+                    ])
                 }
             };
             (!missing.is_empty()).then(|| format!("missing={}", missing.join(",")))
@@ -733,13 +799,19 @@ fn judge(case: &Case, answer: &Answer) -> Judged {
     }
 }
 
-/// The count's file, beside the Dev profile rather than in it, so neither a build, a new run
+/// The names of what an answer lacks, from each thing it should have and whether it has it.
+fn lacking<const N: usize>(checks: [(bool, &'static str); N]) -> Vec<&'static str> {
+    let lacks = checks.into_iter().filter(|(has, _)| !has);
+    lacks.map(|(_, name)| name).collect()
+}
+
+/// A set's count file, beside the Dev profile rather than in it, so neither a build, a new run
 /// folder nor an erased profile starts it again. Only a person deletes it, for a new approval.
-fn ledger_path() -> Option<PathBuf> {
+fn ledger_path(set: &Set) -> Option<PathBuf> {
     let lock = native_session_lock_path().ok()?;
     Some(
         lock.parent()?
-            .with_file_name(format!("{OBJECT_PREFIX}-draw-compare.ledger")),
+            .with_file_name(format!("{OBJECT_PREFIX}-{}.ledger", set.ledger)),
     )
 }
 
@@ -803,15 +875,15 @@ pub fn run(args: &[OsString]) -> u8 {
     let Ok(file) = std::fs::read_to_string(&ask.tool) else {
         return UNBUILT;
     };
-    let Some(tools) = tools(&file) else {
+    let Some(offers) = offers(&file) else {
         return UNBUILT;
     };
-    let Some(pairs) = prepare(&tools, &ask.picks) else {
+    let Some(pairs) = prepare(&offers, &ask.picks) else {
         return UNBUILT;
     };
     let (place, tool) = (place(), digest(&[file.as_bytes()]));
     let mut out = io::stdout().lock();
-    if ask.budget == 0 && dry(&tools, &pairs, place.as_deref(), &tool, &mut out).is_err() {
+    if ask.budget == 0 && dry(&offers, &pairs, place.as_deref(), &tool, &mut out).is_err() {
         return STOPPED;
     }
     let mut vault = match admitted_store()
@@ -850,10 +922,13 @@ pub fn run(args: &[OsString]) -> u8 {
     ) else {
         return Outcome::NoClient.code();
     };
-    let ledger = ledger_path()
+    let ledger = ledger_path(ask.set)
         .zip(place)
         .ok_or(Refused::Place)
-        .and_then(|(path, place)| Ledger::open(&path, &Grant { place, tool }, ask.budget));
+        .and_then(|(path, place)| {
+            let grant = Grant { place, tool };
+            Ledger::open(&path, &grant, ask.budget, ask.set.per_account)
+        });
     let ledger = match ledger {
         Ok(ledger) => ledger,
         Err(why) => {
@@ -876,20 +951,27 @@ pub fn run(args: &[OsString]) -> u8 {
 }
 
 fn dry(
-    tools: &[ToolSchema; ARMS.len()],
+    offers: &Offers,
     pairs: &[Pair],
     place: Option<&str>,
     tool: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let [built_in, file] = tools
-        .each_ref()
-        .map(|tool| tool.description.len() + tool.parameters.to_string().len());
     writeln!(
         out,
-        "summary planned={} built-in-bytes={built_in} file-bytes={file} result=dry",
+        "summary planned={} result=dry",
         pairs.len() * ARMS.len()
     )?;
+    for (route, tools) in Route::ALL.into_iter().zip(offers) {
+        let [built_in, file] = tools
+            .each_ref()
+            .map(|tool| tool.description.len() + tool.parameters.to_string().len());
+        writeln!(
+            out,
+            "summary account={} built-in-bytes={built_in} file-bytes={file}",
+            route.name()
+        )?;
+    }
     let place = place.unwrap_or("unknown");
     writeln!(out, "summary place={place} tool={tool}")
 }

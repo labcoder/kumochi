@@ -7,7 +7,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use kumochi_scene::display::{PaintWork, Prim, TextMeasure as _, WideMeasure};
 use kumochi_scene::geom::{Rect, Vec2};
 use kumochi_scene::layout::{DEFAULT_CANVAS, LayoutState, SurfaceGeometry, recover};
-use kumochi_scene::record::{Align, Rgb, Surface};
+use kumochi_scene::record::{Align, Rgb, Surface, Target};
 use kumochi_scene::theme::Theme;
 use kumochi_scene::{
     Admission, CallState, ErrorCode, Frame, GlobalBudget, Handle, Op, Others, Record,
@@ -86,7 +86,7 @@ impl Stage {
             let mut record = record.for_call(1, &call);
             if let (Record::Begin(begin), Bound::None) = (&mut record, &bound) {
                 if begin.surface == Surface::Screen {
-                    if !matches!(given, Given::Rows | Given::Error) {
+                    if !matches!(given, Given::Rows | Given::Error | Given::Desk(_)) {
                         return Err(CallError::NoScreenPicture.into());
                     }
                     screen::stamp(begin, SCREEN_SIZE, DISPLAY)?;
@@ -139,6 +139,36 @@ impl Stage {
                 .any(|op| matches!(op, Op::Highlight(mark) if mark.id == *id && boxes_row(mark)))
     }
 
+    /// Every step left on screen that put something, in the order drawn.
+    pub(super) fn puts(&self) -> Vec<Put> {
+        let steps = self.scenes.iter().flat_map(|scene| {
+            let screen = scene.header().surface == Surface::Screen;
+            let log = scene.recovery_log().iter();
+            log.filter_map(move |event| match event {
+                SceneEvent::Step { step, .. } => Some((screen, step)),
+                SceneEvent::Stop(_) => None,
+            })
+        });
+        steps
+            .filter(|(_, step)| step.put.iter().next().is_some())
+            .map(|(screen, step)| Put {
+                screen,
+                say: step.say.as_ref().map_or("", |say| say.as_str()).to_owned(),
+                marks: step
+                    .put
+                    .iter()
+                    .filter_map(|op| match op {
+                        Op::Highlight(mark) => match mark.target {
+                            Target::Box(bounds) => Some(bounds.map(f32::from)),
+                            Target::Anchor(_) => None,
+                        },
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// Commits a step, a new scene's first one with the drawings it replaces, and returns the
     /// scene's place.
     fn step(&mut self, bound: Bound, step: &Step) -> Result<usize, StepError> {
@@ -183,6 +213,14 @@ impl Stage {
         self.scenes.push(scene);
         Ok(at)
     }
+}
+
+/// A step that put something: where, what it said and the boxes its highlights mark, in the
+/// picture's pixels on the screen.
+pub(super) struct Put {
+    pub(super) screen: bool,
+    pub(super) say: String,
+    pub(super) marks: Vec<[f32; 4]>,
 }
 
 /// One scene laid out and at rest, as the shell would paint it with the brain's text widths.

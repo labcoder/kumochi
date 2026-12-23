@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::Route;
 
-/// The owner's approval for one comparison: every start, repeats and failures included.
+/// The owner's approval for the eight questions: every start, repeats and failures included.
 pub(super) const PER_ACCOUNT: u32 = 24;
 pub(super) const TOTAL: u32 = 48;
 const _: () = assert!(
@@ -55,12 +55,19 @@ pub(super) struct Ledger {
     started: [u32; Route::ALL.len()],
     /// What this run may still start.
     left: u32,
+    /// Each account's share of the approval.
+    per_account: u32,
 }
 
 impl Ledger {
     /// Opens the ledger at `path`, as granted or as earlier runs left it, for a run of at most
-    /// `budget` starts.
-    pub(super) fn open(path: &Path, grant: &Grant, budget: u32) -> Result<Self, Refused> {
+    /// `budget` starts, under an approval of `per_account` starts on each account.
+    pub(super) fn open(
+        path: &Path,
+        grant: &Grant,
+        budget: u32,
+        per_account: u32,
+    ) -> Result<Self, Refused> {
         let mut text = String::new();
         let file = OpenOptions::new()
             .read(true)
@@ -85,6 +92,7 @@ impl Ledger {
             file,
             started: [0; Route::ALL.len()],
             left: budget,
+            per_account,
         };
         for line in lines {
             let route = Route::ALL
@@ -98,7 +106,7 @@ impl Ledger {
 
     /// Whether both tools can still be asked one question on `route`.
     pub(super) fn has_pair(&self, route: Route) -> bool {
-        self.left >= 2 && self.started[route.index()] + 2 <= PER_ACCOUNT
+        self.left >= 2 && self.started[route.index()] + 2 <= self.per_account
     }
 
     /// The pairs `route` has had, in this run and before it.
@@ -112,7 +120,7 @@ impl Ledger {
     /// # Errors
     /// The count didn't reach the disk, so nothing may be sent.
     pub(super) fn start(&mut self, route: Route) -> io::Result<bool> {
-        if self.left == 0 || self.started[route.index()] >= PER_ACCOUNT {
+        if self.left == 0 || self.started[route.index()] >= self.per_account {
             return Ok(false);
         }
         self.left -= 1;
@@ -127,9 +135,9 @@ impl Ledger {
     pub(super) fn words(&self) -> String {
         let [chatgpt, key] = Route::ALL.map(|route| {
             let started = self.started[route.index()];
-            format!("{}={started}/{PER_ACCOUNT}", route.name())
+            format!("{}={started}/{}", route.name(), self.per_account)
         });
         let total: u32 = self.started.iter().sum();
-        format!("{chatgpt} {key} total={total}/{TOTAL}")
+        format!("{chatgpt} {key} total={total}/{}", self.per_account * 2)
     }
 }
