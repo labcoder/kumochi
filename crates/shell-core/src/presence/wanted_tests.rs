@@ -1098,6 +1098,8 @@ fn a_double_tap_from_a_seat_asks_for_a_new_task_wherever_the_box_is() {
         landing,
     };
     assert_eq!(step(Event::SeatedDoubleTap), Some(shown));
+    step(Event::Fullscreen(Primary::Fullscreen));
+    assert_eq!(step(Event::SeatedDoubleTap), None, "over a fullscreen app");
 
     let mut covered = Surfaces::default();
     covered.step(now, Event::Fullscreen(Primary::Fullscreen));

@@ -62,6 +62,47 @@ fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
     assert_eq!((admitted, late), (true, false));
 }
 
+/// Mutation: open either ask as one that has no lease.
+#[test]
+fn an_ask_whose_lease_ended_before_it_arrived_starts_no_opening() {
+    use crate::platform::shortcut::Lease;
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let ended = || {
+        let lease = Lease {
+            serial: 7,
+            epoch: 0,
+        };
+        PairedLease(lease, Session::detached(3, Incarnation(1)))
+    };
+    let position = Position::Center;
+    for ask in [
+        TypingAsk::OpenShortcut {
+            opening: 1,
+            position,
+            shortcut: ended(),
+        },
+        TypingAsk::NewTask {
+            opening: 1,
+            position,
+            shortcut: Some(ended()),
+        },
+    ] {
+        panel.ask(ask);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Unstarted(1)))
+        ));
+        assert_eq!(panel.opening.get(), None);
+    }
+}
+
 #[test]
 fn ending_the_panel_revokes_connections_before_the_window_fades() {
     use crate::platform::shell::connections::Visit;

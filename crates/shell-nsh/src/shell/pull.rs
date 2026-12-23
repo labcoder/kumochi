@@ -697,8 +697,8 @@ mod tests {
         let pulls = pulled(now);
         assert!(!pulls.dropped());
         pulls.step(PullInput::Landed(seat(4, 500.0)), now);
-        pulls.named(3, app("Mail"));
         pulls.named(4, app("Notes"));
+        pulls.named(3, app("Mail"));
         pulls.perched(Some(seat(6, 560.0)), now);
         assert!(pulls.dropped());
 
