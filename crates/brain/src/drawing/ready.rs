@@ -73,7 +73,6 @@ impl Drawing {
 
     /// A ready-wait tick passed: a held call that heard nothing since the last tick gets its result.
     pub(super) fn ready_wait(&mut self, out: &mut Output) {
-        self.redraw_wait(out);
         for at in 0..self.calls.len() {
             let call = &mut self.calls[at];
             if call.done || call.awaits.is_none() || mem::take(&mut call.heard) {
@@ -111,11 +110,9 @@ impl Drawing {
 
     /// A finished call waits for the shell, so the coordinator keeps the ready-wait timer ticking.
     pub fn holding(&self) -> bool {
-        self.redraw.is_some()
-            || self
-                .calls
-                .iter()
-                .any(|call| !call.done && call.awaits.is_some())
+        self.calls
+            .iter()
+            .any(|call| !call.done && call.awaits.is_some())
     }
 
     fn release(&mut self, at: usize, out: &mut Output) {

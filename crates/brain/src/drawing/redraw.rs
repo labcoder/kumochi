@@ -5,8 +5,6 @@ use kumochi_scene::record::Surface;
 
 use super::{Author, CallError, Drawing, Output, Pend, StepWait, Target, Wait, Write};
 
-const PAINT_WAIT_MS: u128 = 30_000;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RedrawPolicy {
     Legacy,
@@ -24,7 +22,6 @@ pub(super) struct Redraw {
     run: RunId,
     pub(super) successor: SceneId,
     originals: Vec<Original>,
-    ticks: u16,
 }
 
 impl Drawing {
@@ -98,14 +95,10 @@ impl Drawing {
         originals: Vec<Original>,
     ) {
         if !originals.is_empty() {
-            let tick = self.tuning.ready_wait.as_millis();
-            let ticks = u16::try_from(PAINT_WAIT_MS.div_ceil(tick) + 1)
-                .expect("the drawing readiness interval is bounded");
             self.redraw = Some(Redraw {
                 run,
                 successor,
                 originals,
-                ticks,
             });
         }
     }
@@ -148,17 +141,6 @@ impl Drawing {
         if let Some(redraw) = self.redraw.take_if(|redraw| matches(redraw.run)) {
             self.end_calls_in(redraw.successor, &CallError::Interrupted, out);
             self.clear_scenes(&[redraw.successor], out);
-        }
-    }
-
-    pub(super) fn redraw_wait(&mut self, out: &mut Output) {
-        let Some(redraw) = &mut self.redraw else {
-            return;
-        };
-        redraw.ticks -= 1;
-        if redraw.ticks == 0 {
-            let run = redraw.run;
-            self.cancel_redraw(Some(run), out);
         }
     }
 

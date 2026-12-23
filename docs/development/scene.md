@@ -2833,16 +2833,17 @@ When there is a spare slot and the painted, semantic and retained layout charges
 sets, the brain stores the successor as an ordinary scene with no clears. It pins the old
 scene IDs, revisions, cuts and authors, then clears just that set after the successor's first
 matching `StepShown`. `StepReady` does not authorize deletion. Before the clear is submitted,
-a refusal, Stop, disconnect or expired paint wait clears only the successor. After submission,
-the existing durable clear is owed; the redraw no longer rolls back the successor. If the
-process stops before the old clear commits, recovery may show both.
+a refusal, Stop or disconnect clears only the successor. A hidden host may not paint until
+it is visible again, so elapsed time alone leaves both drawings saved. After submission, the
+existing durable clear is owed; the redraw no longer rolls back the successor. If the process
+stops before the old clear commits, recovery may show both.
 
-Only one such redraw waits for first paint at a time. Four occupied slots, a redraw that
-can fit only when its prior drawings leave, and a replacement that must retire an unpainted
-speech-start step still use the existing same-write replacement below. This preserves the
-ordering of the speech promise and its final chunk, and redraws still work at full capacity.
-A late failure on that path can still lose the old drawing (OSC-1906). The visual hold is not
-a durable backup.
+Only one such redraw waits for first paint at a time. Another redraw while one is waiting,
+four occupied slots, a redraw that can fit only when its prior drawings leave, and a
+replacement that must retire an unpainted speech-start step still use the existing same-write
+replacement below. This preserves the ordering of the speech promise and its final chunk, and
+redraws still work at full capacity. A late failure on that path can still lose the old
+drawing (OSC-1906). The visual hold is not a durable backup.
 
 ### Bounded visual replacement
 

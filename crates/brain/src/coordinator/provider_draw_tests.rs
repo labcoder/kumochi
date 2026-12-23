@@ -5647,23 +5647,31 @@ fn a_spare_cloud_redraw_clears_its_original_on_first_paint_not_ready() {
 }
 
 #[test]
-fn a_spare_cloud_redraw_without_first_paint_expires_without_erasing_its_original() {
-    let scratch = Scratch::new("cloud-redraw-paint-timeout");
+fn a_spare_cloud_redraw_waits_for_first_paint_without_erasing_either_drawing() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-delayed-paint");
     let mut store = store(&scratch);
     let mut core = key_offered();
     let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
-    for _ in 0..30 {
+    for _ in 0..60 {
         let tick = core.handle(Input::ReadyWait).expect("drawing wait tick");
         assert_eq!(cleared_ids(&tick), []);
     }
-    let expired = core
-        .handle(Input::ReadyWait)
-        .expect("the final tick cancels the redraw");
-    assert_eq!(cleared_ids(&expired), [new]);
+    assert_eq!(saved_scene_ids(&store), [old, new]);
+
+    let shown = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: new,
+            index: 0,
+        }))
+        .expect("the successor finally paints");
+    assert_eq!(cleared_ids(&shown), [old]);
     store
-        .clear_scenes(&[new])
-        .expect("durable timed-out successor clear");
-    assert_eq!(saved_scene_ids(&store), [old]);
+        .clear_scenes(&[old])
+        .expect("persist only the old clear");
+    assert_eq!(saved_scene_ids(&store), [new]);
 }
 
 #[test]
