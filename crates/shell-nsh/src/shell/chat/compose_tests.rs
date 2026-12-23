@@ -545,6 +545,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             slot: Some(kumo_box(&shell)),
             held: None,
             held_for: None,
+            held_pictured: false,
             given_back: None,
             drawing_notice: None,
             image: None,
@@ -1007,6 +1008,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             slot: Some(kumo_box(&chat.shell)),
             held: None,
             held_for: None,
+            held_pictured: false,
             given_back: None,
             drawing_notice: None,
             image: None,
@@ -1065,6 +1067,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         slot: None,
         held: None,
         held_for: None,
+        held_pictured: false,
         given_back: None,
         drawing_notice: None,
         image: None,
@@ -3667,6 +3670,7 @@ next"
                 why: FallbackReason::Outage,
                 from: ChatGpt,
                 model: ModelName::new("Qwen").expect("name"),
+                without_screen: false,
             };
             opened.paged(vec![
                 event(2, line),

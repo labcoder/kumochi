@@ -278,8 +278,6 @@ pub(super) struct Boxes {
     dropped: Rc<RefCell<Vec<Permit>>>,
     /// The hold custody retired, until the shell carries it out (`Shell::carry_out`).
     pub(super) retired: Option<Retirement>,
-    /// Where the newest lost hold's words went, and what the peek said of them.
-    lost: Option<(SlotKey, Text)>,
     /// What the peek says next of a hold's words that came back to the box.
     spoken: Option<Text>,
 }
@@ -301,14 +299,13 @@ impl Boxes {
     /// What to say of `slot`'s draft while it is words that came back, untouched: what became of a
     /// lost hold, or why the brain turned the turn down.
     pub(super) fn given_back(&self, slot: SlotKey) -> Option<Said> {
+        let pictured = self.custody.given_back_pictured(slot);
         Some(match self.custody.given_back(slot)? {
-            // shortcut: a newer loss elsewhere takes the picture's half of an older one's line;
-            // keep one per slot if that bites.
-            Back::Hold => (self.lost)
-                .filter(|(lost, _)| *lost == slot)
-                .map_or(Text::HoldLostRestored, |(_, says)| says)
-                .into(),
+            Back::Hold => spoken_says(pictured).into(),
+            Back::Restored => Text::PictureNotKept.into(),
+            Back::Turn(Some(reason)) if pictured => Said::ErrorPictured(reason),
             Back::Turn(Some(reason)) => Said::Error(reason),
+            Back::Turn(None) if pictured => Text::TurnNotSentPictured.into(),
             Back::Turn(None) => Text::TurnNotSent.into(),
         })
     }
@@ -464,12 +461,18 @@ impl super::Chat {
             Target::Task(thread) => SlotKey::Task(thread),
             Target::New => return,
         };
+        let pictured = says == Text::HoldLostRestoredPictured;
         let mut m = self.0.borrow_mut();
+        let custody = &mut m.compose.boxes.custody;
+        let write = custody.spoken_home(slot, words, to);
+        if pictured {
+            custody.picture_lost(slot);
+        }
         let told = custody::Told::Spoken {
             slot,
             why: custody::Why::DeliveryUnknown,
-            write: (m.compose.boxes.custody).spoken_home(slot, words, to),
-            pictured: says == Text::HoldLostRestoredPictured,
+            write,
+            pictured,
         };
         m.box_told(vec![told]);
         m.refresh();
@@ -633,7 +636,6 @@ impl Model {
                     pictured,
                 } => {
                     let says = spoken_says(pictured);
-                    self.compose.boxes.lost = Some((slot, says));
                     // The loss told the peek itself, before the pair went.
                     let shown = self.compose.boxes.custody.box_slot() == Some(slot);
                     if shown && why == custody::Why::NotSent {

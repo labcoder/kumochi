@@ -302,6 +302,9 @@ pub struct FellBack {
     pub(crate) why: kumochi_protocol::message::FallbackReason,
     pub(crate) from: kumochi_protocol::message::ConnectionKind,
     pub(crate) model: kumochi_protocol::message::ModelName,
+    /// Its hold's screenshot didn't go with it.
+    #[serde(default)]
+    pub(crate) without_screen: bool,
 }
 
 /// An event to append. Its `Debug` shows only the kind, so a log line can't carry content.

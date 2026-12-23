@@ -236,6 +236,7 @@ texts! {
     ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
     TurnNotSent => "turn-not-sent",
+    TurnNotSentPictured => "turn-not-sent-pictured",
     TurnUnsentKept => "turn-unsent-kept",
     TurnDeliveryUnknown => "turn-delivery-unknown",
     TurnUnsentRestore => "turn-unsent-restore",
@@ -540,6 +541,8 @@ texts! {
     ChatTurnsLeftOut => "chat-turns-left-out",
     ChatOlderLeftOut => "chat-older-left-out",
     ChatFellBack => "chat-fell-back",
+    ChatFellBackNoScreen => "chat-fell-back-no-screen",
+    PeekLocalAnswering => "peek-local-answering",
     FellBackSignInUnusable => "fell-back-sign-in-unusable",
     FellBackNoAnthropicKey => "fell-back-no-anthropic-key",
     FellBackPlanUnavailable => "fell-back-plan-unavailable",
@@ -589,6 +592,7 @@ texts! {
     VoiceRemove => "voice-remove",
     VoiceDownloadOffline => "voice-download-offline",
     VoiceMicrophone => "voice-microphone",
+    VoiceMicrophoneHelp => "voice-microphone-help",
     VoiceMicrophoneDefault => "voice-microphone-default",
     VoiceMicrophoneUnknown => "voice-microphone-unknown",
     VoiceMicrophoneUnavailable => "voice-microphone-unavailable",
@@ -637,6 +641,7 @@ texts! {
     HoldLostRestored => "hold-lost-restored",
     HoldLostPictured => "hold-lost-pictured",
     HoldLostRestoredPictured => "hold-lost-restored-pictured",
+    PictureNotKept => "picture-not-kept",
     ScreenNotIncludedModel => "screen-not-included-model",
     ScreenNotIncludedNotReady => "screen-not-included-not-ready",
     ScreenNotIncludedNothingThere => "screen-not-included-nothing-there",
@@ -706,6 +711,7 @@ texts! {
     SettingsWorkingQuitWarningHelp => "settings-working-quit-warning-help",
     SettingsOpenAtLoginWindows => "settings-open-at-login-windows",
     SettingsOpenAtLoginMacos => "settings-open-at-login-macos",
+    SettingsOpenAtLoginHelp => "settings-open-at-login-help",
     SettingsLoginRefusedWindows => "settings-login-refused-windows",
     SettingsLoginRefusedMacos => "settings-login-refused-macos",
     SettingsLoginStartupApps => "settings-login-startup-apps",
@@ -718,6 +724,7 @@ texts! {
     RenameBusy => "rename-busy",
     SettingsUnavailable => "settings-unavailable",
     SettingsNotSaved => "settings-not-saved",
+    SettingsRowNotSaved => "settings-row-not-saved",
     SettingsSaveHelp => "settings-save-help",
     SettingsFieldSaved => "settings-field-saved",
     SettingsFieldUnsaved => "settings-field-unsaved",
@@ -1538,12 +1545,12 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    /// `why` a cloud model couldn't take a turn, and the `model` that did.
-    pub fn fell_back(&self, why: &str, model: &str) -> String {
+    /// `why` a cloud model couldn't take a turn and the `model` that did, in `text`'s words.
+    pub fn fell_back(&self, text: Text, why: &str, model: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("why", why);
         args.set("model", model);
-        self.format(Text::ChatFellBack.id(), Some(&args))
+        self.format(text.id(), Some(&args))
     }
 
     pub fn frame_rate(&self, fps: f64) -> String {
