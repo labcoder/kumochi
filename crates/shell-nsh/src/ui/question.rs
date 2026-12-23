@@ -108,7 +108,14 @@ pub(crate) fn content(
                 .style_when(large_text, Styled::flex_wrap)
                 .justify_end()
                 .gap(px(8.0))
-                .child(action(cancel_label, Kind::Secondary, || false, close).element_ref(&cancel))
-                .child(action(answer, Kind::Destructive, held, confirm)),
+                .child(
+                    action(cancel_label.clone(), Kind::Secondary, || false, close)
+                        .accessibility_label(cancel_label)
+                        .element_ref(&cancel),
+                )
+                .child(
+                    action(answer.clone(), Kind::Destructive, held, confirm)
+                        .accessibility_label(answer),
+                ),
         )
 }
