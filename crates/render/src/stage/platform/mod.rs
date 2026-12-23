@@ -3,7 +3,7 @@
 //! thread, the surface wgpu makes on it, the alpha mode it composites with and the step that
 //! configures it; whether the system removed a device, and the watch that wakes the stage thread
 //! when a device finished its work or is gone; the stage thread's host: its wake, timer and wait,
-//! its messages, the refresh, and the host window; DirectWrite's or Core Text's shaping for the
+//! its messages, the refresh, the heaps' give-back, and the host window; DirectWrite's or Core Text's shaping for the
 //! owner side's measure; and the label raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
 
@@ -45,7 +45,7 @@ pub(crate) const RETIRE_PROOF_GRACE: Duration =
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use self::host::Window;
 #[cfg(not(windows))]
-pub(crate) use self::host::{dispatch, refresh};
+pub(crate) use self::host::{dispatch, give_back, refresh};
 #[cfg(target_os = "macos")]
 pub use self::macos::retire_all;
 #[cfg(target_os = "macos")]
@@ -63,7 +63,7 @@ pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, sw
 #[cfg(windows)]
 pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 #[cfg(windows)]
-pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
+pub(crate) use self::windows::{Signal, Timer, Window, dispatch, give_back, refresh, wait};
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::limits::{LABEL_HALO, LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH, label_cell};
@@ -570,6 +570,11 @@ mod host {
     /// Nothing: no window exists to note anything.
     pub(crate) fn dispatch() -> Seen {
         Seen::default()
+    }
+
+    /// Nothing: only Windows' heaps were measured holding what a drawing freed.
+    pub(crate) fn give_back() -> bool {
+        false
     }
 
     /// None: there is no compositor to read.

@@ -16,11 +16,13 @@ use super::{
     GpuFailure, HoldPaint, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened,
     Outcome, Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission,
     Surface, Swap, Tick, View, Visibility, Warm, extent,
-    platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
+    platform::{Signal, Timer, Window, Woke, dispatch, give_back, refresh, wait},
     ring,
     show::Geometry,
 };
-use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, MAX_LABEL_SCALE, PICTURES, UPLOADED, WARM_IDLE};
+use crate::limits::{
+    GIVE_BACK_AFTER, GPU_BUDGET, MAX_IN_FLIGHT, MAX_LABEL_SCALE, PICTURES, UPLOADED, WARM_IDLE,
+};
 
 /// What a turn leaves for the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +87,7 @@ pub(crate) enum Step {
     Hide,
     Release,
     Destroy,
+    GiveBack,
 }
 
 /// A test's change to the window, and the step it is made at.
@@ -156,6 +159,9 @@ pub(crate) struct Stage {
     /// Until when the owner's warm holds the device and the raster with no host: [`WARM_IDLE`]
     /// past the last warm or the last host, whichever is later. None while cold.
     warm: Option<Instant>,
+    /// When a stage that let everything go asks the system to take back the freed memory:
+    /// [`GIVE_BACK_AFTER`] past the last let-go. A stage in use again by then doesn't ask.
+    give_back: Option<Instant>,
     slept: bool,
     cut_short: bool,
     sink: Box<dyn EventSink>,
@@ -215,6 +221,7 @@ impl Stage {
             family,
             wanted: None,
             warm: None,
+            give_back: None,
             slept: false,
             cut_short: false,
             sink,
@@ -262,7 +269,7 @@ impl Stage {
                     request,
                     host,
                     open,
-                }) => self.open(request, host, open),
+                }) => self.open(request, host, open, clock()),
                 Ok(Control::Restack { request, host, to }) => self.restack(request, host, to),
                 Ok(Control::Exclude {
                     request,
@@ -275,7 +282,7 @@ impl Stage {
                     lease,
                 }) => self.restore(request, host, lease),
                 Ok(Control::Retire { request, host }) => {
-                    self.retire(request, host);
+                    self.retire(request, host, clock());
                     if let Some(until) = self.finish_retire(clock) {
                         return Turn::Idle(Some(until));
                     }
@@ -310,7 +317,8 @@ impl Stage {
         }
         if !self.cut_short {
             self.tick(clock());
-            self.observe();
+            self.observe(clock());
+            self.give_back(clock());
         }
         if self.cut_short {
             return Turn::End;
@@ -321,6 +329,7 @@ impl Stage {
             self.show.next_expiry(),
             retry,
             self.warm.filter(|_| !self.held()),
+            self.give_back.filter(|_| self.unheld()),
         ];
         Turn::Idle(due.into_iter().flatten().min())
     }
@@ -347,7 +356,7 @@ impl Stage {
     /// Reads the device as the turn goes idle, after any frame's answer: the read that proves
     /// its rest, or finds it lost with nothing sent. A loss ends the host. Rest proved only now,
     /// as after an open whose refused configure had handed work, reaps a device no host holds.
-    fn observe(&mut self) {
+    fn observe(&mut self, now: Instant) {
         let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
@@ -358,7 +367,7 @@ impl Stage {
             self.end(HostEnd::Device);
             self.shed();
         } else if proved {
-            self.reap();
+            self.reap(now);
         }
     }
 
@@ -411,7 +420,7 @@ impl Stage {
         }
     }
 
-    fn open(&mut self, request: RequestId, host: HostId, open: Open) {
+    fn open(&mut self, request: RequestId, host: HostId, open: Open, now: Instant) {
         // The handle opens only once the last host is proved gone, so this answers what it leaves.
         let result = match self.live {
             Some(_) => Err(OpenFailure {
@@ -420,7 +429,7 @@ impl Stage {
             }),
             None => self.make(host, open),
         };
-        self.reap();
+        self.reap(now);
         self.post(Report::Opened {
             request,
             host,
@@ -509,13 +518,19 @@ impl Stage {
     /// one. A stranded device goes once the stage holds no surface of it, and its drop retains
     /// it. A healthy device whose rest isn't proved stays. With no host and no warm, the mesh's
     /// reservations and a made label raster go too, whatever the device does; the next open makes
-    /// them again, and a refused raster stays refused.
-    fn reap(&mut self) {
-        let unheld = self.warm.is_none() && !self.held();
+    /// them again, and a refused raster stays refused. An unheld stage that let a device go asks
+    /// for the freed memory back [`GIVE_BACK_AFTER`] past `now`.
+    fn reap(&mut self, now: Instant) {
+        let unheld = self.unheld();
         let bare = self.bare();
-        self.gpu
-            .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()) || (bare && gpu.stranded()));
+        let gone = self
+            .gpu
+            .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()) || (bare && gpu.stranded()))
+            .is_some();
         if unheld {
+            if gone {
+                self.give_back = Some(now + GIVE_BACK_AFTER);
+            }
             self.mesh.release();
             self.plates.release();
             if let Labels::Ready(_) = self.raster {
@@ -559,8 +574,23 @@ impl Stage {
             self.warm = Some(now + WARM_IDLE);
         } else if self.warm.is_some_and(|until| until <= now) {
             self.warm = None;
-            self.reap();
+            self.reap(now);
         }
+    }
+
+    /// Once it is due, asks the system to take back the memory a let-go device freed, unless the
+    /// stage is in use again: its next let-go sets a new time.
+    fn give_back(&mut self, now: Instant) {
+        if self.give_back.take_if(|at| *at <= now).is_some() && self.unheld() {
+            #[cfg(test)]
+            step(Step::GiveBack);
+            give_back();
+        }
+    }
+
+    /// Whether neither a warm, a host nor an uploaded geometry holds the device.
+    fn unheld(&self) -> bool {
+        self.warm.is_none() && !self.held()
     }
 
     /// Whether a host or an uploaded geometry holds the device.
@@ -649,7 +679,7 @@ impl Stage {
     }
 
     /// A retire for a host the stage holds no window for touches nothing and answers gone.
-    fn retire(&mut self, request: RequestId, host: HostId) {
+    fn retire(&mut self, request: RequestId, host: HostId, now: Instant) {
         if let Some(mut live) = self.live.take_if(|live| live.id == host) {
             self.prepare_teardown(&mut live);
             #[cfg(test)]
@@ -657,7 +687,7 @@ impl Stage {
             self.live = Some(live);
             self.retiring = Some(request);
         } else {
-            self.retired(request, host, true);
+            self.retired(request, host, true, now);
         }
     }
 
@@ -679,7 +709,7 @@ impl Stage {
         if gone {
             self.live = None;
         }
-        self.retired(request, host, gone);
+        self.retired(request, host, gone, clock());
         None
     }
 
@@ -687,8 +717,8 @@ impl Stage {
         clippy::fn_params_excessive_bools,
         reason = "the retire receipt carries the platform's yes-or-no proof"
     )]
-    fn retired(&mut self, request: RequestId, host: HostId, gone: bool) {
-        self.reap();
+    fn retired(&mut self, request: RequestId, host: HostId, gone: bool, now: Instant) {
+        self.reap(now);
         self.post(Report::Retired {
             request,
             host,

@@ -10,7 +10,7 @@ use super::turn::{
 };
 use crate::{
     Event, EventSink, Gpu, HostEnd, Report, RequestId,
-    limits::WARM_IDLE,
+    limits::{GIVE_BACK_AFTER, WARM_IDLE},
     stage::{Control, Step, TRACE, Turn, Warm, Woke},
 };
 
@@ -94,9 +94,58 @@ fn a_warm_stage_with_no_host_goes_cold_once_its_idle_has_passed() {
             Turn::Idle(Some(start + WARM_IDLE)),
             true,
             false,
-            Turn::Idle(None)
+            Turn::Idle(Some(start + WARM_IDLE + GIVE_BACK_AFTER))
         ),
-        "held until the end it wakes for, then let go with nothing left due"
+        "held until the end it wakes for, then let go with only the give-back left due"
+    );
+}
+
+/// A stage gone cold asks once for the memory its device freed, a while after letting it go.
+/// Mutations: never ask; ask as the device goes; ask on every later turn.
+#[test]
+fn a_stage_gone_cold_asks_once_for_its_freed_memory_back() {
+    let mut rig = rig();
+    let start = Instant::now();
+    warm_at(&mut rig, start);
+    let due = start + WARM_IDLE + GIVE_BACK_AFTER;
+    trace();
+    rig.stage.turn(&|| start + WARM_IDLE);
+    rig.stage.turn(&|| start + JUST_SHORT + GIVE_BACK_AFTER);
+    let early = traced();
+    trace();
+    let asked = [rig.stage.turn(&|| due), rig.stage.turn(&|| due)];
+    assert_eq!(
+        (early, asked, traced()),
+        (vec![], [Turn::Idle(None); 2], vec![Step::GiveBack]),
+        "asked at its time, once, with nothing left due"
+    );
+}
+
+/// A stage warmed again before the give-back is due doesn't ask while it's in use; the next time
+/// it goes cold it does. Mutation: ask while warm.
+#[test]
+fn a_stage_in_use_again_asks_only_after_it_next_goes_cold() {
+    let mut rig = rig();
+    let start = Instant::now();
+    warm_at(&mut rig, start);
+    rig.stage.turn(&|| start + WARM_IDLE);
+    let again = start + WARM_IDLE + GIVE_BACK_AFTER / 2;
+    let warmed = warm_at(&mut rig, again);
+    trace();
+    rig.stage.turn(&|| start + WARM_IDLE + GIVE_BACK_AFTER);
+    let while_warm = traced();
+    trace();
+    let cold = rig.stage.turn(&|| again + WARM_IDLE);
+    rig.stage.turn(&|| again + WARM_IDLE + GIVE_BACK_AFTER);
+    assert_eq!(
+        (warmed, while_warm, cold, traced()),
+        (
+            Turn::Idle(Some(again + WARM_IDLE)),
+            vec![],
+            Turn::Idle(Some(again + WARM_IDLE + GIVE_BACK_AFTER)),
+            vec![Step::GiveBack]
+        ),
+        "not while warm, then once after the second let-go"
     );
 }
 
