@@ -1304,6 +1304,7 @@ fn recovery_settings(main_thread: ThreadId) -> kumochi_protocol::message::Settin
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     }
 }
 

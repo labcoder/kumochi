@@ -384,8 +384,10 @@ fn spoken() -> Coordinator {
         generation: kumochi_protocol::message::OutputGeneration(1),
     })
     .expect("never stale");
-    core.handle(Input::SpokenReplies { loaded: true })
-        .expect("never stale");
+    core.handle(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    })
+    .expect("never stale");
     core.handle(Input::Turn {
         turn: 1,
         thread: None,
@@ -1342,8 +1344,10 @@ fn a_stopped_runs_refusal_still_carries_its_reason() {
                 generation: kumochi_protocol::message::OutputGeneration(1),
             })
             .expect("never stale");
-            core.handle(Input::SpokenReplies { loaded: true })
-                .expect("never stale");
+            core.handle(Input::SpokenReplies {
+                language: Some(kumochi_protocol::message::SpokenLanguage::English),
+            })
+            .expect("never stale");
         }
         let effects = core
             .handle(Input::Turn {

@@ -608,6 +608,7 @@ mod tests {
             view: VoiceView {
                 speech_input: PartState::Ready,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             },
         };
         shell.apply(LinkEvent::Settings {
@@ -700,6 +701,7 @@ mod tests {
             view: VoiceView {
                 speech_input: PartState::NotInstalled,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             },
         });
         shell.owed.clear();

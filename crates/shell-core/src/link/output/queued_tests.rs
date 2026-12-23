@@ -77,6 +77,7 @@ fn settings_modes() -> (SettingsView, SettingsView) {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     };
     let on = SettingsView {
         talk_back: true,

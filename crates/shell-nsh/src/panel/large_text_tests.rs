@@ -1611,6 +1611,45 @@ fn microphone_moves(page: &mut Saving) {
     }
 }
 
+/// Saves and refuses every setting of Voice, on the page with the other languages' rows if given.
+fn voice_saves(page: &mut Saving, with_languages: Option<VoiceDisplay>) {
+    let languages = with_languages.is_some();
+    if let Some(voice) = with_languages {
+        page.show(|s| s.voice = Some(Arc::new(voice)));
+        page.rest = page.places();
+    }
+    for (words, pending, error, idle) in [
+        (SAVING, true, None, SttUnload::Kept),
+        (
+            REFUSED,
+            false,
+            Some(ErrorKey::SettingsRefused.into()),
+            SttUnload::Kept,
+        ),
+        ("After 15 minutes", false, None, SttUnload::After15Min),
+    ] {
+        page.check_said(words, move |s| {
+            let voice = Arc::make_mut(s.voice.as_mut().expect("offered"));
+            voice.saves(Preference {
+                choice: Some(idle),
+                pending,
+                error,
+                ..Preference::default()
+            });
+        });
+        let saving = page.words().iter().filter(|text| *text == SAVING).count();
+        let rows = 4 + usize::from(languages);
+        assert_eq!(saving, if pending { rows } else { 0 }, "every row of Voice");
+    }
+    microphone_moves(page);
+    if languages {
+        page.check_said(&catalog().get(Text::VoiceLanguageHelp), |s| {
+            let voice = Arc::make_mut(s.voice.as_mut().expect("offered"));
+            voice.languages.as_mut().expect("offered").voice_missing = false;
+        });
+    }
+}
+
 /// A save answered within 200 ms never shows, neither over the help nor over an earlier refusal,
 /// which goes only with the answer. A refusal shows at once.
 #[test]
@@ -1865,26 +1904,11 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
         });
         found.append(&mut page.faults);
 
-        let mut page = Saving::open(Section::Voice, width, scale);
-        for (words, pending, error, idle) in [
-            (SAVING, true, None, SttUnload::Kept),
-            (REFUSED, false, refused(), SttUnload::Kept),
-            ("After 15 minutes", false, None, SttUnload::After15Min),
-        ] {
-            page.check_said(words, move |s| {
-                let voice = Arc::make_mut(s.voice.as_mut().expect("offered"));
-                voice.saves(Preference {
-                    choice: Some(idle),
-                    pending,
-                    error,
-                    ..Preference::default()
-                });
-            });
-            let saving = page.words().iter().filter(|text| *text == SAVING).count();
-            assert_eq!(saving, if pending { 4 } else { 0 }, "every row of Voice");
+        for shown in [None, Some(VoiceDisplay::with_languages())] {
+            let mut page = Saving::open(Section::Voice, width, scale);
+            voice_saves(&mut page, shown);
+            found.append(&mut page.faults);
         }
-        microphone_moves(&mut page);
-        found.append(&mut page.faults);
     }
     assert!(
         found.is_empty(),

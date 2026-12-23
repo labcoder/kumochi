@@ -893,12 +893,16 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
-  mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
+  mixed pair first. The settings exchanges still carry only name and length in a recording.
   `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
   `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
   ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
   `SettingsOp::ListLocalModels` appends tag 26, and `ControlToShell::LocalModels` (52) answers the last
   one with what the server at its address lists, or why that wasn't read.
+  `SettingsOp::SetSpokenLanguage` appends tag 27, and `SettingsView.spoken_language` follows the help
+  instructions. `VoiceView.multilingual` follows the two parts it had, and is empty where the brain
+  can't offer that voice. Recordings keep `VoiceView`'s payload, so their format is now `KTAP`
+  version 4, and `pipe-dump` refuses an older file at its header.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

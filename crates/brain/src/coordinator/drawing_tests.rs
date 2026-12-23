@@ -179,6 +179,7 @@ fn a_committed_step_s_say_is_spoken_and_its_failed_scene_drops_it() {
                 segment,
                 rate: 24_000,
                 text: "Look here.".into(),
+                language: kumochi_protocol::message::SpokenLanguage::English,
             },
             Effect::Credit {
                 run: R,
@@ -592,7 +593,10 @@ fn only_the_unassigned_drawing_line_has_a_range_hint_in_plain_narration() {
         let mut core = super::fresh();
         core.register_queued_output(24_000, OutputGeneration(1), Narration::Plain)
             .unwrap();
-        core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+        core.handle(Input::SpokenReplies {
+            language: Some(kumochi_protocol::message::SpokenLanguage::English),
+        })
+        .unwrap();
         core.handle(Input::Turn {
             turn: 1,
             thread: None,
@@ -862,6 +866,7 @@ fn whole_scene_speech_crossing(route: SceneRemoval, speech: SpeechAtRemoval) {
         segment: SegmentId(segment),
         rate: 24_000,
         text: text.to_owned().into(),
+        language: kumochi_protocol::message::SpokenLanguage::English,
     };
     let key = |segment| SpeechDispatch {
         run: R,
