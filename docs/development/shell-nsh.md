@@ -4507,13 +4507,15 @@ control through cleanup and result disposal or transfer: retirement alone does n
 disposal. No file is read and no attachment is authorized by this request.
 
 On Windows (`file_requests::pick_owned`) the dialog runs on a thread of its own, over the exact
-window that asked. The thread checks just before it shows that the window is still its thread's, and
-answers as cancelled when it isn't. The dialog is modal and Kumochi never closes it from outside: the
-close step a ticket registers does nothing here, and a choice revoked while the dialog is up is
-dropped when it returns. So a caller keeps the window alive while it waits. Quitting doesn't wait for
-the thread. The picked file isn't added to Windows' recent files. A failed dialog logs its HRESULT
-only. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged only
-after the dialog is released.
+window that asked. Just before it shows, the thread checks that the window is still its thread's and
+that the choice wasn't revoked, as closing the window does, and answers as cancelled otherwise. A
+window that closes in the instant after that check is an accepted limit. The dialog is modal and
+Kumochi never closes it from outside: the close step a ticket registers does nothing here, and a
+choice revoked while the dialog is up is dropped when it returns. So a caller keeps the window alive
+while it waits. Quitting doesn't wait for the thread. The picked file isn't added to Windows' recent files. A failed dialog logs its HRESULT
+only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
+COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
+only after the dialog is released.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.

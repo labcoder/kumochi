@@ -7698,7 +7698,7 @@ index ad903ef..7429f8d 100644
          /// The root a test window's `WM_SIZE` looks under, and the opacity
          /// its view 2 had at each one ([`observe_sizes`]).
 diff --git a/src/system.rs b/src/system.rs
-index 0d6d907..7f5b318 100644
+index 0d6d907..879013a 100644
 --- a/src/system.rs
 +++ b/src/system.rs
 @@ -1,3 +1,4 @@
@@ -7874,6 +7874,15 @@ index 0d6d907..7f5b318 100644
  /// The text scale of `TextScaleFactor` (percent; unset means 100). Values
  /// outside the range Settings offers are ignored.
  fn text_scale(percent: Option<u32>) -> f32 {
+@@ -774,7 +830,7 @@ fn open_url_later(surface: &Rc<Surface>, id: u32, url: &str) {
+     let spawned = std::thread::Builder::new()
+         .name("nsh-open-url".into())
+         .spawn(move || {
+-            let opened = crate::file_requests::with_com(|| open_url(&url)).unwrap_or_else(|e| {
++            let opened = crate::file_requests::with_com(|| Ok(open_url(&url))).unwrap_or_else(|e| {
+                 log::debug!("windows: no COM for opening a URL: {e}");
+                 open_url(&url)
+             });
 @@ -810,7 +866,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
      match command {
          Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
@@ -13094,7 +13103,7 @@ index f51d4f2..597029e 100644
          || state.style.blend_mode != BlendMode::Normal
          || has_backdrop_filter(&state)
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 59b6821..0495d07 100644
+index 59b6821..998276d 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -1,3 +1,4 @@
@@ -13138,7 +13147,7 @@ index 59b6821..0495d07 100644
          },
      },
      core::{HRESULT, HSTRING, PCWSTR, w},
-@@ -41,8 +43,102 @@ use windows::{
+@@ -41,8 +43,104 @@ use windows::{
  
  use crate::surface::Surface;
  
@@ -13167,9 +13176,9 @@ index 59b6821..0495d07 100644
 +            let Some(running) = ticket.start(&backend, || {}) else {
 +                return;
 +            };
-+            let picked = with_com(|| pick_path(&owner, ticket.dialog())).and_then(|path| path);
-+            if let Err(e) = &picked {
-+                log::warn!("the file dialog failed: HRESULT {:#010x}", e.code().0);
++            let picked = with_com(|| pick_path(&owner, &ticket));
++            if let Err(code) = &picked {
++                log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
 +            }
 +            running.finish(picked.map_err(|_| String::new()));
 +        });
@@ -13203,9 +13212,11 @@ index 59b6821..0495d07 100644
 +    }
 +}
 +
-+/// The file picked in a dialog over `owner`; none when it was cancelled or `owner` is gone. It adds
-+/// nothing to the system's recent files (Modified for Kumochi).
-+fn pick_path(owner: &Owner, request: &OpenDialog) -> windows::core::Result<Option<PathBuf>> {
++/// The file picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
++/// the choice was revoked before the dialog showed, as closing its window does. It adds nothing to
++/// the system's recent files (Modified for Kumochi).
++fn pick_path(owner: &Owner, ticket: &PickTicket) -> windows::core::Result<Option<PathBuf>> {
++    let request = ticket.dialog();
 +    // SAFETY: COM calls on a dialog this thread owns until it returns.
 +    unsafe {
 +        let dialog: IFileOpenDialog =
@@ -13220,7 +13231,7 @@ index 59b6821..0495d07 100644
 +            request.directory.as_ref(),
 +            &request.filters,
 +        )?;
-+        let Some(owner) = owner.hwnd() else {
++        let Some(owner) = owner.hwnd().filter(|_| !ticket.control().revoked()) else {
 +            return Ok(None);
 +        };
 +        if !show(&dialog, owner)? {
@@ -13241,7 +13252,12 @@ index 59b6821..0495d07 100644
      let mut control = None;
      surface.control(|c| control = Some(c.clone()));
      let Some(control) = control else { return };
-@@ -57,21 +153,36 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
+@@ -53,25 +151,44 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
+     let spawned = std::thread::Builder::new()
+         .name("nsh-paths".into())
+         .spawn(move || {
+-            let answer = with_com(|| answer(id, HWND(owner as *mut _), &request))
++            let answer = with_com(|| Ok(answer(id, HWND(owner as *mut _), &request)))
                  .unwrap_or_else(|e| EventPayload::file_failed(id, e.message()));
              control.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
          });
@@ -13261,8 +13277,8 @@ index 59b6821..0495d07 100644
      }
  }
  
- /// Runs `f` in a single-threaded COM apartment of this thread.
- pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
+-/// Runs `f` in a single-threaded COM apartment of this thread.
+-pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
 -    // SAFETY: COM is initialized for this thread and uninitialized after
 -    // `f`, which released every interface it made.
 -    unsafe {
@@ -13270,6 +13286,9 @@ index 59b6821..0495d07 100644
 -        let result = f();
 -        CoUninitialize();
 -        Ok(result)
++/// Runs `f` in a single-threaded COM apartment of this thread. A failure leaves as its code alone:
++/// an `Error` can hold a COM object, which must go before the apartment does (Modified for Kumochi).
++pub(crate) fn with_com<T>(f: impl FnOnce() -> windows::core::Result<T>) -> Result<T, HRESULT> {
 +    /// Uninitializes even when `f` panics (Modified for Kumochi).
 +    struct Apartment;
 +    impl Drop for Apartment {
@@ -13278,15 +13297,18 @@ index 59b6821..0495d07 100644
 +            // made.
 +            unsafe { CoUninitialize() }
 +        }
-     }
++    }
 +    // SAFETY: initializes COM for this thread; the guard undoes it.
-+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
++    let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
++    if started.is_err() {
++        return Err(started);
+     }
 +    let _apartment = Apartment;
-+    Ok(f())
++    f().map_err(|e| e.code())
  }
  
  fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
-@@ -83,8 +194,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+@@ -83,8 +200,8 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
          FileRequest::OpenPath(path) => open(path).map(|()| Vec::new()),
          FileRequest::RevealPath(path) => reveal(path).map(|()| Vec::new()),
          FileRequest::MoveToTrash(path) => trash(path).map(|()| Vec::new()),
@@ -13297,7 +13319,7 @@ index 59b6821..0495d07 100644
              return EventPayload::file_failed(id, "not supported");
          }
      };
-@@ -95,7 +206,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
+@@ -95,7 +212,7 @@ fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
                  request,
                  FileRequest::OpenDialog(_) | FileRequest::SaveDialog(_)
              ) {
@@ -13306,7 +13328,19 @@ index 59b6821..0495d07 100644
              }
              EventPayload::file_failed(id, e.message())
          }
-@@ -334,3 +445,64 @@ fn trash(path: &Path) -> windows::core::Result<()> {
+@@ -200,9 +317,8 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
+         .name("nsh-picker".into())
+         .spawn(move || {
+             let paths = with_com(|| pick_paths(HWND(owner as *mut _), &request.dialog()))
+-                .and_then(|paths| paths)
+-                .unwrap_or_else(|e| {
+-                    log::warn!("the file dialog failed: {e}");
++                .unwrap_or_else(|code| {
++                    log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
+                     Vec::new()
+                 });
+             let files = read_picked_files(&paths, &request);
+@@ -334,3 +450,74 @@ fn trash(path: &Path) -> windows::core::Result<()> {
      }
      Ok(())
  }
@@ -13351,6 +13385,16 @@ index 59b6821..0495d07 100644
 +        unsafe { DestroyWindow(window) }.expect("destroyed");
 +        assert_eq!(owner.hwnd(), None);
 +        assert_eq!(Owner::of(window).hwnd(), None, "no thread is no match");
++    }
++
++    /// A failure's text and COM object stay in the apartment; its code comes out (Modified for
++    /// Kumochi).
++    #[test]
++    fn a_failure_leaves_the_apartment_as_its_code_alone() {
++        let failed: Result<(), HRESULT> =
++            with_com(|| Err(windows::core::Error::new(E_FAIL, "a file name")));
++        assert_eq!(failed, Err(E_FAIL));
++        assert_eq!(with_com(|| Ok(7)), Ok(7));
 +    }
 +
 +    /// A request whose thread can't start is answered failed at once, so

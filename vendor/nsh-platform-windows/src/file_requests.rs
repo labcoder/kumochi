@@ -68,9 +68,9 @@ fn pick_owned(surface: &Rc<Surface>, ticket: PickTicket) {
             let Some(running) = ticket.start(&backend, || {}) else {
                 return;
             };
-            let picked = with_com(|| pick_path(&owner, ticket.dialog())).and_then(|path| path);
-            if let Err(e) = &picked {
-                log::warn!("the file dialog failed: HRESULT {:#010x}", e.code().0);
+            let picked = with_com(|| pick_path(&owner, &ticket));
+            if let Err(code) = &picked {
+                log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
             }
             running.finish(picked.map_err(|_| String::new()));
         });
@@ -104,9 +104,11 @@ impl Owner {
     }
 }
 
-/// The file picked in a dialog over `owner`; none when it was cancelled or `owner` is gone. It adds
-/// nothing to the system's recent files (Modified for Kumochi).
-fn pick_path(owner: &Owner, request: &OpenDialog) -> windows::core::Result<Option<PathBuf>> {
+/// The file picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
+/// the choice was revoked before the dialog showed, as closing its window does. It adds nothing to
+/// the system's recent files (Modified for Kumochi).
+fn pick_path(owner: &Owner, ticket: &PickTicket) -> windows::core::Result<Option<PathBuf>> {
+    let request = ticket.dialog();
     // SAFETY: COM calls on a dialog this thread owns until it returns.
     unsafe {
         let dialog: IFileOpenDialog =
@@ -121,7 +123,7 @@ fn pick_path(owner: &Owner, request: &OpenDialog) -> windows::core::Result<Optio
             request.directory.as_ref(),
             &request.filters,
         )?;
-        let Some(owner) = owner.hwnd() else {
+        let Some(owner) = owner.hwnd().filter(|_| !ticket.control().revoked()) else {
             return Ok(None);
         };
         if !show(&dialog, owner)? {
@@ -149,7 +151,7 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     let spawned = std::thread::Builder::new()
         .name("nsh-paths".into())
         .spawn(move || {
-            let answer = with_com(|| answer(id, HWND(owner as *mut _), &request))
+            let answer = with_com(|| Ok(answer(id, HWND(owner as *mut _), &request)))
                 .unwrap_or_else(|e| EventPayload::file_failed(id, e.message()));
             control.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
         });
@@ -168,8 +170,9 @@ fn answer_unstarted<T>(spawned: std::io::Result<T>, id: u32, answer: impl FnOnce
     }
 }
 
-/// Runs `f` in a single-threaded COM apartment of this thread.
-pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
+/// Runs `f` in a single-threaded COM apartment of this thread. A failure leaves as its code alone:
+/// an `Error` can hold a COM object, which must go before the apartment does (Modified for Kumochi).
+pub(crate) fn with_com<T>(f: impl FnOnce() -> windows::core::Result<T>) -> Result<T, HRESULT> {
     /// Uninitializes even when `f` panics (Modified for Kumochi).
     struct Apartment;
     impl Drop for Apartment {
@@ -180,9 +183,12 @@ pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
         }
     }
     // SAFETY: initializes COM for this thread; the guard undoes it.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+    let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if started.is_err() {
+        return Err(started);
+    }
     let _apartment = Apartment;
-    Ok(f())
+    f().map_err(|e| e.code())
 }
 
 fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
@@ -311,9 +317,8 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
         .name("nsh-picker".into())
         .spawn(move || {
             let paths = with_com(|| pick_paths(HWND(owner as *mut _), &request.dialog()))
-                .and_then(|paths| paths)
-                .unwrap_or_else(|e| {
-                    log::warn!("the file dialog failed: {e}");
+                .unwrap_or_else(|code| {
+                    log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
                     Vec::new()
                 });
             let files = read_picked_files(&paths, &request);
@@ -486,6 +491,16 @@ mod tests {
         unsafe { DestroyWindow(window) }.expect("destroyed");
         assert_eq!(owner.hwnd(), None);
         assert_eq!(Owner::of(window).hwnd(), None, "no thread is no match");
+    }
+
+    /// A failure's text and COM object stay in the apartment; its code comes out (Modified for
+    /// Kumochi).
+    #[test]
+    fn a_failure_leaves_the_apartment_as_its_code_alone() {
+        let failed: Result<(), HRESULT> =
+            with_com(|| Err(windows::core::Error::new(E_FAIL, "a file name")));
+        assert_eq!(failed, Err(E_FAIL));
+        assert_eq!(with_com(|| Ok(7)), Ok(7));
     }
 
     /// A request whose thread can't start is answered failed at once, so

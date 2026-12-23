@@ -26418,6 +26418,19 @@ mod components {
             assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
         }
 
+        /// What a platform reads just before it shows a dialog it has already started.
+        #[test]
+        fn a_window_that_closes_after_the_start_revokes_its_choice() {
+            let (mut c, window) = mounted();
+            let (backend, _rx) = enable(&mut c);
+            let (_pick, _, ticket) = ask(&mut c, &window);
+            let _running = ticket.start(&backend, || {}).unwrap();
+            assert!(!ticket.control().revoked());
+            c.detach_id(ticket.owner());
+            c.commit();
+            assert!(ticket.control().revoked());
+        }
+
         #[test]
         fn a_first_ask_under_a_retained_detached_host_is_refused() {
             let (mut c, window) = mounted();
