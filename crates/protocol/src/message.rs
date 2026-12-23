@@ -1166,6 +1166,13 @@ pub enum ControlToShell {
         /// What the server there lists, or why that wasn't read.
         result: Result<LocalModelList, UserError>,
     },
+    /// A live run's message moved to the model on this computer, which now answers it. Appended.
+    MovedToLocal {
+        /// The run, still live when this was sent.
+        run: RunId,
+        /// The model's name.
+        model: ModelName,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a

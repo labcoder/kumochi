@@ -920,7 +920,8 @@ chord, a saved custom one or the default (`Binding::named`), and only while the 
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
-mood, since Kumo's own chat thinks with the same face.
+mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
+computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
 The root owns three values:
 
@@ -2034,8 +2035,9 @@ next display frame. Arrow keys move the message cursor without adding a Tab stop
 Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
 none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
 otherwise without giving up its height, so nothing under it moves; faded, it takes no pointer, so
-a tap under a message copies nothing. Only the cursor's Copy is a
-Tab stop, so Tab from the list reaches it. It copies the words as stored (an answer's Markdown,
+a tap under a message copies nothing. Of these links only the cursor's Copy is a
+Tab stop. A Copy code inside an earlier message can come first in Tab order.
+The message link copies the words as stored (an answer's Markdown,
 not its drawing) through Copy code's write and outcome. For 1.4 s the same button shows a muted,
 non-underlined Copied caption with a green tick when the clipboard took the words, or Couldn't
 copy when it didn't. The caption doesn't replace the focus or press target. The Copy action's
@@ -2799,8 +2801,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 - **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
   is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
-  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
-  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
+  your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
@@ -4717,6 +4719,21 @@ use, so Cargo runs its unit tests from the workspace. The tray tests run only on
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
+The macOS backend announces a text that changes in a live region. Upstream compared labels, but
+VoiceOver reads a plain text's value, so its label is never set and no change was announced
+(OSC-1949). `access::update` now compares what VoiceOver reads, and that is what it announces. A
+text isn't announced as it first mounts, nor when it becomes empty. Kumochi keeps hidden windows
+mounted, and the dock and the pop-out can both hold Settings, so a change is announced only from a
+view that shows in a window on the screen (`access::is_on_screen`): not one ordered out, in the Dock
+or of a hidden app. The window may be covered and needs no focus. An alert that appears is read as
+before, whether or not its window is on the screen yet.
+
+`tests/live_regions.rs` holds the cases, with two windows showing the same state. It stands in for
+AppKit's `NSAccessibilityPostNotificationWithUserInfo`, so it hears each announcement where it leaves
+the backend, not what VoiceOver speaks. Like `hidden_window_popups` it puts small windows on the
+screen for a few seconds: `cargo test -p nsh-platform-macos --test live_regions`, which the macOS
+workflow runs.
+
 On macOS `NshView::set_content_frame` clips a retained text picture when its layer shrinks.
 An old line can still reach the next paragraph from above the viewport or the next column
 from the left. A frame change alone need not mark the text stale, and clearing the stale mark
@@ -5211,6 +5228,12 @@ The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the view
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
+
+Finishing a reply replaces its own live controls. If one held focus, Chat asks
+`nsh-core` to return focus to the list with the cursor on the replacement message,
+without scrolling. `if_focus_unclaimed` runs at most once, when a batch starts with
+focus and ends without it. Another focus command in the batch wins. If focus already
+left before the update, Chat does nothing. Waiting a frame would race the next Tab.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three
