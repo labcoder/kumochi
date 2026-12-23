@@ -70,6 +70,47 @@ fn cuts(drawing: &Drawing, moment: Moment) -> Input {
     }
 }
 
+/// What the drawing hears of the event, if it can happen at the moment.
+fn inputs(event: Happens, moment: Moment, drawing: &Drawing) -> Option<Vec<Input>> {
+    use {Happens::*, Moment::*};
+    let interrupted = Input::CallFinished {
+        thread: THREAD,
+        run: RunId(2),
+        call: CallId::new("new").expect("id"),
+        error: Some(CallError::Interrupted),
+    };
+    let dropped = Input::RunClosed {
+        run: RunId(2),
+        loss: Loss::Drop,
+    };
+    Some(match event {
+        Stop => vec![interrupted, cuts(drawing, moment), dropped],
+        LateStop if moment >= Saved => vec![closed(2), cuts(drawing, moment)],
+        RunFails => vec![interrupted, closed(2)],
+        StoreFails if moment < Saved => vec![],
+        StepFails if moment >= Saved => vec![
+            Input::StepFailed {
+                run: RunId(2),
+                scene: NEW,
+                index: 0,
+                reason: SceneFailure::Timeout,
+                cut: cut(0, vec![]),
+            },
+            closed(2),
+        ],
+        SceneFails if moment >= Saved => vec![Input::SceneFailed { scene: NEW }, closed(2)],
+        BrainLost => vec![],
+        Cleared => vec![
+            Input::Clear {
+                scenes: vec![OLD, NEW],
+            },
+            dropped,
+        ],
+        Deleted => vec![Input::ThreadDeleted { thread: THREAD }, dropped],
+        _ => return None,
+    })
+}
+
 /// Until a redraw with a free place has shown, nothing but the user's own clear or delete leaves
 /// the person with no drawing, now or after a restart.
 #[test]
@@ -117,41 +158,8 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
         if moment >= Shown {
             show(&mut store, &mut drawing, 2, NEW);
         }
-        let interrupted = Input::CallFinished {
-            thread: THREAD,
-            run: RunId(2),
-            call: CallId::new("new").expect("id"),
-            error: Some(CallError::Interrupted),
-        };
-        let dropped = Input::RunClosed {
-            run: RunId(2),
-            loss: Loss::Drop,
-        };
-        let inputs = match event {
-            Stop => vec![interrupted, cuts(&drawing, moment), dropped],
-            LateStop if moment >= Saved => vec![closed(2), cuts(&drawing, moment)],
-            RunFails => vec![interrupted, closed(2)],
-            StoreFails if moment < Saved => vec![],
-            StepFails if moment >= Saved => vec![
-                Input::StepFailed {
-                    run: RunId(2),
-                    scene: NEW,
-                    index: 0,
-                    reason: SceneFailure::Timeout,
-                    cut: cut(0, vec![]),
-                },
-                closed(2),
-            ],
-            SceneFails if moment >= Saved => vec![Input::SceneFailed { scene: NEW }, closed(2)],
-            BrainLost => vec![],
-            Cleared => vec![
-                Input::Clear {
-                    scenes: vec![OLD, NEW],
-                },
-                dropped,
-            ],
-            Deleted => vec![Input::ThreadDeleted { thread: THREAD }, dropped],
-            _ => continue,
+        let Some(inputs) = inputs(event, moment, &drawing) else {
+            continue;
         };
         for input in inputs {
             if let Ok(out) = drawing.handle(input) {

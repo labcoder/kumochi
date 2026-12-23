@@ -102,6 +102,11 @@ impl Sweep {
                     self.queued.push(op);
                 }
                 Effect::Control(told) => self.told.push(told),
+                // How a stored hold is told it was kept.
+                Effect::HoldStored(_) => {
+                    self.told
+                        .push(ControlToShell::TurnKept { run: R, kept: true });
+                }
                 Effect::Grant(lease) => self.leases.push(lease),
                 _ => {}
             }
@@ -244,7 +249,7 @@ impl Sweep {
 /// Every interruption leaves a message in the store once or, where its write failed or its thread
 /// was deleted, not at all; says of its delivery what is known; and tells a listening shell whether
 /// the message was kept and that its run ended.
-fn sweep(typed: bool, send: fn(&mut Coordinator) -> Vec<Effect>) {
+fn sweep(send: fn(&mut Coordinator) -> Vec<Effect>) {
     use {Event::*, Moment::*};
     let events = [
         Stop,
@@ -293,13 +298,13 @@ fn sweep(typed: bool, send: fn(&mut Coordinator) -> Vec<Effect>) {
                     ControlToShell::TurnKept { run: R, kept } => Some(*kept),
                     _ => None,
                 });
-                if kept != (typed || !written).then_some(written) {
+                if kept != Some(written) {
                     wrong.push(format!("TOLD KEPT {kept:?}: {cell}"));
                 }
             }
             let proven = match event {
                 Stop | SignedOut if moment < Sent => Some(DeliveryProof::NotSent),
-                SignedOut => Some(DeliveryProof::PartialAnswer).filter(|_| moment == Answering),
+                SignedOut if moment == Answering => Some(DeliveryProof::PartialAnswer),
                 _ => None,
             };
             let known = vec![proven; usize::from(written && event != Deleted)];
@@ -319,7 +324,7 @@ fn sweep(typed: bool, send: fn(&mut Coordinator) -> Vec<Effect>) {
 
 #[test]
 fn every_interruption_stores_typed_words_once_with_a_true_label() {
-    sweep(true, |core| {
+    sweep(|core| {
         core.handle(Input::Turn {
             turn: 1,
             thread: Some(T),
@@ -331,7 +336,7 @@ fn every_interruption_stores_typed_words_once_with_a_true_label() {
 
 #[test]
 fn every_interruption_stores_a_hold_s_words_once_with_a_true_label() {
-    sweep(false, |core| {
+    sweep(|core| {
         core.submit_hold(prepared(core, Some(T)), WORDS.into(), None)
             .unwrap()
     });
@@ -339,7 +344,7 @@ fn every_interruption_stores_a_hold_s_words_once_with_a_true_label() {
 
 #[test]
 fn every_interruption_stores_a_hold_with_a_picture_once_with_a_true_label() {
-    sweep(false, |core| {
+    sweep(|core| {
         core.submit_hold(prepared(core, Some(T)), WORDS.into(), Some(image()))
             .unwrap()
     });

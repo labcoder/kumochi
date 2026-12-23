@@ -91,7 +91,7 @@ impl Cell {
         }
         if moment >= Moment::Stored {
             match kind {
-                Kind::Typed => cell.kept(true),
+                Kind::Typed => cell.kept(),
                 Kind::Spoken => held_stored(&mut cell.chat),
             }
         }
@@ -137,17 +137,18 @@ impl Cell {
         self.data(DataToShell::RunEnd { run: RUN });
     }
 
-    fn kept(&mut self, kept: bool) {
+    /// The brain says whether it kept the message.
+    fn kept(&mut self) {
         self.tell(LinkEvent::TurnKept {
             generation: 1,
             run: RUN,
-            kept,
+            kept: self.moment >= Moment::Stored,
         });
     }
 
     fn fail(&mut self, error: Option<ErrorKey>) {
         if self.moment < Moment::Stored {
-            self.kept(false);
+            self.kept();
         }
         self.end(Phase::Failed, error);
     }
