@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors; what an edit replaced (docs/development/shell-nsh.md).
 //! A windowless RichEdit control: the text services of `msftedit.dll`
 //! (`ITextServices2`, the editor Office and Windows' own windowless text
 //! boxes are built on) behind a text host of ours (`ITextHost2`).
@@ -55,10 +55,14 @@ use windows::{
                 TXTBACK_TRANSPARENT, TXTBACKSTYLE, TXTBIT_CLIENTRECTCHANGE, TXTBIT_RICHTEXT,
                 TXTVIEW_ACTIVE,
             },
-            Input::Ime::{HIMC, ImmGetContext, ImmReleaseContext},
+            Input::{
+                Ime::{HIMC, ImmGetContext, ImmReleaseContext},
+                KeyboardAndMouse::{VK_BACK, VK_DELETE},
+            },
             WindowsAndMessaging::{
-                HCURSOR, KillTimer, SetTimer, WM_CHAR, WM_IME_CHAR, WM_IME_ENDCOMPOSITION,
-                WM_IME_STARTCOMPOSITION, WM_PASTE, WM_TIMER, WM_UNICHAR,
+                HCURSOR, KillTimer, SetTimer, WM_CHAR, WM_CLEAR, WM_CUT, WM_IME_CHAR,
+                WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_PASTE, WM_TIMER,
+                WM_UNICHAR,
             },
         },
     },
@@ -356,6 +360,46 @@ pub(crate) struct Notes {
     /// (`WM_CHAR`, `WM_UNICHAR`, `WM_IME_CHAR`, `WM_PASTE`, `EM_REPLACESEL`)
     /// since the last `take_notes()`, computed in O(1) from pre/post `EM_EXGETSEL`.
     pub(crate) inserted: Option<(u32, u32)>,
+    /// What the edit messages since the last `take_notes()` replaced (Modified for Kumochi).
+    pub(crate) typed: Option<Typed>,
+}
+
+/// What a run of edit messages replaced, as the selection saw it: typing, a paste, Backspace,
+/// Delete, a cut, or a composition that came and went unseen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Typed {
+    /// The selection before the first message and the caret after the last, each message
+    /// starting at the caret the one before it left.
+    Run { start: u32, end: u32, caret: u32 },
+    /// Messages that didn't follow one another: no one range covers them.
+    Apart,
+}
+
+impl Typed {
+    /// After an edit message that found the selection `before` and left it `after`.
+    fn after(run: Option<Self>, before: (u32, u32), after: (u32, u32)) -> Option<Self> {
+        if after.0 != after.1 {
+            // An edit leaves a caret: a message the field refused leaves the selection as it was.
+            return if before == after {
+                run
+            } else {
+                Some(Self::Apart)
+            };
+        }
+        match run {
+            None => Some(Self::Run {
+                start: before.0,
+                end: before.1,
+                caret: after.1,
+            }),
+            Some(Self::Run { start, end, caret }) if before == (caret, caret) => Some(Self::Run {
+                start,
+                end,
+                caret: after.1,
+            }),
+            Some(_) => Some(Self::Apart),
+        }
+    }
 }
 
 impl Notes {
@@ -775,7 +819,10 @@ impl Editor {
             msg,
             WM_CHAR | WM_UNICHAR | WM_IME_CHAR | WM_PASTE | EM_REPLACESEL
         ) && !self.is_composing();
-        let before = track_insert.then(|| self.raw_selection());
+        let deletes = (matches!(msg, WM_CUT | WM_CLEAR)
+            || msg == WM_KEYDOWN && [VK_BACK.0, VK_DELETE.0].map(usize::from).contains(&wparam))
+            && !self.is_composing();
+        let before = (track_insert || deletes).then(|| self.raw_selection());
         let mut result = LRESULT(0);
         // SAFETY: the vtable's call with an out value; S_FALSE (not
         // handled) is a success the binding would hide.
@@ -791,20 +838,29 @@ impl Editor {
         if msg == WM_IME_ENDCOMPOSITION {
             self.host().ime_composing.set(false);
         }
-        if let Some((start, _)) = before
+        if let Some(before) = before
             && !self.is_composing()
         {
-            let (_, end) = self.raw_selection();
-            if end > start {
-                let mut notes = self.host().notes.get();
+            let after = self.raw_selection();
+            let (start, end) = (before.0, after.1);
+            let mut notes = self.host().notes.get();
+            if track_insert && end > start {
                 notes.inserted = Some(match notes.inserted {
                     Some((s, e)) => (s.min(start), e.max(end)),
                     None => (start, end),
                 });
-                self.host().notes.set(notes);
             }
+            notes.typed = Typed::after(notes.typed, before, after);
+            self.host().notes.set(notes);
         }
         (result, hr == S_OK)
+    }
+
+    /// The edit messages so far were the app's write, not an edit of the user's.
+    pub(crate) fn forget_typed(&self) {
+        let mut notes = self.host().notes.get();
+        notes.typed = None;
+        self.host().notes.set(notes);
     }
 
     /// Takes the notifications since the last time.
@@ -1914,6 +1970,7 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
             host.en_composing.set(false);
             host.visual_dirty.set(true);
             host.text_empty.set(None);
+            let mut caret = None;
             if let Some(start) = host.active_comp_start.take() {
                 let services = host.services.get();
                 if !services.is_null() {
@@ -1932,6 +1989,7 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
                         );
                     }
                     let end = range.cpMax.max(0) as u32;
+                    caret = Some(end);
                     if end > start {
                         notes.inserted = Some(match notes.inserted {
                             Some((s, e)) => (s.min(start), e.max(end)),
@@ -1942,10 +2000,16 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
             }
             // A composition that started since the field last looked ended
             // unseen: its commit stays in the text as a plain edit.
-            if notes.composition_start.take().is_none() {
-                notes.composition_end = true;
-            } else {
-                notes.composition_ended_unseen = true;
+            match notes.composition_start.take() {
+                None => notes.composition_end = true,
+                Some((start, end, _)) => {
+                    notes.composition_ended_unseen = true;
+                    // Of the selection it started on, up to the caret it left.
+                    notes.typed = match caret {
+                        Some(caret) => Typed::after(notes.typed, (start, end), (caret, caret)),
+                        None => Some(Typed::Apart),
+                    };
+                }
             }
         }
         _ => return S_OK,

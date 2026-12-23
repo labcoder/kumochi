@@ -86,8 +86,8 @@ range. It checks each range against the two texts and ignores one that isn't the
 them. An edit that puts the same words over a range counts as an edit, and a composition's edits
 count as one, with what they replaced between them. A write that lands changes the words
 under every range, so what the box followed becomes unknown, except that sent words already
-replaced or erased stay so. Neither desktop's field says its ranges yet (OSC-1852), so every
-edit is unknown today.
+replaced or erased stay so. The Windows field says its ranges (shell-nsh.md, "The NativeShell
+pin"); the Mac's doesn't yet (OSC-1852), so every edit there is unknown.
 
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'

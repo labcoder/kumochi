@@ -4883,7 +4883,12 @@ both types prints only the length and stamp. `EventPayload::Text` and `StampedEd
 `splice`, the `InputSplice` an edit replaced in the text before it, for the box's clear
 (custody.md, "What an edit replaced"). It is `None` wherever a field can't say, and a sensitive
 input's sealed event never carries one. `InputSplice::then` joins two edits into the one range
-that covers both. No backend reports a range yet. The core's tests, `stamp` in its library tests, run in
+that covers both. The Windows backend reports a range for typing, a paste, Backspace, Delete, a
+cut, a value set through UI Automation and a composition's commit: RichEdit's selection before
+the edit message, its caret after and the text's change in length say it (`richedit::Typed`,
+`text_input::Edit`), so a letter typed over itself is reported though the text is the same. Undo,
+redo, a drop, and edits that didn't follow one another before the field looked say `None`, as
+does the app's own write, which is no edit. The macOS backend reports none yet. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
 

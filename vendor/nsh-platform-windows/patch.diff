@@ -5128,15 +5128,15 @@ index 81580bb..d3789a4 100644
          crate::text_input::window_focus(&surface, true);
  
 diff --git a/src/richedit.rs b/src/richedit.rs
-index 1edd4d9..2cc14cd 100644
+index 1edd4d9..0e65d45 100644
 --- a/src/richedit.rs
 +++ b/src/richedit.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors; what an edit replaced (docs/development/shell-nsh.md).
  //! A windowless RichEdit control: the text services of `msftedit.dll`
  //! (`ITextServices2`, the editor Office and Windows' own windowless text
  //! boxes are built on) behind a text host of ours (`ITextHost2`).
-@@ -42,12 +43,17 @@ use windows::{
+@@ -42,17 +43,26 @@ use windows::{
              ClientToScreen, GetDC, GetDeviceCaps, GetSysColor, HBITMAP, HDC, HPALETTE, HRGN,
              LOGPIXELSY, ReleaseDC, SYS_COLOR_INDEX, ScreenToClient,
          },
@@ -5154,10 +5154,22 @@ index 1edd4d9..2cc14cd 100644
 +                GT_DEFAULT, GTL_NUMCHARS, GTL_PRECISE, ITextServices2, PARAFORMAT, PARAFORMAT2,
 +                TXTBACK_TRANSPARENT, TXTBACKSTYLE, TXTBIT_CLIENTRECTCHANGE, TXTBIT_RICHTEXT,
 +                TXTVIEW_ACTIVE,
++            },
++            Input::{
++                Ime::{HIMC, ImmGetContext, ImmReleaseContext},
++                KeyboardAndMouse::{VK_BACK, VK_DELETE},
              },
-             Input::Ime::{HIMC, ImmGetContext, ImmReleaseContext},
+-            Input::Ime::{HIMC, ImmGetContext, ImmReleaseContext},
              WindowsAndMessaging::{
-@@ -84,13 +90,15 @@ unsafe impl Sync for Lib {}
+-                HCURSOR, KillTimer, SetTimer, WM_CHAR, WM_IME_CHAR, WM_IME_ENDCOMPOSITION,
+-                WM_IME_STARTCOMPOSITION, WM_PASTE, WM_TIMER, WM_UNICHAR,
++                HCURSOR, KillTimer, SetTimer, WM_CHAR, WM_CLEAR, WM_CUT, WM_IME_CHAR,
++                WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_PASTE, WM_TIMER,
++                WM_UNICHAR,
+             },
+         },
+     },
+@@ -84,13 +94,15 @@ unsafe impl Sync for Lib {}
  unsafe impl Send for Lib {}
  
  /// Loads `msftedit.dll` once (`None`: it is missing, which no supported
@@ -5175,7 +5187,7 @@ index 1edd4d9..2cc14cd 100644
              let module = LoadLibraryW(w!("msftedit.dll")).ok()?;
              let create = GetProcAddress(module, windows::core::s!("CreateTextServices"))?;
              let guid = |name: windows::core::PCSTR| {
-@@ -112,7 +120,16 @@ fn lib() -> Option<&'static Lib> {
+@@ -112,7 +124,16 @@ fn lib() -> Option<&'static Lib> {
                  host2: guid(windows::core::s!("IID_ITextHost2"))
                      .unwrap_or(GUID::from_u128(0x13e670f5_1a5a_11cf_abeb_00aa00b65ea1)),
              })
@@ -5192,7 +5204,54 @@ index 1edd4d9..2cc14cd 100644
      })
      .as_ref()
  }
-@@ -572,6 +589,10 @@ impl Editor {
+@@ -339,6 +360,46 @@ pub(crate) struct Notes {
+     /// (`WM_CHAR`, `WM_UNICHAR`, `WM_IME_CHAR`, `WM_PASTE`, `EM_REPLACESEL`)
+     /// since the last `take_notes()`, computed in O(1) from pre/post `EM_EXGETSEL`.
+     pub(crate) inserted: Option<(u32, u32)>,
++    /// What the edit messages since the last `take_notes()` replaced (Modified for Kumochi).
++    pub(crate) typed: Option<Typed>,
++}
++
++/// What a run of edit messages replaced, as the selection saw it: typing, a paste, Backspace,
++/// Delete, a cut, or a composition that came and went unseen.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum Typed {
++    /// The selection before the first message and the caret after the last, each message
++    /// starting at the caret the one before it left.
++    Run { start: u32, end: u32, caret: u32 },
++    /// Messages that didn't follow one another: no one range covers them.
++    Apart,
++}
++
++impl Typed {
++    /// After an edit message that found the selection `before` and left it `after`.
++    fn after(run: Option<Self>, before: (u32, u32), after: (u32, u32)) -> Option<Self> {
++        if after.0 != after.1 {
++            // An edit leaves a caret: a message the field refused leaves the selection as it was.
++            return if before == after {
++                run
++            } else {
++                Some(Self::Apart)
++            };
++        }
++        match run {
++            None => Some(Self::Run {
++                start: before.0,
++                end: before.1,
++                caret: after.1,
++            }),
++            Some(Self::Run { start, end, caret }) if before == (caret, caret) => Some(Self::Run {
++                start,
++                end,
++                caret: after.1,
++            }),
++            Some(_) => Some(Self::Apart),
++        }
++    }
+ }
+ 
+ impl Notes {
+@@ -572,6 +633,10 @@ impl Editor {
              || notes.composition_ended_unseen
      }
  
@@ -5203,7 +5262,7 @@ index 1edd4d9..2cc14cd 100644
      #[cfg(test)]
      pub(crate) fn client_transform(&self) -> ClientTransform {
          self.host().client_transform.get()
-@@ -673,10 +694,10 @@ impl Editor {
+@@ -673,10 +738,10 @@ impl Editor {
          if let Some(empty) = self.host().text_empty.get() {
              return empty;
          }
@@ -5216,7 +5275,56 @@ index 1edd4d9..2cc14cd 100644
          self.host().text_empty.set(Some(empty));
          empty
      }
-@@ -859,17 +880,24 @@ impl Editor {
+@@ -754,7 +819,10 @@ impl Editor {
+             msg,
+             WM_CHAR | WM_UNICHAR | WM_IME_CHAR | WM_PASTE | EM_REPLACESEL
+         ) && !self.is_composing();
+-        let before = track_insert.then(|| self.raw_selection());
++        let deletes = (matches!(msg, WM_CUT | WM_CLEAR)
++            || msg == WM_KEYDOWN && [VK_BACK.0, VK_DELETE.0].map(usize::from).contains(&wparam))
++            && !self.is_composing();
++        let before = (track_insert || deletes).then(|| self.raw_selection());
+         let mut result = LRESULT(0);
+         // SAFETY: the vtable's call with an out value; S_FALSE (not
+         // handled) is a success the binding would hide.
+@@ -770,22 +838,31 @@ impl Editor {
+         if msg == WM_IME_ENDCOMPOSITION {
+             self.host().ime_composing.set(false);
+         }
+-        if let Some((start, _)) = before
++        if let Some(before) = before
+             && !self.is_composing()
+         {
+-            let (_, end) = self.raw_selection();
+-            if end > start {
+-                let mut notes = self.host().notes.get();
++            let after = self.raw_selection();
++            let (start, end) = (before.0, after.1);
++            let mut notes = self.host().notes.get();
++            if track_insert && end > start {
+                 notes.inserted = Some(match notes.inserted {
+                     Some((s, e)) => (s.min(start), e.max(end)),
+                     None => (start, end),
+                 });
+-                self.host().notes.set(notes);
+             }
++            notes.typed = Typed::after(notes.typed, before, after);
++            self.host().notes.set(notes);
+         }
+         (result, hr == S_OK)
+     }
+ 
++    /// The edit messages so far were the app's write, not an edit of the user's.
++    pub(crate) fn forget_typed(&self) {
++        let mut notes = self.host().notes.get();
++        notes.typed = None;
++        self.host().notes.set(notes);
++    }
++
+     /// Takes the notifications since the last time.
+     pub(crate) fn take_notes(&self) -> Notes {
+         self.host().notes.take()
+@@ -859,17 +936,24 @@ impl Editor {
      /// Replaces the text (no undo, no notification but `EN_CHANGE`), returning
      /// `true` iff `TxSetText` succeeded.
      pub(crate) fn try_set_text(&self, text: &str) -> bool {
@@ -5243,7 +5351,7 @@ index 1edd4d9..2cc14cd 100644
          }
          ok
      }
-@@ -921,13 +949,67 @@ impl Editor {
+@@ -921,13 +1005,67 @@ impl Editor {
      /// takes in, is left out.
      pub(crate) fn selection(&self) -> (u32, u32) {
          let len = if self.host().props.borrow().bits & TXTBIT_RICHTEXT != 0 {
@@ -5312,7 +5420,7 @@ index 1edd4d9..2cc14cd 100644
      /// The vertical scroll: minimum, maximum, position and page (pixels).
      pub(crate) fn vscroll(&self) -> (i32, i32, i32, i32) {
          let (mut min, mut max, mut pos, mut page) = (0, 0, 0, 0);
-@@ -1707,7 +1789,9 @@ unsafe extern "system" fn tx_get_para_format(this: This, out: *mut *const PARAFO
+@@ -1707,7 +1845,9 @@ unsafe extern "system" fn tx_get_para_format(this: This, out: *mut *const PARAFO
  unsafe extern "system" fn tx_get_sys_color(this: This, index: i32) -> COLORREF {
      // COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT.
      // SAFETY: a live host.
@@ -5323,7 +5431,44 @@ index 1edd4d9..2cc14cd 100644
          match index {
              13 => return back,
              14 => return text,
-@@ -2035,6 +2119,46 @@ mod tests {
+@@ -1830,6 +1970,7 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
+             host.en_composing.set(false);
+             host.visual_dirty.set(true);
+             host.text_empty.set(None);
++            let mut caret = None;
+             if let Some(start) = host.active_comp_start.take() {
+                 let services = host.services.get();
+                 if !services.is_null() {
+@@ -1848,6 +1989,7 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
+                         );
+                     }
+                     let end = range.cpMax.max(0) as u32;
++                    caret = Some(end);
+                     if end > start {
+                         notes.inserted = Some(match notes.inserted {
+                             Some((s, e)) => (s.min(start), e.max(end)),
+@@ -1858,10 +2000,16 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
+             }
+             // A composition that started since the field last looked ended
+             // unseen: its commit stays in the text as a plain edit.
+-            if notes.composition_start.take().is_none() {
+-                notes.composition_end = true;
+-            } else {
+-                notes.composition_ended_unseen = true;
++            match notes.composition_start.take() {
++                None => notes.composition_end = true,
++                Some((start, end, _)) => {
++                    notes.composition_ended_unseen = true;
++                    // Of the selection it started on, up to the caret it left.
++                    notes.typed = match caret {
++                        Some(caret) => Typed::after(notes.typed, (start, end), (caret, caret)),
++                        None => Some(Typed::Apart),
++                    };
++                }
+             }
+         }
+         _ => return S_OK,
+@@ -2035,6 +2183,46 @@ mod tests {
          e.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
      }
  
@@ -10251,11 +10396,11 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..a9aadd2 100644
+index d0da5e7..1728d5c 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
  //! Text inputs: Windows' own text box, a windowless RichEdit control
  //! ([`crate::richedit`]), hosted in the input's view at the content box the
  //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -10304,7 +10449,8 @@ index d0da5e7..a9aadd2 100644
 -    input::{KeyEvent, Modifiers, PointerKind},
 +    input::{KeyEvent, KeyOrigin, Modifiers, PointerKind},
      render::{DrawCx, rect_f},
-     richedit::{self, Editor, Props},
+-    richedit::{self, Editor, Props},
++    richedit::{self, Editor, Props, Typed},
      surface::Surface,
      view::{Hosted, ItemPointer, NshView, WeakView},
  };
@@ -10954,7 +11100,7 @@ index d0da5e7..a9aadd2 100644
      for hwnd in crate::app_window::hwnds(surface).into_iter().chain([host]) {
          if hwnd.is_invalid() {
              continue;
-@@ -2030,9 +2285,19 @@ fn update_ime(surface: &Surface) {
+@@ -2030,10 +2285,20 @@ fn update_ime(surface: &Surface) {
          let on = shown.is_some_and(|w| hwnd == w || hwnd == host);
          // SAFETY: plain calls on the surface's live windows; a null context
          // with no flags detaches the IME, IACE_DEFAULT restores the window's own.
@@ -10962,20 +11108,21 @@ index d0da5e7..a9aadd2 100644
 -            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 });
 +        let done = unsafe {
 +            ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 })
-         }
++        }
 +        .as_bool();
 +        if sensitive
 +            .as_ref()
 +            .is_some_and(|(_, w)| hwnd == *w || hwnd == host)
 +        {
 +            detached &= done && !on;
-+        }
-+    }
+         }
+     }
 +    if let Some((input, _)) = sensitive {
 +        input.ime_off.set(detached);
-     }
++    }
  }
  
+ /// `Command::CommitComposition`: the IME finishes what it composes, as when
 @@ -2100,8 +2365,11 @@ pub(crate) fn ime(
      wparam: WPARAM,
      lparam: LPARAM,
@@ -11000,7 +11147,72 @@ index d0da5e7..a9aadd2 100644
      if *input.composed.borrow() != now {
          input.composed.replace(now.clone());
          send(surface, view, EventKind::CompositionChange, || {
-@@ -2231,10 +2501,11 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2219,11 +2489,61 @@ fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
+     }
+ }
+ 
++/// How the field knows what an edit replaced (Modified for Kumochi).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Edit {
++    /// Edit messages: the selection before the first and the caret after the last.
++    Typed { start: u32, end: u32, caret: u32 },
++    /// A composition's commit: where it started and how much text followed it.
++    Composed { start: u32, tail: u32 },
++}
++
++impl Edit {
++    /// The range it replaced in a text of `before` UTF-16 units and how much it put there, the
++    /// text now having `after`; `None` for no edit, or when the numbers don't add up.
++    fn splice(self, before: u32, after: u32) -> Option<nsh_core::InputSplice> {
++        let (start, end, inserted) = match self {
++            Self::Typed { start, end, caret } => {
++                let from = start.min(caret);
++                let inserted = caret - from;
++                // The text grew by what went in less what came out.
++                let out = i64::from(inserted) + i64::from(before) - i64::from(after);
++                let to = from.checked_add(u32::try_from(out).ok()?)?;
++                // The selection it began on is part of what came out. One taken to the end of
++                // the text counts the paragraph's end too, which isn't text.
++                if to < end.min(before) {
++                    return None;
++                }
++                (from, to, inserted)
++            }
++            Self::Composed { start, tail } => (
++                start,
++                before.checked_sub(tail)?,
++                after.checked_sub(tail)?.checked_sub(start)?,
++            ),
++        };
++        let edits = start <= end && end <= before && (end > start || inserted > 0);
++        edits.then_some(nsh_core::InputSplice {
++            start,
++            end,
++            inserted,
++        })
++    }
++}
++
+ /// Reports the committed text with a new edit count if it differs from what
+-/// the engine has.
+-fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
++/// the engine has, or if `edit` replaced a range of it with the same text.
++fn report_text(
++    surface: &Surface,
++    view: &NshView,
++    input: &InputState,
++    edit: Option<Edit>,
++) -> bool {
+     let text = input.committed_text();
+-    if *input.reported_text.borrow() == text {
++    let units = |text: &str| text.encode_utf16().count() as u32;
++    let had = units(&input.reported_text.borrow());
++    let splice = edit.and_then(|edit| edit.splice(had, units(&text)));
++    if splice.is_none() && *input.reported_text.borrow() == text {
+         return false;
+     }
+     let count = input.count.get() + 1;
+@@ -2231,10 +2551,11 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
      input.reported_text.replace(text.clone());
      // Always reported: the engine keeps the text for layout and for
      // dropping stale values, whether JS listens or not.
@@ -11009,11 +11221,11 @@ index d0da5e7..a9aadd2 100644
          view.id(),
          EventKind::ChangeText,
 -        EventPayload::Text { text, count },
-+        EventPayload::Text { text, count, stamp, splice: None },
++        EventPayload::Text { text, count, stamp, splice },
      );
      true
  }
-@@ -2246,6 +2517,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2246,6 +2567,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
      let Some(notes) = input.with_editor(Editor::take_notes) else {
          return false;
      };
@@ -11023,7 +11235,41 @@ index d0da5e7..a9aadd2 100644
      let started = notes
          .composition_start
          .map(|(start, end, len)| (start, len.saturating_sub(end)));
-@@ -2276,14 +2550,24 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2256,34 +2580,55 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+         };
+         input.pending_inserted.set(Some(merged));
+     }
++    // What the one edit of this turn replaced: a commit, or a run of edit messages, never both.
++    let ended = input.composing.get().filter(|_| notes.composition_end);
++    let mut edit = match (ended, notes.typed) {
++        (Some((start, tail)), None) => Some(Edit::Composed { start, tail }),
++        (None, Some(Typed::Run { start, end, caret })) if !notes.composition_end => {
++            Some(Edit::Typed { start, end, caret })
++        }
++        _ => None,
++    };
+     let mut changed = false;
+     if notes.composition_end {
+         // The commit's `onChangeText`, then the composition's end; any
+         // composition started since belongs to the next span, not the commit.
+         input.composing.set(started);
+-        changed = report_text(surface, view, input);
++        changed = report_text(surface, view, input, edit.take());
+         input.composing.set(None);
+         report_composition(surface, view, input);
+     }
+     if started.is_some() {
+         input.composing.set(started);
+     }
+-    if (notes.changed || started.is_some()) && !input.programmatic.get() {
++    if (notes.changed || notes.typed.is_some() || started.is_some())
++        && !input.programmatic.get()
++    {
+         if input.composing.get().is_some() {
+             report_composition(surface, view, input);
+         } else {
+-            changed |= report_text(surface, view, input);
++            changed |= report_text(surface, view, input, edit.take());
          }
      }
      if !input.is_composing() {
@@ -11050,7 +11296,7 @@ index d0da5e7..a9aadd2 100644
          {
              input.apply_formats();
          }
-@@ -2317,7 +2601,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2317,7 +2662,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
  /// Replaces the selection with `text`, cut to what `maxLength` leaves room
  /// for ([`InputState::fit`]); undo takes it back.
  fn replace_selection(input: &InputState, text: &str) {
@@ -11063,7 +11309,7 @@ index d0da5e7..a9aadd2 100644
      uncut(input, || {
          input.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
      });
-@@ -2344,13 +2632,26 @@ fn char_count(units: &[u16]) -> usize {
+@@ -2344,13 +2693,26 @@ fn char_count(units: &[u16]) -> usize {
  
  /// Return submitted the input (`blur`: and unfocuses it).
  fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool) {
@@ -11093,7 +11339,7 @@ index d0da5e7..a9aadd2 100644
          set_focus(surface, None);
      }
  }
-@@ -2394,7 +2695,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2394,7 +2756,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
                  || old.locale != config.locale
                  || input.font_generation.get() != crate::text::font_generation(),
              old.editable != config.editable || old.secure != config.secure,
@@ -11102,7 +11348,7 @@ index d0da5e7..a9aadd2 100644
          )
      };
      if font_changed {
-@@ -2407,16 +2708,24 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2407,16 +2769,24 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      input.record_retries.set(0);
      input.placeholder.borrow_mut().take();
      *input.config.borrow_mut() = config.clone();
@@ -11128,7 +11374,7 @@ index d0da5e7..a9aadd2 100644
      }
      place(view, &input);
      // A built-in bar (newly) taking the indicator's place hears where the
-@@ -2428,19 +2737,42 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2428,19 +2798,42 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
  
  /// Focuses the field once it is on screen (the batch that made it may
  /// insert it after configuring it).
@@ -11150,11 +11396,11 @@ index d0da5e7..a9aadd2 100644
 -        return focus_selecting(surface, view);
 +    if is_sensitive(view) {
 +        return defer_focus(surface, view, true);
-     }
--    let view = view.clone();
++    }
 +    if try_auto_focus(surface, view) {
 +        return;
-+    }
+     }
+-    let view = view.clone();
 +    defer_focus(surface, view, true);
 +    let target = view.downgrade();
      let mut frames = 0;
@@ -11163,21 +11409,21 @@ index d0da5e7..a9aadd2 100644
 -        if view.attached() {
 -            focus_selecting(surface, &view);
 +        let Some(view) = pending(surface, |v, _| target.ptr_eq(v)) else {
-             return false;
++            return false;
 +        };
 +        if is_sensitive(&view) || try_auto_focus(surface, &view) {
-+            return false;
-+        }
-+        if frames < 30 && view.state().input.is_some() {
-+            return true;
+             return false;
          }
 -        frames < 30 && view.state().input.is_some()
++        if frames < 30 && view.state().input.is_some() {
++            return true;
++        }
 +        cancel_pending(surface, &view);
 +        false
      });
  }
  
-@@ -2476,25 +2808,81 @@ fn place(view: &NshView, input: &Rc<InputState>) {
+@@ -2476,25 +2869,81 @@ fn place(view: &NshView, input: &Rc<InputState>) {
  /// While the IME composes, the value waits for the composition to end
  /// (the newest one; whether it is stale is decided then). True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -11266,7 +11512,7 @@ index d0da5e7..a9aadd2 100644
      }
      if input.editor.borrow().is_none() {
          return;
-@@ -2502,17 +2890,30 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
+@@ -2502,17 +2951,31 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
      input.record_retries.set(0);
      input.programmatic.set(true);
      // The app's value is never cut to `maxLength`, as on every platform.
@@ -11296,12 +11542,13 @@ index d0da5e7..a9aadd2 100644
 +    } else {
 +        input.send(EM_SETSEL, usize::MAX >> 1, -1);
 +    }
++    input.with_editor(Editor::forget_typed);
      input.programmatic.set(false);
 +    input.shown_stamp.set(stamp);
      input.reported_text.replace(input.text());
      if let Some(surface) = surface_of(view) {
          process(&surface, view, input);
-@@ -2565,6 +2966,16 @@ fn surface_of(view: &NshView) -> Option<Rc<Surface>> {
+@@ -2565,6 +3028,16 @@ fn surface_of(view: &NshView) -> Option<Rc<Surface>> {
  /// `focus()`.
  pub(crate) fn focus(view: &NshView) {
      if let Some(surface) = surface_of(view) {
@@ -11318,7 +11565,7 @@ index d0da5e7..a9aadd2 100644
          focus_selecting(&surface, view);
      }
  }
-@@ -2588,15 +2999,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
+@@ -2588,15 +3061,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
  
  /// `blur()`.
  pub(crate) fn blur(view: &NshView) {
@@ -11340,7 +11587,7 @@ index d0da5e7..a9aadd2 100644
      set_focus(surface, None);
  }
  
-@@ -2637,23 +3050,36 @@ pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
+@@ -2637,23 +3112,36 @@ pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
  /// Characters typed (`WM_CHAR`, the script's `type`). Control characters
  /// are keys ([`key`] handles Return, Backspace and Tab).
  pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
@@ -11383,7 +11630,7 @@ index d0da5e7..a9aadd2 100644
          key_press(surface, &view, key_of(fit));
      }
  }
-@@ -2662,10 +3088,12 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
+@@ -2662,10 +3150,12 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
  /// the focus (an app in the background keeps its field), without a caret.
  pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
      FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().inactive = !focused_window);
@@ -11398,7 +11645,7 @@ index d0da5e7..a9aadd2 100644
          input.dragging.set(false);
          input.select_on_up.set(false);
          input.caret_on.set(true);
-@@ -2673,6 +3101,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
+@@ -2673,6 +3163,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
          process(surface, &view, &input);
          view.changed();
      }
@@ -11408,7 +11655,7 @@ index d0da5e7..a9aadd2 100644
      if focused_window {
          update_ime(surface);
      }
-@@ -2868,6 +3299,22 @@ pub(crate) fn open_edit_menu(
+@@ -2868,6 +3361,22 @@ pub(crate) fn open_edit_menu(
  
      use crate::chrome::{Action, LocalItem};
      crate::chrome::close_edit_menu(surface);
@@ -11431,7 +11678,7 @@ index d0da5e7..a9aadd2 100644
      let items: Vec<LocalItem> = [A::Cut, A::Copy, A::Paste, A::SelectAll]
          .into_iter()
          .filter(|a| actions.contains(a))
-@@ -2878,8 +3325,11 @@ pub(crate) fn open_edit_menu(
+@@ -2878,8 +3387,11 @@ pub(crate) fn open_edit_menu(
                  A::Paste => MenuRole::Paste,
                  _ => MenuRole::SelectAll,
              };
@@ -11444,7 +11691,7 @@ index d0da5e7..a9aadd2 100644
                  if a == A::Paste {
                      if let Some(input) = input_of(&target) {
                          paste(s, &target, &input);
-@@ -2903,10 +3353,13 @@ pub(crate) fn open_edit_menu(
+@@ -2903,10 +3415,13 @@ pub(crate) fn open_edit_menu(
      if items.is_empty() {
          return;
      }
@@ -11462,7 +11709,7 @@ index d0da5e7..a9aadd2 100644
  }
  
  /// A right click on field `view`, or the Menu key or Shift+F10 in it: it
-@@ -2923,28 +3376,39 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2923,28 +3438,39 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
      if focused(surface).as_ref() != Some(view) {
          set_focus(surface, Some(view));
      }
@@ -11507,7 +11754,7 @@ index d0da5e7..a9aadd2 100644
                  paste(s, &view, &input);
              }
          })
-@@ -2970,22 +3434,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2970,22 +3496,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
              item(
                  Some(MenuRole::Cut),
                  "",
@@ -11537,7 +11784,7 @@ index d0da5e7..a9aadd2 100644
                  paste_action,
              ),
              item(
-@@ -3006,6 +3472,7 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -3006,6 +3534,7 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
          // At a corner of the field (the keyboard's menu): a right-to-left
          // layout's is its bottom-end one, which the menu opens leftwards from.
          at.is_some() && surface.mounter.try_borrow().is_ok_and(|m| m.rtl),
@@ -11545,7 +11792,7 @@ index d0da5e7..a9aadd2 100644
      );
  }
  
-@@ -3069,12 +3536,28 @@ fn copy_is_elsewhere(surface: &Surface, input: &InputState) -> bool {
+@@ -3069,12 +3598,28 @@ fn copy_is_elsewhere(surface: &Surface, input: &InputState) -> bool {
          && (crate::text::has_selection(surface) || crate::selectable_view::has_selection(surface))
  }
  
@@ -11576,7 +11823,7 @@ index d0da5e7..a9aadd2 100644
          return false;
      };
      let Some(input) = input_of(&view) else {
-@@ -3087,6 +3570,25 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3087,6 +3632,25 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      };
      let vk = event.vk;
      input.follow(&view);
@@ -11602,7 +11849,7 @@ index d0da5e7..a9aadd2 100644
      // Keys RichEdit takes as they are.
      let forward = |input: &InputState| {
          send_key(input, vk, m);
-@@ -3107,7 +3609,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3107,7 +3671,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              if !editable {
                  return true;
              }
@@ -11611,7 +11858,7 @@ index d0da5e7..a9aadd2 100644
              send_key(&input, vk, m);
              // Backspace in an empty field deletes nothing but is still a
              // key press; Shift+Delete cuts, which is no key press.
-@@ -3136,6 +3638,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3136,6 +3700,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
                          }
                      }
                  }
@@ -11622,7 +11869,7 @@ index d0da5e7..a9aadd2 100644
                  Some(blur) => submit(surface, &view, &input, blur),
              }
              true
-@@ -3149,9 +3655,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3149,9 +3717,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              }
              if !m.ctrl && !m.alt && !event.repeat {
                  key_press(surface, &view, "Escape");
@@ -11644,7 +11891,7 @@ index d0da5e7..a9aadd2 100644
          _ if m.ctrl && !m.alt => match vk {
              // A copy with nothing selected in the field is for the selection
              // of the text around it, which goes on to `text::key` and
-@@ -3164,12 +3682,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3164,12 +3744,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              // and cuts nothing).
              0x41 | 0x43 | 0x58 => forward(&input),
              _ if vk == VK_INSERT.0 && !m.shift => forward(&input),
@@ -11657,7 +11904,7 @@ index d0da5e7..a9aadd2 100644
              0x5A if !m.shift => {
                  if editable {
                      input.send(EM_UNDO, 0, 0);
-@@ -3186,12 +3698,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3186,12 +3760,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              }
              _ => false,
          },
@@ -11670,7 +11917,7 @@ index d0da5e7..a9aadd2 100644
          _ => false,
      }
  }
-@@ -3201,6 +3707,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3201,6 +3769,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
  /// `pasteBehavior` says. The clipboard is read only here, on the user's
  /// paste.
  fn paste(surface: &Surface, view: &NshView, input: &InputState) {
@@ -11689,7 +11936,7 @@ index d0da5e7..a9aadd2 100644
      let text = crate::system::clipboard_text();
      let mut paste = nsh_core::PasteEvent::new(text.unwrap_or_default());
      if view.state().events.contains(EventKind::Paste) {
-@@ -3210,7 +3728,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
+@@ -3210,7 +3790,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
          }
          paste.uris = crate::system::clipboard_files();
      }
@@ -11706,7 +11953,7 @@ index d0da5e7..a9aadd2 100644
  }
  
  /// Pastes `paste` into `view` as the user's paste of it does: reports it
-@@ -3220,8 +3746,17 @@ fn paste_content(
+@@ -3220,8 +3808,17 @@ fn paste_content(
      surface: &Surface,
      view: &NshView,
      input: &InputState,
@@ -11725,7 +11972,7 @@ index d0da5e7..a9aadd2 100644
      let text = paste.text.clone();
      if view.state().events.contains(EventKind::Paste) {
          surface.event(
-@@ -3247,12 +3782,12 @@ pub(crate) fn paste_focused(
+@@ -3247,12 +3844,12 @@ pub(crate) fn paste_focused(
      surface: &Surface,
      content: nsh_core::PasteEvent,
  ) -> Result<(), String> {
@@ -11740,14 +11987,16 @@ index d0da5e7..a9aadd2 100644
      Ok(())
  }
  
-@@ -3353,6 +3888,262 @@ mod tests {
+@@ -3353,9 +3950,265 @@ mod tests {
          assert!((y + h - 48.0).abs() < 0.01);
      }
  
 +    /// A scale change reaches text that already carries an explicit format:
 +    /// the field's format is pushed onto it, not only made the default
 +    /// (#1760, #1764).
-+    #[test]
+     #[test]
+-    fn multiline_scrollbars_have_native_overflow_ranges() {
+-        for editable in [false, true] {
 +    fn a_scale_change_reaches_explicitly_formatted_text() {
 +        use windows::Win32::UI::Controls::RichEdit::{
 +            CHARFORMAT2W, EM_GETCHARFORMAT, EM_GETPARAFORMAT, SCF_SELECTION,
@@ -12000,10 +12249,13 @@ index d0da5e7..a9aadd2 100644
 +        destroyed(&surface);
 +    }
 +
-     #[test]
-     fn multiline_scrollbars_have_native_overflow_ranges() {
-         for editable in [false, true] {
-@@ -3672,7 +4463,7 @@ mod tests {
++    #[test]
++    fn multiline_scrollbars_have_native_overflow_ranges() {
++        for editable in [false, true] {
+             let config = InputConfig {
+                 multiline: true,
+                 editable,
+@@ -3672,7 +4525,7 @@ mod tests {
          let mut text = String::new();
          for (count, c) in "你好世界，再见".chars().enumerate() {
              text.push(c);
@@ -12012,16 +12264,20 @@ index d0da5e7..a9aadd2 100644
              let caret = e.position(input.selection().1);
              assert!(
                  at_corner(caret),
-@@ -3793,6 +4584,8 @@ mod tests {
+@@ -3793,6 +4646,12 @@ mod tests {
                      EventPayload::Text {
                          text: "你".into(),
                          count: 1,
 +                        stamp: 0,
-+                        splice: None,
++                        splice: Some(nsh_core::InputSplice {
++                            start: 0,
++                            end: 0,
++                            inserted: 1,
++                        }),
                      },
                  ),
                  (
-@@ -3805,7 +4598,7 @@ mod tests {
+@@ -3805,7 +4664,7 @@ mod tests {
  
          // Replacing a selection while composing reports only the composition
          // text until commit.
@@ -12030,16 +12286,20 @@ index d0da5e7..a9aadd2 100644
          surface.take_events();
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
-@@ -3835,6 +4628,8 @@ mod tests {
+@@ -3835,6 +4694,12 @@ mod tests {
                      EventPayload::Text {
                          text: "a你".into(),
                          count: 2,
 +                        stamp: 0,
-+                        splice: None,
++                        splice: Some(nsh_core::InputSplice {
++                            start: 1,
++                            end: 2,
++                            inserted: 1,
++                        }),
                      },
                  ),
                  (
-@@ -3873,6 +4668,210 @@ mod tests {
+@@ -3873,6 +4738,347 @@ mod tests {
          assert_eq!(input.count.get(), 2);
      }
  
@@ -12050,12 +12310,18 @@ index d0da5e7..a9aadd2 100644
 +            .collect()
 +    }
 +
-+    fn typed(text: &str, count: u32, stamp: u64) -> EventPayload {
++    /// An edit that replaced `start..end` of the text before it with `inserted` units.
++    fn typed(text: &str, count: u32, stamp: u64, replaced: (u32, u32, u32)) -> EventPayload {
++        let (start, end, inserted) = replaced;
 +        EventPayload::Text {
 +            text: text.into(),
 +            count,
 +            stamp,
-+            splice: None,
++            splice: Some(nsh_core::InputSplice {
++                start,
++                end,
++                inserted,
++            }),
 +        }
 +    }
 +
@@ -12076,7 +12342,7 @@ index d0da5e7..a9aadd2 100644
 +        input.send(EM_SETSEL, 2, 2);
 +        replace_selection(&input, "c");
 +        process(&surface, &view, &input);
-+        assert_eq!(edits(&surface), [typed("abc", 1, 3)]);
++        assert_eq!(edits(&surface), [typed("abc", 1, 3, (2, 2, 1))]);
 +
 +        assert!(value(&view, "xy", 0, 4), "made before the edit");
 +        assert_eq!(input.text(), "abc");
@@ -12085,20 +12351,151 @@ index d0da5e7..a9aadd2 100644
 +        input.send(EM_SETSEL, 3, 3);
 +        replace_selection(&input, "d");
 +        process(&surface, &view, &input);
-+        assert_eq!(edits(&surface), [typed("abcd", 2, 3)]);
++        assert_eq!(edits(&surface), [typed("abcd", 2, 3, (3, 3, 1))]);
 +
 +        assert!(!value(&view, "xy", 2, 5));
 +        assert_eq!(input.text(), "xy");
 +        input.send(EM_SETSEL, 2, 2);
 +        replace_selection(&input, "z");
 +        process(&surface, &view, &input);
-+        assert_eq!(edits(&surface), [typed("xyz", 3, 5)]);
++        assert_eq!(edits(&surface), [typed("xyz", 3, 5, (2, 2, 1))]);
 +
 +        assert!(value(&view, "xyz", 0, 6), "stale, and already shown");
 +        input.send(EM_SETSEL, 3, 3);
 +        replace_selection(&input, "!");
 +        process(&surface, &view, &input);
-+        assert_eq!(edits(&surface), [typed("xyz!", 4, 6)]);
++        assert_eq!(edits(&surface), [typed("xyz!", 4, 6, (3, 3, 1))]);
++    }
++
++    /// Each edit says the range of the text before it that it replaced, in UTF-16 units, and
++    /// how much it put there (OSC-1852): letters typed together, a letter typed over itself,
++    /// which leaves the text the same and is an edit still, a paste over part of the words, an
++    /// emoji and the Backspace that takes it, Delete, and a value set through UI Automation.
++    /// Undo, and two edits apart before the field looks, change the text and say no range.
++    /// Mutations: report an edit only when the text differs, count characters, take the caret
++    /// for the range, or join edits that didn't follow one another.
++    #[test]
++    fn a_draft_edit_says_the_range_it_replaced() {
++        let surface = Surface::new(Default::default());
++        surface.record_events();
++        let view = NshView::new(7, nsh_core::ViewKind::Input);
++        create(&surface, &view);
++        let input = input_of(&view).expect("input");
++        assert!(!value(&view, "a", 0, 1));
++        edits(&surface);
++        let key = |letter: char| {
++            for unit in letter.encode_utf16(&mut [0; 2]) {
++                input.send(WM_CHAR, *unit as usize, 1);
++            }
++        };
++        let select = |start: usize, end: isize| {
++            input.send(EM_SETSEL, start, end);
++        };
++        let reported = || {
++            process(&surface, &view, &input);
++            edits(&surface)
++        };
++
++        "pple".chars().for_each(key);
++        assert_eq!(reported(), [typed("apple", 1, 1, (1, 1, 4))]);
++        select(0, 1);
++        key('a');
++        assert_eq!(reported(), [typed("apple", 2, 1, (0, 1, 1))]);
++        select(3, 5);
++        replace_selection(&input, "le pie");
++        assert_eq!(reported(), [typed("apple pie", 3, 1, (3, 5, 6))]);
++        select(9, 9);
++        key('\u{1F600}');
++        assert_eq!(
++            reported(),
++            [typed("apple pie\u{1F600}", 4, 1, (9, 9, 2))]
++        );
++        send_key(&input, VK_BACK.0, Modifiers::default());
++        assert_eq!(reported(), [typed("apple pie", 5, 1, (9, 11, 0))]);
++        select(0, 0);
++        send_key(&input, VK_DELETE.0, Modifiers::default());
++        assert_eq!(reported(), [typed("pple pie", 6, 1, (0, 1, 0))]);
++        assert!(set_accessible_value(&surface, &view, "new"));
++        assert_eq!(edits(&surface), [typed("new", 7, 1, (0, 8, 3))]);
++
++        let unsaid = |text: &str, count| EventPayload::Text {
++            text: text.into(),
++            count,
++            stamp: 1,
++            splice: None,
++        };
++        input.send(EM_UNDO, 0, 0);
++        assert_eq!(reported(), [unsaid("pple pie", 8)]);
++        select(0, 0);
++        key('x');
++        select(9, 9);
++        key('y');
++        assert_eq!(reported(), [unsaid("xpple piey", 9)]);
++    }
++
++    /// A composition's commit says what it replaced, the same words over a selection included,
++    /// and the app's own write is no edit: it reports nothing, and the edit after it says only
++    /// its own range. Mutations: report a commit only when the text differs, or count a staged
++    /// write's replacement as the user's.
++    #[test]
++    fn a_draft_commit_says_the_range_it_replaced() {
++        let surface = Surface::new(Default::default());
++        surface.record_events();
++        let view = NshView::new(7, nsh_core::ViewKind::Input);
++        create(&surface, &view);
++        let input = input_of(&view).expect("input");
++        assert!(!value(&view, "ab", 0, 1));
++        edits(&surface);
++
++        input.send(EM_SETSEL, 0, 2);
++        input.with_editor(Editor::take_notes);
++        input.with_editor(Editor::start_composition);
++        replace_selection(&input, "a");
++        process(&surface, &view, &input);
++        input.send(EM_SETSEL, 0, 1);
++        replace_selection(&input, "ab");
++        input.with_editor(Editor::end_composition);
++        process(&surface, &view, &input);
++        assert_eq!(edits(&surface), [typed("ab", 1, 1, (0, 2, 2))]);
++
++        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
++            start: 0,
++            end: 1,
++            inserted: 0,
++        }));
++        staged(&surface, &view, "b", 1, 2, &stage);
++        assert_eq!(input.text(), "b");
++        assert_eq!(edits(&surface), []);
++        input.send(EM_SETSEL, 1, 1);
++        replace_selection(&input, "c");
++        process(&surface, &view, &input);
++        assert_eq!(edits(&surface), [typed("bc", 2, 2, (1, 1, 1))]);
++    }
++
++    /// Numbers that don't add up say no range: a selection the text didn't lose, or a
++    /// composition that began past the text. Mutation: report whatever the selection said.
++    #[test]
++    fn a_draft_range_that_does_not_add_up_is_not_reported() {
++        let run = |start, end, caret| Edit::Typed { start, end, caret };
++        let said = |start, end, inserted| {
++            Some(nsh_core::InputSplice {
++                start,
++                end,
++                inserted,
++            })
++        };
++        // Everything selected, the paragraph's end with it, and typed over.
++        assert_eq!(run(0, 3, 1).splice(2, 1), said(0, 2, 1));
++        // A letter typed over the next one, and a key that did nothing.
++        assert_eq!(run(1, 1, 2).splice(3, 3), said(1, 2, 1));
++        assert_eq!(run(1, 1, 1).splice(3, 3), None);
++        assert_eq!(run(0, 2, 0).splice(3, 3), None);
++        assert_eq!(run(4, 4, 5).splice(3, 9), None);
++        let composed = |start, tail| Edit::Composed { start, tail };
++        assert_eq!(composed(1, 1).splice(3, 4), said(1, 2, 2));
++        assert_eq!(composed(1, 1).splice(2, 2), None);
++        assert_eq!(composed(3, 0).splice(2, 4), None);
++        assert_eq!(composed(0, 3).splice(2, 4), None);
 +    }
 +
 +    #[test]
@@ -12178,7 +12575,7 @@ index d0da5e7..a9aadd2 100644
 +        assert_eq!(
 +            events,
 +            [
-+                (7, EventKind::ChangeText, typed("a日本", 1, 2)),
++                (7, EventKind::ChangeText, typed("a日本", 1, 2, (1, 2, 2))),
 +                (
 +                    7,
 +                    EventKind::InputWrite,
@@ -12239,18 +12636,18 @@ index d0da5e7..a9aadd2 100644
 +        replace_selection(&input, "\u{4f60}");
 +        input.with_editor(Editor::end_composition);
 +        process(&surface, &view, &input);
-+        assert_eq!(edits(&surface), [typed("ab\u{4f60}", 1, 2)]);
++        assert_eq!(edits(&surface), [typed("ab\u{4f60}", 1, 2, (2, 2, 1))]);
 +        assert_eq!(input.text(), "ab\u{4f60}", "the held value is dropped");
 +        input.send(EM_SETSEL, 3, 3);
 +        replace_selection(&input, "!");
 +        process(&surface, &view, &input);
-+        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2)]);
++        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2, (3, 3, 1))]);
 +    }
 +
      #[test]
      fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
          let surface = Surface::new(Default::default());
-@@ -3906,7 +4905,7 @@ mod tests {
+@@ -3906,7 +5112,7 @@ mod tests {
              ..Default::default()
          };
          config(&surface, &view, &cfg);
@@ -12259,34 +12656,46 @@ index d0da5e7..a9aadd2 100644
          // Stamp surrounding runs with a different sentinel LCID so we can prove
          // coalesced and ended-unseen commits retarget only the committed spans.
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
-@@ -3945,6 +4944,8 @@ mod tests {
+@@ -3945,6 +5151,12 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 1,
 +                        stamp: 0,
-+                        splice: None,
++                        splice: Some(nsh_core::InputSplice {
++                            start: 1,
++                            end: 1,
++                            inserted: 1,
++                        }),
                      },
                  ),
                  (
-@@ -3977,6 +4978,8 @@ mod tests {
+@@ -3977,6 +5189,12 @@ mod tests {
                      EventPayload::Text {
                          text: "a你好b".into(),
                          count: 2,
 +                        stamp: 0,
-+                        splice: None,
++                        splice: Some(nsh_core::InputSplice {
++                            start: 2,
++                            end: 2,
++                            inserted: 1,
++                        }),
                      },
                  ),
                  (
-@@ -4011,6 +5014,8 @@ mod tests {
+@@ -4011,6 +5229,12 @@ mod tests {
                  EventPayload::Text {
                      text: "a你好!b".into(),
                      count: 3,
 +                    stamp: 0,
-+                    splice: None,
++                    splice: Some(nsh_core::InputSplice {
++                        start: 3,
++                        end: 3,
++                        inserted: 1,
++                    }),
                  },
              )]
          );
-@@ -4029,7 +5034,7 @@ mod tests {
+@@ -4029,7 +5253,7 @@ mod tests {
          input.with_editor(Editor::start_composition);
          replace_selection(&input, "n");
          process(&surface, &view, &input);
@@ -12295,7 +12704,7 @@ index d0da5e7..a9aadd2 100644
          assert_eq!(input.text(), "n");
  
          // Cancel the first composition and immediately start a second one in
-@@ -4124,7 +5129,7 @@ mod tests {
+@@ -4124,7 +5348,7 @@ mod tests {
      fn a_resized_field_wraps_its_lines_at_its_new_width() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
@@ -12304,7 +12713,7 @@ index d0da5e7..a9aadd2 100644
          let e = editor(&input);
          let inside = |input: &InputState| {
              let client = input.client();
-@@ -4172,7 +5177,7 @@ mod tests {
+@@ -4172,7 +5396,7 @@ mod tests {
          let pressed = |first: (f32, f32)| {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, 20.0, first);
@@ -12313,7 +12722,7 @@ index d0da5e7..a9aadd2 100644
              resize(&view, (300.0, 60.0));
              for kind in [PointerKind::Down, PointerKind::Up] {
                  let event = ItemPointer {
-@@ -4206,7 +5211,7 @@ mod tests {
+@@ -4206,7 +5430,7 @@ mod tests {
      fn end_goes_to_the_end_of_the_line_shown() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
@@ -12322,7 +12731,7 @@ index d0da5e7..a9aadd2 100644
          resize(&view, (300.0, 60.0));
          focus_editor(&input);
          input.send(EM_SETSEL, 0, 0);
-@@ -4244,7 +5249,7 @@ mod tests {
+@@ -4244,7 +5468,7 @@ mod tests {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
              let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
@@ -12331,7 +12740,7 @@ index d0da5e7..a9aadd2 100644
              let mut text = AttributedText::default();
              text.push(
                  &lines,
-@@ -4286,7 +5291,7 @@ mod tests {
+@@ -4286,7 +5510,7 @@ mod tests {
          };
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
@@ -12340,7 +12749,7 @@ index d0da5e7..a9aadd2 100644
          assert_eq!((input.client().left, input.client().top), (20, 30));
          // A composer laid out 50 points higher (the list above it shrank).
          view.state_mut().frame.origin.y = Points(-20.0);
-@@ -4422,6 +5427,20 @@ mod tests {
+@@ -4422,6 +5646,20 @@ mod tests {
      /// the same D2D / GDI rendering path as [`InputState::record`], and returns
      /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
      fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
@@ -12361,7 +12770,7 @@ index d0da5e7..a9aadd2 100644
          use windows::Win32::Graphics::{
              Direct2D::{
                  Common::{
-@@ -4539,26 +5558,16 @@ mod tests {
+@@ -4539,26 +5777,16 @@ mod tests {
              )
              .expect("CopyFromBitmap");
              let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
@@ -12391,7 +12800,7 @@ index d0da5e7..a9aadd2 100644
          }
      }
  
-@@ -4584,7 +5593,7 @@ mod tests {
+@@ -4584,7 +5812,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
          );
@@ -12400,7 +12809,7 @@ index d0da5e7..a9aadd2 100644
          (view, input, cfg)
      }
  
-@@ -4615,6 +5624,69 @@ mod tests {
+@@ -4615,6 +5843,69 @@ mod tests {
          assert!(!acetate_off(&input));
      }
  
@@ -12470,7 +12879,7 @@ index d0da5e7..a9aadd2 100644
      #[test]
      fn families() {
          assert_eq!(family(Some("ui-monospace")), "Consolas");
-@@ -4691,6 +5763,9 @@ mod tests {
+@@ -4691,6 +5982,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -12480,7 +12889,7 @@ index d0da5e7..a9aadd2 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -4884,6 +5959,8 @@ mod tests {
+@@ -4884,6 +6178,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -12489,7 +12898,7 @@ index d0da5e7..a9aadd2 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -4897,6 +5974,8 @@ mod tests {
+@@ -4897,6 +6193,8 @@ mod tests {
                  id: 30,
                  text: "A".into(),
                  count: 0,
@@ -12498,7 +12907,7 @@ index d0da5e7..a9aadd2 100644
              },
              MountItem::Command {
                  id: 30,
-@@ -4985,7 +6064,7 @@ mod tests {
+@@ -4985,7 +6283,7 @@ mod tests {
          input.follow(&view);
  
          // Editing the text marks RichEdit dirty and re-records once.
@@ -12507,7 +12916,7 @@ index d0da5e7..a9aadd2 100644
          draw_once();
          assert_eq!(input.record_count.get(), after_focus + 1);
  
-@@ -5239,6 +6318,10 @@ mod tests {
+@@ -5239,6 +6537,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -12518,16 +12927,20 @@ index d0da5e7..a9aadd2 100644
          let surface = Surface::new(Default::default());
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
-@@ -5446,6 +6529,8 @@ mod tests {
+@@ -5446,6 +6748,12 @@ mod tests {
                  EventPayload::Text {
                      text: "a你b".into(),
                      count: 1,
 +                    stamp: 0,
-+                    splice: None,
++                    splice: Some(nsh_core::InputSplice {
++                        start: 1,
++                        end: 1,
++                        inserted: 1,
++                    }),
                  },
              )]
          );
-@@ -5713,7 +6798,7 @@ mod tests {
+@@ -5713,7 +7021,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
          );
@@ -12536,7 +12949,7 @@ index d0da5e7..a9aadd2 100644
          focus(&view);
          set_selection(&view, 5, 5);
  
-@@ -5814,7 +6899,7 @@ mod tests {
+@@ -5814,7 +7122,7 @@ mod tests {
          // cannot identify the edited span: only the actual inserted run must get
          // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
          // single-step undo remains intact.

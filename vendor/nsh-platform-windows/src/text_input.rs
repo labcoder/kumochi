@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -156,7 +156,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::{
     input::{KeyEvent, KeyOrigin, Modifiers, PointerKind},
     render::{DrawCx, rect_f},
-    richedit::{self, Editor, Props},
+    richedit::{self, Editor, Props, Typed},
     surface::Surface,
     view::{Hosted, ItemPointer, NshView, WeakView},
 };
@@ -2489,11 +2489,61 @@ fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
     }
 }
 
+/// How the field knows what an edit replaced (Modified for Kumochi).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edit {
+    /// Edit messages: the selection before the first and the caret after the last.
+    Typed { start: u32, end: u32, caret: u32 },
+    /// A composition's commit: where it started and how much text followed it.
+    Composed { start: u32, tail: u32 },
+}
+
+impl Edit {
+    /// The range it replaced in a text of `before` UTF-16 units and how much it put there, the
+    /// text now having `after`; `None` for no edit, or when the numbers don't add up.
+    fn splice(self, before: u32, after: u32) -> Option<nsh_core::InputSplice> {
+        let (start, end, inserted) = match self {
+            Self::Typed { start, end, caret } => {
+                let from = start.min(caret);
+                let inserted = caret - from;
+                // The text grew by what went in less what came out.
+                let out = i64::from(inserted) + i64::from(before) - i64::from(after);
+                let to = from.checked_add(u32::try_from(out).ok()?)?;
+                // The selection it began on is part of what came out. One taken to the end of
+                // the text counts the paragraph's end too, which isn't text.
+                if to < end.min(before) {
+                    return None;
+                }
+                (from, to, inserted)
+            }
+            Self::Composed { start, tail } => (
+                start,
+                before.checked_sub(tail)?,
+                after.checked_sub(tail)?.checked_sub(start)?,
+            ),
+        };
+        let edits = start <= end && end <= before && (end > start || inserted > 0);
+        edits.then_some(nsh_core::InputSplice {
+            start,
+            end,
+            inserted,
+        })
+    }
+}
+
 /// Reports the committed text with a new edit count if it differs from what
-/// the engine has.
-fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+/// the engine has, or if `edit` replaced a range of it with the same text.
+fn report_text(
+    surface: &Surface,
+    view: &NshView,
+    input: &InputState,
+    edit: Option<Edit>,
+) -> bool {
     let text = input.committed_text();
-    if *input.reported_text.borrow() == text {
+    let units = |text: &str| text.encode_utf16().count() as u32;
+    let had = units(&input.reported_text.borrow());
+    let splice = edit.and_then(|edit| edit.splice(had, units(&text)));
+    if splice.is_none() && *input.reported_text.borrow() == text {
         return false;
     }
     let count = input.count.get() + 1;
@@ -2505,7 +2555,7 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     surface.event(
         view.id(),
         EventKind::ChangeText,
-        EventPayload::Text { text, count, stamp, splice: None },
+        EventPayload::Text { text, count, stamp, splice },
     );
     true
 }
@@ -2530,23 +2580,34 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         };
         input.pending_inserted.set(Some(merged));
     }
+    // What the one edit of this turn replaced: a commit, or a run of edit messages, never both.
+    let ended = input.composing.get().filter(|_| notes.composition_end);
+    let mut edit = match (ended, notes.typed) {
+        (Some((start, tail)), None) => Some(Edit::Composed { start, tail }),
+        (None, Some(Typed::Run { start, end, caret })) if !notes.composition_end => {
+            Some(Edit::Typed { start, end, caret })
+        }
+        _ => None,
+    };
     let mut changed = false;
     if notes.composition_end {
         // The commit's `onChangeText`, then the composition's end; any
         // composition started since belongs to the next span, not the commit.
         input.composing.set(started);
-        changed = report_text(surface, view, input);
+        changed = report_text(surface, view, input, edit.take());
         input.composing.set(None);
         report_composition(surface, view, input);
     }
     if started.is_some() {
         input.composing.set(started);
     }
-    if (notes.changed || started.is_some()) && !input.programmatic.get() {
+    if (notes.changed || notes.typed.is_some() || started.is_some())
+        && !input.programmatic.get()
+    {
         if input.composing.get().is_some() {
             report_composition(surface, view, input);
         } else {
-            changed |= report_text(surface, view, input);
+            changed |= report_text(surface, view, input, edit.take());
         }
     }
     if !input.is_composing() {
@@ -2912,6 +2973,7 @@ fn set_value(
     } else {
         input.send(EM_SETSEL, usize::MAX >> 1, -1);
     }
+    input.with_editor(Editor::forget_typed);
     input.programmatic.set(false);
     input.shown_stamp.set(stamp);
     input.reported_text.replace(input.text());
@@ -4585,7 +4647,11 @@ mod tests {
                         text: "你".into(),
                         count: 1,
                         stamp: 0,
-                        splice: None,
+                        splice: Some(nsh_core::InputSplice {
+                            start: 0,
+                            end: 0,
+                            inserted: 1,
+                        }),
                     },
                 ),
                 (
@@ -4629,7 +4695,11 @@ mod tests {
                         text: "a你".into(),
                         count: 2,
                         stamp: 0,
-                        splice: None,
+                        splice: Some(nsh_core::InputSplice {
+                            start: 1,
+                            end: 2,
+                            inserted: 1,
+                        }),
                     },
                 ),
                 (
@@ -4675,12 +4745,18 @@ mod tests {
             .collect()
     }
 
-    fn typed(text: &str, count: u32, stamp: u64) -> EventPayload {
+    /// An edit that replaced `start..end` of the text before it with `inserted` units.
+    fn typed(text: &str, count: u32, stamp: u64, replaced: (u32, u32, u32)) -> EventPayload {
+        let (start, end, inserted) = replaced;
         EventPayload::Text {
             text: text.into(),
             count,
             stamp,
-            splice: None,
+            splice: Some(nsh_core::InputSplice {
+                start,
+                end,
+                inserted,
+            }),
         }
     }
 
@@ -4701,7 +4777,7 @@ mod tests {
         input.send(EM_SETSEL, 2, 2);
         replace_selection(&input, "c");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("abc", 1, 3)]);
+        assert_eq!(edits(&surface), [typed("abc", 1, 3, (2, 2, 1))]);
 
         assert!(value(&view, "xy", 0, 4), "made before the edit");
         assert_eq!(input.text(), "abc");
@@ -4710,20 +4786,151 @@ mod tests {
         input.send(EM_SETSEL, 3, 3);
         replace_selection(&input, "d");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("abcd", 2, 3)]);
+        assert_eq!(edits(&surface), [typed("abcd", 2, 3, (3, 3, 1))]);
 
         assert!(!value(&view, "xy", 2, 5));
         assert_eq!(input.text(), "xy");
         input.send(EM_SETSEL, 2, 2);
         replace_selection(&input, "z");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("xyz", 3, 5)]);
+        assert_eq!(edits(&surface), [typed("xyz", 3, 5, (2, 2, 1))]);
 
         assert!(value(&view, "xyz", 0, 6), "stale, and already shown");
         input.send(EM_SETSEL, 3, 3);
         replace_selection(&input, "!");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("xyz!", 4, 6)]);
+        assert_eq!(edits(&surface), [typed("xyz!", 4, 6, (3, 3, 1))]);
+    }
+
+    /// Each edit says the range of the text before it that it replaced, in UTF-16 units, and
+    /// how much it put there (OSC-1852): letters typed together, a letter typed over itself,
+    /// which leaves the text the same and is an edit still, a paste over part of the words, an
+    /// emoji and the Backspace that takes it, Delete, and a value set through UI Automation.
+    /// Undo, and two edits apart before the field looks, change the text and say no range.
+    /// Mutations: report an edit only when the text differs, count characters, take the caret
+    /// for the range, or join edits that didn't follow one another.
+    #[test]
+    fn a_draft_edit_says_the_range_it_replaced() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "a", 0, 1));
+        edits(&surface);
+        let key = |letter: char| {
+            for unit in letter.encode_utf16(&mut [0; 2]) {
+                input.send(WM_CHAR, *unit as usize, 1);
+            }
+        };
+        let select = |start: usize, end: isize| {
+            input.send(EM_SETSEL, start, end);
+        };
+        let reported = || {
+            process(&surface, &view, &input);
+            edits(&surface)
+        };
+
+        "pple".chars().for_each(key);
+        assert_eq!(reported(), [typed("apple", 1, 1, (1, 1, 4))]);
+        select(0, 1);
+        key('a');
+        assert_eq!(reported(), [typed("apple", 2, 1, (0, 1, 1))]);
+        select(3, 5);
+        replace_selection(&input, "le pie");
+        assert_eq!(reported(), [typed("apple pie", 3, 1, (3, 5, 6))]);
+        select(9, 9);
+        key('\u{1F600}');
+        assert_eq!(
+            reported(),
+            [typed("apple pie\u{1F600}", 4, 1, (9, 9, 2))]
+        );
+        send_key(&input, VK_BACK.0, Modifiers::default());
+        assert_eq!(reported(), [typed("apple pie", 5, 1, (9, 11, 0))]);
+        select(0, 0);
+        send_key(&input, VK_DELETE.0, Modifiers::default());
+        assert_eq!(reported(), [typed("pple pie", 6, 1, (0, 1, 0))]);
+        assert!(set_accessible_value(&surface, &view, "new"));
+        assert_eq!(edits(&surface), [typed("new", 7, 1, (0, 8, 3))]);
+
+        let unsaid = |text: &str, count| EventPayload::Text {
+            text: text.into(),
+            count,
+            stamp: 1,
+            splice: None,
+        };
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(reported(), [unsaid("pple pie", 8)]);
+        select(0, 0);
+        key('x');
+        select(9, 9);
+        key('y');
+        assert_eq!(reported(), [unsaid("xpple piey", 9)]);
+    }
+
+    /// A composition's commit says what it replaced, the same words over a selection included,
+    /// and the app's own write is no edit: it reports nothing, and the edit after it says only
+    /// its own range. Mutations: report a commit only when the text differs, or count a staged
+    /// write's replacement as the user's.
+    #[test]
+    fn a_draft_commit_says_the_range_it_replaced() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "ab", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "a");
+        process(&surface, &view, &input);
+        input.send(EM_SETSEL, 0, 1);
+        replace_selection(&input, "ab");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("ab", 1, 1, (0, 2, 2))]);
+
+        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
+            start: 0,
+            end: 1,
+            inserted: 0,
+        }));
+        staged(&surface, &view, "b", 1, 2, &stage);
+        assert_eq!(input.text(), "b");
+        assert_eq!(edits(&surface), []);
+        input.send(EM_SETSEL, 1, 1);
+        replace_selection(&input, "c");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("bc", 2, 2, (1, 1, 1))]);
+    }
+
+    /// Numbers that don't add up say no range: a selection the text didn't lose, or a
+    /// composition that began past the text. Mutation: report whatever the selection said.
+    #[test]
+    fn a_draft_range_that_does_not_add_up_is_not_reported() {
+        let run = |start, end, caret| Edit::Typed { start, end, caret };
+        let said = |start, end, inserted| {
+            Some(nsh_core::InputSplice {
+                start,
+                end,
+                inserted,
+            })
+        };
+        // Everything selected, the paragraph's end with it, and typed over.
+        assert_eq!(run(0, 3, 1).splice(2, 1), said(0, 2, 1));
+        // A letter typed over the next one, and a key that did nothing.
+        assert_eq!(run(1, 1, 2).splice(3, 3), said(1, 2, 1));
+        assert_eq!(run(1, 1, 1).splice(3, 3), None);
+        assert_eq!(run(0, 2, 0).splice(3, 3), None);
+        assert_eq!(run(4, 4, 5).splice(3, 9), None);
+        let composed = |start, tail| Edit::Composed { start, tail };
+        assert_eq!(composed(1, 1).splice(3, 4), said(1, 2, 2));
+        assert_eq!(composed(1, 1).splice(2, 2), None);
+        assert_eq!(composed(3, 0).splice(2, 4), None);
+        assert_eq!(composed(0, 3).splice(2, 4), None);
     }
 
     #[test]
@@ -4803,7 +5010,7 @@ mod tests {
         assert_eq!(
             events,
             [
-                (7, EventKind::ChangeText, typed("a日本", 1, 2)),
+                (7, EventKind::ChangeText, typed("a日本", 1, 2, (1, 2, 2))),
                 (
                     7,
                     EventKind::InputWrite,
@@ -4864,12 +5071,12 @@ mod tests {
         replace_selection(&input, "\u{4f60}");
         input.with_editor(Editor::end_composition);
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("ab\u{4f60}", 1, 2)]);
+        assert_eq!(edits(&surface), [typed("ab\u{4f60}", 1, 2, (2, 2, 1))]);
         assert_eq!(input.text(), "ab\u{4f60}", "the held value is dropped");
         input.send(EM_SETSEL, 3, 3);
         replace_selection(&input, "!");
         process(&surface, &view, &input);
-        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2)]);
+        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2, (3, 3, 1))]);
     }
 
     #[test]
@@ -4945,7 +5152,11 @@ mod tests {
                         text: "a你b".into(),
                         count: 1,
                         stamp: 0,
-                        splice: None,
+                        splice: Some(nsh_core::InputSplice {
+                            start: 1,
+                            end: 1,
+                            inserted: 1,
+                        }),
                     },
                 ),
                 (
@@ -4979,7 +5190,11 @@ mod tests {
                         text: "a你好b".into(),
                         count: 2,
                         stamp: 0,
-                        splice: None,
+                        splice: Some(nsh_core::InputSplice {
+                            start: 2,
+                            end: 2,
+                            inserted: 1,
+                        }),
                     },
                 ),
                 (
@@ -5015,7 +5230,11 @@ mod tests {
                     text: "a你好!b".into(),
                     count: 3,
                     stamp: 0,
-                    splice: None,
+                    splice: Some(nsh_core::InputSplice {
+                        start: 3,
+                        end: 3,
+                        inserted: 1,
+                    }),
                 },
             )]
         );
@@ -6530,7 +6749,11 @@ mod tests {
                     text: "a你b".into(),
                     count: 1,
                     stamp: 0,
-                    splice: None,
+                    splice: Some(nsh_core::InputSplice {
+                        start: 1,
+                        end: 1,
+                        inserted: 1,
+                    }),
                 },
             )]
         );
