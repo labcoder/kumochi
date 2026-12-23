@@ -2309,12 +2309,12 @@ fn a_card_drafted_after_live_text_waits_for_the_saved_answer() {
 
     said.push(Ok("Drafted."));
     let shown = turn(said);
+    threads.settled(MAIN, run);
     chat.update(&threads, preview(Answer::Done, &shown), day, facts);
     assert_eq!(keys(&chat)[..4], live);
     assert_eq!(keys(&chat)[4..], [RowKey::AnswerAfter(run, 0)]);
 
     stored.insert(0, drawing_text(run, 8, "Drafted."));
-    threads.settled(MAIN, run);
     threads.run_state(MAIN);
     let (id, _) = request(&mut threads);
     page(&mut threads, id, stored.clone(), None);
@@ -2345,6 +2345,61 @@ fn a_card_drafted_after_live_text_waits_for_the_saved_answer() {
     page(&mut threads, id, stored, None);
     update(&mut reopened, &threads);
     assert_eq!(keys(&reopened), saved);
+}
+
+/// What was stored during an answer waits only while its preview is to hand over. One that was cut
+/// short never does, nor one that finished before its conversation was opened again, so it follows
+/// those. Mutation: wait whatever became of the answer.
+#[test]
+fn what_was_stored_during_an_answer_follows_a_preview_that_never_hands_over() {
+    let run = RunId(9);
+    let shown = turn(vec![Ok("First.")]);
+    let mut card = event(3, 1);
+    card.kind = PageEventKind::Issue { draft: DraftId(9) };
+    let mut deleted = event(4, 0);
+    deleted.kind = PageEventKind::TaskDeleted;
+    deleted.created_ms = 2 * DAY_MS;
+    let stored = vec![deleted, card, drawing_text(run, 2, "First."), event(1, 1)];
+    let mut threads = open();
+    let live = [
+        RowKey::Day(Day(1)),
+        RowKey::Event(EventId(1)),
+        RowKey::Answer(run),
+    ];
+    let later = [
+        RowKey::Notice(Notice::Issue, Some(EventId(3))),
+        RowKey::Day(Day(2)),
+        RowKey::Notice(Notice::TaskDeleted, Some(EventId(4))),
+    ];
+    for (answer, settled, follows) in [
+        (Answer::Writing, false, false),
+        (Answer::Stopped, false, true),
+        (Answer::BrokeOff, false, true),
+        (Answer::Done, true, false),
+        (Answer::Done, false, true),
+    ] {
+        threads.select(Some(MAIN));
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, stored.clone(), None);
+        if settled {
+            threads.settled(MAIN, run);
+        }
+        let preview = RunPreview {
+            answer: Some(LiveAnswer {
+                thread: MAIN,
+                run,
+                created_ms: DAY_MS,
+                answer,
+            }),
+            clearing: None,
+            shown: Some(&shown),
+        };
+        let mut chat = ChatRows::default();
+        chat.update(&threads, preview, day, |_| MineFacts::default());
+        let mut expected = live.to_vec();
+        expected.extend(follows.then_some(later).into_iter().flatten());
+        assert_eq!(keys(&chat), expected, "{answer:?} {settled}");
+    }
 }
 
 #[test]

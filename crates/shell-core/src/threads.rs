@@ -1005,6 +1005,11 @@ impl Threads {
         }
     }
 
+    /// Whether `run`'s live preview gives way to its saved answer, now or once its page lands.
+    fn hands_over(&self, run: RunId) -> bool {
+        self.settled == Some(run)
+    }
+
     /// `thread`'s stored events changed with no run frame: its open page is read again, and the
     /// reply replaces every cached row, so none stays as it was before the change.
     pub fn events_changed(&mut self, thread: ThreadId) {
