@@ -238,7 +238,8 @@ extern "system" fn panel_order(
     // SAFETY: forwards the unchanged window message along the subclass chain.
     let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     if matches!(message, WM_WINDOWPOSCHANGED | WM_ACTIVATE) {
-        quit_on_top(&[hwnd]);
+        // The dock owns the panel, so it comes up with it.
+        quit_on_top(&[dock().unwrap_or(hwnd), hwnd]);
     }
     answer
 }
@@ -793,10 +794,14 @@ pub(super) mod tests {
 
     impl Window {
         fn new(style: WINDOW_STYLE, parent: Option<HWND>) -> Self {
+            Self::extended(WINDOW_EX_STYLE(0), style, parent)
+        }
+
+        fn extended(ex: WINDOW_EX_STYLE, style: WINDOW_STYLE, parent: Option<HWND>) -> Self {
             // SAFETY: a system class and no menu or creation data.
             let made = unsafe {
                 CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
+                    ex,
                     w!("STATIC"),
                     PCWSTR::null(),
                     style | WS_DISABLED,
@@ -902,11 +907,11 @@ pub(super) mod tests {
         assert!(!quit_hidden(8), "it says nothing about a later question");
     }
 
-    /// Mutations: leave the question behind the panel; put it over the panel while hidden; swap the
-    /// windows it goes over.
+    /// Mutations: leave the question behind; put back the panel without its dock; put them back
+    /// for a hidden question.
     #[test]
-    fn a_shown_quit_question_goes_back_over_the_windows_that_covered_it() {
-        use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE};
+    fn a_shown_quit_question_goes_back_over_the_panel_and_its_dock() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_TOPMOST};
 
         // SAFETY: every window here is this thread's own zero-area fixture, never activated.
         let show = |window: HWND, how| unsafe { ShowWindow(window, how) };
@@ -922,34 +927,32 @@ pub(super) mod tests {
         };
         let over = |front: HWND, back: HWND| above(back).any(|window| window == front);
 
-        let [dock, panel, question] = [(); 3].map(|()| Window::top_level());
+        // Made topmost: CI seems to ignore HWND_TOPMOST for a shown window.
+        let topmost = |owner| Window::extended(WS_EX_TOPMOST, WS_POPUP, owner);
+        let (dock, question) = (topmost(None), topmost(None));
+        let panel = topmost(Some(dock.0));
         // Adopted while hidden: a shown question asks for the foreground as its marker arrives.
         let mut marker = Marker::new(Kind::Quit);
         move_under(marker.window().expect("the one quit marker"), question.0);
         marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
+        let _dock = dock_under(dock.0);
         for window in [&dock, &panel, &question] {
             let _was_visible = show(window.0, SW_SHOWNOACTIVATE);
-            behind(window.0, HWND_TOPMOST);
+            assert!(presence::shown_topmost(window.0), "in the topmost band");
         }
-        behind(panel.0, dock.0);
-        behind(question.0, panel.0);
+        behind(question.0, dock.0);
         moved(panel.0, 1);
-        assert!(over(panel.0, question.0), "nothing puts it back yet");
+        assert!(over(dock.0, question.0), "nothing puts it back yet");
 
         let _panel = panel_under(panel.0);
         moved(panel.0, 2);
-        assert!(over(question.0, panel.0), "the panel moved over it");
-
-        behind(panel.0, dock.0);
-        behind(question.0, panel.0);
-        quit_on_top(&[dock.0, panel.0]);
-        assert!(over(question.0, dock.0), "over both");
-        assert!(over(dock.0, panel.0), "which keep their order");
+        assert!(over(question.0, panel.0), "over the panel");
+        assert!(over(panel.0, dock.0), "which stays over its dock");
 
         let _was_visible = show(question.0, SW_HIDE);
-        behind(question.0, panel.0);
+        behind(question.0, dock.0);
         moved(panel.0, 3);
-        assert!(over(panel.0, question.0), "a hidden question stays back");
+        assert!(over(dock.0, question.0), "a hidden question stays back");
     }
 
     /// The dock's bind and the retire behind it, as the pump asks them.
