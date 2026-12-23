@@ -12,6 +12,12 @@ fn root(dir: &Path) -> PathBuf {
     dir.canonicalize().expect("a folder")
 }
 
+/// `path` without its verbatim start, which a junction's target can't have.
+fn plain(path: &Path) -> &str {
+    let plain = path.to_str().and_then(|path| path.strip_prefix(VERBATIM));
+    plain.expect("a verbatim path")
+}
+
 fn refused(path: &Path, why: Unread, what: &str) {
     assert_eq!(open(path).map(drop), Err(why), "{what}");
 }
@@ -54,7 +60,9 @@ fn a_junction_on_the_way_is_refused_before_the_file() {
     std::fs::create_dir_all(real.join("inner")).expect("made");
     std::fs::create_dir(&link).expect("made");
     std::fs::write(real.join("inner").join("a.mp4"), b"abc").expect("written");
-    kumochi_storage::set_junction(&link, &real).expect("a junction");
+    kumochi_storage::set_junction(&link, Path::new(plain(&real))).expect("a junction");
+    let through = link.join("inner").join("a.mp4");
+    assert!(through.exists(), "the junction leads to the file");
     open(&real.join("inner").join("a.mp4")).expect("by its own path");
     // A check that went through the junction would say `Missing` of the second.
     for name in ["a.mp4", "none.mp4"] {
@@ -62,11 +70,7 @@ fn a_junction_on_the_way_is_refused_before_the_file() {
         refused(&path, Unread::NotAFile, "through a junction");
     }
     // What the open itself finds when a folder became a junction after the check.
-    let swapped = link.join("inner").join("a.mp4");
-    let plain = swapped
-        .to_str()
-        .and_then(|path| path.strip_prefix(VERBATIM));
-    let found = in_place(&swapped, plain.expect("a verbatim path")).map(drop);
+    let found = in_place(&through, plain(&through)).map(drop);
     assert_eq!(found, Err(Unread::NotAFile), "swapped for a junction");
     std::fs::remove_dir(&link).expect("the junction goes, not what it names");
 }
