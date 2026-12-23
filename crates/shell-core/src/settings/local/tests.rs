@@ -151,7 +151,7 @@ fn a_server_is_found_and_saved_by_picking_its_model() {
     host.told(server("gemma4:12b", false), ready);
     let section = host.section();
     assert_eq!(section.status, Some(says(Text::LocalReady)));
-    assert_eq!(section.saved, Some(address(AT)));
+    assert_eq!(section.saved, Some(server("gemma4:12b", false)));
     assert_eq!(section.pictures, Some(false));
     assert!(section.rows[0].chosen && !section.rows[1].chosen);
 }
@@ -165,14 +165,19 @@ fn a_list_of_another_address_is_not_shown() {
     host.press(LocalPress::Find);
     host.typed(AT);
     assert!(!host.section().busy);
+    host.answered();
     host.settings.set_local_models(other, Ok(list(&["old"])));
     assert_eq!((host.status(), host.rows()), (None, vec![]));
+    assert_eq!(host.press(LocalPress::Pick(id("old"))), []);
     host.press(LocalPress::Find);
+    assert_eq!(host.press(LocalPress::Pick(id("old"))), []);
+    host.answered();
     host.settings.set_local_models(other, Ok(list(&["late"])));
     assert_eq!(host.status(), Some(says(Text::LocalFinding)));
     host.settings.set_local_models(address(AT), Ok(list(&[])));
     assert_eq!(host.status(), Some(says(Text::LocalNoModels)));
     host.press(LocalPress::Find);
+    host.answered();
     let error = UserError::from(ErrorKey::LocalNotAnswering);
     (host.settings).set_local_models(address(AT), Err(error.clone()));
     assert_eq!(host.status(), Some(LocalStatus::Error(error)));
@@ -211,21 +216,78 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     let mut host = Host::new();
     let ready = |pictures| LocalServerState::Ready { pictures };
     host.told(server("eyes", false), ready(false));
-    let yes = SettingsOp::SetLocalServer(Some(server("eyes", true)));
-    assert_eq!(host.press(LocalPress::Pictures(true)), [yes]);
+    host.press(LocalPress::Shown);
+    host.answered();
+    (host.settings).set_local_models(address(AT), Ok(list(&["eyes", "words"])));
+    let yes = |model| LocalPress::Pictures(server(model, true));
+    let save = SettingsOp::SetLocalServer(Some(server("eyes", true)));
+    assert_eq!(host.press(yes("words")), [], "not the model saved");
+    assert_eq!(host.press(yes("eyes")), [save]);
     host.answered();
     host.told(server("eyes", true), ready(true));
     assert_eq!(host.section().pictures, Some(true));
     let other = SettingsOp::SetLocalServer(Some(server("words", false)));
     assert_eq!(host.press(LocalPress::Pick(id("words"))), [other]);
     host.answered();
+    host.told(server("words", false), ready(false));
+    assert_eq!(host.section().pictures, None, "its list says so");
+    assert_eq!(host.press(yes("words")), []);
+    assert_eq!(host.press(yes("eyes")), [], "a yes to the model before it");
+    host.told(server("words", true), ready(false));
+    let no = SettingsOp::SetLocalServer(Some(server("words", false)));
+    let off = LocalPress::Pictures(server("words", false));
+    assert_eq!(host.press(off), [no], "a no is never refused");
+    host.settings.disconnected();
+    host.settings
+        .receive(Some(2), 2, view("Kumo", None), Update::Unsolicited);
     host.told(server("words", true), ready(false));
     assert_eq!(host.section().pictures, None, "its check found text alone");
     host.told(server("words", false), ready(false));
-    assert_eq!(host.section().pictures, Some(false), "not known yet");
-    host.press(LocalPress::Shown);
-    (host.settings).set_local_models(address(AT), Ok(list(&["words"])));
-    assert_eq!(host.section().pictures, None, "its list says so");
+    assert_eq!(host.section().pictures, Some(false), "nothing says so yet");
+}
+
+/// The answer to a save comes before the server it left, and nothing is saved over it in between.
+#[test]
+fn a_save_lasts_until_its_server_is_told() {
+    let mut host = Host::new();
+    let ready = LocalServerState::Ready { pictures: false };
+    host.told(server("eyes", false), ready.clone());
+    let yes = LocalPress::Pictures(server("eyes", true));
+    host.press(LocalPress::Remove);
+    host.told(server("eyes", false), ready);
+    assert_eq!(host.press(yes.clone()), []);
+    host.answered();
+    assert!(host.section().busy);
+    assert_eq!(host.press(yes), [], "it would put the server back");
+    host.settings.set_local_server(None);
+    assert_eq!(host.section(), LocalSection::default());
+    host.told(server("eyes", false), LocalServerState::Checking);
+    host.press(LocalPress::Remove);
+    host.answered();
+    host.settings.disconnected();
+    assert!(!host.section().busy, "a lost link tells nothing more");
+}
+
+/// A list read before the server was removed doesn't stand in for the one asked for since, even at
+/// the same address.
+#[test]
+fn an_older_list_of_the_same_address_is_not_shown() {
+    let mut host = Host::new();
+    host.told(server("eyes", false), LocalServerState::Checking);
+    host.press(LocalPress::Check);
+    assert_eq!(host.press(LocalPress::Check), [], "one read at a time");
+    host.answered();
+    host.answered();
+    host.press(LocalPress::Remove);
+    host.answered();
+    host.settings.set_local_server(None);
+    host.typed(AT);
+    host.press(LocalPress::Find);
+    (host.settings).set_local_models(address(AT), Ok(list(&["old"])));
+    assert_eq!(host.status(), Some(says(Text::LocalFinding)));
+    host.answered();
+    (host.settings).set_local_models(address(AT), Ok(list(&["new"])));
+    assert_eq!(host.rows(), [("new".into(), false)]);
 }
 
 /// A refused save says why until the next press, and a removed server takes its address and list.
@@ -240,7 +302,7 @@ fn a_refused_save_is_said_and_a_removed_server_leaves_nothing() {
         server("eyes", false),
         LocalServerState::Ready { pictures: false },
     );
-    host.press(LocalPress::Pictures(true));
+    host.press(LocalPress::Pictures(server("eyes", true)));
     let refused = UserError::from(ErrorKey::SettingsRefused);
     host.settings.error(refused.clone());
     host.answered();
@@ -282,6 +344,7 @@ fn a_press_and_the_section_print_no_address_or_model() {
     host.told(server("Zebra-7731", false), LocalServerState::Checking);
     let press = LocalPress::Address("Zebra-7731".to_owned());
     let pick = LocalPress::Pick(id("Zebra-7731"));
-    let text = format!("{press:?}{pick:?}{:?}", host.section());
+    let yes = LocalPress::Pictures(server("Zebra-7731", true));
+    let text = format!("{press:?}{pick:?}{yes:?}{:?}", host.section());
     assert!(!text.contains("Zebra"), "{text}");
 }

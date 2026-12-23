@@ -22,6 +22,8 @@ pub(super) struct Local {
     asked: Option<LoopbackAddress>,
     /// The last list read, and where.
     found: Option<(LoopbackAddress, Result<LocalModelList, UserError>)>,
+    /// A save was taken, and the brain hasn't told the server it left yet.
+    pub(super) untold: bool,
 }
 
 impl Local {
@@ -65,10 +67,10 @@ pub enum LocalPress {
     Address(String),
     /// Read which models the server at the typed address lists.
     Find,
-    /// Answer with this model at the address shown.
+    /// Answer with this model, which the server at the address shown lists.
     Pick(LocalModelId),
-    /// Whether the saved model may see screenshots.
-    Pictures(bool),
+    /// The server shown, with the user's new answer about screenshots.
+    Pictures(LocalServer),
     /// Check the saved server, and read its list, again.
     Check,
     Remove,
@@ -82,7 +84,7 @@ impl fmt::Debug for LocalPress {
             Self::Address(text) => write!(f, "Address(len {})", text.len()),
             Self::Find => f.write_str("Find"),
             Self::Pick(model) => write!(f, "Pick({model:?})"),
-            Self::Pictures(on) => write!(f, "Pictures({on})"),
+            Self::Pictures(server) => write!(f, "Pictures({})", server.pictures),
             Self::Check => f.write_str("Check"),
             Self::Remove => f.write_str("Remove"),
         }
@@ -92,8 +94,8 @@ impl fmt::Debug for LocalPress {
 /// What the section shows.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct LocalSection {
-    /// The saved server's address; the address field shows while there's none.
-    pub saved: Option<LoopbackAddress>,
+    /// The saved server; the address field shows while there's none.
+    pub saved: Option<LocalServer>,
     pub typed: String,
     /// A list is being read or a change saved, so another press waits.
     pub busy: bool,
@@ -143,20 +145,22 @@ impl Settings {
         if saved.is_none() && self.local.saved.is_some() {
             self.local = Local::default();
         }
+        self.local.untold = false;
         self.local.saved = saved;
     }
 
-    /// Keeps the list read at `address`, if it's the one still waited for.
+    /// Keeps the list read at `address`, if it's the one still waited for. The brain answers a request
+    /// before it sends its list and then drops any older one, so a list that comes sooner is older.
     pub fn set_local_models(
         &mut self,
         address: LoopbackAddress,
         result: Result<LocalModelList, UserError>,
     ) {
-        if self
-            .local
-            .asked
-            .take_if(|asked| *asked == address)
-            .is_some()
+        let mut pending = self.pending.iter();
+        if !pending.any(|pending| pending.slot == Slot::LocalRead)
+            && (self.local.asked)
+                .take_if(|asked| *asked == address)
+                .is_some()
         {
             self.local.found = Some((address, result));
         }
@@ -165,6 +169,7 @@ impl Settings {
     /// The link is gone: a new one tells the saved server again, and no answer is still coming.
     pub(super) fn local_disconnected(&mut self) {
         (self.local.saved, self.local.asked, self.local.found) = (None, None, None);
+        self.local.untold = false;
     }
 
     /// A list request the brain refused, so none will arrive.
@@ -174,10 +179,10 @@ impl Settings {
         }
     }
 
+    /// A change to the server isn't answered, or the server it left isn't told yet.
     fn local_saving(&self) -> bool {
-        self.pending
-            .iter()
-            .any(|pending| pending.slot == Slot::LocalServer)
+        let mut pending = self.pending.iter();
+        self.local.untold || pending.any(|pending| pending.slot == Slot::LocalServer)
     }
 
     /// What the server's part of Settings › Models shows now.
@@ -237,7 +242,7 @@ impl Settings {
             rows.insert(0, row);
         }
         LocalSection {
-            saved: saved.map(|saved| saved.server.address),
+            saved: saved.map(|saved| saved.server.clone()),
             typed: local.typed.clone(),
             busy: saving || local.reading(),
             status,
@@ -276,16 +281,17 @@ impl Settings {
                 saved.is_some_and(|saved| unread && self.read_local(saved.address, send))
             }
             LocalPress::Check => saved.is_some_and(|saved| {
-                self.send_local(SettingsOp::CheckLocalServer, Slot::LocalRead, &send)
+                !self.local.reading()
+                    && self.send_local(SettingsOp::CheckLocalServer, Slot::LocalRead, &send)
                     && self.read_local(saved.address, send)
             }),
             LocalPress::Pick(model) => {
-                let remote = |list: &LocalModelList| {
+                let listed = |list: &LocalModelList| {
                     let mut rows = list.rows.iter();
-                    rows.any(|row| row.model == model && row.remote)
+                    rows.any(|row| row.model == model && !row.remote)
                 };
                 let found = self.local.found().and_then(|found| found.as_ref().ok());
-                let Some(address) = self.local.address().filter(|_| !found.is_some_and(remote))
+                let Some(address) = self.local.address().filter(|_| found.is_some_and(listed))
                 else {
                     return false;
                 };
@@ -300,10 +306,15 @@ impl Settings {
                 };
                 self.save_local(Some(server), send)
             }
-            LocalPress::Pictures(pictures) => saved.is_some_and(|saved| {
-                saved.pictures != pictures
-                    && self.save_local(Some(LocalServer { pictures, ..saved }), send)
-            }),
+            LocalPress::Pictures(server) => {
+                // The yes is to the server and model the user saw, so to no other.
+                let same = saved.is_some_and(|saved| {
+                    let pictures = server.pictures;
+                    saved.pictures != pictures && LocalServer { pictures, ..saved } == server
+                });
+                let blind = (self.local.saved.as_ref()).is_some_and(|it| self.local.text_only(it));
+                same && !(server.pictures && blind) && self.save_local(Some(server), send)
+            }
             LocalPress::Remove => saved.is_some() && self.save_local(None, send),
         }
     }

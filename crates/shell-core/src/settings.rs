@@ -420,6 +420,9 @@ impl Settings {
             return None;
         }
         let pending = self.pending.pop_front()?;
+        if !pending.failed && pending.slot == Slot::LocalServer {
+            self.local.untold = true;
+        }
         if !pending.failed && matches!(pending.slot, Slot::Taskbar(_)) {
             self.taskbar_refusal = None;
         }

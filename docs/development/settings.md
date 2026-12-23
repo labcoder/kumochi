@@ -721,11 +721,18 @@ stateDiagram-v2
 
 - **Finding saves nothing.** `Find` sends `ListLocalModels`, and only `Pick` sends `SetLocalServer`.
 - **A list counts only for the address it was read at.** One that arrives after the user typed another
-  address, or for a server no longer saved, isn't shown.
-- **One read or save at a time.** A list read has its own place in the queue of settings answers, so
-  a refused read ends the wait and never marks a setting as not saved.
-- **Pictures belong to one model.** `Pick` always saves `pictures: false`. The switch is off for good while the
-  list, or the check, says the model reads text alone.
+  address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
+  it sends that list, and from then on never sends an older one. So a list that arrives while a
+  request is unanswered is an older request's, even at the same address, and is dropped.
+- **Only a listed model is picked,** and never one that runs on Ollama's servers.
+- **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
+  that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **One read of an address at a time.** A list read has its own place in the queue of settings
+  answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
+  server and model the user saw, so it's dropped once another is saved. The yes is refused while the
+  list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
+  so with no list a yes can still be given; the brain then sends no pictures.
 - **The saved model always has a row,** even when its server is away or no longer lists it.
 - A dropped connection forgets the server and its list but keeps the typed address.
 - `Debug` prints no address, id or name, since an id can be a path with the user's name in it.
