@@ -242,6 +242,7 @@ impl DockUi {
                 && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
+                binding::quit_on_top();
                 self.placed = true;
                 self.confirm(g);
                 self.tray.position.set(g.position.standard_index());

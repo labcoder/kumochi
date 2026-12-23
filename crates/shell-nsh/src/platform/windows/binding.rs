@@ -25,10 +25,11 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, RegisterClassExW, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA,
-    SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IsIconic, RegisterClassExW,
+    SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -189,6 +190,45 @@ pub(super) fn activate_quit(ticket: u64) -> bool {
         ));
     }
     true
+}
+
+/// Puts a shown quit question back over Kumochi's other topmost windows, without activating it.
+pub(super) fn quit_on_top() {
+    let Some((_, Some(window))) = QUIT_NATIVE.get() else {
+        return;
+    };
+    if !presence::shown(window) {
+        return;
+    }
+    // Both, as NativeShell's `set_level` does: HWND_TOPMOST alone was seen to do nothing under the
+    // foreground window.
+    for place in [HWND_TOP, HWND_TOPMOST] {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: its subclass says this thread's window lives; only its z-order changes.
+        unsafe { SetWindowPos(window, Some(place), 0, 0, 0, 0, flags) }.ok();
+    }
+}
+
+/// The typing panel comes to the front as it opens and at a click; an open quit question stays
+/// over it.
+extern "system" fn panel_order(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: removes this window's own subclass during its final message.
+        let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(panel_order), id) };
+    }
+    // SAFETY: forwards the unchanged window message along the subclass chain.
+    let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if matches!(message, WM_WINDOWPOSCHANGED | WM_ACTIVATE) {
+        quit_on_top();
+    }
+    answer
 }
 
 extern "system" fn quit_life(
@@ -632,6 +672,11 @@ impl NativeComponent for Marker {
             // The question may show before its marker is adopted; then it asks from here.
             activate_quit(ticket);
         }
+        if matches!(self.1, Kind::Panel) && owned(window, parent) {
+            // SAFETY: the panel marker names this thread's own top-level window, and the subclass
+            // stores no pointer.
+            let _ordered = unsafe { SetWindowSubclass(parent, Some(panel_order), 1, 0) };
+        }
         self::life(self.1).set(Some(Life {
             adopted: Some(parent),
             ..life
@@ -843,6 +888,41 @@ pub(super) mod tests {
         drop(window);
         assert!(quit_hidden(7), "native destruction ends this exact window");
         assert!(!quit_hidden(8), "it says nothing about a later question");
+    }
+
+    /// Mutations: leave the question where it opened; raise a hidden one.
+    #[test]
+    fn an_open_quit_question_stays_over_the_panel_when_the_panel_comes_forward() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GW_HWNDPREV, GetWindow, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE,
+        };
+
+        // SAFETY: every window here is this thread's own zero-area fixture, never activated.
+        let show = |window: HWND, how| unsafe { ShowWindow(window, how) };
+        let forward = |window: HWND| {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: as above; only the z-order changes.
+            unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.expect("raised");
+        };
+        let over = |above: HWND, below: HWND| {
+            // SAFETY: a walk up the z-order from a live window.
+            let previous = |at: &HWND| unsafe { GetWindow(*at, GW_HWNDPREV) }.ok();
+            std::iter::successors(Some(below), previous).any(|at| at == above)
+        };
+        let (panel, question) = (Window::top_level(), Window::top_level());
+        let _panel = panel_under(panel.0);
+        let mut marker = Marker::new(Kind::Quit);
+        move_under(marker.window().expect("the one quit marker"), question.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
+        for window in [panel.0, question.0] {
+            let _was_visible = show(window, SW_SHOWNOACTIVATE);
+            forward(window);
+        }
+        forward(panel.0);
+        assert!(over(question.0, panel.0), "the panel came forward");
+        let _was_visible = show(question.0, SW_HIDE);
+        forward(panel.0);
+        assert!(over(panel.0, question.0), "the hidden question stays back");
     }
 
     /// The dock's bind and the retire behind it, as the pump asks them.

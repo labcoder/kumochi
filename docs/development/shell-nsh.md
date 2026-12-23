@@ -764,6 +764,12 @@ window inside its display's work area; it doesn't on macOS, where the text size 
 Where there is too little room, or the text grows while it is open, its body scrolls and its title
 and buttons stay in view.
 
+The question opens `AboveDock`, as the dock and its panel do, so an open dock stays open behind it.
+On Windows each of those windows goes over the others as it comes forward, so `binding::quit_on_top`
+puts a shown question back on top, without activating it, after the panel moves or is clicked and
+after a confirmed dock pass. A hidden question is left alone. On macOS nothing puts it back: a click
+on the panel can still cover it.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
