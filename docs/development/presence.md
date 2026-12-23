@@ -1303,9 +1303,11 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   [linked to](store.md#the-app-a-task-is-linked-to). It can wait on a file, so it's never called on
   the UI thread. It's never the window's title: an app with no name, or one `AppName` refuses, has
   none. On the Mac it's the label's name. On Windows it's what the Start menu's list calls a packaged
-  app, or else the description in the program's file, in the language that file names first. A Store
-  app's window sits in a frame of the system's own process, so its name comes from the app's window
-  inside. Programs that run on a shared runtime, such as Java's, are named by that runtime.
+  app, and nothing if the list has none. Any other program's is the description in its file, in
+  the language that file names first; a program that runs from a share has none, since reading its
+  file would reach the network. A Store app's window sits in a frame of the system's own process,
+  so its name comes from the app's window inside. Programs that run on a shared runtime, such as
+  Java's, are named by that runtime.
   Nothing calls it yet.
 - `read` answers `Seen` with fresh facts, `Covered` while the window is still that window but
   isn't on screen here, or nothing once it's gone or can't be proved to be that window. A

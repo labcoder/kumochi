@@ -22,8 +22,8 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-    CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -93,7 +93,7 @@ impl PipeClient {
     /// # Errors
     /// Fails when the server's process can't be queried.
     pub(crate) fn server_image(&self) -> io::Result<PathBuf> {
-        image_of(&open_process(self.server_pid()?)?)
+        image_of(&open_process(self.server_pid()?)?, PROCESS_NAME_WIN32)
     }
 
     pub(crate) fn server_pid(&self) -> io::Result<u32> {
@@ -220,15 +220,15 @@ pub(super) fn open_process(pid: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw.0) })
 }
 
-/// The program's file that `process` runs.
-pub(super) fn image_of(process: &OwnedHandle) -> io::Result<PathBuf> {
+/// The program's file that `process` runs, named as `format` says.
+pub(super) fn image_of(process: &OwnedHandle, format: PROCESS_NAME_FORMAT) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 32 * 1024];
     let mut len = u32::try_from(buffer.len()).expect("32K fits in u32");
     // SAFETY: `buffer` holds `len` writable units, and `len` is updated to the units written.
     unsafe {
         QueryFullProcessImageNameW(
             HANDLE(process.as_raw_handle()),
-            PROCESS_NAME_WIN32,
+            format,
             PWSTR(buffer.as_mut_ptr()),
             &raw mut len,
         )
