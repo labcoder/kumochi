@@ -1668,7 +1668,7 @@ fn no_box_or_arrow_covers_another_box_in_any_shape_direction_or_grouping() {
             ] {
                 for (link, ends) in links {
                     // A long loop past diamonds needs a wider bend than the detour limit allows.
-                    if shape == "diamond" && link == "long loop" {
+                    if shape == "diamond" && link == "long loop" && inside == 4 {
                         continue;
                     }
                     for label in [None, Some("ok")] {
