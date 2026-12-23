@@ -70,6 +70,8 @@ pub(crate) mod tests;
 const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
 const LIST_TOP: f32 = 20.0;
 const LIST_BOTTOM: f32 = 8.0;
+/// The height Latest's slot takes under the list.
+pub(crate) const LATEST_SLOT: f32 = FLOATING_HEIGHT + LIST_BOTTOM;
 const LIST_SIDE: f32 = 20.0;
 const QUARTER_HOUR_MS: i64 = 900_000;
 
@@ -581,7 +583,7 @@ impl Bottom {
             if room.shares_footer() {
                 under_newest()
             } else {
-                px(LIST_BOTTOM)
+                px(0.0)
             }
         });
         // A settled message brings Copy's height under it, and nothing else has any.
@@ -597,7 +599,7 @@ impl Bottom {
                 if copied() {
                     px(LIST_BOTTOM)
                 } else {
-                    over.get()
+                    over.get().max(px(LIST_BOTTOM))
                 }
             }),
             over,
@@ -1055,7 +1057,7 @@ pub(crate) fn content(
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),
-            move || latest(list, move || list.bottom.get().over.get()),
+            move || latest(list, LIST_BOTTOM, move || list.bottom.get().over.get()),
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
@@ -1072,7 +1074,7 @@ pub(crate) fn content(
                         .flex_shrink(0.0)
                         .child(when(
                             move || !shares_footer(),
-                            move || latest(list, || px(0.0)),
+                            move || latest(list, 0.0, || px(0.0)),
                         ))
                         .child(card::card(list, shown, shares_footer)),
                 )
@@ -1083,18 +1085,18 @@ pub(crate) fn content(
 
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
 /// with it resized the list each time arriving at the end hid it, moving the extent under the
-/// reader's thumb, and an overlay would cover the last line (OSC-1735). It lies `over` the list's
-/// blank end, so its ring and a label taller than it don't make the page longer. A page with
-/// no height to spare for a slot has all of it over the list, and Latest still moves nothing.
-fn latest(list: List, over: impl Fn() -> Points + 'static) -> impl IntoElement {
+/// reader's thumb, and an overlay would cover the last line (OSC-1735). The space `under` it holds
+/// its ring and a label taller than it, which the page would cut or scroll for. A page with no
+/// height to spare for a slot has all of it `over` the list, and Latest still moves nothing.
+fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl IntoElement {
     let conversation = list.conversation;
     let shown = computed(move || conversation.shows_latest());
     // All of it over the list, it is as tall as the blank there, which holds a taller label.
     let slot = view()
         .style_with(move |s| {
-            let (over, own) = (over(), px(FLOATING_HEIGHT));
-            let under = if over < own { over } else { px(0.0) };
-            s.h(over.max(own)).mt(-over).mb(under)
+            let over = over();
+            let under = if over > px(0.0) { 0.0 } else { under };
+            s.h(over.max(px(FLOATING_HEIGHT))).mt(-over).mb(px(under))
         })
         .justify_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone)

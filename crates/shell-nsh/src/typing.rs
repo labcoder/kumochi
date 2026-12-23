@@ -12,7 +12,7 @@ use crate::platform::shell::chat::compose::{
     self, Composer, Said, Trailing, and_picture, kept_line,
 };
 use crate::ui::{
-    button::{COMPACT_ICON, FLOATING_HEIGHT, Kind, action_button, compact, compact_height},
+    button::{COMPACT_ICON, Kind, action_button, compact, compact_height},
     control::{Pressable, RING_REACH, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
@@ -678,7 +678,7 @@ impl Room {
             let under = if room.carded.get() {
                 chat_view::recovery_viewport_min()
             } else {
-                px(FLOATING_HEIGHT)
+                px(chat_view::LATEST_SLOT)
             };
             let closed = if room.tight.get_untracked() {
                 px(COMPACT_ICON)
@@ -750,7 +750,7 @@ impl Room {
         if self.carded.get() || self.shares_footer() {
             px(0.0)
         } else {
-            px(FLOATING_HEIGHT)
+            px(chat_view::LATEST_SLOT)
         }
     }
 
