@@ -621,7 +621,7 @@ fn a_growing_step_replaces_the_fit_once_and_removal_does_not_shrink_it() {
 
 /// Each case activates its steps on a stage that fits 600 by 360 at twice its size, so the drawing
 /// keeps one scale and place while its card grows with what is drawn.
-/// Mutations: give the whole fit's card; pad with the fit's scale; trim only the far edges.
+/// Mutations: give the whole fit's card; trim without the scale; trim only the near or far edges.
 #[test]
 fn a_card_fits_what_is_drawn_and_a_declared_canvas_still_holds_the_fit_steady() {
     let shape = |id: &str, area: [i32; 4]| json!([{"shape":{"id":id,"kind":"rect","box":area}}]);
