@@ -9,8 +9,8 @@ use kumochi_protocol::message::{
 };
 
 use super::{
-    ATTACHED_OVERHEAD, CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs,
-    TaskReplacement, UNKEPT, UNPROVEN,
+    ATTACHED_OVERHEAD, CarryOn, Refused, RepeatDecision, RepeatRefusal, Runs, TaskReplacement,
+    UNPROVEN,
 };
 use crate::custody::{Audience, End, Facts, Heard, Kind, Reader};
 use crate::link::SendDenied;
@@ -212,9 +212,11 @@ impl Runs {
         }
     }
 
-    /// `pair`'s run state as custody hears it: the one place a failure is split into the ends
-    /// that bring a claimed turn's words home and the ones its run or Retry keeps.
+    /// `pair`'s run state as custody hears it. Only the brain's word that it never kept the turn
+    /// makes a failure bring a claimed turn's words home; the error alone can't say it, since a kept
+    /// turn's answer may fail with the same one.
     pub fn heard(
+        &self,
         pair: u64,
         run: RunId,
         thread: ThreadId,
@@ -238,12 +240,11 @@ impl Runs {
             Phase::Listening | Phase::Transcribing => return None,
             Phase::Done => End::Done,
             Phase::Interrupted => End::Other,
-            Phase::Failed => match error.map(UserError::key) {
-                Some(key) if UNKEPT.contains(&key) => End::Unkept,
-                Some(key) if RECONNECT.contains(&key) => End::Unsent,
-                Some(key) if UNPROVEN.contains(&key) => End::Unproven,
-                _ => End::Other,
-            },
+            Phase::Failed if self.unkept != Some(run) => End::Other,
+            Phase::Failed if error.is_some_and(|error| UNPROVEN.contains(&error.key())) => {
+                End::UnkeptLocal
+            }
+            Phase::Failed => End::Unkept,
         };
         Some(Heard::Ended {
             pair,

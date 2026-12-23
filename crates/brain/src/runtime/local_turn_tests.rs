@@ -57,23 +57,29 @@ fn started(
     test_support::brain(scratch, "")
 }
 
-/// Types one turn to `thread` and reads what the shell is told of it, then closes.
-async fn refused(brain: Brain, thread: Option<ThreadId>) -> Option<ErrorKey> {
+/// Types one turn to `thread` that fails, then closes: why it failed, and whether the shell was told
+/// before that that it was never kept.
+async fn refused(brain: Brain, thread: Option<ThreadId>) -> (Option<ErrorKey>, bool) {
     Box::pin(refused_text(brain, thread, "words")).await
 }
 
-async fn refused_text(brain: Brain, thread: Option<ThreadId>, text: &str) -> Option<ErrorKey> {
-    let (phase, told) = Box::pin(ended(brain, thread, text)).await;
+async fn refused_text(
+    brain: Brain,
+    thread: Option<ThreadId>,
+    text: &str,
+) -> (Option<ErrorKey>, bool) {
+    let (phase, told, unkept) = Box::pin(ended(brain, thread, text)).await;
     assert_eq!(phase, Phase::Failed);
-    told
+    (told, unkept)
 }
 
-/// How the shell hears one turn typed to `thread` end.
+/// How the shell hears one turn typed to `thread` end, and whether it was told before that that the
+/// turn was never kept.
 async fn ended(
     mut brain: Brain,
     thread: Option<ThreadId>,
     text: &str,
-) -> (Phase, Option<ErrorKey>) {
+) -> (Phase, Option<ErrorKey>, bool) {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
@@ -94,8 +100,9 @@ async fn ended(
             }
         };
         assert_eq!(run, RunId(1));
+        let unkept = shell.kept == [(RunId(1), false)];
         drop(shell);
-        (phase, error.map(|error| error.key()))
+        (phase, error.map(|error| error.key()), unkept)
     };
     let (ended, told) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
@@ -128,7 +135,7 @@ async fn a_server_that_read_the_turn_and_answered_no_stream_is_not_said_to_be_un
     });
     assert_eq!(
         Box::pin(refused(brain, Some(TASK))).await,
-        Some(ErrorKey::LocalUnreadable)
+        (Some(ErrorKey::LocalUnreadable), false)
     );
     let request = timeout(PATIENCE, reading)
         .await
@@ -331,8 +338,7 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
     store.query_row(sql, [], |row| row.get(0)).expect("counted")
 }
 
-/// The fields of the full drawing tool, and of the compact one.
-const FULL: [&str; 1] = ["records"];
+/// The fields of the compact drawing tool, the only one a local model is offered.
 const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
 
 fn names(fields: &[&str]) -> BTreeSet<String> {
@@ -360,15 +366,11 @@ fn drawing(turn: &str) -> (Option<u64>, BTreeSet<String>, bool) {
 }
 
 /// A model that isn't loaded is loaded before the first turn, by a request that holds nothing of it,
-/// so even that turn's request and answer fit its real context: a large one is offered full drawing and
-/// takes a long first message, a small one is offered compact drawing. Once it's loaded nothing loads
-/// it again.
+/// so even that turn's request and answer fit its real context: a large one takes a long first message.
+/// Either is offered compact drawing. Once it's loaded nothing loads it again.
 #[tokio::test]
 async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
-    for (loaded, length, answer, fields) in [
-        (32_768, 30_000, 4_096, &FULL[..]),
-        (4_096, 1_000, 1_024, &COMPACT[..]),
-    ] {
+    for (loaded, length, answer) in [(32_768, 30_000, 4_096), (4_096, 1_000, 1_024)] {
         let scratch = Scratch::new(&format!("local-turn-sized-{loaded}"));
         let (mut brain, asked) = on_ollama(&scratch, loaded).await;
         answered(&mut brain, &scratch, 1, &"x".repeat(length)).await;
@@ -401,7 +403,7 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         );
         for turn in turns(&asked) {
             assert!(turn.contains(r#""model":"m:local""#), "{turn}");
-            assert_eq!(drawing(&turn), (Some(answer), names(fields), false));
+            assert_eq!(drawing(&turn), (Some(answer), names(&COMPACT), false));
         }
         brain.close().await;
     }
@@ -423,9 +425,10 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
 }
 
 /// A server that reports no context size, even with the model loaded, is offered compact drawing. Each
-/// turn asks first, so once it reports a large enough context, the next turn offers full drawing.
+/// turn asks first, so once it reports a larger context, the next turn's answer may be longer. Drawing
+/// stays compact.
 #[tokio::test]
-async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
+async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_then_on() {
     let scratch = Scratch::new("local-turn-sized");
     let (mut brain, asked) = on_ollama(&scratch, 0).await;
     answered(&mut brain, &scratch, 1, "first").await;
@@ -452,7 +455,7 @@ async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
         sent.iter().map(|turn| drawing(turn)).collect::<Vec<_>>(),
         [
             (Some(1_024), names(&COMPACT), false),
-            (Some(4_096), names(&FULL), false)
+            (Some(4_096), names(&COMPACT), false)
         ]
     );
     brain.close().await;
@@ -493,7 +496,7 @@ async fn a_message_longer_than_the_context_is_refused_unsent() {
     let (brain, asked) = on_ollama(&scratch, 4_096).await;
     assert_eq!(
         Box::pin(refused_text(brain, Some(TASK), &"x".repeat(9_216))).await,
-        Some(ErrorKey::LocalTooLong)
+        (Some(ErrorKey::LocalTooLong), false)
     );
     assert_eq!(turns(&asked), Vec::<String>::new());
 }
@@ -511,7 +514,7 @@ async fn a_model_on_ollamas_servers_is_refused_with_nothing_sent() {
         let (brain, server) = on_ollama_with(&scratch, 32_768, [listed, REMOTE]).await;
         assert_eq!(
             Box::pin(refused(brain, Some(TASK))).await,
-            Some(ErrorKey::LocalRemote)
+            (Some(ErrorKey::LocalRemote), false)
         );
         let asked = server.asked.lock().expect("kept").clone();
         assert!(!asked.iter().any(|request| request.starts_with("POST ")));
@@ -570,8 +573,8 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
         // The test brain's own stand-in would draw the call without an answer to follow up on.
         brain.fixture = None;
         *server.calls.lock().expect("kept") = Some(after.to_owned());
-        let found = Box::pin(ended(brain, Some(TASK), "draw")).await;
-        assert_eq!(found, expected, "{name}");
+        let (phase, told, _) = Box::pin(ended(brain, Some(TASK), "draw")).await;
+        assert_eq!((phase, told), expected, "{name}");
         let asked = server.asked.lock().expect("kept").clone();
         let posts = asked.iter().filter(|request| request.starts_with("POST "));
         let posts: Vec<_> = posts.collect();
@@ -689,7 +692,7 @@ async fn a_second_round_that_no_longer_fits_ends_the_turn_and_keeps_its_text() {
         listener
     });
     let told = Box::pin(refused(brain, Some(TASK))).await;
-    assert_eq!(told, Some(ErrorKey::LocalIncomplete));
+    assert_eq!(told, (Some(ErrorKey::LocalIncomplete), false));
     let listener = timeout(PATIENCE, serving)
         .await
         .expect("served")
@@ -738,7 +741,7 @@ async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() 
     .expect("the check answered");
     assert_eq!(
         Box::pin(refused(brain, Some(TASK))).await,
-        Some(ErrorKey::LocalNotAnswering)
+        (Some(ErrorKey::LocalNotAnswering), true)
     );
     kept_nothing(&scratch);
 }
@@ -770,7 +773,11 @@ async fn an_unused_choice_never_reaches_the_model_that_replaced_it() {
             brain.coordinator.availability_of(ConnectionKind::LocalChat),
             Availability::Ready(_)
         ));
-        assert_eq!(Box::pin(refused(brain, thread)).await, Some(told), "{name}");
+        assert_eq!(
+            Box::pin(refused(brain, thread)).await,
+            (Some(told), true),
+            "{name}"
+        );
         kept_nothing(&scratch);
         assert!(
             timeout(QUIET, listener.accept()).await.is_err(),

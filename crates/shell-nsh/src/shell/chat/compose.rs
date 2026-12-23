@@ -14,13 +14,13 @@ use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{Runs, TaskReplacement};
+use kumochi_shell_core::runs::TaskReplacement;
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
-use super::attach::{AttachInput, ImageShown, Seen};
+use super::attach::{AttachInput, Chip, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
@@ -47,13 +47,6 @@ pub(crate) enum Input {
     )]
     ScreenCheck(bool),
     /// The picture button and the image's chip.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the view presses it once the box draws the button (OSC-857)"
-        )
-    )]
     Attach(AttachInput),
     /// A box mounted as an input custody editor.
     Box(BoxInput),
@@ -198,15 +191,28 @@ impl Composer {
         self.image.as_ref().map_or_default(ImageShown::seen)
     }
 
-    /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
+    /// Stop while this chat's turn works; otherwise the keys until the box holds words or an image,
+    /// then Send.
     pub(crate) fn trailing(&self, draft: &str) -> Trailing {
         if self.working {
             Trailing::Stop
-        } else if draft.trim().is_empty() {
+        } else if draft.trim().is_empty() && !self.holds_image() {
             Trailing::Keys
         } else {
             Trailing::Send
         }
+    }
+
+    fn holds_image(&self) -> bool {
+        self.image
+            .as_ref()
+            .is_some_and(|image| image.chip.is_some())
+    }
+
+    /// Whether an image is there, or nearly, for words that aren't.
+    pub(crate) fn awaits_words(&self) -> bool {
+        let chip = self.image.as_ref().and_then(|image| image.chip.as_ref());
+        matches!(chip, Some((_, Chip::Preparing | Chip::Ready(_))))
     }
 }
 
@@ -588,8 +594,8 @@ impl Shell {
                 .open_session()
                 .is_some_and(|s| s.generation() == generation) =>
             {
-                let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
                 let mut m = self.chat.0.borrow_mut();
+                let heard = (m.runs).heard(generation, run, thread, phase, error.as_ref(), origin);
                 m.box_heard(heard, error.as_ref().map(UserError::key));
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);

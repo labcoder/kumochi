@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use kumochi_protocol::message::AppName;
 use kumochi_protocol::message::{TaskCounts, ThreadId};
 use kumochi_shell_core::custody::{
     Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, Shown, Source,
@@ -1239,6 +1240,7 @@ impl Component for Opening {
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
                 stopped: None,
+                app: None,
             },
             ..shown()
         });
@@ -1318,7 +1320,7 @@ fn next_open_the_task_and_a_card_other_than_needs_you_open_their_task() {
     );
 }
 
-/// Task 4's head, Done, beside a field whose edit drops the task to Earlier.
+/// Task 4's head, Done, beside a field whose edit drops the task to Earlier and links it to Notes.
 struct Headed;
 
 impl Component for Headed {
@@ -1333,6 +1335,7 @@ impl Component for Headed {
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
                 stopped: None,
+                app: None,
             },
             ..shown()
         });
@@ -1346,6 +1349,7 @@ impl Component for Headed {
                     title: "Clouds deck".into(),
                     group: Some(Group::Earlier),
                     stopped: None,
+                    app: Some(Box::new(AppName::new("Notes").expect("a name"))),
                 };
                 state.cards.set(earlier);
             }))
@@ -1364,6 +1368,8 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
     let mut items = core.commit().expect("the head mounted").items;
     let said = texts(&items);
     assert!(said.contains(&"\u{2713}".to_owned()) && said.contains(&"Done".to_owned()));
+    let linked = |said: &[String]| said.iter().any(|text| text.starts_with("Linked"));
+    assert!(!linked(&said), "a task linked to no app says nothing");
     let later = items
         .iter()
         .find_map(|item| match item {
@@ -1389,6 +1395,7 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
         !said.contains(&"\u{2713}".to_owned()),
         "Earlier has no mark"
     );
+    assert!(said.contains(&"Linked to Notes".to_owned()), "{said:?}");
 }
 
 #[test]
@@ -1433,6 +1440,7 @@ fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
         title: String::new(),
         group: None,
         stopped: None,
+        app: None,
     };
     assert_eq!(next(&needs_you(open(2))), Some(ThreadId(5)));
     assert_eq!(next(&needs_you(open(4))), Some(ThreadId(2)));
@@ -1467,6 +1475,7 @@ impl Component for StoppedOpen {
                     by: StoppedBy::Task("Trip to Lisbon".into()),
                     refused: REFUSED.get(),
                 }),
+                app: None,
             },
             ..shown()
         });
@@ -1746,7 +1755,7 @@ mod detail {
                 tasks,
                 move || state.owns(writer).then_some(chat::Host::Panel(1)),
                 natives,
-                state.fence(),
+                state.presses(),
             );
             header.admitted.set(true);
             effect(move || {
