@@ -289,3 +289,56 @@ fn an_animation_of_something_never_drawn_is_left_out_of_a_new_step() {
         "{text}"
     );
 }
+
+#[test]
+fn a_dropped_animation_never_hides_why_a_step_is_refused() {
+    let step = |put: &[serde_json::Value]| serde_json::json!({"put":put}).to_string();
+    let anim = |target: &str| serde_json::json!({"anim":{"target":target,"track":"x","keys":[[0,0],[400,9]]}});
+    let shape = |id: &str| serde_json::json!({"shape":{"id":id,"kind":"rect","box":[0,0,80,40]}});
+    let lost = serde_json::json!({"arrow":{"id":"go","from":[0,0],"to":{"ref":"missing"}}});
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let first = [
+        step(&[shape("home"), shape("gone")]),
+        r#"{"remove":["gone"]}"#.to_owned(),
+    ];
+    let out = store.run(&mut drawing, call(1, "first", args("s1", &first)));
+    assert!(out.calls[0].complete());
+    let mut refused = |drawing: &mut Drawing, name: &str, input: Vec<u8>| {
+        let shown = drawing.scenes.len();
+        let out = store.run(drawing, call(1, name, input));
+        let text = out.calls[0].tool_text();
+        assert!(
+            text.contains("put[0].anim.target: scene.UnknownRef"),
+            "{name}: {text}"
+        );
+        assert_eq!(drawing.scenes.len(), shown, "{name} keeps every drawing");
+    };
+    refused(
+        &mut drawing,
+        "nothing else to draw",
+        replacement_args("s2", &[step(&[anim("ghost")])]),
+    );
+    refused(
+        &mut drawing,
+        "drawn once and removed",
+        args("s1", &[step(&[anim("gone"), shape("new")])]),
+    );
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    four(&mut store, &mut drawing);
+    let mut run = |name: &str, put: &[serde_json::Value]| {
+        let input = replacement_args(name, &[step(put)]);
+        let out = store.run(&mut drawing, call(2, name, input));
+        (out.calls[0].complete(), out.calls[0].tool_text())
+    };
+    let (complete, text) = run("s5", &[anim("ghost"), lost]);
+    assert!(!complete);
+    assert!(
+        text.contains("put[0].anim.target: scene.UnknownRef"),
+        "{text}"
+    );
+    let (complete, text) = run("s6", &[anim("ghost"), shape("home")]);
+    assert!(complete, "{text}");
+}

@@ -98,8 +98,9 @@ or coincident points where no length is available. Waypoints still take preceden
 The stored record reader never reinterprets a bend.
 Draw-tool intake also reads an opacity above 1 but below 2 as 1, and leaves out a connector's or
 path's `width` of 0 and a highlight's `pad` of 0. From 2 up an opacity could be a percentage, so it
-stays refused. An `anim` whose target was never drawn is left out when the rest of its step can be
-admitted (`SceneState::without_lone_anims`); any other reference to a missing object is refused.
+stays refused. On an overlay, an `anim` whose target was never drawn is left out when the rest of
+its step is valid and still changes the drawing (`SceneState::without_lone_anims`). An `anim` on an
+object since removed, and any other reference to a missing object, is refused.
 When a `line` or `arrow` references a shape, it starts or stops at the shape's
 outline, not its label or bounding box. Preparation trims the ends of the authored
 waypoint or bend path and aims arrowheads along the remaining stroke, just as

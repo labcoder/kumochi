@@ -844,7 +844,7 @@ impl Drawing {
             Bound::New(state) => Some(&**state),
             Bound::None => None,
         };
-        if let Some(rest) = state.and_then(|state| state.without_lone_anims(&step, &self.global)) {
+        if let Some(rest) = state.and_then(|state| state.without_lone_anims(&step)) {
             step = rest;
         }
         if self.make_room_for_write(existing, out) {

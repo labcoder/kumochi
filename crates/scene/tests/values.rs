@@ -82,7 +82,7 @@ fn an_animation_of_something_never_drawn_is_left_out_only_when_the_rest_draws() 
     let anim = |target: &str| json!({"anim":{"target":target,"track":"x","keys":[[0,0],[9,9]]}});
     let kept = |ops: &[&Value]| {
         scene()
-            .without_lone_anims(&step(parse_draw_record, ops), &GlobalBudget::default())
+            .without_lone_anims(&step(parse_draw_record, ops))
             .map(|rest| rest.put.len())
     };
     assert_eq!(kept(&[&anim("ghost"), &anim("b")]), Some(2));
@@ -97,4 +97,13 @@ fn an_animation_of_something_never_drawn_is_left_out_only_when_the_rest_draws() 
     let mermaid = json!({"mermaid":{"in":"d","src":"flowchart LR\nghost --> b2"}});
     assert_eq!(kept(&[&anim("ghost"), &diagram]), Some(2));
     assert_eq!(kept(&[&anim("ghost"), &diagram, &mermaid]), None);
+
+    let only = parse_draw_record(
+        &serde_json::to_vec(&json!({"step":{"id":"s","say":"Hi","put":[anim("ghost")]}}))
+            .expect("step JSON"),
+    );
+    let Ok(Record::Step(only)) = only else {
+        panic!("{only:?}")
+    };
+    assert_eq!(scene().without_lone_anims(&only), None, "nothing is drawn");
 }
