@@ -244,9 +244,12 @@ jobs:
         run: |
           set -o pipefail
           cargo build -p kumochi-brain --bin kumochid --locked
-          cargo test -p kumochi-shell-nsh --locked --bin kumochi-nsh -- --ignored --nocapture the_real_worker 2>&1 \
+          tests=platform::chat_view::pictures::tests::worker
+          cargo test -p kumochi-shell-nsh --locked --bin kumochi-nsh -- --ignored --exact --nocapture \
+            "$tests::the_real_worker_turns_an_svg_and_a_chart_into_pictures" \
+            "$tests::the_real_worker_refused_its_start_leaves_the_code" 2>&1 \
             | tee "$RUNNER_TEMP/real-worker.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/real-worker.log"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/real-worker.log"
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

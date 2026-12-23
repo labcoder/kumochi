@@ -5,14 +5,16 @@
 
 use std::io::Read as _;
 
-use kumochi_process::Job;
-use kumochi_protocol::constants::BRAIN_EXE;
+use kumochi_process::{Container, Job};
+use kumochi_protocol::constants::{BRAIN_EXE, SVG_CONTAINER, SVG_WORKER_ARG};
 
 use super::*;
 
 const CHILD: &str = "platform::chat_view::pictures::tests::worker::shows_code_without_a_worker";
 /// Marks a run of [`CHILD`] that another test started.
 const MARK: &str = "without-a-worker";
+/// Windows' `ERROR_NOT_SUPPORTED`.
+const NOT_SUPPORTED: i32 = 50;
 const TITLED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\">\
     <title>How it travels</title><rect width=\"40\" height=\"20\"/></svg>";
 
@@ -58,6 +60,16 @@ fn the_real_worker_turns_an_svg_and_a_chart_into_pictures() {
     assert!(!m.says("<rect") && !m.says("flowchart"));
 }
 
+/// Windows' answer to the worker's start in `job`, in the profile chat's worker runs in.
+fn start_in(job: std::io::Result<Job>) -> Result<(), Option<i32>> {
+    let container = Container::open(SVG_CONTAINER).expect("the drawing profile");
+    container.grant_file(&brain()).expect("the brain granted");
+    let job = job.expect("the worker's job");
+    Job::spawn_contained(&brain(), SVG_WORKER_ARG, &[&job], &container)
+        .map(drop)
+        .map_err(|error| error.raw_os_error())
+}
+
 /// Windows refuses the worker's start inside a job that restricts the desktop itself, and nothing
 /// draws in its place. It refuses only because the worker's own job restricts the desktop too, so
 /// this also shows that chat's worker runs in such a job.
@@ -81,6 +93,17 @@ fn shows_code_without_a_worker() {
     if !std::env::args().any(|arg| arg == MARK) {
         return;
     }
+    let restricted = Job::capped(1, 256 * 1024 * 1024);
+    assert_eq!(start_in(restricted), Err(Some(NOT_SUPPORTED)));
+    assert_eq!(start_in(Job::limited(1)), Ok(()), "only that job stops it");
+    let svg = check(TITLED).expect("the check passes it");
+    let fit = Fit::new([40, 20], 1.0).expect("a box");
+    let drawn = draw_in_worker(SvgWorker::new(&brain()), svg, fit, &Cancel::new());
+    assert_eq!(
+        drawn.map(drop),
+        Err(DrawError::Unavailable),
+        "never started"
+    );
     let (m, took) = answered();
     assert!(took < TIME, "refused at once, not timed out: {took:?}");
     assert!(m.images.is_empty());
