@@ -523,8 +523,6 @@ struct List {
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
     serial: Stored<u64>,
-    /// How many presses have asked to stay in view.
-    presses: Stored<u64>,
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,
@@ -878,7 +876,6 @@ pub(crate) fn content(
         active_message: signal(None),
         sizes: stored(HashMap::new()),
         serial: stored(0),
-        presses: stored(0),
         send: stored(Rc::new(move |input| {
             if let Some((_, visit)) = scope.get_untracked() {
                 send(visit, input);

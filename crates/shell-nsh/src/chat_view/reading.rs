@@ -581,13 +581,12 @@ impl List {
 
     /// Counts a press whose button [`List::keep_in_view`] is to show.
     pub(super) fn press(self) -> Press {
-        self.presses
-            .with(|presses| *presses = presses.wrapping_add(1));
+        self.conversation.pictures.press();
         self.latest_press()
     }
 
     fn latest_press(self) -> Press {
-        Press(self.presses.get(), self.serial.get())
+        Press(self.conversation.pictures.presses(), self.serial.get())
     }
 
     /// Scrolls just far enough to show all of `part` and a focus ring around it, as the next commit

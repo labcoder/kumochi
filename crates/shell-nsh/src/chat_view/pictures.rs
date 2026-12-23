@@ -167,6 +167,7 @@ struct Store {
     busy: u8,
     /// A card found no room.
     starved: bool,
+    presses: u64,
     clock: u64,
 }
 
@@ -266,6 +267,7 @@ impl Pictures {
             running: None,
             busy: 0,
             starved: false,
+            presses: 0,
             clock: 0,
         }))
     }
@@ -308,6 +310,16 @@ impl Pictures {
     pub(super) fn reads_code(self, place: Place) -> bool {
         self.changed().get();
         self.0.with(|store| store.read.contains(&place))
+    }
+
+    /// Counts a press on a card's button, so only the latest one keeps its button in view.
+    pub(super) fn press(self) {
+        self.0
+            .with(|store| store.presses = store.presses.wrapping_add(1));
+    }
+
+    pub(super) fn presses(self) -> u64 {
+        self.0.with(|store| store.presses)
     }
 
     /// Shows the code of a picture, or its picture again.

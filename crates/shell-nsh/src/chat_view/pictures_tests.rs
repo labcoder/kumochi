@@ -1286,7 +1286,7 @@ fn a_list_that_follows_its_end_goes_on_following_it() {
     let before = m.offsets[&list];
     m.answer(asked, limited([880, 80]));
     assert!(m.offsets[&list] >= before, "it doesn't go back up");
-    assert!(m.ask(|c| c.reading.get_untracked()) == Reading::Following);
+    assert_eq!(m.ask(|c| c.reading.get_untracked()), Reading::Following);
 }
 
 /// The picture that takes the room is then too near to give it back.

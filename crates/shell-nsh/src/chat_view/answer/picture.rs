@@ -140,8 +140,8 @@ pub(super) fn card(
 
     let of = source.clone();
     let shown = computed(move || nth.get().and_then(|_| pictures.shown(&of, form.get())));
-    let of = source.clone();
-    let settled = computed(move || form.get().is_some_and(|form| pictures.settled(&of, form)));
+    let under = element_ref();
+    let act = kept_in_view(under, pictures, source.clone(), form, at);
     let grows = computed(move || {
         let natural = shown.with(|shown| shown.as_ref().map(|shown| shown.natural));
         let sizes = boxes.get().zip(natural);
@@ -174,18 +174,6 @@ pub(super) fn card(
         });
     });
     let words = Rc::clone(strings);
-    // A press changes the card's height, at once or when the picture it asks for is drawn.
-    let (list, pressed, row) = (use_context::<List>(), stored(None), element_ref());
-    let show = move || {
-        if let Some((list, press)) = list.zip(pressed.replace(None)) {
-            list.keep_in_view(row, press);
-        }
-    };
-    effect(move || {
-        if settled.get() {
-            show();
-        }
-    });
     view()
         .w_full()
         .element_ref(&frame)
@@ -203,19 +191,45 @@ pub(super) fn card(
                     let sized = grows.get() || large.get().is_some();
                     sized && face.with(Option::is_some)
                 };
-                let act = move |act: fn(Pictures, Place)| {
-                    let Some(at) = at.get_untracked() else {
-                        return;
-                    };
-                    pressed.replace(list.map(List::press));
-                    act(pictures, at);
-                    if settled.get_untracked() {
-                        show();
-                    }
-                };
-                buttons(&words, act, reads, large, computed(sized)).element_ref(&row)
+                buttons(&words, act, reads, large, computed(sized)).element_ref(&under)
             },
         ))
+}
+
+/// What a press on one of `row`'s buttons does: the card's height changes, at once or when the
+/// picture it asks for is drawn, and the list then shows `row`.
+fn kept_in_view(
+    row: ElementRef,
+    pictures: Pictures,
+    source: Written,
+    form: Memo<Option<Form>>,
+    at: Memo<Option<Place>>,
+) -> impl Fn(fn(Pictures, Place)) + Copy + 'static {
+    let (list, pressed) = (use_context::<List>(), stored(None));
+    let show = move || {
+        if let Some((list, press)) = list.zip(pressed.replace(None)) {
+            list.keep_in_view(row, press);
+        }
+    };
+    let settled = computed(move || {
+        form.get()
+            .is_some_and(|form| pictures.settled(&source, form))
+    });
+    effect(move || {
+        if settled.get() {
+            show();
+        }
+    });
+    move |act: fn(Pictures, Place)| {
+        let Some(at) = at.get_untracked() else {
+            return;
+        };
+        pressed.replace(list.map(List::press));
+        act(pictures, at);
+        if settled.get_untracked() {
+            show();
+        }
+    }
 }
 
 /// Show code, and Larger or Smaller while the picture is `sized`: it can grow, or has.
