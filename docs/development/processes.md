@@ -270,10 +270,13 @@ The job, `AppContainer` and piped-start primitives (`Job`, `Helper`, `Container`
 block and `spawn_lock`) live in the `kumochi-process` crate, so the shell can start a contained
 worker the same way; the brain's `platform` re-exports them, and the launch policy below stays the
 brain's. A profile is per user, so `Container::open` serializes a process's own opens and deletes,
-and tries again every 50 ms for up to 2 s when creating the profile or finding its folder fails,
-as it can while another process makes or deletes the same one. A half-made profile has answered
-with at least six codes, so any failure at those two steps counts; one that outlasts the 2 s logs
-the step and code, and nothing else. An open `Container` also holds
+and takes a file lock so that only one process makes or finds the profile at a time. Without it a
+second process could be told the profile exists, and even be given its folder, before Windows had
+finished it, and the worker's start then failed with "file not found". An open tries again every
+50 ms for up to 2 s while another process has the lock, and when creating the profile or finding
+its folder fails, as it can during a delete. A half-made profile has answered with at least six
+codes, so any failure at those steps counts; one that outlasts the 2 s logs the step and code, and
+nothing else. An open `Container` also holds
 `%LOCALAPPDATA%\<profile name>.in-use`, an empty file, before it makes or opens the profile, and a
 worker started in it inherits that handle, so Windows keeps the file in use until the worker's
 process has ended, however its starter ended. `Container::delete` needs the file alone. It waits up

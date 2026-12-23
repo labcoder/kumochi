@@ -1241,6 +1241,18 @@ flowchart LR
   recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
+- **A voice instead (dormant).** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
+  model, through the same staging, native pins and frees, and speaks one unheard word as its
+  warm-up. Unlike Parakeet's, its seven model files are also checked at each load, by size and
+  SHA-256 against `SUPERTONIC_FILES` in `kumochi-protocol`, through the handles that then keep them
+  from changing: nothing installs them yet, so no installer has checked them.
+  `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in Spanish,
+  French or Brazilian Portuguese. A worker holds one model, so a decode is then `NotLoaded`, and a
+  Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
+  at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
+  interrupted: a caller that gives up leaves the worker to finish the text it began. Nothing in
+  the product calls this yet: no route, download or setting uses it, and it will need its own
+  worker beside speech input's. Only Windows has a load policy, so only Windows can load it.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The
@@ -1290,8 +1302,8 @@ flowchart LR
   5,760,000 bytes (60 s at 48 kHz). Both are checked, with the rate, before any duration is
   computed, in the brain before sending and again in the worker. A transcript is at most 16 KiB of
   UTF-8, and the brain checks that again.
-- **Deadlines** [guess]. Load 30 s; decode 2 s plus a quarter of the audio's length; unload 5 s.
-  Each is absolute from the call and covers queueing, a respawn, every chunk and the native work.
+- **Deadlines** [guess]. Load 30 s; decode 2 s plus a quarter of the audio's length; speak 15 s;
+  unload 5 s. Each is absolute from the call and covers queueing, a respawn, every chunk and the native work.
   Missing one loses the worker. Reply ids keep counting across respawns, so a dead worker's late
   output can't answer its successor's request.
 - **The fail-stop boundary.** Both the worker owner and every decode child have their own boundary, and

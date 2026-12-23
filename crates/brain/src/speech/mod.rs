@@ -17,7 +17,9 @@ pub use crate::supervise::{Generation, WorkerLost};
 pub use supervisor::{DEADLINES, Deadlines, SpeechHandle, SpeechSupervisor};
 #[cfg(debug_assertions)]
 pub use wire::SpeechFault;
-pub use wire::{MAX_PCM_BYTES, MAX_RATE, MAX_SECONDS, MIN_RATE, NativeError, SpeechError};
+pub use wire::{
+    MAX_PCM_BYTES, MAX_RATE, MAX_SECONDS, MIN_RATE, NativeError, SpeechError, VoiceLanguage,
+};
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
 ///

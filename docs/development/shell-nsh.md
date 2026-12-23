@@ -764,6 +764,13 @@ window inside its display's work area; it doesn't on macOS, where the text size 
 Where there is too little room, or the text grows while it is open, its body scrolls and its title
 and buttons stay in view.
 
+The question opens `AboveDock`, as the dock and its panel do, so an open dock stays open behind it.
+On Windows a topmost window goes over the others as it comes forward, so `binding::quit_on_top` puts
+Kumochi's back behind a shown question, without activating any: the panel and the dock that owns it
+after the panel moves or is clicked, the dock and its proxy after a confirmed dock pass, Kumo's own
+window as it is raised, and the puffs' sheet as it is placed. A hidden question is left alone. On macOS nothing puts them back: a
+click on the panel can still cover the question.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -2358,8 +2365,14 @@ flowchart LR
   and leaving the conversation cancels it.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
   by source, language, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still
-  to come, and drops the one unseen longest, never the one a mounted card shows, the old size included. With no
-  room, a card waits as it is until another goes.
+  to come, the old size included. Pictures no mounted card shows go first, unseen longest first. The
+  list keeps cards mounted past both its edges, so next come the cards at least the list's own height
+  off screen, farthest first. A position is a turn old when it is used, and that margin keeps an
+  ordinary scroll from reaching such a card in between. A longer jump can, and its picture is then
+  drawn again. The card keeps its buttons and an empty plate of the picture's size, so nothing being
+  read moves and the focus stays. It is drawn again once seen. If it can't be, for want of
+  room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
+  away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
   of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
