@@ -788,13 +788,15 @@ flowchart LR
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
 | `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`, optional `app`), `next` |
 | `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `working`, `as_of_ms`), `Changed` or `Narrow` |
-| `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
+| `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`, `written`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
 An event request walks from its exclusive id in the requested direction. The reply is
 always newest first; `next` is the farthest id actually sent in that direction.
 `created_ms` is the stored Unix time for display; ids still order every page. These
 frames use the existing exact-build handshake, not mixed-build decoding.
+`written` is true only for a turn stored as typed or spoken by the person (`runs.written`): false for
+one Kumochi composed, one stored before store version 23 and every other event.
 
 The plain list and search attach the same read-only task fact from the page's store snapshot.
 Kumo's chat has no task fact. A task carries its latest saved run ID and outcome, last real
@@ -1110,8 +1112,9 @@ replaces the first, and a hold that ends takes it along. A hold for an open task
 takes a name only once it has admitted the hold. The shell can't send one with words sooner, because the
 microphone starts after that.
 
-Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
-links one yet.
+Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)).
+Only a double tap while Kumo sits on an app links one, and he can't be dropped on one while
+`PULL_ENABLED` is off.
 
 ### Repeating a message
 

@@ -711,6 +711,7 @@ texts! {
     ScreenAccessGranted => "screen-access-granted",
     MarksSkipped => "marks-skipped",
     DrawingReplacementFailed => "error-drawing-replacement-failed",
+    DrawingNotReturned => "error-drawing-not-returned",
     SavedDrawingRejected => "saved-drawing-rejected",
     VoiceRestartRequired => "voice-restart-required",
     VoiceInstalledFailed => "voice-installed-failed",

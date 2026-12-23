@@ -29,6 +29,7 @@ fn issue_page(request: u32, thread: u64) -> DataToShell {
             kind: PageEventKind::Issue { draft: DraftId(9) },
             text: "title".into(),
             cut: false,
+            written: false,
         }],
         next: None,
     }
@@ -129,6 +130,7 @@ fn kumos_chat_lists_only_while_a_stopped_tasks_note_is_loaded() {
         },
         text: String::new(),
         cut: false,
+        written: false,
     };
     chat.apply(DataToShell::Page {
         request,
@@ -747,6 +749,7 @@ fn unknown_issue_repair_replaces_queued_older_read_when_shared_admission_is_full
             kind: PageEventKind::Issue { draft: DraftId(9) },
             text: "title".into(),
             cut: false,
+            written: false,
         }],
         next: Some(EventId(8)),
     });
@@ -803,6 +806,7 @@ fn displayed_ids_are_deduplicated_and_batched_at_sixteen_without_another_schedul
             kind: PageEventKind::Issue { draft: DraftId(id) },
             text: "title".into(),
             cut: false,
+            written: false,
         })
         .collect();
     events.insert(1, events[0].clone());
@@ -1781,6 +1785,7 @@ fn event(id: u64) -> PageEvent {
         kind: PageEventKind::User,
         text: "private event".to_owned(),
         cut: false,
+        written: false,
     }
 }
 
@@ -1872,6 +1877,7 @@ fn history_rows_keep_non_groupable_markers_and_their_payloads_separate() {
         },
         PageEvent {
             cut: true,
+            written: false,
             ..marker.clone()
         },
         PageEvent {
@@ -2291,6 +2297,7 @@ fn a_repair_brings_a_shown_turn_s_screen_mark_up_to_date_and_keeps_its_history()
         kind,
         text: text.to_owned(),
         cut,
+        written: false,
     };
     for stored in [PageEventKind::User, marked.clone()] {
         let mut state = loaded();
@@ -2695,6 +2702,7 @@ fn a_screen_note_is_left_once_in_the_open_conversation_when_the_models_answer_ch
         kind: PageEventKind::User,
         text: "hi".into(),
         cut: false,
+        written: false,
     }];
     // The first answer is no change, and neither is the same answer for another model.
     assert!(!threads.screen_sees(Some(ThreadId(3)), Text::ScreenNoteCan, &luna));

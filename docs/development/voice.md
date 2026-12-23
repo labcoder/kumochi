@@ -808,12 +808,22 @@ replies continue on the CPU. The speech pump chooses at a reply's first Speak: G
 install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
 even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
 any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
-there for the reply. A voice that sends no PCM within 3 seconds of a request (a guess) counts as
-failed, so a card busy with something else costs a short wait, not the answer. So does a Speak with
-words that ends without a sound. Once any audio was forwarded, a failure, including speech cut at
+there for the reply.
+
+**A reply opens on the GPU only if the card keeps up.** While nothing of a reply was heard, the GPU
+voice's audio is held until 0.4 s of it is made, or the sentence ends. If that takes longer than
+0.4 s, the voice counts as failed: nothing it made is heard, and the CPU speaks the reply. On the RTX
+3090 a free card's first PCM came after about 45 ms and its opening after about 0.1 s; a full card
+took 2.6 s or more and then made speech 5 to 7 times slower than it plays (openings worked out from
+first PCM, total time and an even pace). Only the opening is judged, so a card that fills up
+mid-reply can still leave gaps. In a reply already heard, a voice that sends no PCM within 3 seconds
+of a request (a guess) counts as failed. So does any Speak with words that ends without a sound.
+
+Once any audio was forwarded, a failure, including speech cut at
 its length limit, ends the reply's speech rather than changing voices. Either failure retires the
 worker; a Stop doesn't. A later reply can take the CPU route, or use a new GPU worker after the
-installer's bounded reload. A memory refusal leaves the GPU unavailable until a later load; ordinary
+installer's bounded reload, one a session, so two slow replies leave the GPU voice off until a restart
+or a Retry. A memory refusal leaves the GPU unavailable until a later load; ordinary
 replies never retry the load. Each Speak's end says whether the GPU is at its memory budget. If it
 is and no other Speak starts within 10 seconds (a guess), the voice unloads the same way, as a load
 failure with no reload. One lock admits a Speak or retires the voice, so an unload never lands on a
@@ -880,7 +890,9 @@ flowchart LR
   folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
   profile is deleted. On the RTX 3090, in a fresh profile, the first Speak's first PCM came after
   8.4 s and 9.5 s in two runs; a second worker in the same profile took 146 ms and 122 ms. So the
-  first Speak after the part is installed is slow once, and the load's warm-up takes it.
+  first Speak after the part is installed is slow once, and the load's warm-up takes it. The warm-up
+  speaks a whole sentence, because after a single word the first sentence still took 2.6 s to 2.8 s
+  to its first PCM. A reply that starts before the load ends uses the CPU.
 - **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
   worker can't open the folders above it from its container, so the brain checks the path first:
   `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight

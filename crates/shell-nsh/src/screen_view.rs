@@ -10,15 +10,14 @@ use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, Element, Interactive, IntoElement, ParentElement, SharedString, Styled, View,
-    canvas, computed, dynamic, effect, element_ref, px, request_animation_frame, stored, view,
-    when,
+    canvas, computed, dynamic, element_ref, px, view, when,
 };
 
 use crate::platform::attach_view::{Attaching, GLYPH, chip_pill, glyph_button};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
 use crate::platform::shell::chat::screen_send::{ScreenInput, ScreenShown};
-use crate::ui::focus::keep_focus;
+use crate::ui::focus::hand_on_focus;
 use crate::ui::glyph;
 use crate::ui::text::{body, note};
 use crate::ui::theme::{Size, length};
@@ -31,21 +30,8 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     let (composer, admitted) = (attaching.composer, attaching.admitted);
     let (field, compose) = (attaching.field, Rc::clone(&attaching.compose));
     let drawn = computed(move || composer.with(|c| c.screen.as_ref().map(asked)));
-    let (part, inside) = (element_ref(), stored(false));
-    part.on_focus_in(move || {
-        inside.replace(true);
-    });
-    part.on_focus_out(move || {
-        inside.replace(false);
-    });
-    // shortcut: the field takes the focus a frame later, even from a control focused meanwhile, and
-    // a second change in that frame loses it. Use OSC-1946's focus check before `TYPED_SCREEN` is on.
-    effect(move || {
-        drawn.with(|_| ());
-        if inside.get() {
-            drop(request_animation_frame(move |_| field.focus()));
-        }
-    });
+    let part = element_ref();
+    hand_on_focus(part, move || drawn.with(|_| ()), field);
     let button = move || {
         let asked = drawn.get().flatten();
         let compose = Rc::clone(&compose);
@@ -76,7 +62,10 @@ pub(crate) fn screen_row(attaching: &Attaching) -> [impl IntoElement; 2] {
     let compose = Rc::clone(&attaching.compose);
     let holds = move || composer.with(included);
     let chip = element_ref();
-    keep_focus(chip, holds, move || field.focus());
+    let shown = move || {
+        holds();
+    };
+    hand_on_focus(chip, shown, field);
     let gone = move || composer.with(gone);
     [
         when(holds, move || {

@@ -214,9 +214,8 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
   window opens under one. The handle on a seated Kumo (below) has no slot: it is off the screen
   before his window is covered, or the capture is refused, and it is back once that is over.
-- shortcut: he and his label keep the size in pixels that the dock's display gave them, and on the
-  Mac he can't be picked up from another app's window yet. Both are settled before the switch goes
-  on.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, settled
+  before the switch goes on.
 
 ## The label
 
@@ -280,21 +279,38 @@ sequenceDiagram
 - **Refused.** The system can refuse to move his window or to put it above the host's. Either is
   looked at once more, since a host sliding off with its Space refuses too, and a second refusal
   sends him home: he is never said to be where his window isn't.
-- **Picked up again.** His window passes every click through, so on Windows a second one, the
-  handle, takes the press (`platform/windows/dock/handle.rs`). It is as big as his body, has pixels
-  only where his body is, so a press beside him reaches the app, and sits between his window and
-  the host's. It is there only while he sits still where he can be seen (`Hosts::grip`). If it can't
-  be put there he keeps his seat, and the next change of the host tries again. It goes with his own
-  window, and one that Windows won't hide loses its pixels instead, so nothing he isn't on takes a
-  press. The press asks for a pull as one on the peek does, naming the seat's revision. Once
-  granted, the dock's proxy holds the pointer for the rest of the drag. The pull's first step takes
-  the handle away and raises him above every window, before the puffs' sheet goes behind him.
+- **Picked up again.** His window passes every click through, so a second one, the handle, takes the
+  press (`handle.rs` in `platform/windows/dock` and `platform/macos`). It is as big as his body, has
+  pixels only where his body is, so a press beside him reaches the app, and sits between his window
+  and the host's. It is there only while he sits still where he can be seen (`Hosts::grip`). If it
+  can't be put there he keeps his seat, and the next change of the host tries again. It goes with his
+  own window, and one the system won't hide can take no press either, so nothing he isn't on takes
+  one. The press asks for a pull as one on the peek does, naming the seat's revision. The pull's
+  first step takes the handle away and raises him above every window, before the puffs' sheet goes
+  behind him.
+- **The handle on Windows** only takes the press. Once granted, the dock's proxy holds the pointer
+  for the rest of the drag.
+- **The handle on the Mac** is a panel whose pixels are the faintest shade that takes a press. It
+  gets them only once the screen's own list shows his window, then the handle, above the host's
+  (`stands_above`), and loses them before the two are ordered again. A move changes no order, so it
+  follows his host with them on, and is drawn again only for another shape. `AppKit` sends the
+  whole drag to the panel that was pressed, so while he is pulled off his seat it stays, clear, and
+  goes as the pull ends. While Kumochi is hidden there is no handle and nothing is ordered, and he
+  keeps his seat; the host's watch tells as it is shown again, and he is put there. shortcut: macOS
+  tests a press by whole points (seen on 26.5), so on a display of two pixels to a point up to one
+  pixel along his outline can go to him or to the app.
 - **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
   press gives it back where the host is by then, unless that window is gone or the dock is open. A
   release that lands nowhere ends it, and he goes home.
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.
+- **A new task from there.** The first double tap after a drop opens New task instead of Kumo's
+  chat, its box [linked](custody.md#a-new-tasks-link) to the app he sits on. Once he has landed,
+  `seat::name_app` looks the app's name up on a thread of its own, and `KumoPull` takes it only for
+  the seat that drop began. With no name by the double tap the box has no link. One drop starts one
+  task, so the next double tap opens his chat, and so does one with him in the hand. A host that is
+  covered or on another space still counts, since he keeps that seat.
 - **Another scale.** His window keeps the dock's scale it opened at, which on the Mac is also the
   unit of every place on the desktop. When the dock's scale changes, the seat ends and he is on the
   dock at once, with no flight.
@@ -733,7 +749,7 @@ flowchart LR
   The eyes glance toward the next action after settling. Greeting and the small guide share a
   visibility-scoped timer and native transform drivers for idle floats, blinks and repeat glances.
   Hiding, minimizing or enabling reduced motion cancels the work; restoring restarts only
-  the idle wait. Voice, About, and the other Kumo fallback art do not use this motion or paint.
+  the idle wait. Voice, [About](#abouts-kumo) and the other Kumo fallback art do not use this motion or paint.
   See [Welcome motion](onboarding.md#welcome-motion) for sizes and timing.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
@@ -884,3 +900,20 @@ and the pump passes Kumo's facts through `Runs::kumo_reply_expression` before te
 passes that run as playing and tells Speaking until a read finds the lease gone.
 `Runs::reply_expression_ends` gives the Done window's end, which no event marks; the pump tells
 it as `Told.then`.
+
+## About's Kumo
+
+About's Kumo (`ui::kumo::view::about_face`) is the same presenter and shader, 127 points wide where
+the peek's is 64. He follows no live facts. `happy_moves` gives him a Happy reply's smile, and every
+four seconds one of two moves takes a turn: an Excited reply's two hops, then a finished task's hop
+with its light. Ready's blink fits in the four seconds. Between them he asks for no frame.
+
+`Place` gives the shader a box that reaches past the 160-point square he is laid out in, because a
+hop's light would otherwise end in a straight edge at the square.
+
+He is mounted only while About shows in a window that is neither hidden nor minimized, and NativeShell's
+`lifecycle()` isn't `Background`: Windows still calls a window visible while the display is off.
+Otherwise he has no shader, frame or timer. Reduced motion shows the smile, still. Where shaders
+don't draw he keeps the smile's still plain views: with no timer once NativeShell reports no shaders
+at all, and with the moves' timer still running if only his own is refused. About draws its page again only when the documents it
+found change, so nothing else on the screen restarts him.
