@@ -29,6 +29,9 @@ use crate::platform::{
 
 thread_local! {
     static ROUTER: Router<super::Windows> = const { Router::new() };
+
+    #[cfg(test)]
+    pub(super) static NEXT_NEUTRAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Listen for super::Windows {
@@ -48,6 +51,10 @@ impl Listen for super::Windows {
     }
 
     fn neutral(keys: &Keys) -> bool {
+        #[cfg(test)]
+        if NEXT_NEUTRAL.take() {
+            return true;
+        }
         keys.shortcut_neutral()
     }
 
