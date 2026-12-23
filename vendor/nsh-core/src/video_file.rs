@@ -28,10 +28,10 @@ impl VideoFile {
         let len = file.metadata()?.len();
         let video = Self(Arc::new(Opened { file, len }));
         let mut head = [0; 8];
-        let read = video.read_at(&mut head, 0)?;
+        video.read_at(&mut head, 0)?;
         let [a, b, c, d, name @ ..] = head;
         let fits = (8..=len).contains(&u64::from(u32::from_be_bytes([a, b, c, d])));
-        Ok((read == head.len() && name == *b"ftyp" && fits).then_some(video))
+        Ok((name == *b"ftyp" && fits).then_some(video))
     }
 
     /// Its length in bytes when it was opened.
@@ -56,6 +56,11 @@ impl VideoFile {
             let read = self.0.file.read_at(rest, at);
             #[cfg(windows)]
             let read = self.0.file.seek_read(rest, at);
+            #[cfg(not(any(unix, windows)))]
+            let read = {
+                let _ = (rest, at);
+                Err(io::Error::from(io::ErrorKind::Unsupported))
+            };
             match read {
                 Ok(0) => break,
                 Ok(read) => filled += read,
