@@ -347,6 +347,7 @@ pub(crate) fn content(
 pub(crate) fn task_header(
     state: TasksState,
     wide: impl Fn() -> bool + Copy + 'static,
+    short_name: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -447,6 +448,7 @@ pub(crate) fn task_header(
                     .child(edits::name_row(
                         state,
                         move || open().map(|(id, title, _)| (id, title)),
+                        short_name,
                         edit.clone(),
                     ))
                     .child(when(
@@ -478,7 +480,7 @@ pub(crate) fn task_header(
 pub(crate) fn new_prompt() -> impl IntoElement {
     let strings = catalog();
     view()
-        .size_full()
+        .flex_grow(1.0)
         .flex_col()
         .justify_end()
         .gap(px(4.0))

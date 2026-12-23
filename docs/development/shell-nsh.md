@@ -2099,20 +2099,30 @@ bypass the wait. This doesn't disable Pick another model, on the card or on a me
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
-It scrolls above the pinned message box when there's room for its action and the box's minimum
-height. Below that, the card and the same mounted editor scroll in one viewport. The space below
-the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
-returns the viewport to the box. The footer also reveals an already focused editor when the dock
+`typing::Room` shares a height too short for everything, in this order: the message box at its
+smallest, three lines of the conversation, the card's action, then a task's heading. So as the
+room below the header shrinks, the card shrinks and scrolls in its own viewport, a task's name
+drops to one line (its tooltip has the whole name), the heading scrolls away above the
+conversation, and last the card and the same mounted editor scroll in one viewport. The heading
+and the conversation share the page's viewport, and the box and its rows the footer's, so
+scrolling one never moves the other. Both rest at their end, where the newest words and the box
+are, until the reader scrolls, and a move to another address starts there again. Pressing the
+Tasks tab with a task open brings its heading back. A dock under about 340 points tall can't
+always give three lines: the box stays whole and the conversation takes what it leaves. The room
+below the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the footer to the box. The footer also reveals an already focused editor when the dock
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
-the same box. The header and virtual history stay outside that viewport, and the editor's top
+the same box. The header and virtual history stay outside the footer, and the editor's top
 focus-ring clearance is inside the composer's scroll clip in either layout. A local-draft reminder
 takes priority over automatically revealing the editor: its start comes into view on arrival
 and when the footers switch between shared and separate scrolling. The editor can sit partly out
 of view while that warning is up. In a shared footer the reminder is a reading stop, with arrow
 keys to scroll through wrapped copy. Send and a fresh Enter on the same editor still answer it,
 but held Enter does not.
-The Latest slot still keeps its height while its control comes and goes.
+The Latest slot still keeps its height while its control comes and goes, except where the footer
+is shared: there the slot takes height only with its control, and the page scrolls by it, so the
+list keeps its size.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.

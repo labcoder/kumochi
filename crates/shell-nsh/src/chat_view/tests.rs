@@ -140,7 +140,7 @@ fn fixture_list(
                 manage_usage: computed(|| true),
                 pick_model: computed(move || picks.get()),
             },
-            || false,
+            crate::platform::typing_view::Room::new(|| false),
         ),
     );
     view().size_full().flex_col().child(history).child(recovery)

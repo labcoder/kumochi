@@ -19,7 +19,7 @@ use crate::ui::button::{Kind, compact};
 use crate::ui::control::focus_ring;
 use crate::ui::focus;
 use crate::ui::question::question;
-use crate::ui::text::{before_buttons, body, heading, muted_on_card};
+use crate::ui::text::{before_buttons, body, heading, muted_on_card, tooltip};
 use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
 
@@ -29,6 +29,7 @@ use crate::words::catalog;
 pub(super) fn name_row(
     state: TasksState,
     open: impl Fn() -> Option<(ThreadId, String)> + Copy + 'static,
+    short: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -82,20 +83,21 @@ pub(super) fn name_row(
         .child(when(
             move || !editing(),
             move || {
+                let title = move || open().map_or_default(|(_, title)| title);
                 view()
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        view().flex_1().min_w(px(0.0)).child(
-                            heading(
-                                move || open().map_or_default(|(_, title)| title),
-                                Size::TextTitle,
-                                Size::LeadingTitle,
-                            )
-                            .number_of_lines(2u32)
-                            .text_overflow(EllipsizeMode::Tail),
-                        ),
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .tooltip(tooltip(title))
+                            .child(
+                                heading(title, Size::TextTitle, Size::LeadingTitle)
+                                    .number_of_lines(move || if short() { 1u32 } else { 2 })
+                                    .text_overflow(EllipsizeMode::Tail),
+                            ),
                     )
                     .child(
                         compact(rename_label.clone(), Kind::Secondary, || false)

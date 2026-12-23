@@ -55,7 +55,7 @@ pub(crate) fn before_buttons(sentence: nsh_core::element::Text) -> nsh_core::ele
 
 /// What a control's tooltip shows; a screen reader reads the control's own name.
 // shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
-pub(crate) fn tooltip(words: impl Into<SharedString>) -> AnyElement {
+pub(crate) fn tooltip(words: impl IntoReactive<SharedString>) -> AnyElement {
     view()
         .accessibility_elements_hidden(true)
         .max_w(px(260.0))
@@ -66,7 +66,7 @@ pub(crate) fn tooltip(words: impl Into<SharedString>) -> AnyElement {
         .border_color(|| theme().border)
         .bg(|| theme().popover)
         .child(
-            text(words.into())
+            text(words)
                 .text_size(|| px(length(Size::TextCaption, 12.0)))
                 .line_height(|| px(length(Size::LeadingCaption, 16.0)))
                 .text_color(|| theme().popover_foreground),

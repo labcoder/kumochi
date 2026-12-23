@@ -5,16 +5,17 @@
 use std::rc::Rc;
 
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
+use crate::platform::chat_view;
 use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
-    button::{COMPACT_ICON, Kind, action_button, compact},
+    button::{COMPACT_ICON, FLOATING_HEIGHT, Kind, action_button, compact},
     control::{Pressable, RING_REACH, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
     text::{before_buttons, body, muted_on_card},
-    theme::{Size, Tone, text_input},
+    theme::{Size, Tone, length, text_input},
 };
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
@@ -30,7 +31,7 @@ use nsh_core::element::{
     cleanup, computed, dynamic, effect, element_ref, font_scale, px, reduce_motion,
     request_animation_frame, scroll, signal, stored, text, untracked, view, watch_scroll, when,
 };
-use nsh_core::geometry::{Length, Points, relative};
+use nsh_core::geometry::{Length, Points, point, relative};
 use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
 use nsh_core::{
@@ -571,6 +572,151 @@ const ACTION_GAP_MIN: f32 = 2.0;
 /// What the talk keys leave the model chip at 100% text; past it their names are cut.
 const CHIP_MIN: f32 = 64.0;
 
+/// How a page with the message box under it shares a height too short for all of it. The box
+/// comes first, then three lines of the conversation, then the recovery card's action. The
+/// heading takes what they leave, with its name on one line, and scrolls away for the rest.
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    height: Signal<Option<Points>>,
+    heading: Signal<Points>,
+    short_name: Signal<bool>,
+    carded: Memo<bool>,
+    shares_footer: Memo<bool>,
+    page: ElementRef,
+}
+
+impl Room {
+    pub(crate) fn new(carded: impl Fn() -> bool + 'static) -> Self {
+        let height = signal(None);
+        let room = Self {
+            height,
+            heading: signal(px(0.0)),
+            short_name: signal(false),
+            carded: computed(carded),
+            shares_footer: computed(move || {
+                spare(height)
+                    .is_some_and(|spare| spare < reading_min() + chat_view::recovery_viewport_min())
+            }),
+            page: element_ref(),
+        };
+        effect(move || {
+            let Some(left) = room.beside_card() else {
+                return;
+            };
+            let line = length(Size::LeadingTitle, 26.0);
+            let cut = if room.short_name.get_untracked() {
+                px(line * font_scale())
+            } else {
+                px(0.0)
+            };
+            let whole = room.heading.get() + cut + reading_min() + room.latest();
+            room.short_name.set(whole > left);
+        });
+        room
+    }
+
+    /// Whether a recovery card has no room of its own, so it scrolls with the box.
+    pub(crate) fn shares_footer(self) -> bool {
+        self.shares_footer.get()
+    }
+
+    /// Whether the name is cut to one line.
+    pub(crate) fn short_name(self) -> bool {
+        self.short_name.get()
+    }
+
+    /// The least height the conversation's list takes.
+    pub(crate) fn list_min(self) -> Points {
+        spare(self.height).map_or(px(0.0), |spare| spare.min(reading_min()))
+    }
+
+    pub(crate) fn show_heading(self) {
+        self.page.scroll_to(point(px(0.0), px(0.0)), false);
+    }
+
+    fn beside_card(self) -> Option<Points> {
+        let card = if self.carded.get() && !self.shares_footer() {
+            chat_view::recovery_viewport_min()
+        } else {
+            px(0.0)
+        };
+        spare(self.height).map(|spare| spare - card)
+    }
+
+    /// Latest's slot, which the card holds while it shows.
+    fn latest(self) -> Points {
+        if self.carded.get() || self.shares_footer() {
+            px(0.0)
+        } else {
+            px(FLOATING_HEIGHT)
+        }
+    }
+
+    fn page_min(self) -> Points {
+        self.beside_card().map_or(px(0.0), |left| {
+            left.min(self.heading.get() + self.list_min() + self.latest())
+        })
+    }
+
+    /// The heading over the conversation, in one viewport that rests at the conversation.
+    fn page(
+        self,
+        seat: Memo<u64>,
+        heading: impl IntoElements,
+        conversation: impl IntoElements,
+    ) -> impl IntoElement {
+        rest_at_end(self.page, seat, || false);
+        scroll()
+            .element_ref(&self.page)
+            .keep_content_mounted()
+            .flex_1()
+            .min_h(move || self.page_min())
+            .child(
+                view()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                        self.heading.set(frame.size.height);
+                    })
+                    .children(heading.into_elements()),
+            )
+            .children(conversation.into_elements())
+    }
+}
+
+/// What the box leaves at its smallest, once laid out.
+fn spare(height: Signal<Option<Points>>) -> Option<Points> {
+    Some((height.get()? - minimum_room()).max(px(0.0)))
+}
+
+/// Keeps a viewport at its end, where the box or the newest words are, until the reader moves it.
+/// A move to another address starts there again.
+fn rest_at_end(element: ElementRef, seat: Memo<u64>, held: impl Fn() -> bool + 'static) {
+    let (rested, last) = (stored(true), stored(px(0.0)));
+    watch_scroll(
+        move || element.node(),
+        move |sample| {
+            // A hidden page has no height, so its end isn't one to go to or keep.
+            if sample.size.height <= px(0.0) {
+                last.with(|last| *last = px(0.0));
+                return;
+            }
+            let end = (sample.content_size.height - sample.size.height).max(px(0.0));
+            if last.replace(end) == end || end <= px(0.0) {
+                rested.with(|rested| *rested = sample.offset.y >= end - px(0.5));
+            } else if rested.get() && !held() {
+                element.scroll_to_end(false);
+            }
+        },
+    );
+    effect(move || {
+        seat.get();
+        if !rested.replace(true) {
+            element.scroll_to_end(false);
+        }
+    });
+}
+
 #[derive(Clone, Copy)]
 struct FooterScroll {
     element: ElementRef,
@@ -646,8 +792,8 @@ pub(crate) fn field(
     field: ElementRef,
     state: &BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
-    conversation: impl IntoElements,
-    (recovery, shares_footer): (impl IntoElements, impl Fn() -> bool + 'static),
+    (heading, conversation): (impl IntoElements, impl IntoElements),
+    (recovery, room): (impl IntoElements, Room),
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -675,8 +821,13 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
-    let shares_footer = computed(shares_footer);
+    let shares_footer = computed(move || room.shares_footer());
     let footer = FooterScroll::new(field, state, shares_footer);
+    // A reminder or a question over the box is read from its start.
+    rest_at_end(footer.element, address, move || {
+        footer.reminder.with_untracked(Option::is_some)
+            || composer.with_untracked(|c| c.asking.is_some())
+    });
     let (offline, refusal) = notice_rows(state, inset, footer);
     let changed = closing_on_edit(composer, compose.clone(), changed);
     let events = BoxEvents {
@@ -729,32 +880,34 @@ pub(crate) fn field(
         });
     });
     cleanup(move || editor.unmount());
-    view()
-        .size_full()
-        .flex_col()
-        .child(offline)
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .children(conversation.into_elements()),
-        )
-        .child(
-            scroll()
-                .element_ref(&footer.element)
-                .keep_content_mounted()
-                .min_h(px(0.0))
-                .flex_shrink(1.0)
-                .children(recovery.into_elements())
-                .child(question(state, field, inset))
-                .child(held_row(state, inset))
-                .child(refusal)
-                .child(
-                    composer_plate(field, state, inset, keyed, footer.focused, events)
-                        .mt(px(RING_REACH)),
-                )
-                .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
-        )
+    view().size_full().flex_col().child(offline).child(
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .on_layout(move |frame: &nsh_core::Bounds<Points>| {
+                if frame.size.height > px(0.0) {
+                    room.height.set(Some(frame.size.height));
+                }
+            })
+            .child(room.page(address, heading, conversation))
+            .child(
+                scroll()
+                    .element_ref(&footer.element)
+                    .keep_content_mounted()
+                    .min_h(px(0.0))
+                    .flex_shrink(1.0)
+                    .children(recovery.into_elements())
+                    .child(question(state, field, inset))
+                    .child(held_row(state, inset))
+                    .child(refusal)
+                    .child(
+                        composer_plate(field, state, inset, keyed, footer.focused, events)
+                            .mt(px(RING_REACH)),
+                    )
+                    .child(view().h(inset).min_h(px(RING_REACH)).flex_shrink(1.0)),
+            ),
+    )
 }
 
 fn composer_plate(
@@ -814,8 +967,13 @@ fn composer_min() -> nsh_core::Points {
     field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
 }
 
-pub(crate) fn minimum_room() -> nsh_core::Points {
+fn minimum_room() -> nsh_core::Points {
     composer_min() + px(2.0 * RING_REACH)
+}
+
+/// Three lines of the conversation, the least that reads.
+fn reading_min() -> nsh_core::Points {
+    leading() * (3.0 * font_scale())
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
@@ -1582,8 +1740,8 @@ pub(super) mod tests {
                     element_ref(),
                     &BoxState::fixture("", signal(true)),
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::new(|| false)),
                     quiet(),
                 ),
             ))
@@ -1668,8 +1826,8 @@ pub(super) mod tests {
                     element_ref(),
                     &BoxState::fixture("Ag", signal(true)),
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::new(|| false)),
                     quiet(),
                 ),
             )
@@ -1913,8 +2071,8 @@ pub(super) mod tests {
                 element_ref(),
                 &state,
                 || false,
-                (),
-                ((), || false),
+                ((), ()),
+                ((), Room::new(|| false)),
                 BoxEvents {
                     changed: |_: &str| {},
                     focused: || {},
@@ -2306,8 +2464,8 @@ pub(super) mod tests {
                     element_ref(),
                     &state,
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::new(|| false)),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2442,8 +2600,8 @@ pub(super) mod tests {
                     element_ref(),
                     &state,
                     || false,
-                    (),
-                    ((), || false),
+                    ((), ()),
+                    ((), Room::new(|| false)),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2680,8 +2838,8 @@ pub(super) mod tests {
                 element_ref(),
                 &state,
                 || false,
-                text(HISTORY),
-                ((), || false),
+                ((), text(HISTORY)),
+                ((), Room::new(|| false)),
                 quiet(),
             )
         }
@@ -2804,8 +2962,8 @@ pub(super) mod tests {
                 element_ref(),
                 &state,
                 || false,
-                text(HISTORY),
-                (view(), || false),
+                ((), text(HISTORY)),
+                (view(), Room::new(|| false)),
                 quiet(),
             )
         }
@@ -3075,7 +3233,14 @@ pub(super) mod tests {
                         },
                     };
                     let state = BoxState::fixture("draft", signal(true));
-                    field(element_ref(), &state, || false, (), ((), || false), events)
+                    field(
+                        element_ref(),
+                        &state,
+                        || false,
+                        ((), ()),
+                        ((), Room::new(|| false)),
+                        events,
+                    )
                 },
             ))
         }
@@ -3154,7 +3319,14 @@ pub(super) mod tests {
                     ASKED.with_borrow_mut(|all| all.push(asked));
                 },
             };
-            field(element_ref(), &state, || false, (), ((), || false), events)
+            field(
+                element_ref(),
+                &state,
+                || false,
+                ((), ()),
+                ((), Room::new(|| false)),
+                events,
+            )
         }
     }
 
@@ -3234,7 +3406,18 @@ pub(super) mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), &state, || false, (), ((), || SHORT), quiet())
+            let room = Room {
+                shares_footer: computed(|| SHORT),
+                ..Room::new(|| false)
+            };
+            field(
+                element_ref(),
+                &state,
+                || false,
+                ((), ()),
+                ((), room),
+                quiet(),
+            )
         }
     }
 

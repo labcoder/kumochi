@@ -29,6 +29,7 @@ use super::shell::chat::{
     Chat, Input, PreviewShown, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
+use super::typing_view::Room;
 use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::focus::keep_focus;
@@ -173,6 +174,11 @@ pub(crate) struct Conversation {
 }
 
 impl Conversation {
+    /// Whether a card says why Kumo can't answer now.
+    pub(crate) fn carded(self) -> bool {
+        self.page.with(|p| p.card.is_some())
+    }
+
     pub(crate) fn new(chat: Chat) -> Self {
         let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
         Self::with_pictures(chat, Pictures::new(draw))
@@ -835,8 +841,9 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-    (moves, shares_footer): (Moves, impl Fn() -> bool + Copy + 'static),
+    (moves, room): (Moves, Room),
 ) -> (impl IntoElement, impl IntoElement) {
+    let shares_footer = move || room.shares_footer();
     let active = computed(active);
     let life = conversation.life;
     let submission = computed(move || conversation.page.with(|p| p.sent));
@@ -898,12 +905,18 @@ pub(crate) fn content(
             .flatten()
     });
     let history = view()
-        .size_full()
+        .flex_grow(1.0)
+        .flex_shrink_0()
         .flex_col()
-        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
+        .child(
+            view()
+                .flex_1()
+                .min_h(move || room.list_min())
+                .child(list.rows()),
+        )
         .child(when(
             move || recovery.with(Option::is_none),
-            move || latest(list),
+            move || latest(list, shares_footer),
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
@@ -918,7 +931,7 @@ pub(crate) fn content(
                     view()
                         .flex_col()
                         .flex_shrink(0.0)
-                        .child(latest(list))
+                        .child(latest(list, || false))
                         .child(card::card(list, shown, shares_footer)),
                 )
         })
@@ -928,17 +941,26 @@ pub(crate) fn content(
 
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
 /// with it resized the list each time arriving at the end hid it, moving the extent under the
-/// reader's thumb, and an overlay would cover the last line (OSC-1735).
-fn latest(list: List) -> impl IntoElement {
+/// reader's thumb, and an overlay would cover the last line (OSC-1735). A `tight` page has no
+/// height to spare for an empty slot, and scrolls by it instead of resizing the list.
+fn latest(list: List, tight: impl Fn() -> bool + 'static) -> impl IntoElement {
     let conversation = list.conversation;
-    view().h(px(FLOATING_HEIGHT)).items_center().child(when(
-        move || {
-            conversation.page.with(|p| match p.tail {
-                Tail::Evicted => true,
-                Tail::Newest => conversation.reading.get() != Reading::Following,
-                Tail::Unknown => false,
-            })
-        },
+    let shown = computed(move || {
+        conversation.page.with(|p| match p.tail {
+            Tail::Evicted => true,
+            Tail::Newest => conversation.reading.get() != Reading::Following,
+            Tail::Unknown => false,
+        })
+    });
+    let height = move || {
+        px(if tight() && !shown.get() {
+            0.0
+        } else {
+            FLOATING_HEIGHT
+        })
+    };
+    view().h(height).items_center().child(when(
+        move || shown.get(),
         move || {
             let visit = list.visit.get();
             let label = move || {

@@ -133,7 +133,7 @@ impl Component for Crossing {
                     .accessibility_label("Cross")
                     .on_press(move || wide.update(|w| *w = !*w)),
             )
-            .child(task_header(state, laid, |_| {}))
+            .child(task_header(state, laid, || false, |_| {}))
             .child(sidebar(state, laid, |_| {}))
             .child(content(state, laid, |_| {}))
     }

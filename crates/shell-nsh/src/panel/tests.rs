@@ -2403,6 +2403,7 @@ struct PanelWithoutModel<const LOCAL_DRAFT: bool, const REDOCK: bool>;
 #[derive(Clone, PartialEq, nsh_core::element::Props)]
 struct PanelWithoutModelProps {
     task: Option<String>,
+    card: bool,
 }
 
 thread_local! {
@@ -2422,7 +2423,10 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
     type Props = PanelWithoutModelProps;
     type Event = NoEvent;
 
-    fn view(PanelWithoutModelProps { task }: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
+    fn view(
+        PanelWithoutModelProps { task, card }: Self::Props,
+        _: Scope<NoEvent>,
+    ) -> impl IntoElement {
         use crate::platform::shell::chat::tasks::{Cards, Opened};
         use crate::platform::shell::chat::{Chat, Input};
         use kumochi_protocol::message::ThreadId;
@@ -2441,7 +2445,7 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
         });
         chat.fixture_input(&Input::Enter);
         let starts_with_card = !REDOCK || task.is_some();
-        if starts_with_card {
+        if starts_with_card && card {
             chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
         }
         let conversation = crate::platform::chat_view::Conversation::new(chat.clone());
@@ -2543,7 +2547,7 @@ fn recovery_and_composer_share_the_short_viewport_without_replacing_the_editor()
     let placement = Placement::from(panel_at(1, [0, 0, 1280, 696], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
-    let near = size(px(width), px(195.0));
+    let near = size(px(width), px(285.0));
     let tall = size(px(520.0), px(600.0));
     recovery_panel_cases(
         Os::Windows,
@@ -2573,7 +2577,7 @@ fn mac_short_dock_keeps_recovery_reachable_at_default_text_size() {
 #[test]
 fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
     let ratio = 1.0;
-    let placement = Placement::from(panel_at(1, [0, 0, 1920, 538], ratio));
+    let placement = Placement::from(panel_at(1, [0, 0, 1920, 470], ratio));
     let [_, _, width, height] = placement.points();
     let short = size(px(width), px(height));
     recovery_panel_cases(
@@ -2596,7 +2600,7 @@ fn back_to_short_chat_reveals_its_focused_composer() {
 
 #[test]
 fn back_to_short_task_detail_reveals_its_focused_composer() {
-    let [_, _, width, height] = Placement::from(panel_at(1, [0, 0, 1920, 538], 1.0)).points();
+    let [_, _, width, height] = Placement::from(panel_at(1, [0, 0, 1920, 470], 1.0)).points();
     assert_focused_redock(
         Some("Focus check task"),
         OpeningPath::Back(Tab::Tasks),
@@ -2824,6 +2828,169 @@ fn a_footer_hidden_with_its_page_is_not_scrolled() {
     }
 }
 
+/// Moves each viewport where its last command put it, as the platform does, until none is asked.
+fn follow_scrolls(core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, from: usize) {
+    let mut seen = from;
+    while seen < items.len() {
+        let asked: Vec<_> = items[seen..]
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::ScrollTo { y, .. },
+                } => Some((*id, *y)),
+                _ => None,
+            })
+            .collect();
+        seen = items.len();
+        for (id, y) in asked {
+            core.set_scroll_offset(id, point(px(0.0), y), 0);
+        }
+        items.extend(settle_recovery_panel(core));
+    }
+}
+
+/// The parts of a mounted panel that share its height.
+struct Shared {
+    list: NodeId,
+    page: (NodeId, Points),
+    composer: NodeId,
+    footer: NodeId,
+}
+
+fn shared_parts(items: &[MountItem], title: &str) -> Shared {
+    let input = labelled(items, &format!("Message {title}"));
+    let path = path_from_root(items, input);
+    let [(footer, _)] = recovery_scroll_chain(items, &path)[..] else {
+        panic!("the box has one footer");
+    };
+    let list = labelled(items, "Conversation with Kumo");
+    let page = *recovery_scroll_chain(items, &path_from_root(items, list))
+        .last()
+        .expect("the conversation has a page");
+    Shared {
+        list,
+        page,
+        composer: path[path.len() - 2],
+        footer,
+    }
+}
+
+/// At large text a task's heading and the no-model card left its conversation no height, and in
+/// a short dock its message box went too.
+#[test]
+fn an_open_task_keeps_its_conversation_and_box_at_every_dock_height() {
+    let panels = [
+        (520.0, 600.0),
+        (520.0, 444.0),
+        (520.0, 336.0),
+        (520.0, 264.0),
+        (403.0, 184.0),
+    ];
+    for title in ["Focus check task", "Plan the trip to Lisbon in March"] {
+        for (width, height) in panels {
+            for scale in [1.0, 1.5, 2.25] {
+                for card in [false, true] {
+                    assert_task_shares_its_dock(title, size(px(width), px(height)), scale, card);
+                }
+            }
+        }
+    }
+}
+
+fn assert_task_shares_its_dock(title: &'static str, extent: Size<Points>, scale: f32, card: bool) {
+    let case = format!("{title:?}, {extent:?}, text x{scale}, card {card}");
+    let environment = Environment {
+        font_scale: scale,
+        ..shown_at(Os::Windows, extent, 1.0)
+    };
+    let (mut core, mut items) =
+        mount_panel_without_model::<false, false>(&environment, (Some(title), card));
+    follow_scrolls(&mut core, &mut items, 0);
+    let Shared {
+        list,
+        page: (page, end),
+        composer,
+        footer,
+    } = shared_parts(&items, title);
+
+    let (words, view) = (visible_frame(&core, list), visible_frame(&core, page));
+    let seen = words.bottom().min(view.bottom()) - words.top().max(view.top());
+    let lines = px(3.0 * 20.0 * scale);
+    let least = if extent.height >= px(444.0) {
+        lines
+    } else {
+        lines.min(view.size.height)
+    };
+    assert!(
+        seen > px(0.0) && seen >= least - px(0.5),
+        "{case}: the conversation shows {seen:?} of {least:?}"
+    );
+    let (box_frame, clip) = (visible_frame(&core, composer), visible_frame(&core, footer));
+    assert!(
+        box_frame.top() >= clip.top()
+            && box_frame.bottom() + px(4.0) <= clip.bottom().min(extent.height),
+        "{case}: the box {box_frame:?} is cut by {clip:?}"
+    );
+    if extent.height >= px(600.0) && scale < 2.0 {
+        assert_eq!(end, px(0.0), "{case}: the heading stays put");
+    }
+
+    let scrolled = items.len();
+    core.set_scroll_offset(page, point(px(0.0), px(0.0)), 0);
+    items.extend(settle_recovery_panel(&mut core));
+    assert!(
+        !items[scrolled..].iter().any(|item| matches!(
+            item,
+            MountItem::Command {
+                command: Command::ScrollTo { .. },
+                ..
+            }
+        )),
+        "{case}: reading the heading moves nothing else"
+    );
+    assert_eq!(visible_frame(&core, composer), box_frame, "{case}");
+    let back = visible_frame(&core, items_text(&items, "All tasks"));
+    assert!(
+        back.top() >= view.top(),
+        "{case}: the way back {back:?} is above {view:?}"
+    );
+
+    if end > px(0.0) {
+        core.set_scroll_offset(page, point(px(0.0), end), 0);
+        items.extend(settle_recovery_panel(&mut core));
+        let pressed = items.len();
+        activate_tab(&mut core, tab_node(&items, "Tasks"));
+        items.extend(settle_recovery_panel(&mut core));
+        assert!(
+            items[pressed..].iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::ScrollTo { y, .. } }
+                if *id == page && *y == px(0.0))),
+            "{case}: the Tasks tab brings the heading back"
+        );
+    }
+}
+
+#[test]
+fn a_task_name_is_cut_to_one_line_before_its_heading_scrolls() {
+    let title = "Plan the long trip to Lisbon and Porto in March";
+    for (height, scale, lines) in [(600.0, 1.5, 2.0), (444.0, 1.5, 1.0), (444.0, 2.25, 1.0)] {
+        let environment = Environment {
+            font_scale: scale,
+            ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+        };
+        let (core, items) =
+            mount_panel_without_model::<false, false>(&environment, (Some(title), false));
+        let name = visible_frame(&core, items_text(&items, title)).size.height;
+        let line = 22.0 * scale;
+        assert_eq!(
+            (name.0 / line).round(),
+            lines,
+            "{height} at x{scale}: {name:?}"
+        );
+    }
+}
+
 #[test]
 fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
     for answer in [LocalAnswer::Enter, LocalAnswer::Send] {
@@ -2835,7 +3002,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
 fn the_local_draft_warning_starts_in_view_even_with_separate_scrolling() {
     let environment = Environment {
         font_scale: 2.25,
-        ..shown_at(Os::Windows, size(px(520.0), px(336.0)), 2.5)
+        ..shown_at(Os::Windows, size(px(520.0), px(444.0)), 2.5)
     };
     let (mut core, mut items) = mount_recovery_panel::<true, false>(&environment, None);
     let (receipt, reports) = RECOVERY_BOX.take().expect("the dock is mounted");
@@ -3157,6 +3324,13 @@ fn mount_recovery_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
     environment: &Environment,
     task: Option<&'static str>,
 ) -> (Core<TextEngine>, Vec<MountItem>) {
+    mount_panel_without_model::<LOCAL_DRAFT, REDOCK>(environment, (task, true))
+}
+
+fn mount_panel_without_model<const LOCAL_DRAFT: bool, const REDOCK: bool>(
+    environment: &Environment,
+    (task, card): (Option<&'static str>, bool),
+) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), environment.window);
     core.set_content_culling(true);
     core.set_tree_order_tracking(true);
@@ -3165,6 +3339,7 @@ fn mount_recovery_panel<const LOCAL_DRAFT: bool, const REDOCK: bool>(
     core.mount_root(&Root::new::<PanelWithoutModel<LOCAL_DRAFT, REDOCK>>(
         move || PanelWithoutModelProps {
             task: task.map(str::to_owned),
+            card,
         },
     ));
     let mut items = settle_recovery_panel(&mut core);

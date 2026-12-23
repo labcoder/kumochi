@@ -1240,7 +1240,7 @@ impl Component for Opening {
         overview.toggle(ThreadId(2));
         view()
             .size_full()
-            .child(task_header(head, || false, send))
+            .child(task_header(head, || false, || false, send))
             .child(content(overview, || false, send))
     }
 }
@@ -1332,7 +1332,7 @@ impl Component for Headed {
         });
         view()
             .size_full()
-            .child(task_header(state, || false, |_| {}))
+            .child(task_header(state, || false, || false, |_| {}))
             .child(text_input().label("later").on_change(move |_: &str| {
                 let mut earlier = state.cards.get_untracked();
                 earlier.open = Opened::Task {
