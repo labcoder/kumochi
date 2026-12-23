@@ -572,9 +572,6 @@ const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
 const RING_SPACE: f32 = 4.0;
 
-/// The box takes its own space below the conversation, including while the list scrolls. Enter
-/// asks the pump to send; during a composition the input method keeps Enter and Esc (the pin's
-/// editor reports neither), and Shift + Enter makes a new line.
 #[derive(Clone, Copy)]
 struct FooterScroll {
     element: ElementRef,
@@ -586,15 +583,18 @@ struct FooterScroll {
 }
 
 impl FooterScroll {
-    fn new(field: ElementRef, state: BoxState, shared: Memo<bool>) -> Self {
+    fn new(field: ElementRef, state: &BoxState, shared: Memo<bool>) -> Self {
+        let BoxState {
+            editor, admitted, ..
+        } = *state;
         let focused = signal(false);
         field.on_focus_in(move || focused.set(true));
         field.on_focus_out(move || focused.set(false));
-        let reminder = computed(move || state.editor.reminded());
+        let reminder = computed(move || editor.reminded());
         let scroll = Self {
             element: element_ref(),
             focused,
-            following: computed(move || state.admitted.get() && focused.get()),
+            following: computed(move || admitted.get() && focused.get()),
             reminder,
             reading: computed(move || shared.get() && reminder.with(Option::is_some)),
             position: stored((px(0.0), px(0.0))),
@@ -633,9 +633,12 @@ impl FooterScroll {
     }
 }
 
+/// The box takes its own space below the conversation, including while the list scrolls. Enter
+/// asks the pump to send; during a composition the input method keeps Enter and Esc (the pin's
+/// editor reports neither), and Shift + Enter makes a new line.
 pub(crate) fn field(
     field: ElementRef,
-    state: BoxState,
+    state: &BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
     conversation: impl IntoElements,
     (recovery, shares_footer): (impl IntoElements, impl Fn() -> bool + 'static),
@@ -645,8 +648,14 @@ pub(crate) fn field(
         impl Fn() + 'static,
         impl Fn(compose::Input) + Clone + 'static,
     >,
-) -> impl IntoElement {
-    let (admitted, composer, editor) = (state.admitted, state.composer, state.editor);
+) -> View {
+    let BoxState {
+        admitted,
+        composer,
+        editor,
+        seat: address,
+        ..
+    } = *state;
     let BoxEvents {
         changed,
         focused,
@@ -688,9 +697,9 @@ pub(crate) fn field(
     // the render that replaces it, so the box leaves first and the field is made again at the
     // next display frame: the keys queued until then are late words for the draft it left
     // (custody.md).
-    let keyed = nsh_core::element::signal(state.seat.get_untracked());
+    let keyed = nsh_core::element::signal(address.get_untracked());
     effect(move || {
-        let seat = state.seat.get();
+        let seat = address.get();
         untracked(|| {
             if seat == keyed.get() {
                 // Back before its field was made again, whose frame this run cancelled.
@@ -705,7 +714,7 @@ pub(crate) fn field(
             }
             editor.hold();
             drop(request_animation_frame(move |_| {
-                keyed.set(state.seat.get_untracked());
+                keyed.set(address.get_untracked());
                 editor.release();
                 if admitted.get_untracked() {
                     editor.follow(composer.with_untracked(|c| c.slot));
@@ -713,10 +722,6 @@ pub(crate) fn field(
             }));
         });
     });
-    let state = BoxState {
-        seat: computed(move || keyed.get()),
-        ..state
-    };
     cleanup(move || editor.unmount());
     view()
         .size_full()
@@ -739,7 +744,7 @@ pub(crate) fn field(
                 .child(held_row(state, inset))
                 .child(refusal)
                 .child(
-                    composer_plate(field, state, inset, footer.focused, events)
+                    composer_plate(field, state, inset, keyed, footer.focused, events)
                         .mt(move || px(f32::from(shares_footer.get()) * RING_SPACE)),
                 )
                 .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0)),
@@ -748,8 +753,9 @@ pub(crate) fn field(
 
 fn composer_plate(
     field: ElementRef,
-    state: BoxState,
+    state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    seat: Signal<u64>,
     had_focus: Signal<bool>,
     events: BoxEvents<
         impl Fn(&str) + 'static,
@@ -759,6 +765,12 @@ fn composer_plate(
     >,
 ) -> View {
     let compose = events.compose.clone();
+    let BoxState {
+        editor,
+        admitted,
+        composer,
+        ..
+    } = *state;
     view()
         .mx(inset)
         .min_h(composer_min)
@@ -774,12 +786,10 @@ fn composer_plate(
                 .outline_offset(px(2.0))
                 .outline_color(|| theme().primary)
         })
-        .child(field_input(field, state, had_focus, events))
-        .child(answers(state.editor, field, move || {
-            if state.admitted.get_untracked() {
-                state
-                    .editor
-                    .press(state.composer.with_untracked(Composer::seen));
+        .child(field_input(field, state, seat, had_focus, events))
+        .child(answers(editor, field, move || {
+            if admitted.get_untracked() {
+                editor.press(composer.with_untracked(Composer::seen));
             }
         }))
         .child(send_row(state, field, compose))
@@ -806,7 +816,8 @@ pub(crate) fn minimum_room() -> nsh_core::Points {
 /// left the old one. The new field takes the focus the old one had.
 fn field_input(
     field: ElementRef,
-    state: BoxState,
+    state: &BoxState,
+    seat: Signal<u64>,
     had_focus: Signal<bool>,
     events: BoxEvents<
         impl Fn(&str) + 'static,
@@ -819,10 +830,9 @@ fn field_input(
         editor,
         admitted,
         composer,
-        seat,
         hint,
         ..
-    } = state;
+    } = *state;
     let BoxEvents {
         changed,
         focused,
@@ -831,7 +841,13 @@ fn field_input(
     } = events;
     let (changed, focused, dismiss) = (Rc::new(changed), Rc::new(focused), Rc::new(dismiss));
     dynamic(move || {
-        text_input()
+        let changed = Rc::clone(&changed);
+        editor
+            .bind(
+                text_input(),
+                move || changed(&editor.draft.get_untracked()),
+                || {},
+            )
             // Each address gets its own native field, so no undo or composition crosses them.
             .key(seat.get().to_string())
             .element_ref(&field)
@@ -839,19 +855,10 @@ fn field_input(
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
-            .stamped_value(editor.value())
             // Read-only only while a key would reach no draft (`BoxEditor::hears`).
             .readonly(move || !editor.hears())
             .multiline(true)
             .submit_behavior(SubmitBehavior::Submit)
-            .on_stamped_change({
-                let changed = Rc::clone(&changed);
-                move |edit: &StampedEdit| {
-                    if editor.edited_at(&edit.text, edit.stamp) {
-                        changed(&editor.draft.get_untracked());
-                    }
-                }
-            })
             .on_focus({
                 let focused = Rc::clone(&focused);
                 move || focused()
@@ -886,7 +893,7 @@ fn field_input(
 }
 
 fn notice_rows(
-    state: BoxState,
+    state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
     footer: FooterScroll,
 ) -> (impl IntoElement, impl IntoElement) {
@@ -895,7 +902,7 @@ fn notice_rows(
         refusal,
         editor,
         ..
-    } = state;
+    } = *state;
     let reminder = footer.reminder;
     let reading = move || footer.reading.get();
     let warning = element_ref();
@@ -1029,7 +1036,7 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
 /// the pressed button leaves as Kumo starts or stops. A faded-out end takes no press and stays out
 /// of a screen reader's way.
 fn send_row(
-    state: BoxState,
+    state: &BoxState,
     field: ElementRef,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
@@ -1038,7 +1045,7 @@ fn send_row(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
@@ -1164,7 +1171,7 @@ fn closing_on_edit(
 /// "Pricing notes is working. Sending this stops it." Not now takes the focus as the question
 /// opens, and the field takes it back as it closes; neither answer touches the words.
 fn question(
-    state: BoxState,
+    state: &BoxState,
     field: ElementRef,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> impl IntoElement {
@@ -1173,7 +1180,7 @@ fn question(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let asking = computed(move || composer.with(|c| c.asking.is_some()));
     let not_now = element_ref();
     let was = stored(false);
@@ -1218,7 +1225,7 @@ fn question(
 
 /// Why the box's slot holds an unsent item, and Restore, which puts it first in the field.
 fn held_row(
-    state: BoxState,
+    state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -1226,7 +1233,7 @@ fn held_row(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let held = computed(move || composer.with(|c| c.held));
     let holds = move || held.with(Option::is_some);
     let live = said_once(composer, holds);
@@ -1552,7 +1559,7 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture("", signal(true)),
+                    &BoxState::fixture("", signal(true)),
                     || false,
                     (),
                     ((), || false),
@@ -1638,7 +1645,7 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture("Ag", signal(true)),
+                    &BoxState::fixture("Ag", signal(true)),
                     || false,
                     (),
                     ((), || false),
@@ -1883,7 +1890,7 @@ mod tests {
             };
             field(
                 element_ref(),
-                state,
+                &state,
                 || false,
                 (),
                 ((), || false),
@@ -2254,7 +2261,7 @@ mod tests {
                 .child(button().accessibility_label("Elsewhere"))
                 .child(field(
                     element_ref(),
-                    state,
+                    &state,
                     || false,
                     (),
                     ((), || false),
@@ -2390,7 +2397,7 @@ mod tests {
                 }))
                 .child(field(
                     element_ref(),
-                    state,
+                    &state,
                     || false,
                     (),
                     ((), || false),
@@ -2628,7 +2635,7 @@ mod tests {
             });
             field(
                 element_ref(),
-                state,
+                &state,
                 || false,
                 text(HISTORY),
                 ((), || false),
@@ -2752,7 +2759,7 @@ mod tests {
             });
             field(
                 element_ref(),
-                state,
+                &state,
                 || false,
                 text(HISTORY),
                 (view(), || false),
@@ -2973,7 +2980,7 @@ mod tests {
                         },
                     };
                     let state = BoxState::fixture("draft", signal(true));
-                    field(element_ref(), state, || false, (), ((), || false), events)
+                    field(element_ref(), &state, || false, (), ((), || false), events)
                 },
             ))
         }
@@ -3052,7 +3059,7 @@ mod tests {
                     ASKED.with_borrow_mut(|all| all.push(asked));
                 },
             };
-            field(element_ref(), state, || false, (), ((), || false), events)
+            field(element_ref(), &state, || false, (), ((), || false), events)
         }
     }
 
@@ -3132,7 +3139,7 @@ mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), state, || false, (), ((), || SHORT), quiet())
+            field(element_ref(), &state, || false, (), ((), || SHORT), quiet())
         }
     }
 
@@ -3508,6 +3515,126 @@ mod tests {
             core,
             Box::new(move |editors, _, _| editors.took_for_tests(words)),
         );
+    }
+
+    fn late_append(core: &mut Core<TextEngine>) {
+        use kumochi_shell_core::custody::{Custody, Entered, Field, Host, SlotKey};
+        step(
+            core,
+            Box::new(|editors, _, _| {
+                let (at, _) = editors.writing_for_tests(Field::Box).unwrap();
+                let mut custody = Custody::default();
+                let Entered::Took { mut write, .. } = custody.enter(
+                    at.editor,
+                    Host(0),
+                    Field::Box,
+                    SlotKey::Kumo,
+                    custody.pane(),
+                ) else {
+                    panic!()
+                };
+                write.if_at = Some(at);
+                write.words = "😀!".into();
+                write.late = true;
+                editors.told(crate::platform::shell::chat::boxed::BoxTold::Write(write));
+            }),
+        );
+    }
+
+    #[test]
+    fn a_rejected_join_leaves_the_core_on_the_fields_text_and_stamp() {
+        let (mut core, input) = relinking();
+        take_over(&mut core, "😀");
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        let stamp = core.input_stamp(input);
+        late_append(&mut core);
+        let batch = core.commit().unwrap();
+        let rejection = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::InputValue {
+                    id,
+                    stamp,
+                    stage: Some(stage),
+                    ..
+                } if *id == input => Some(stage.rejected(*stamp)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(core.component_event(input, nsh_core::EventKind::InputWrite, &rejection));
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        assert_eq!(core.input_stamp(input), stamp);
+    }
+
+    #[test]
+    fn a_mounted_late_join_waits_for_conversion_and_native_delivery() {
+        use nsh_core::{EventKind, EventPayload, InputSplice, InputWrite, PayloadValue};
+        let (mut core, input) = relinking();
+        take_over(&mut core, "😀");
+        assert_eq!(values(&mut core, input), [("😀".into(), 0)]);
+        let stamp = core.input_stamp(input);
+        let mark =
+            |composing| EventPayload::Map(vec![("composing", PayloadValue::Bool(composing))]);
+        assert!(core.component_event(input, EventKind::CompositionChange, &mark(true)));
+        late_append(&mut core);
+        for (count, text) in [(1, "😀に"), (2, "😀日本")] {
+            core.input_changed(input, text, count);
+            core.component_event(
+                input,
+                EventKind::ChangeText,
+                &EventPayload::Text {
+                    text: text.into(),
+                    count,
+                    stamp,
+                },
+            );
+            assert_eq!(values(&mut core, input), []);
+        }
+        core.component_event(input, EventKind::CompositionChange, &mark(false));
+        let items = core.commit().unwrap().items;
+        let (next, stage) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::InputValue {
+                    id,
+                    text,
+                    count: 2,
+                    stamp,
+                    stage: Some(stage),
+                } if *id == input && text == "😀日本!" => Some((*stamp, stage)),
+                _ => None,
+            })
+            .expect("one staged join on the committed words");
+        assert_eq!(
+            stage.join,
+            Some(InputSplice {
+                start: 4,
+                end: 4,
+                inserted: 1
+            })
+        );
+        assert!(stage.claim());
+        assert!(
+            core.component_event(
+                input,
+                EventKind::InputWrite,
+                &InputWrite {
+                    stamp: next,
+                    shown: true
+                }
+                .payload()
+            )
+        );
+        let accepted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let result = std::rc::Rc::clone(&accepted);
+        step(
+            &mut core,
+            Box::new(move |_, _, editor| {
+                result.set(Some((editor.stamp(), editor.draft.get_untracked())));
+            }),
+        );
+        assert_eq!(accepted.take(), Some((next, "😀日本!".into())));
     }
 
     /// An empty draft taking over the same field is a write of its own: the field is sent the

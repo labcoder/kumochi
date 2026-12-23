@@ -4709,6 +4709,17 @@ both types prints only the length and stamp. The core's tests, `stamp` in its li
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
 
+For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
+If the input is offscreen and has no native view yet, its first mount carries the pending
+stage and the edit count from when the write was requested.
+The field either shows that exact stamp or rejects it; a value received during composition
+is rejected after the final edit and composition end. The view can cancel a stage up to the
+native claim, even when a mount or its result is in transit. Only the composer decides whether
+to try again (custody.md, "The write handshake"). A late join includes an `InputSplice` in
+UTF-16 units. Both native editors map the live selection through it as part of the same edit,
+not in a later selection command. A join is one undoable edit; an ordinary replacement still
+resets history so Undo cannot reach another draft. Unstaged fields do not request results.
+
 The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
 held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a
 field and then submitted that field. A repeat that would submit is taken and does nothing; one that

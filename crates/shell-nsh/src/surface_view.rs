@@ -956,7 +956,7 @@ impl Mount {
                                             )
                                             .child(typing_view::field(
                                                 field,
-                                                boxed,
+                                                &boxed,
                                                 wide,
                                                 view().size_full().children(history).child(when(
                                                     move || fresh.is_some_and(|fresh| fresh.get()),
