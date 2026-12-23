@@ -23,6 +23,25 @@ pub(crate) trait Speaker {
     fn start(&mut self, prompt: &str) -> Result<(), SpeakFailure>;
     /// The next window of F32 samples, which may be empty, or `None` once the speech has ended.
     fn window(&mut self) -> Result<Option<&[f32]>, SpeakFailure>;
+    /// Whether the GPU is at this process's memory budget now.
+    fn low_memory(&self) -> bool;
+}
+
+/// The most windows a warm-up decodes, 10 s of audio, well inside the voice's context.
+#[cfg(any(test, target_arch = "x86_64"))]
+const WARM_UP_WINDOWS: usize = 125;
+
+/// Speaks a word nobody hears, so the driver builds its shaders during the load, not during the
+/// first answer.
+#[cfg(any(test, target_arch = "x86_64"))]
+fn warm_up(voice: &mut impl Speaker) -> Result<(), SpeakFailure> {
+    voice.start(&prompt(Lang::English, "Hello."))?;
+    for _ in 0..WARM_UP_WINDOWS {
+        if voice.window()?.is_none() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// A refused load: its reply, and whether a native call failed, which uses the worker up.
@@ -181,6 +200,7 @@ fn speak(
                         &VoiceReply::Done {
                             seq,
                             end: End::Cancelled,
+                            low_memory: false,
                         },
                     )?;
                 }
@@ -224,7 +244,16 @@ fn speak(
             break (End::Capped, None);
         }
     };
-    reply_to(output, id, &VoiceReply::Done { seq, end })?;
+    let low_memory = voice.low_memory();
+    reply_to(
+        output,
+        id,
+        &VoiceReply::Done {
+            seq,
+            end,
+            low_memory,
+        },
+    )?;
     Ok((false, next))
 }
 
@@ -267,8 +296,8 @@ fn reply_to(output: &mut impl io::Write, id: u64, reply: &VoiceReply) -> Result<
 }
 
 /// In order, stopping at the first failure: the worker's own one-process job and the natives
-/// (both once, then kept for the process), the weights held and hashed, admission, the model, and
-/// the two placement checks.
+/// (both once, then kept for the process), the weights held and hashed, admission, the model, the
+/// check that it landed on the GPU, a silent first Speak, and the budget check.
 #[cfg(target_arch = "x86_64")]
 fn load(
     natives: &mut Option<&'static crate::platform::llama::Natives>,
@@ -308,13 +337,17 @@ fn load(
             spent: false,
         });
     }
-    let voice = natives.open_voice(weights).map_err(Refusal::spent)?;
-    let after = natives
-        .gpu_memory()
-        .ok_or(Refusal::spent(LoadFailure::NoGpu))?;
-    if memory::spilled(before.free, after.free) {
+    let mut voice = natives.open_voice(weights).map_err(Refusal::spent)?;
+    let measure = || {
+        natives
+            .gpu_memory()
+            .ok_or(Refusal::spent(LoadFailure::NoGpu))
+    };
+    if memory::spilled(before.free, measure()?.free) {
         return Err(Refusal::kept(LoadFailure::Spilled));
     }
+    warm_up(&mut voice).map_err(|_| Refusal::spent(LoadFailure::WarmUp))?;
+    let after = measure()?;
     if memory::over_budget(after.free) {
         return Err(Refusal::kept(LoadFailure::OverBudget));
     }
@@ -347,6 +380,10 @@ impl Speaker for NoVoice {
     }
 
     fn window(&mut self) -> Result<Option<&[f32]>, SpeakFailure> {
+        match *self {}
+    }
+
+    fn low_memory(&self) -> bool {
         match *self {}
     }
 }

@@ -1797,12 +1797,21 @@ impl Shell {
                     && match answer.ask.slot {
                         Slot::Text => self.panel().is_some_and(|panel| panel.shown),
                         Slot::Threads => self.expects_window_binding(),
+                        Slot::Kumo => self.pulls.away(),
                         _ => false,
                     }
                 {
                     answer.reply = Reply::Failed;
                 }
+                // His window's end frees its slot, but he still shows in one: another, uncovered.
+                let uncovered = (answer.ask.slot, answer.ask.op)
+                    == (Slot::Kumo, CaptureOp::Exclude)
+                    && answer.reply == Reply::Gone
+                    && self.pulls.away();
                 self.capture.answered(answer, now);
+                if uncovered {
+                    self.capture.revoke();
+                }
                 None
             }
             NativeEvent::Tick => {
@@ -2377,8 +2386,7 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        // The same goes for Kumo's own window.
-        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.away() {
+        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.blocks_capture() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()

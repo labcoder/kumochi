@@ -16,7 +16,7 @@ pub(crate) mod tts;
 pub(crate) enum LoadEvent {
     /// Loaded and warmed up, and still the newest ask when it finished.
     Loaded,
-    /// The load failed.
+    /// The load failed, or a loaded GPU voice gave way to low memory.
     Failed,
     /// It finished after a newer ask or its unload, so it was freed unused.
     Discarded,
