@@ -17,7 +17,7 @@ use crate::supervise::fixture;
 use crate::voice::Reports;
 use crate::voice::pump::Pump;
 use crate::voice::resident::{Command, retire, track_loss};
-use crate::voice::tts::{Engine, TtsError, TtsEvent, TtsHandle};
+use crate::voice::tts::{Engine, OPENING, TtsError, TtsEvent, TtsHandle};
 use crate::voice_gpu::{End, supervisor::GpuVoice};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -143,15 +143,11 @@ async fn a_split_says_each_chunk_but_reports_one_segment() {
             },
         )
         .await;
+    }
+    for _ in 0..2 {
         assert_eq!(
             timeout(WAIT, pump.next()).await.expect("chunk PCM"),
-            (
-                run,
-                TtsEvent::Pcm {
-                    segment: 0,
-                    samples: vec![2048]
-                }
-            )
+            (run, audio(0, 2048))
         );
     }
     assert_eq!(
@@ -179,7 +175,9 @@ async fn pump() -> Pump {
             .event,
         LoadEvent::Loaded
     );
-    Pump::new(tts)
+    let mut pump = Pump::new(tts);
+    pump.set_opening(WAIT);
+    pump
 }
 
 #[tokio::test]
@@ -297,17 +295,10 @@ async fn an_ended_reply_lets_go_of_its_gpu_voice() {
         );
         let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
         pump.credit(run, 1);
-        rig.reply(
-            id,
-            &VoiceReply::Pcm {
-                seq: 0,
-                pcm: vec![0, 8],
-            },
-        )
-        .await;
+        rig.reply(id, &tone(0, OPENING_SAMPLES)).await;
         assert_eq!(
             timeout(WAIT, pump.next()).await.expect("GPU PCM"),
-            (run, audio(0, 2048))
+            (run, toned(0, OPENING_SAMPLES))
         );
         let end = if stopped {
             pump.cancel(run);
@@ -334,7 +325,7 @@ async fn an_ended_reply_lets_go_of_its_gpu_voice() {
                     run,
                     TtsEvent::Done {
                         segment: 0,
-                        total: 1
+                        total: 9_600
                     }
                 )
             );
@@ -399,10 +390,24 @@ async fn abandoning_a_gpu_reply_cancels_its_native_speak() {
     rig.actor.abort();
 }
 
+/// 0.4 s at the fixture's 24 kHz.
+const OPENING_SAMPLES: usize = 9_600;
+
 fn sound(seq: u64) -> VoiceReply {
+    tone(seq, 1)
+}
+
+fn tone(seq: u64, samples: usize) -> VoiceReply {
     VoiceReply::Pcm {
         seq,
-        pcm: vec![0, 8],
+        pcm: [0, 8].repeat(samples),
+    }
+}
+
+fn toned(segment: u32, samples: usize) -> TtsEvent {
+    TtsEvent::Pcm {
+        segment,
+        samples: vec![2048; samples],
     }
 }
 
@@ -427,6 +432,7 @@ async fn a_gpu_failure_before_any_sound_moves_the_whole_reply_to_the_cpu() {
         ("refused", Some(VoiceReply::Refused(SpeakFailure::Native))),
         ("ended without a sound", Some(done(0, End::Spoken))),
         ("no answer", None),
+        ("a sound, then a failure in its opening", None),
     ] {
         let mut rig = fixture::start::<GpuVoice>();
         let (commands, mut events) = mpsc::unbounded_channel();
@@ -445,7 +451,11 @@ async fn a_gpu_failure_before_any_sound_moves_the_whole_reply_to_the_cpu() {
             pump.credit(run, 1);
             if segment == 0 {
                 let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
-                if let Some(answer) = &answer {
+                if case.starts_with("a sound") {
+                    rig.reply(id, &tone(0, OPENING_SAMPLES - 1)).await;
+                    rig.reply(id, &VoiceReply::Refused(SpeakFailure::Native))
+                        .await;
+                } else if let Some(answer) = &answer {
                     rig.reply(id, answer).await;
                 }
             }
@@ -467,6 +477,99 @@ async fn a_gpu_failure_before_any_sound_moves_the_whole_reply_to_the_cpu() {
         ));
         rig.actor.abort();
     }
+}
+
+/// A reply's first sentence plays nothing until 0.4 s of it is made; the next one isn't held.
+#[tokio::test]
+async fn a_reply_opens_on_the_gpu_only_with_its_first_audio_made() {
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, _) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    let mut pump = pump().await;
+    let run = RunId(1);
+    for (segment, first) in [(0, OPENING_SAMPLES - 1), (1, 1)] {
+        pump.speak(
+            run,
+            SegmentId(segment),
+            24_000,
+            "Hello.".to_owned(),
+            English,
+            Some(Arc::clone(&ready)),
+        );
+        pump.credit(run, u64::MAX);
+        let seq = u64::from(segment);
+        let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+        rig.reply(id, &tone(seq, first)).await;
+        if segment == 0 {
+            let early = timeout(Duration::from_millis(100), pump.next()).await;
+            assert!(early.is_err(), "one sample short: {early:?}");
+            rig.reply(id, &tone(seq, 1)).await;
+        }
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.expect("GPU PCM"),
+            (run, toned(segment, first))
+        );
+        if segment == 0 {
+            assert_eq!(
+                timeout(WAIT, pump.next()).await.expect("GPU PCM"),
+                (run, toned(segment, 1))
+            );
+        }
+        rig.reply(id, &done(seq, End::Spoken)).await;
+        assert!(matches!(
+            timeout(WAIT, pump.next()).await.expect("segment end"),
+            (_, TtsEvent::Done { .. })
+        ));
+    }
+    assert!(ready.usable());
+    rig.actor.abort();
+}
+
+/// A GPU voice that makes audio slower than it plays gives the reply to the CPU, which says the
+/// whole sentence: nothing the GPU made is heard. The voice unloads.
+#[tokio::test]
+async fn a_gpu_voice_that_falls_behind_is_never_heard() {
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, mut events) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    let mut pump = pump().await;
+    pump.set_opening(OPENING);
+    let run = RunId(1);
+    pump.speak(
+        run,
+        SegmentId(0),
+        24_000,
+        "Hello.".to_owned(),
+        English,
+        Some(Arc::clone(&ready)),
+    );
+    pump.credit(run, u64::MAX);
+    let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+    rig.reply(id, &tone(0, OPENING_SAMPLES - 1)).await;
+    let asked = std::time::Instant::now();
+    for expected in [
+        audio(0, 0),
+        TtsEvent::Done {
+            segment: 0,
+            total: 1,
+        },
+    ] {
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.expect("the CPU speaks"),
+            (run, expected)
+        );
+    }
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "well before the 3 s a voice already heard may take: {:?}",
+        asked.elapsed()
+    );
+    assert!(!ready.usable());
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Command::Stop(11, LoadEvent::Lost))
+    ));
+    rig.actor.abort();
 }
 
 /// Each case is the memory reading at the end of each Speak, and whether the voice then unloads.
@@ -545,20 +648,13 @@ async fn a_gpu_failure_after_sound_ends_the_segment() {
         English,
         Some(Arc::clone(&ready)),
     );
-    pump.credit(run, 8);
+    pump.credit(run, u64::MAX);
     let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
-    for _ in 0..2 {
-        rig.reply(
-            id,
-            &VoiceReply::Pcm {
-                seq: 0,
-                pcm: vec![0, 8],
-            },
-        )
-        .await;
+    for samples in [OPENING_SAMPLES, 1] {
+        rig.reply(id, &tone(0, samples)).await;
         assert_eq!(
             timeout(WAIT, pump.next()).await.expect("GPU PCM"),
-            (run, audio(0, 2048))
+            (run, toned(0, samples))
         );
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(10)).await;
@@ -603,10 +699,10 @@ async fn no_sentence_is_spoken_after_a_gpu_failure_in_a_heard_reply() {
         pump.speak(run, segment, rate, text, English, Some(Arc::clone(&ready)));
         pump.credit(run, 8);
         let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
-        rig.reply(id, &sound(0)).await;
+        rig.reply(id, &tone(0, OPENING_SAMPLES)).await;
         rig.reply(id, &answer).await;
         for expected in [
-            audio(0, 2048),
+            toned(0, OPENING_SAMPLES),
             TtsEvent::Failed {
                 segment: 0,
                 error: TtsError::GpuVoice,
@@ -680,10 +776,10 @@ async fn a_silent_end_fails_only_a_chunk_with_words() {
         for seq in 0..chunks {
             let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU chunk");
             if seq + 1 < chunks {
-                rig.reply(id, &sound(seq)).await;
+                rig.reply(id, &tone(seq, OPENING_SAMPLES)).await;
                 assert_eq!(
                     timeout(WAIT, pump.next()).await.expect("GPU PCM"),
-                    (run, audio(0, 2048))
+                    (run, toned(0, OPENING_SAMPLES))
                 );
             }
             rig.reply(id, &done(seq, End::Spoken)).await;
