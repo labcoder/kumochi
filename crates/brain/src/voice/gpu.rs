@@ -7,11 +7,12 @@ use kumochi_protocol::message::SpokenLanguage;
 use tokio::sync::watch;
 
 use super::LoadEvent;
-use super::resident::{Owner, Worker, free};
+pub(crate) use super::resident::Card;
+use super::resident::{Owner, Worker};
 use crate::platform::Job;
 use crate::supervise::Generation;
 use crate::voice_gpu::{
-    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech, memory,
+    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech, Spoken, memory,
 };
 
 #[cfg(test)]
@@ -50,47 +51,27 @@ impl Worker for GpuVoiceHandle {
 
 impl Resident {
     pub(crate) fn speak(
-        &self,
+        self: &Arc<Self>,
         language: SpokenLanguage,
         text: String,
-    ) -> Result<Speech, GpuVoiceError> {
+    ) -> Result<Speaking<'_>, GpuVoiceError> {
         let mut admission = self.admission();
         if !self.takes_speaks(&admission) {
             return Err(GpuVoiceError::WorkerLost);
         }
         let seq = admission.next;
         admission.next += 1;
-        self.voice.speak_prepared(seq, language, text)
+        let speech = self.voice.speak_prepared(seq, language, text)?;
+        Ok(Speaking {
+            voice: self,
+            speech,
+        })
     }
 
-    /// Unloads the voice if the card is short of memory once it has been quiet, unless another Speak
-    /// starts first. That Speak's own end decides again. If the card can't be read, what `ended` says
-    /// of the worker's own budget decides.
-    pub(crate) fn give_way_when_idle(self: &Arc<Self>, ended: &Speech) {
-        let at_budget = ended.low_memory();
-        if self.card.is_none() && !at_budget {
-            return;
-        }
-        let (next, card) = (self.admission().next, self.card);
-        let resident = Arc::downgrade(self);
-        drop(tokio::spawn(async move {
-            tokio::time::sleep(GIVE_WAY_AFTER).await;
-            if !resident.upgrade().is_some_and(|voice| voice.quiet(next)) {
-                return;
-            }
-            let event = match free(card).await {
-                Some(free) if memory::short(free) => LoadEvent::NoRoom,
-                None if at_budget => LoadEvent::Failed,
-                _ => return,
-            };
-            if let Some(resident) = resident.upgrade() {
-                resident.give_way(next, event);
-            }
-        }));
-    }
-
+    /// Whether the voice still speaks and the Speak numbered `next` hasn't started.
     fn quiet(&self, next: u64) -> bool {
-        self.admission().next == next
+        let admission = self.admission();
+        self.takes_speaks(&admission) && admission.next == next
     }
 
     /// Unloads the voice as `event` if the Speak numbered `next` hasn't started.
@@ -99,6 +80,50 @@ impl Resident {
         if admission.next == next {
             self.end(admission, event);
         }
+    }
+}
+
+/// A Speak under way. However it ends, a Stop included, the voice then unloads if the card is short
+/// of memory once it has been quiet, unless another Speak starts first and decides again. If the card
+/// can't be read, what a Speak that ran to its end said of the worker's own budget decides.
+pub(crate) struct Speaking<'a> {
+    voice: &'a Arc<Resident>,
+    speech: Speech,
+}
+
+impl Speaking<'_> {
+    pub(crate) async fn next(&mut self) -> Option<Result<Spoken, GpuVoiceError>> {
+        self.speech.next().await
+    }
+}
+
+impl Drop for Speaking<'_> {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (at_budget, settled) = (self.speech.low_memory(), self.speech.settle());
+        let (next, card) = (self.voice.admission().next, self.voice.card.clone());
+        let voice = Arc::downgrade(self.voice);
+        drop(runtime.spawn(async move {
+            settled.await;
+            tokio::time::sleep(GIVE_WAY_AFTER).await;
+            if !voice.upgrade().is_some_and(|voice| voice.quiet(next)) {
+                return;
+            }
+            let free = match &card {
+                Some(card) => card.free().await,
+                None => None,
+            };
+            let event = match free {
+                Some(free) if memory::short(free) => LoadEvent::NoRoom,
+                None if at_budget => LoadEvent::Failed,
+                _ => return,
+            };
+            if let Some(voice) = voice.upgrade() {
+                voice.give_way(next, event);
+            }
+        }));
     }
 }
 

@@ -7,8 +7,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::{Speak, TtsError};
-use crate::voice::gpu::Resident;
-use crate::voice_gpu::{DEADLINES, End, Speech, Spoken, text};
+use crate::voice::gpu::{Resident, Speaking};
+use crate::voice_gpu::{DEADLINES, End, Spoken, text};
 
 /// How long a loaded, warmed-up voice may take to its first PCM, under the pump's own limit [guess]:
 /// a fresh worker's first Speak on the RTX 3090 took 103 ms and its second 52 ms [measured].
@@ -31,7 +31,7 @@ pub(super) fn frames<'a>(
     let mut chunks = text::chunks(text);
     let until = Instant::now() + DEADLINES.speak;
     let mut due = until;
-    let mut active: Option<Speech> = None;
+    let mut active: Option<Speaking> = None;
     // Whether the Speak running has words that made no sound yet.
     let mut silent = false;
     // The opening's deadline and the samples it still lacks, until it's whole or the text ends.
@@ -97,16 +97,13 @@ pub(super) fn frames<'a>(
                             .collect(),
                     );
                 }
-                Ok(Spoken::Done(end)) => {
-                    voice.give_way_when_idle(speech);
-                    match end {
-                        End::Spoken if !silent => active = None,
-                        End::Capped => return Some(Err(TtsError::TooLong)),
-                        End::Spoken | End::Cancelled | End::Superseded => {
-                            return Some(Err(TtsError::Synthesis));
-                        }
+                Ok(Spoken::Done(end)) => match end {
+                    End::Spoken if !silent => active = None,
+                    End::Capped => return Some(Err(TtsError::TooLong)),
+                    End::Spoken | End::Cancelled | End::Superseded => {
+                        return Some(Err(TtsError::Synthesis));
                     }
-                }
+                },
                 Err(_) => return Some(Err(TtsError::Synthesis)),
             }
         }

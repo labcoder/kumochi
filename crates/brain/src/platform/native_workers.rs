@@ -151,7 +151,7 @@ fn start_voice(
             exe.to_path_buf(),
             Arc::clone(jobs),
             gpu_reports,
-            Some(crate::platform::free_card_memory),
+            Some(voice::gpu::Card::new(crate::platform::free_card_memory)),
         )
     });
     brain.attach_voice(

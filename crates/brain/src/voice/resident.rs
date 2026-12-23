@@ -19,18 +19,41 @@ use crate::voice_gpu::memory;
 /// unreadable [guess].
 const READ_LIMIT: Duration = Duration::from_secs(5);
 
-/// Reads the bytes free on the graphics card, whichever program uses the rest, or `None` if they
-/// can't be read. It blocks.
-pub(crate) type Card = fn() -> Option<u64>;
+/// The graphics card's free memory, whichever program uses the rest.
+#[derive(Clone)]
+pub(crate) struct Card {
+    /// Reads the free bytes, or `None` if they can't be read. It blocks.
+    read: fn() -> Option<u64>,
+    /// Held by a read until it returns, so one that hangs costs one thread at most.
+    reading: Arc<tokio::sync::Mutex<()>>,
+}
 
-pub(super) async fn free(card: Option<Card>) -> Option<u64> {
-    let reading = tokio::task::spawn_blocking(card?);
-    let read = tokio::time::timeout(READ_LIMIT, reading).await;
-    let free = read.ok().and_then(Result::ok).flatten();
-    if free.is_none() {
-        tracing::warn!("the graphics card's free memory couldn't be read");
+impl Card {
+    pub(crate) fn new(read: fn() -> Option<u64>) -> Self {
+        Self {
+            read,
+            reading: Arc::default(),
+        }
     }
-    free
+
+    /// The bytes free, or `None` if they can't be read in time or an earlier read hasn't returned.
+    pub(super) async fn free(&self) -> Option<u64> {
+        let free = self.answer().await;
+        if free.is_none() {
+            tracing::warn!("the graphics card's free memory couldn't be read");
+        }
+        free
+    }
+
+    async fn answer(&self) -> Option<u64> {
+        let (read, reading) = (self.read, Arc::clone(&self.reading).try_lock_owned().ok()?);
+        let answer = tokio::task::spawn_blocking(move || {
+            let _reading = reading;
+            read()
+        });
+        let answer = tokio::time::timeout(READ_LIMIT, answer).await;
+        answer.ok()?.ok()?
+    }
 }
 
 /// The worker behind a voice.
@@ -244,7 +267,9 @@ async fn run<W: Worker>(
                     reports.send(ask, LoadEvent::Unavailable);
                     continue;
                 }
-                if free(card).await.is_some_and(|free| !memory::admits(free)) {
+                if let Some(card) = &card
+                    && card.free().await.is_some_and(|free| !memory::admits(free))
+                {
                     reports.send(ask, LoadEvent::NoRoom);
                     continue;
                 }
@@ -275,7 +300,7 @@ async fn run<W: Worker>(
                             voice,
                             loaded,
                             admission: Mutex::default(),
-                            card,
+                            card: card.clone(),
                             commands: commands.clone(),
                         });
                         track_loss(&resident);

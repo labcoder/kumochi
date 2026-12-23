@@ -839,11 +839,12 @@ matched by the card's LUID. It reads at two moments only, never while speaking a
 - **Before a load.** With less than 2 GiB + 256 MiB free no worker starts, and the CPU speaks. The next
   reply is also spoken by the CPU and asks again, so the voice is back for a reply after that once there's
   room.
-- **After 10 seconds without a Speak** (a guess). With less than 256 MiB free (a guess) the voice unloads,
+- **10 seconds after a Speak ended or was stopped, if no other has started** (a guess). With less than 256 MiB free (a guess) the voice unloads,
   and the next reply asks for it the same way. The wait lets a reply finish; a longer pause inside one
   ends its speech.
 
-The read runs on a blocking thread and counts as failed after 5 seconds (a guess). A failed read logs one
+The read runs on a blocking thread and counts as failed after 5 seconds (a guess). Loads and quiet voices
+share one read: while one hasn't returned, another counts as failed at once. A failed read logs one
 line and changes nothing else: the load goes ahead, and a quiet voice unloads only if its last Speak ended
 at the worker's own budget, as a load failure with no reload.
 shortcut: a computer with two cards big enough for the voice counts as unreadable, because the worker

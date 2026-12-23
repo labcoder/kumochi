@@ -20,7 +20,7 @@ use crate::voice::LoadReport;
 use crate::voice::Reports;
 use crate::voice::pump::Pump;
 pub(crate) use crate::voice::resident::Command;
-use crate::voice::resident::{Card, retire, track_loss};
+use crate::voice::resident::{retire, track_loss};
 use crate::voice::tts::{Engine, OPENING, TtsError, TtsEvent, TtsHandle};
 use crate::voice_gpu::{End, supervisor::GpuVoice};
 
@@ -64,9 +64,9 @@ impl Worker for Started {
 #[tokio::test]
 async fn a_load_starts_a_worker_only_if_the_card_has_room() {
     const NEED: u64 = (2 << 30) + (256 << 20);
-    let full: Card = || Some(NEED - 1);
-    let room: Card = || Some(NEED);
-    let unread: Card = || None;
+    let full = Card::new(|| Some(NEED - 1));
+    let room = Card::new(|| Some(NEED));
+    let unread = Card::new(|| None);
     for (card, event) in [
         (Some(full), LoadEvent::NoRoom),
         (Some(room), LoadEvent::Discarded),
@@ -82,17 +82,17 @@ async fn a_load_starts_a_worker_only_if_the_card_has_room() {
     }
 }
 
-/// Nothing waits for a reading that hangs: there's no voice yet, so replies take the CPU, and the
-/// load goes on in the end as if the card couldn't be read.
+/// Nothing waits for a read that hangs: there's no voice yet, so replies take the CPU, and the load
+/// goes on in the end as if the card couldn't be read. The next load doesn't wait for it at all.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_card_that_never_answers_holds_up_only_its_load() {
     static RELEASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let held = RELEASE.lock().await;
-    let hangs: Card = || {
+    let hangs = Card::new(|| {
         drop(RELEASE.blocking_lock());
         Some(0)
-    };
+    });
     let (reports, mut heard) = Reports::new();
     let jobs = Arc::new(Job::new().expect("a job"));
     let owner = Owner::<Started>::start(PathBuf::new(), jobs, reports, Some(hangs));
@@ -106,10 +106,57 @@ async fn a_card_that_never_answers_holds_up_only_its_load() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(5)).await;
     tokio::time::resume();
+    owner.load(PathBuf::new(), 8);
     let event = LoadEvent::Discarded;
-    let report = timeout(WAIT, heard.recv()).await.expect("an answer");
-    assert_eq!(report, Some(LoadReport { ask: 7, event }));
+    for ask in [7, 8] {
+        let report = timeout(Duration::from_secs(4), heard.recv())
+            .await
+            .expect("an answer");
+        assert_eq!(report, Some(LoadReport { ask, event }));
+    }
     drop(held);
+}
+
+/// Loads and quiet voices share one read, so one that hangs leaves the other blocking threads free.
+#[test]
+fn a_read_that_hangs_holds_one_thread() {
+    static RELEASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(2)
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let held = RELEASE.lock().await;
+        let load = Card::new(|| {
+            drop(RELEASE.blocking_lock());
+            Some(7)
+        });
+        let quiet = load.clone();
+        tokio::time::pause();
+        let (first, ()) = tokio::join!(timeout(Duration::from_secs(10), load.free()), async {
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(6)).await;
+            tokio::time::resume();
+        });
+        assert_eq!(first, Ok(None), "it hangs");
+        for card in [&load, &quiet, &load] {
+            let busy = timeout(Duration::from_secs(4), card.free()).await;
+            assert_eq!(busy, Ok(None), "no second read waits");
+        }
+        let other = timeout(WAIT, tokio::task::spawn_blocking(|| 1)).await;
+        assert_eq!(other.expect("a free thread").expect("it ran"), 1);
+        drop(held);
+        let again = timeout(WAIT, async {
+            loop {
+                if let Some(free) = quiet.free().await {
+                    break free;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        assert_eq!(again.await, Ok(7), "the next read works again");
+    });
 }
 
 #[test]
@@ -684,26 +731,26 @@ async fn a_gpu_voice_that_falls_behind_is_never_heard() {
 async fn a_voice_short_of_memory_unloads_once_its_reply_goes_quiet() {
     const FLOOR: u64 = 256 << 20;
     static READS: AtomicUsize = AtomicUsize::new(0);
-    let short: Card = || {
+    let short = Card::new(|| {
         READS.fetch_add(1, Ordering::Relaxed);
         Some(FLOOR - 1)
-    };
-    let enough: Card = || Some(FLOOR);
-    let unread: Card = || None;
+    });
+    let enough = Card::new(|| Some(FLOOR));
+    let unread = Card::new(|| None);
     for (card, readings, unloads) in [
-        (Some(short), &[false][..], Some(LoadEvent::NoRoom)),
-        (Some(short), &[false, false][..], Some(LoadEvent::NoRoom)),
-        (Some(enough), &[false][..], None),
-        (Some(enough), &[true][..], None),
-        (Some(unread), &[true][..], Some(LoadEvent::Failed)),
-        (Some(unread), &[false][..], None),
+        (Some(&short), &[false][..], Some(LoadEvent::NoRoom)),
+        (Some(&short), &[false, false][..], Some(LoadEvent::NoRoom)),
+        (Some(&enough), &[false][..], None),
+        (Some(&enough), &[true][..], None),
+        (Some(&unread), &[true][..], Some(LoadEvent::Failed)),
+        (Some(&unread), &[false][..], None),
         (None, &[true][..], Some(LoadEvent::Failed)),
         (None, &[false][..], None),
         (None, &[true, false][..], None),
     ] {
         let mut rig = fixture::start::<GpuVoice>();
         let (commands, mut events) = mpsc::unbounded_channel();
-        let ready = resident_on(&rig, &commands, card);
+        let ready = resident_on(&rig, &commands, card.cloned());
         let mut pump = pump().await;
         let run = RunId(1);
         for (segment, &low_memory) in (0..).zip(readings) {
@@ -750,6 +797,37 @@ async fn a_voice_short_of_memory_unloads_once_its_reply_goes_quiet() {
         rig.actor.abort();
     }
     assert_eq!(READS.load(Ordering::Relaxed), 2, "one read a quiet voice");
+}
+
+/// A Stop ends a Speak without its `Done`, and the voice still leaves a full card, but only once the
+/// worker has said the Speak is over.
+#[tokio::test]
+async fn a_stopped_voice_gives_way_to_a_full_card() {
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, mut events) = mpsc::unbounded_channel();
+    let ready = resident_on(&rig, &commands, Some(Card::new(|| Some(0))));
+    let mut pump = pump().await;
+    let text = "Hello.".to_owned();
+    let voice = Some(Arc::clone(&ready));
+    pump.speak(RunId(1), SegmentId(0), 24_000, text, English, voice);
+    timeout(WAIT, rig.next()).await.expect("GPU Speak");
+    pump.cancel(RunId(1));
+    let (cancel, request) = timeout(WAIT, rig.next()).await.expect("GPU Cancel");
+    assert!(matches!(request, VoiceRequest::Cancel { seq: 0 }));
+
+    tokio::time::pause();
+    let early = timeout(2 * GIVE_WAY_AFTER, events.recv()).await;
+    assert!(early.is_err(), "the Speak may still be running");
+    let found = VoiceReply::Cancelled { found: true };
+    rig.reply(cancel, &found).await;
+    let told = timeout(2 * GIVE_WAY_AFTER, events.recv()).await;
+    tokio::time::resume();
+    assert!(matches!(
+        told,
+        Ok(Some(Command::Stop(11, LoadEvent::NoRoom)))
+    ));
+    assert!(!ready.usable());
+    rig.actor.abort();
 }
 
 /// Only the first PCM is timed tightly: a later gap is waited out, and a failure after it ends the
