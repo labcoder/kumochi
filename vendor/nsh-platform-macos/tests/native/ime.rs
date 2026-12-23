@@ -39,6 +39,8 @@ static WRITE: Mutex<Option<StampedValue>> = Mutex::new(None);
 /// A draft edit: the text after it and the range it said it replaced.
 type Edit = (String, Option<(u32, u32, u32)>);
 static EDITS: Mutex<Vec<Edit>> = Mutex::new(Vec::new());
+/// Text the app inserts in the draft through its element reference.
+static INSERT: Mutex<Option<String>> = Mutex::new(None);
 
 /// The standalone target opens its window only on explicit request.
 pub fn main() {
@@ -56,6 +58,7 @@ fn record(event: String) {
 #[component]
 fn Fields() -> impl IntoElement {
     let line = element_ref();
+    let box_ref = element_ref();
     let draft = signal(StampedValue {
         text: String::new(),
         stamp: 1,
@@ -68,13 +71,21 @@ fn Fields() -> impl IntoElement {
         if let Some(value) = WRITE.lock().unwrap().take() {
             draft.set(value);
         }
+        if let Some(text) = INSERT.lock().unwrap().take() {
+            box_ref.insert_text(text);
+        }
     });
     let field = |name: &'static str| {
         input()
             .test_id(name)
             .w(px(300.0))
             .h(px(40.0))
-            .on_change(move |text: &str| record(format!("{name} change {text}")))
+            .on_stamped_change(move |e: &StampedEdit| {
+                record(format!("{name} change {}", e.text));
+                if e.splice.is_some() {
+                    record(format!("{name} ranged"));
+                }
+            })
             .on_composition_change(move |c: &Composition| {
                 record(format!("{name} composition {} {}", c.composing, c.text));
             })
@@ -93,6 +104,7 @@ fn Fields() -> impl IntoElement {
         .child(
             input()
                 .test_id("draft")
+                .element_ref(&box_ref)
                 .multiline(true)
                 .w(px(300.0))
                 .h(px(40.0))
@@ -247,6 +259,7 @@ fn assert_committed(name: &str, text: &str) {
         at(&change).is_some_and(|c| c > started.unwrap() && c < at(&end).unwrap()),
         "{name}: the committed text comes after the composition and before its end: {events:?}"
     );
+    assert_eq!(reported(name, "ranged"), 0, "{name}: a composition says no range");
 }
 
 /// Composes pinyin past the room `maxLength` (3) leaves in empty input
@@ -290,6 +303,7 @@ fn assert_clipped_commit(window: &NSWindow, name: &str, text: &str, ends: usize)
             .any(|text| text.chars().any(|c| c.is_ascii_lowercase())),
         "{name}: no pinyin is committed: {events:?}"
     );
+    assert_eq!(reported(name, "ranged"), 0, "{name}: a clipped commit says no range");
 }
 
 /// `maxLength` (3) of input `name` limits what an input method commits, not
@@ -331,6 +345,7 @@ fn accepts_past_max_length(window: &NSWindow, root: &NSView, name: &str) {
         !editor(window).hasMarkedText(),
         "{name}: no composition is left"
     );
+    assert_eq!(reported(name, "ranged"), 0, "{name}: an accepted composition says no range");
 }
 
 fn stage(root: &NSView, stamp: u64, text: &str, join: Option<InputSplice>) {
@@ -507,6 +522,18 @@ fn edit_ranges(window: &NSWindow, root: &NSView) {
     field.setSelectedRange(NSRange::new(3, 0));
     assert_eq!(commit(window, "d"), "abcd");
     assert_eq!(edits(), edit("abcd", (3, 3, 1)), "after a value already shown");
+
+    // An edit the app makes through the input's reference says no range, whatever the editor
+    // asked about before it.
+    shown(root, 25, "aa", None);
+    edits();
+    let asked = field
+        .shouldChangeTextInRange_replacementString(NSRange::new(0, 0), Some(&NSString::from_str("a")));
+    assert!(asked, "the edit is allowed");
+    field.setSelectedRange(NSRange::new(2, 0));
+    *INSERT.lock().unwrap() = Some("a".to_owned());
+    until("the app's insertion", || editor_text(window) == "aaa");
+    assert_eq!(edits(), [("aaa".to_owned(), None)], "an insertion the app made");
 }
 
 /// Checks composition reporting and commit through real native editors.

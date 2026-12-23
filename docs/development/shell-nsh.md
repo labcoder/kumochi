@@ -5081,8 +5081,9 @@ edit and reports nothing; one that matches the text already there drops an edit 
 reported before it takes the new stamp. The macOS backend keeps the same rule with the range its
 editor is asked to replace (`shouldChangeTextInRange`): one edit of plain text since its last
 report says it, a letter typed over itself included. A composition, committed or cancelled, an
-undo, a redo, a second edit before a report and a change that reached the text another way say
-`None`; the app's own write is no edit, reports nothing and drops a range no edit followed. The core's tests, `stamp` in its library tests, run in
+undo, a redo, a second edit before a report, an edit the backend makes itself (one cut to
+`maxLength`, `insert_text`) and a change that reached the text another way say `None`; the app's
+own write is no edit, reports nothing and drops a range no edit followed. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the Windows backend's run in CI's
 Windows text input step, the macOS one's in its `ime` target on a Mac.
 

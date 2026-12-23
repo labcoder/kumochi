@@ -1151,6 +1151,11 @@ impl Ctx {
         replacement: Option<&NSString>,
     ) -> bool {
         let Some(input) = self.user_edit() else {
+            // An edit the adapter makes itself says no range, and ends one the editor asked
+            // about and never made (Modified for Kumochi).
+            if let (Some(input), Some(_)) = (self.input.upgrade(), replacement) {
+                input.replaced.set(Some(None));
+            }
             return true;
         };
         if input.sensitive() {
@@ -1205,7 +1210,6 @@ impl Ctx {
             input.clipping.set(true);
             if text_view.shouldChangeTextInRange_replacementString(range, Some(&fit)) {
                 text_view.replaceCharactersInRange_withString(range, &fit);
-                input.replacing(text_view, range, fit.length());
                 text_view.didChangeText();
             }
             input.clipping.set(false);
@@ -3228,11 +3232,13 @@ impl InputState {
     }
 
     /// The user is replacing `range` of `editor`'s text with `inserted` UTF-16 units. One
-    /// edit of plain text since the last report says its range; a composition's edits, or a
-    /// second edit, say none (Modified for Kumochi).
+    /// edit of plain text since the last report says its range; a composition's edits, a
+    /// second edit, or one cut to fit say none (Modified for Kumochi).
     fn replacing(&self, editor: &NSTextView, range: NSRange, inserted: usize) {
         let unit = |n: usize| u32::try_from(n).ok();
-        let sure = self.replaced.get().is_none() && !self.marking.get() && !editor.hasMarkedText();
+        let composing =
+            self.marking.get() || editor.hasMarkedText() || self.composition.borrow().is_some();
+        let sure = self.replaced.get().is_none() && !composing;
         let edit = || {
             Some(InputSplice {
                 start: unit(range.location)?,
@@ -3247,7 +3253,6 @@ impl InputState {
     /// (at the end if it was there).
     fn replace_text(&self, text: &str) {
         *self.known.borrow_mut() = text.to_owned();
-        self.replaced.set(None);
         let editor = self.editor.borrow().clone();
         let old_len = editor.ns_text().length() as u32;
         let caret = editor.selection().map(|(_, end)| end);
@@ -3271,6 +3276,9 @@ impl InputState {
             editor.select(caret, caret);
         }
         self.applying.set(false);
+        // The app's write is no edit, and what was asked before it says nothing of the next
+        // (Modified for Kumochi).
+        self.replaced.set(None);
         self.flush_pending_placeholder_if_empty();
         self.update_placeholder();
         self.cx.selection_changed();
