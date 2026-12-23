@@ -4431,12 +4431,21 @@ sample time through retargets, so repeated starts between samples do not stall a
 
 A window's size reaches the core as `Core::set_root_size`, not `set_viewport`. Upstream, only
 `set_viewport` counted as a resize, so a window resized in one step took no resize anchors. A
-scroll view then kept an offset its grown viewport no longer had, because no backend clamps on a
+scroll view then kept an offset its grown viewport no longer had, because no backend clamped on a
 frame change. Welcome's Ready page showed this on the Mac after its tour scrolled it (OSC-1869).
 The `nsh-core` patch makes a root size change a resize too. One core hosts every window, so the
 layout that follows covers the scrolled plain vertical scroll views of every window, not only the
 resized one. Each one with a visible in-flow view to anchor on keeps that view in place and is
 clamped to its content. A window drag already got this from its second step.
+
+A resize isn't the only way a viewport changes height: a page that hides and shows again gives its
+scroll views no height and then their old one. Upstream, both backends brought a resting offset back
+within its range only when the content's size changed, so a footer scrolled to its end while hidden
+came back with its box scrolled out of view (OSC-1942). With the patches, `scroll::resized` applies
+the same rule when a scroll view's own frame changes size: an offset past the end goes back to it on
+the next frame, after the rest of the batch. An offset within the range doesn't move, so a reader
+stays in place while a page hides and returns. The Mac case opens a small window, so it's a
+main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
