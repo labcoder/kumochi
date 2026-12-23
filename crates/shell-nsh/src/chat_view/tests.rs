@@ -3247,7 +3247,7 @@ fn clamped_wheel_after_refresh<const PUBLISH_PENDING: bool>() {
     }
 
     let mut sample = m.sample_to(0.0);
-    assert_eq!(sample.offset.y, px(0.0));
+    assert_eq!(sample.offset.y, px(0.0), "the initial viewport is clamped");
     sample.host.push_str(":old-mapping");
     m.native_reader(sample);
     m.accept_stale_pause();
@@ -3262,8 +3262,12 @@ fn clamped_wheel_after_refresh<const PUBLISH_PENDING: bool>() {
     });
     m.change(Change::Publish);
     apply_reader_inputs(&mut m);
-    assert_eq!(m.window(), (201, 250));
-    assert_eq!(m.physical_sample().offset.y, px(0.0));
+    assert_eq!(m.window(), (201, 250), "the refresh kept the same rows");
+    assert_eq!(
+        m.physical_sample().offset.y,
+        px(0.0),
+        "the refreshed viewport is still clamped"
+    );
     m.wheel_at_clamp();
     m.chat.fixture_update(|threads, _| {
         let _ = request(threads, &older(Some(201)));
