@@ -948,13 +948,16 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
 | --- | --- | --- | --- |
 | Not reported, taken as 4,096 | 1,024 | 9,216 bytes | Compact |
 | 16,384 | 4,096 | 36,864 bytes | Compact |
-| 32,768 | 4,096 | 86,016 bytes | Full |
+| 32,768 | 4,096 | 86,016 bytes | Compact |
 
-- The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is a guess on the low
-  side, since a server either refuses an overlong request or cuts it without saying so.
-- `window::drawing` picks the full `draw` if it fits in half the request, the compact `draw`
-  otherwise if it fits, or neither. Without a tool, the request says nothing of
-  drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't draw here and why.
+- The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is on the low
+  side, since a server either refuses an overlong request or cuts it without saying so:
+  `qwen2.5` on `llama-server` measured 3.5 with compact drawing and 3.05 with the full `draw`.
+- `window::drawing` offers the compact `draw` at every size if it fits in half the request, and
+  nothing otherwise. The full `draw` is never offered: a request holding it is about 44 KB, and a
+  computer with no GPU took three minutes to answer "say hello" to one. Without a tool, the request
+  says nothing of drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't
+  draw here and why.
 - Older whole runs go first. The first request that leaves one out stores an `older_left_out` line
   ([store.md](store.md)), which the chat shows once until the thread's model changes. A run whose
   turn came before such a change stores none after it. The read of the history stops at a run
