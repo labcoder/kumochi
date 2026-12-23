@@ -21,7 +21,7 @@ use super::{
 use crate::link::Session;
 use crate::link::output::Denied;
 use crate::platform::microphone::{CollectionGate, Finalization, MicError};
-use crate::runs::{Applied, HoldState, Refused as RunRefused, Runs};
+use crate::runs::{Applied, HoldState, Refused as RunRefused, Runs, Unkept};
 use crate::strings::Text;
 
 const STAMP: Stamp = Stamp {
@@ -271,6 +271,38 @@ fn a_lost_brain_restores_words_only_on_their_own_target() {
         "its Esc revoked it"
     );
     assert!(state.recovery.is_none() && state.lost.is_none());
+}
+
+/// The words of a hold whose turn the brain never kept wait for each other's half: its run's failure
+/// and the words come on two pipes. Without the brain's word the failure drops them. Mutations: drop
+/// them at any failure; hand them over before they are here.
+#[test]
+fn an_unkept_hold_keeps_its_words_whichever_half_comes_first() {
+    let (run, thread) = (RunId(11), ThreadId(7));
+    let failed = |unkept| Applied {
+        unkept,
+        ..hold_step(HoldState::Ended(GestureId(1)))
+    };
+    let unkept = Some(Unkept {
+        thread: Some(thread),
+        reason: None,
+    });
+    for words_first in [true, false] {
+        for told in [unkept, None] {
+            let (mut state, _gate) = holding(Source::Sent);
+            let words = |state: &mut State| state.words(4, GestureId(1), "kept".into());
+            if words_first {
+                words(&mut state);
+            }
+            state.run_state(run, thread, Phase::Failed, &failed(told));
+            if !words_first {
+                words(&mut state);
+            }
+            let kept = state.recovery.map(|slot| (slot.unkept, slot.words));
+            let expected = told.map(|_| (told, Some(Content::from("kept"))));
+            assert_eq!(kept, expected, "words first {words_first}, {told:?}");
+        }
+    }
 }
 
 #[test]

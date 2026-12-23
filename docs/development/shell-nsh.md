@@ -2557,7 +2557,8 @@ sequenceDiagram
 - **Notice.** A refusal stays above the box. With none, the same line says
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
-  with Chat open there is no peek. Of a message the brain turned down (`TurnRefused`, or a run that
+  with Chat open there is no peek; so too of a hold the brain refused or never kept without saying why.
+  Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
   sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
   card's reply say it after "Not sent. Your message is kept.". The chat shows no answer for such a
