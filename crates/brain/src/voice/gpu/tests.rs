@@ -542,6 +542,12 @@ async fn a_gpu_failure_after_sound_ends_the_segment() {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::time::resume();
+        assert!(
+            timeout(Duration::from_millis(100), pump.next())
+                .await
+                .is_err(),
+            "a gap after sound is waited out"
+        );
     }
     rig.reply(id, &VoiceReply::Refused(SpeakFailure::Native))
         .await;
