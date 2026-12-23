@@ -4110,6 +4110,76 @@ mod tests {
         destroyed(&surface);
     }
 
+    /// Gives the field a text size, then the height its layout takes there.
+    fn text_size(surface: &Rc<Surface>, view: &NshView, scale: f32, height: f32) {
+        let mut cfg = input_of(view).expect("the draft").config.borrow().clone();
+        cfg.style.font_size = Points(14.0 * scale);
+        cfg.style.line_height = Points(20.0 * scale);
+        config(surface, view, &cfg);
+        resize(view, (460.0, height));
+    }
+
+    /// The pixels left blank under the draft's last line.
+    fn blank_below(input: &InputState, scale: f32) -> i32 {
+        let last = editor(input).position(input.units().len() as u32).y;
+        input.client().bottom - (last + (20.0 * scale) as i32)
+    }
+
+    fn check_filled_box(from: (f32, f32), to: (f32, f32)) {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, from.0, from.1);
+        assert_eq!(blank_below(&input, from.0), 0, "at {from:?}");
+        text_size(&surface, &view, to.0, to.1);
+        assert!(scrolled(&input) > 0);
+        assert_eq!(blank_below(&input, to.0), 0, "{from:?} to {to:?}");
+        char_input(&surface, "x");
+        assert_eq!(input.text(), format!("{words}x"));
+        assert_eq!(blank_below(&input, to.0), 0, "typed at {to:?}");
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_fills_its_box_after_text_shrinks() {
+        check_filled_box((1.5, 120.0), (1.0, 120.0));
+        check_filled_box((1.5, 120.0), (1.0, 80.0));
+    }
+
+    #[test]
+    fn a_draft_fills_a_box_that_grows_with_its_text() {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(5);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, 1.0, 80.0);
+        assert_eq!(scrolled(&input), 0);
+        text_size(&surface, &view, 1.5, 115.0);
+        assert!(scrolled(&input) > 0);
+        assert_eq!(blank_below(&input, 1.5), 0);
+        destroyed(&surface);
+        check_filled_box((1.0, 80.0), (1.5, 120.0));
+    }
+
+    #[test]
+    fn a_draft_scrolled_off_its_caret_moves_only_to_fill_its_box() {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, 1.5, 120.0);
+        scroll_to(&view, Points(40.0));
+        text_size(&surface, &view, 1.0, 80.0);
+        assert_eq!(scrolled(&input), 40);
+        text_size(&surface, &view, 1.5, 120.0);
+        input.send(EM_SETSEL, 0, 0);
+        process(&surface, &view, &input);
+        scroll_to(&view, Points(360.0));
+        assert_eq!(blank_below(&input, 1.5), 0);
+        text_size(&surface, &view, 1.0, 120.0);
+        assert_eq!(blank_below(&input, 1.0), 0);
+        assert_eq!(input.selection(), (0, 0));
+        destroyed(&surface);
+    }
+
     #[test]
     fn a_draft_applies_the_latest_text_size_after_composition() {
         use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
