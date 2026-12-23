@@ -2264,7 +2264,8 @@ flowchart LR
   as the conversation.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
-  ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
+  ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title
+  plates and text paint after the chart's strokes, without changing the layout. Labels are
   sized and broken by `WideMeasure`, whose advances are at least Segoe UI's, so the text the worker
   sets fits its box. The layout runs in the shell, on the diagram's thread and outside the worker's
   deadline, so the whole chart, not each group, is held to 48 nodes and 96 links before it starts,
