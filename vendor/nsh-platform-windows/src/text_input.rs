@@ -1116,6 +1116,28 @@ impl InputState {
         } else {
             target_lcid
         };
+        let line = if config.multiline {
+            line_pitch(style)
+        } else {
+            self.line_height()
+        };
+        let key = FormatKey {
+            scale_bits: s.to_bits(),
+            height: (style.font_size.0 * s * twips).round() as i32,
+            spacing: (style.letter_spacing.0 * s * twips).round() as i16,
+            line_pitch: (line * s * twips).round() as i32,
+        };
+        let changed = self.applied_format.get().is_some_and(|old| old != key);
+        let viewport = (changed && !composing && config.multiline).then(|| {
+            let mut scroll = windows::Win32::Foundation::POINT::default();
+            e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            let (start, end) = e.selection();
+            let client = e.props().client;
+            let follow = self.focused.get()
+                && start == end
+                && (client.top..client.bottom).contains(&e.position(end).y);
+            (scroll, follow)
+        });
         e.update(
             |p| {
                 let cf = &mut p.char_format;
@@ -1137,7 +1159,7 @@ impl InputState {
                     | CFM_COLOR
                     | CFM_SPACING
                     | CFM_LCID;
-                cf.Base.yHeight = (style.font_size.0 * s * twips).round() as i32;
+                cf.Base.yHeight = key.height;
                 // The weight alone: with CFM_BOLD in the mask too, RichEdit
                 // takes the bold effect over wWeight, and no CFE_BOLD meant
                 // every weight drew at 400 (#4715).
@@ -1148,7 +1170,7 @@ impl InputState {
                     Default::default()
                 };
                 cf.Base.crTextColor = colorref(color);
-                cf.sSpacing = (style.letter_spacing.0 * s * twips).round() as i16;
+                cf.sSpacing = key.spacing;
                 copy_face_name(&mut cf.Base.szFaceName, &resolved.gdi_name);
                 cf.Base.bCharSet = ANSI_CHARSET;
                 cf.lcid = effective_lcid.unwrap_or(0);
@@ -1172,13 +1194,8 @@ impl InputState {
                 // own is taller for some fonts (Maple Mono NF CN), which put
                 // the text and the caret below the center, cut off at the
                 // bottom, while the placeholder drawn here stayed centered.
-                let line = if config.multiline {
-                    line_pitch(style)
-                } else {
-                    self.line_height()
-                };
                 pf.bLineSpacingRule = 4;
-                pf.dyLineSpacing = (line * s * twips).round() as i32;
+                pf.dyLineSpacing = key.line_pitch;
                 p.bits = bits;
                 p.max_length = limit;
                 p.scroll = scroll_flags(&config);
@@ -1191,29 +1208,13 @@ impl InputState {
                 | TXTBIT_MAXLENGTHCHANGE
                 | TXTBIT_SCROLLBARCHANGE,
         );
-        // Windows text size can change the run and paragraph metrics without changing DPI.
-        let key = {
-            let p = e.props();
-            FormatKey {
-                scale_bits: s.to_bits(),
-                height: p.char_format.Base.yHeight,
-                spacing: p.char_format.sSpacing,
-                line_pitch: p.para_format.dyLineSpacing,
+        if changed && composing {
+            self.format_push_pending.set(true);
+        } else {
+            if changed {
+                self.push_scale_to_text(e);
             }
-        };
-        match self.applied_format.get() {
-            // The first apply has no text made at another scale to fix.
-            None => self.applied_format.set(Some(key)),
-            Some(applied) if applied != key => {
-                if composing {
-                    // The composition owns the text: pushed when it ends.
-                    self.format_push_pending.set(true);
-                } else {
-                    self.push_scale_to_text(e);
-                    self.applied_format.set(Some(key));
-                }
-            }
-            Some(_) => {}
+            self.applied_format.set(Some(key));
         }
         if self.use_gdi.get() == resolved.gdi_custom {
             self.font_generation.set(generation);
@@ -1257,13 +1258,19 @@ impl InputState {
             e.send(EM_SETLANGOPTIONS, 0, want as isize);
         }
         self.update_client_on(e);
+        if let Some((mut scroll, follow)) = viewport {
+            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            if follow {
+                e.send(windows::Win32::UI::Controls::EM_SCROLLCARET, 0, 0);
+            }
+        }
     }
 
     /// Pushes the scale-dependent format (text size, spacing and line
     /// pitch) onto the text RichEdit already laid out: the host props are
     /// only the default format, and an existing run or paragraph keeps the
     /// one it was made with (#1760, #1764). Nothing enters the undo stack,
-    /// and the selection and scroll go back unless that would hide the caret.
+    /// and the selection goes back as it was.
     fn push_scale_to_text(&self, e: &Editor) {
         let (cf, pf) = {
             let p = e.props();
@@ -1279,16 +1286,7 @@ impl InputState {
             pf.dyLineSpacing = p.para_format.dyLineSpacing;
             (cf, pf)
         };
-        // Read before the format changes: the position is a pixel offset
-        // that the new line height would move under.
         let (start, end) = e.selection();
-        let client = e.props().client;
-        let keep_caret_visible = self.multiline()
-            && self.focused.get()
-            && start == end
-            && (client.top..client.bottom).contains(&e.position(end).y);
-        let mut scroll = windows::Win32::Foundation::POINT::default();
-        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
         e.without_undo(|| {
             e.send(
                 EM_SETCHARFORMAT,
@@ -1301,10 +1299,6 @@ impl InputState {
                     e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
                     let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
                     debug_assert!(restored, "the selection could not be put back");
-                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-                    if keep_caret_visible {
-                        e.send(windows::Win32::UI::Controls::EM_SCROLLCARET, 0, 0);
-                    }
                 }
             } else {
                 e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
@@ -4082,6 +4076,7 @@ mod tests {
         visible();
         assert_eq!(input.text(), words);
         scroll_to(&view, Points(0.0));
+        assert_eq!(scrolled(&input), 0);
         assert!(editor(&input).position(end).y >= input.client().bottom);
         cfg.style.font_size = Points(14.0);
         cfg.style.line_height = Points(20.0);
