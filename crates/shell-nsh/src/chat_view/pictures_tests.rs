@@ -1008,6 +1008,69 @@ fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
     m.asks_nothing();
 }
 
+/// Draws whatever is asked for at each of `stops`, and returns the sources in order.
+fn drawn_along(m: &mut Mounted, stops: impl Iterator<Item = u16>) -> Vec<String> {
+    let mut sources = Vec::new();
+    for y in stops {
+        m.scroll_to(f32::from(y));
+        m.look();
+        while let Ok(asked) = m.asked.recv_timeout(Duration::from_millis(50)) {
+            sources.push(asked.source.clone());
+            m.answer(asked, limited([440, 30]));
+            m.look();
+        }
+    }
+    sources
+}
+
+/// Twelve answers of one diagram each, more than are kept, with `words` either side of each, and
+/// the diagrams' sources.
+fn twelve(words: &str) -> (Mounted, Vec<String>) {
+    let sources: Vec<_> = (50..62)
+        .map(|n| SVG.replace("40", &n.to_string()))
+        .collect();
+    let answers = sources.iter().map(|source| {
+        let diagram = fenced(source);
+        format!("{words}\n\n{diagram}\n\n{words}")
+    });
+    let answers: Vec<_> = answers.collect();
+    let answers: Vec<_> = answers.iter().map(String::as_str).collect();
+    (Mounted::new(&answers), sources)
+}
+
+#[test]
+fn a_diagram_on_screen_is_drawn_however_many_the_list_keeps_mounted() {
+    let (mut m, sources) = twelve("");
+    assert_eq!(drawn_along(&mut m, (0..2_000).step_by(50)), sources);
+}
+
+#[test]
+fn larger_draws_however_many_pictures_the_list_keeps_mounted() {
+    let words = "Some words in a paragraph that goes on for a while. ".repeat(8);
+    let (mut m, _) = twelve(&words);
+    let down = (0..7_000).step_by(100);
+    drawn_along(&mut m, down.clone().rev());
+    drawn_along(&mut m, down.clone());
+    drawn_along(&mut m, down.rev());
+    m.press("Larger");
+    let asked = m.next();
+    assert!(asked.form.fit.admits([800, 1]), "twice the box");
+    m.answer(asked, limited([880, 60]));
+    assert!(m.images.values().any(|size| *size == [880, 60]));
+}
+
+#[test]
+fn a_picture_scrolled_away_with_the_focus_in_its_card_is_kept() {
+    let (mut m, _) = twelve("");
+    let asked = m.next();
+    m.answer(asked, limited([440, 30]));
+    let button = m.button("Show code").unwrap();
+    m.core.set_states(button, FOCUSED);
+    m.settle();
+    drawn_along(&mut m, (0..2_000).step_by(50));
+    assert!(m.props.contains_key(&button), "the focus has its button");
+}
+
 #[test]
 fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
     let tall = |size| of([300, 1_050], size, None, Ink::Own);

@@ -48,6 +48,34 @@ pub(in super::super) struct Screen {
     pub(in super::super) active: Memo<bool>,
 }
 
+/// Where one card is.
+#[derive(Clone, Copy)]
+pub(in super::super) struct Spot {
+    frame: ElementRef,
+    screen: Screen,
+    /// Whether the focus is in the card. Its buttons go when its picture does.
+    focused: Signal<bool>,
+}
+
+impl Spot {
+    /// Whether the card is on screen, measured with the next commit.
+    pub(in super::super) fn look(self) -> impl Future<Output = bool> {
+        let (block, list) = (self.frame.measure(), self.screen.list.measure());
+        async move {
+            let (Some(block), Some(list)) = (block.await, list.await) else {
+                return false;
+            };
+            let within = block.page.y < list.page.y + list.frame.size.height
+                && list.page.y < block.page.y + block.frame.size.height;
+            within && untracked(|| self.screen.active.try_get()) == Some(true)
+        }
+    }
+
+    pub(in super::super) fn has_focus(self) -> bool {
+        untracked(|| self.focused.try_get()) == Some(true)
+    }
+}
+
 /// The box a picture gets in a card `width` points wide, on a display of `ratio` pixels a point,
 /// `times` its usual size.
 #[expect(
@@ -232,9 +260,17 @@ fn ask_on_screen(
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
+    let focused = signal(false);
+    frame.on_focus_in(move || focused.set(true));
+    frame.on_focus_out(move || focused.set(false));
+    let spot = Spot {
+        frame,
+        screen,
+        focused,
+    };
     let of = source.clone();
     effect(move || {
-        let card = pictures.hold(&of, form.get());
+        let card = pictures.hold(&of, form.get(), spot);
         cleanup(move || pictures.release(card));
     });
     let (owner, looking) = (Owner::current(), stored(false));
@@ -248,13 +284,13 @@ fn ask_on_screen(
         owner.run(|| {
             drop(spawn(async move {
                 timer(LOOK).await;
-                let (block, list) = (frame.measure().await, screen.list.measure().await);
+                let seen = spot.look().await;
                 looking.replace(false);
-                if let (Some(block), Some(list), Some(form)) = (block, list, form.get_untracked())
-                    && screen.active.get_untracked()
-                    && block.page.y < list.page.y + list.frame.size.height
-                    && list.page.y < block.page.y + block.frame.size.height
-                {
+                if !seen {
+                    return;
+                }
+                pictures.make_room().await;
+                if let Some(form) = form.get_untracked() {
                     pictures.want(&of, form, large.get_untracked());
                 }
             }));

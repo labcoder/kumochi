@@ -2,7 +2,7 @@
 //! drawing out. A picture previews its source, which is always a press away; nothing here is
 //! written down, and the conversation's end drops it all.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +19,7 @@ use kumochi_shell_core::threads::chat::RowKey;
 use nsh_core::element::{ImageSrc, Owner, Signal, Stored, signal, spawn, stored};
 
 use super::answer::diagram::Kind;
+use super::answer::picture::Spot;
 use crate::platform::shell::chat::Stretch;
 
 /// The most pictures kept, and the most bytes of pixels they hold between them.
@@ -121,6 +122,7 @@ struct Kept {
 }
 
 /// A mounted card, and the form it wants once it is laid out.
+#[derive(Clone)]
 struct Card {
     id: u64,
     source: Written,
@@ -138,6 +140,8 @@ struct Store {
     owner: Owner,
     kept: Vec<Kept>,
     cards: Vec<Card>,
+    /// Where each of `cards` is, by its id.
+    spots: HashMap<u64, Spot>,
     /// Diagrams that stay code, by hash of their [`Written`].
     refused: HashSet<u64>,
     /// The diagrams the person turned back to code.
@@ -229,6 +233,7 @@ impl Pictures {
             owner: Owner::current(),
             kept: Vec::new(),
             cards: Vec::new(),
+            spots: HashMap::new(),
             refused: HashSet::new(),
             read: HashSet::new(),
             large: HashSet::new(),
@@ -307,9 +312,9 @@ impl Pictures {
         self.change();
     }
 
-    /// Counts a mounted card, so the picture it shows isn't dropped, until [`Self::release`] takes
-    /// what this returns.
-    pub(super) fn hold(self, source: &Written, form: Option<Form>) -> u64 {
+    /// Counts a mounted card, so the picture it shows is among the last dropped, until
+    /// [`Self::release`] takes what this returns.
+    pub(super) fn hold(self, source: &Written, form: Option<Form>, spot: Spot) -> u64 {
         self.0.with(|store| {
             let id = store.tick();
             store.cards.push(Card {
@@ -317,6 +322,7 @@ impl Pictures {
                 source: source.clone(),
                 form,
             });
+            store.spots.insert(id, spot);
             id
         })
     }
@@ -325,6 +331,7 @@ impl Pictures {
     pub(super) fn release(self, id: u64) {
         let starved = self.0.try_with(|store| {
             let used = store.tick();
+            store.spots.remove(&id);
             if let Some(at) = store.cards.iter().position(|card| card.id == id) {
                 let card = store.cards.swap_remove(at);
                 if let Some(at) = face(&store.kept, &card.source, card.form) {
@@ -334,6 +341,41 @@ impl Pictures {
             std::mem::take(&mut store.starved)
         });
         if starved == Some(true) {
+            self.change();
+        }
+    }
+
+    /// Makes room for one more picture, for a card on screen. The list keeps cards mounted past
+    /// both its edges, so when those hold all the room, the ones out of sight give theirs up, but
+    /// never the one with the focus.
+    pub(super) async fn make_room(self) {
+        let spots: Vec<_> = self.0.with(|store| {
+            if store.running.is_some() || room(&mut store.kept, &store.cards) {
+                return Vec::new();
+            }
+            store.spots.iter().map(|(&id, &spot)| (id, spot)).collect()
+        });
+        let looks: Vec<_> = spots
+            .into_iter()
+            .map(|(id, spot)| (id, spot, spot.look()))
+            .collect();
+        let mut hidden = HashSet::new();
+        for (id, spot, look) in looks {
+            if !look.await && !spot.has_focus() {
+                hidden.insert(id);
+            }
+        }
+        if hidden.is_empty() {
+            return;
+        }
+        let dropped = self.0.with(|store| {
+            let cards = store.cards.iter().filter(|card| !hidden.contains(&card.id));
+            let cards: Vec<_> = cards.cloned().collect();
+            let before = store.kept.len();
+            room(&mut store.kept, &cards);
+            store.kept.len() < before
+        });
+        if dropped {
             self.change();
         }
     }
