@@ -1015,11 +1015,7 @@ fn notice_rows(
         .element_ref(&warning)
         .accessibility_live_region(move || {
             let (returned, drawing) = (returned_live.get(), drawing_live.get());
-            if shows_drawing() {
-                drawing
-            } else {
-                returned
-            }
+            if shows_drawing() { drawing } else { returned }
         })
         .focusable(reading)
         .focus_visible(focus_ring)
@@ -1066,7 +1062,13 @@ fn said_once(
     stands: impl Fn() -> bool + 'static,
     visible: impl Fn() -> bool + 'static,
 ) -> Memo<LiveRegion> {
-    let at = computed(move || (composer.with(|c| c.slot.map(|(slot, _)| slot)), stands(), visible()));
+    let at = computed(move || {
+        (
+            composer.with(|c| c.slot.map(|(slot, _)| slot)),
+            stands(),
+            visible(),
+        )
+    });
     let said = stored(None);
     computed(move || {
         let (slot, stands, visible) = at.get();
