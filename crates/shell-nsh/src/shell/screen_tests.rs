@@ -4102,10 +4102,8 @@ fn removing_the_screen_takes_back_the_send_it_was_for() {
     speech_keeps_out(&typed.shell, TurnBlock::Open, now);
     let tick = typed.shell.native(NativeEvent::Tick, now + RECHECK);
     assert!(tick.is_none());
-    assert!(!matches!(
-        typed.told_box(now).as_slice(),
-        [chat::compose::Told::Box(chat::boxed::BoxTold::Clear { .. })]
-    ));
+    let told = typed.told_box(now);
+    assert!(told.is_empty(), "taken back, not refused later: {told:?}");
     assert_eq!(typed.turns(), []);
 }
 
