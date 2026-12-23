@@ -1432,3 +1432,78 @@ fn esc_ends_a_pull_after_the_keys_and_a_waiting_press_leaves_it_to_the_drawing()
     );
     assert_eq!(escapes(), 1, "the drawing's still");
 }
+
+/// Mutations: take a press on no seat; tell the dock what the handle hears; leave a press waiting on a
+/// handle that goes; hold him for a seat he isn't on; take the pressed panel away under the drag, or
+/// leave it pixels; leave it up after.
+#[test]
+fn a_press_on_the_handle_asks_for_his_seat_and_keeps_its_panel_until_the_drag_is_over() {
+    use crate::platform::macos::handle::{self, native::BODY, native::UP};
+    use crate::platform::shell::seat::Perched;
+    use kumochi_shell_core::platform::host::HostId;
+    use kumochi_shell_core::presence::kumo::Body;
+
+    let (notices, heard) = async_channel::unbounded();
+    binding::watch(notices);
+    let (g, regions) = with_kumo(placed(Visibility::Open).confirmed_after(None));
+    with_pointer(|pointer| pointer.set(Some(g), regions, Some(CLEAR), AWAY));
+    let press = |contact| {
+        if let Some(heard) =
+            with_pointer(|pointer| pointer.on_handle(contact, handle::seat(), AWAY))
+        {
+            act(heard);
+        }
+    };
+    let at = [300, 190];
+    press(Contact::Down(at));
+    assert!(heard.try_recv().is_err(), "nobody sits there");
+
+    let host = HostId {
+        window: 9,
+        process: 8,
+        thread: 0,
+    };
+    let body = Body {
+        floor: [300.0, 200.0],
+        width: 32.0,
+    };
+    let seat = Perched { revision: 4, body };
+    let asked = || {
+        assert!(handle::grip(Some((host, seat))));
+        press(Contact::Tracking);
+        press(Contact::Moved(at));
+        assert!(heard.try_recv().is_err(), "no press yet");
+        press(Contact::Down(at));
+        let Ok(NativeEvent::GrabKumo(press, Origin::App(asked), point)) = heard.try_recv() else {
+            panic!("the handle asks for the seat");
+        };
+        assert_eq!((asked, point), (seat, at));
+        press.upgrade().map(|stamp| *stamp).expect("it waits")
+    };
+    let aborted = |stamp| [Step::Pull(stamp, PullInput::Aborted)];
+    let stamp = asked();
+    assert!(handle::retire());
+    assert_eq!(steps(&heard), aborted(stamp), "gone with the handle");
+    let stamp = asked();
+    grant_pull(stamp);
+    assert_eq!(steps(&heard), aborted(stamp), "nobody sits there any more");
+    assert_eq!(escapes(), 0);
+
+    let stamp = asked();
+    with_pointer(|pointer| pointer.rules.hold_kumo(stamp).map(drop));
+    for _ in 0..2 {
+        assert!(!handle::retire());
+        assert_eq!((UP.get(), BODY.get(), handle::shown()), (true, None, None));
+    }
+    press(Contact::Dragged([700, 300]));
+    press(Contact::Up([700, 300]));
+    assert_eq!(
+        steps(&heard),
+        [
+            Step::Pull(stamp, PullInput::Move([700, 300])),
+            Step::Pull(stamp, PullInput::Up([700, 300]))
+        ]
+    );
+    assert!(handle::retire());
+    assert!(!UP.get());
+}

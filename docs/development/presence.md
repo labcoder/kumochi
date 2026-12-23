@@ -1434,7 +1434,9 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
   a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
   in front of the host, whatever stands between the two, and never fights for the place
-  directly above. Of several, each has to be the nearest of ours in front of the next. A host that isn't on screen is refused, so a caller that last read it on
+  directly above. Of several, each has to be the nearest of ours in front of the next. `AppKit`
+  says nothing of an order that didn't take, so `stands_above(own, id)` reads the list again for a
+  caller that has to know. A host that isn't on screen is refused, so a caller that last read it on
   screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
   when all our windows are brought forward at once, covers the host and not ours until the
   host is next raised.

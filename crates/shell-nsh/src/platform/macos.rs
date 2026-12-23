@@ -41,6 +41,7 @@ mod binding;
 mod dock;
 mod grant_tile;
 mod grants;
+mod handle;
 mod keys;
 mod login;
 mod pointer;

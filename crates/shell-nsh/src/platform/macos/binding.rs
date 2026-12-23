@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::host::{HostId, place_above};
+use kumochi_shell_core::platform::host::{HostId, place_above, stands_above};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -21,7 +21,7 @@ use nsh_platform_macos::objc2_app_kit::{
 };
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_view};
 
-use super::dock;
+use super::{dock, handle};
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
 use crate::platform::{DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, WINDOW_MARKER};
@@ -147,7 +147,7 @@ fn own(named: &'static Named, mtm: MainThreadMarker) -> Option<Retained<NSWindow
     apart(window, [host.as_ref(), dock.as_ref()])
 }
 
-fn kumo(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+pub(super) fn kumo(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     own(&KUMO, mtm)
 }
 
@@ -189,12 +189,23 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
     };
     // On any other level he would show over every window.
     window.setLevel(NSNormalWindowLevel);
-    place_above(&[usize::try_from(window.windowNumber()).ok()?], host).ok()
+    let own = usize::try_from(window.windowNumber()).ok()?;
+    if let Some(handle) = handle::shown() {
+        let pair = [own, handle];
+        if place_above(&pair, host).is_ok() && stands_above(&pair, host) {
+            return Some(());
+        }
+        if !handle::retire() {
+            return None;
+        }
+    }
+    place_above(&[own], host).ok()
 }
 
 pub(super) fn hide_kumo() {
     if let Some(window) = MainThreadMarker::new().and_then(kumo) {
         window.orderOut(None);
+        handle::retire();
     }
 }
 
@@ -479,6 +490,10 @@ impl Drop for NamingMarker {
     fn drop(&mut self) {
         if self.owner {
             self.named.try_with(RefCell::take).ok();
+            // Nothing takes a press for a Kumo whose window nobody finds any more.
+            if MainThreadMarker::new().is_some_and(|mtm| kumo(mtm).is_none()) {
+                handle::retire();
+            }
         }
     }
 }

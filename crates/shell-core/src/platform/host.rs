@@ -228,6 +228,13 @@ pub fn place_above(own: &[usize], id: HostId) -> Result<(), AboveError> {
     }
 }
 
+/// Whether our windows `own` stand above host `id` as [`place_above`] puts them, read afresh. Only
+/// the Mac needs asking: there `place_above` doesn't confirm an order it made.
+#[cfg(target_os = "macos")]
+pub fn stands_above(own: &[usize], id: HostId) -> bool {
+    above::stands_above(own, id)
+}
+
 /// UTF-16 units a label keeps.
 pub const LABEL_UNITS: usize = 64;
 

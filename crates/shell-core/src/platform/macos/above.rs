@@ -23,13 +23,7 @@ use crate::platform::mac_host::must_order;
 // raised; the list can't tell it from a window kept there on purpose.
 pub(crate) fn place_above(own: &[usize], id: HostId) -> Result<(), AboveError> {
     let mtm = MainThreadMarker::new().ok_or(AboveError)?;
-    let list = on_screen();
-    let host = entry(&list, id).ok_or(AboveError)?;
-    let process = i32::try_from(std::process::id()).map_err(|_| AboveError)?;
-    if own.is_empty() {
-        return Err(AboveError);
-    }
-    if !must_order(&list, &host, process, own)? {
+    if !unordered(own, id)? {
         return Ok(());
     }
     let app = NSApplication::sharedApplication(mtm);
@@ -47,4 +41,21 @@ pub(crate) fn place_above(own: &[usize], id: HostId) -> Result<(), AboveError> {
         under = window.windowNumber();
     }
     Ok(())
+}
+
+/// Whether the screen's list, read now, has `own` out of that order.
+fn unordered(own: &[usize], id: HostId) -> Result<bool, AboveError> {
+    let list = on_screen();
+    let host = entry(&list, id).ok_or(AboveError)?;
+    let process = i32::try_from(std::process::id()).map_err(|_| AboveError)?;
+    if own.is_empty() {
+        return Err(AboveError);
+    }
+    must_order(&list, &host, process, own)
+}
+
+/// Whether `own` stand as [`place_above`] would have them, read again: `AppKit` says nothing of
+/// an order that didn't take.
+pub(crate) fn stands_above(own: &[usize], id: HostId) -> bool {
+    unordered(own, id) == Ok(false)
 }
