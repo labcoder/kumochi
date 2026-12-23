@@ -1,4 +1,4 @@
-Use draw when asked to draw or edit. Call once with short alt text and one list: links or shapes.
+Use draw only when asked to draw or edit. Call once with short alt text and one list: links or shapes.
 
 For diagrams, `from` and `to` name the boxes at each end of an arrow. For a standalone box, use `from` alone. To add arrows, send just the new links, with existing box names copied exactly. Links with only new names start a new diagram. If the tool reports a clash, ask the user which diagram or box they mean. If stages are requested, number each link's stage 1, 2, 3 in order.
 
