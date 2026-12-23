@@ -75,16 +75,28 @@ the scene-state validator, not the typed parser.
 `put` accepts `line`, `arrow`, `path`, `shape`, `text`, `callout`, `highlight`,
 `diagram`, `node`, `edge`, `table`, `row`, `chart`, `series`, `anim`, `mermaid`,
 `view3d` and `solid`.
-Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an
-omitted step or edge id gets a placeholder until the brain assigns it to the run and draw
-call, before admission. An authored id is never remapped. Mermaid compilation preserves
+Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an omitted
+step, edge, row, series or shape id gets a placeholder until the brain assigns it to the run and
+draw call, before admission. An authored id is never remapped. Mermaid compilation preserves
 source node and named-group ids and privately generates the root, anonymous-group and edge ids.
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
 
-At draw-tool intake, a node whose `shape` is a name the format doesn't have is a plain box, so
-a made-up name such as `cloud` doesn't cost another model call. A number there is still refused,
-and the stored record reader refuses an unknown name.
+At draw-tool intake, a record the strict reader refuses is read once more with its small slips
+taken as what they plainly mean (`parse/slips.rs`), then goes through the strict reader again. One
+table there says which fields each rule covers:
+
+- A colour ignores case and expands `#rgb`. An unknown colour or style word, such as a node shape
+  `cloud`, uses the field's default. A few synonyms are read, such as `above`, `LR` or `rectangle`.
+- `"2"`, `400.0`, `"300ms"` and `"true"` are read as the number or flag, a number where text belongs
+  as that text, and `{"x":1,"y":2}` or `"home"` as a point or a reference. A timing that makes no
+  sense is left out.
+- `null` counts as missing. A style or placement field on a kind that doesn't have it is left out.
+- A row, series or shape without an id gets one as an edge does, and a missing `alt` uses `title`.
+
+What would change the meaning or lose content stays refused: an unknown shape or chart `kind`, any
+other extra field, an unknown colour in `set`, a malformed id, and everything past a limit. The
+stored record reader takes none of these slips.
 
 Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and

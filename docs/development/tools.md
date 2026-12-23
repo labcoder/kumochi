@@ -165,9 +165,9 @@ for the caller's key. The reducer takes the typed records from complete prefligh
 decoding them again. It checks its current canvas policy in record order, then admits each
 record semantically; either check can stop a call after earlier steps have committed.
 
-Both complete and streamed calls fill in missing step and edge ids before admission.
-The parser tracks which ids were omitted and assigns placeholders based on the canonical
-record, its position, and the edge's put slot. The drawing reducer scopes these placeholders
+Both complete and streamed calls fill in missing step, edge, row, series and shape ids before
+admission. The parser tracks which ids were omitted and assigns placeholders based on the canonical
+record, its position, and the object's put slot. The drawing reducer scopes these placeholders
 to the stored run and call identity before admission. Retrying the same call resolves the same
 ids, while deliberately repeating an anonymous step in a new call creates a fresh step.
 Screen mark coordinates never feed either fingerprint. Explicit ids and the scene's
