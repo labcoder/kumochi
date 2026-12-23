@@ -767,8 +767,8 @@ and buttons stay in view.
 The question opens `AboveDock`, as the dock and its panel do, so an open dock stays open behind it.
 On Windows a topmost window goes over the others as it comes forward, so `binding::quit_on_top` puts
 Kumochi's back behind a shown question, without activating any: the panel and the dock that owns it
-after the panel moves or is clicked, the dock and its proxy after a confirmed dock pass, and Kumo's
-own window as it is raised. A hidden question is left alone. On macOS nothing puts them back: a
+after the panel moves or is clicked, the dock and its proxy after a confirmed dock pass, Kumo's own
+window as it is raised, and the puffs' sheet as it is placed. A hidden question is left alone. On macOS nothing puts them back: a
 click on the panel can still cover the question.
 
 While a working-task quit question can still be canceled, General replaces Quit with
@@ -3424,7 +3424,8 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
+- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
+  [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued

@@ -5539,6 +5539,87 @@ fn a_cloud_replacement_refused_before_first_paint_keeps_the_original_saved_diagr
     assert_eq!(saved_scene_ids(&store), [old]);
 }
 
+#[test]
+fn a_claude_redraw_keeps_the_saved_original_until_first_paint() {
+    use crate::drawing::Input as DrawInput;
+    use crate::engines::claude_code::audit::AuditGate;
+    use crate::engines::claude_code::launch::{Bind, Offer};
+    use kumochi_protocol::message::ConnectionKind::ClaudeCode;
+
+    for paint in [false, true] {
+        let scratch = Scratch::new("claude-redraw-first-paint");
+        let (mut core, mut store, snapshot, _) = pictured_run(&scratch, ClaudeCode);
+        let build = super::super::routes::key();
+        let launch = crate::bridge::LaunchId(1);
+        let gate = AuditGate::new();
+        gate.pass();
+        let bind = Bind {
+            build,
+            launch,
+            offer: Offer::for_tests(snapshot.origin, vec![crate::engines::ToolName::Draw]),
+            until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            reply: tokio::sync::oneshot::channel().0,
+        };
+        assert!(core.mcp_bound(&bind, T, gate).is_some());
+        let draw = |core: &mut Coordinator, store: &mut Store, name: &str| {
+            let args = cloud_overlay(name, "clear", &[circle_record("s1", 0, 1)]);
+            let mut effects = Vec::new();
+            assert_eq!(
+                core.mcp_call(
+                    build,
+                    launch,
+                    crate::bridge::CallKey(format!("m:n:{name}")),
+                    (crate::engines::ToolName::Draw, args.as_bytes()),
+                    &mut effects,
+                ),
+                Dispatch::Committing
+            );
+            super::settle(core, store, effects)
+                .into_iter()
+                .find_map(|effect| match effect {
+                    Effect::Data(DataToShell::SceneBegin { scene, .. }) => Some(scene),
+                    _ => None,
+                })
+                .expect("saved drawing")
+        };
+        let old = draw(&mut core, &mut store, "old");
+        core.handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: old,
+            index: 0,
+        }))
+        .expect("original painted");
+        let new = draw(&mut core, &mut store, "new");
+        let ready = core
+            .handle(Input::Drawing(DrawInput::StepReady {
+                run: R,
+                scene: new,
+                index: 0,
+            }))
+            .expect("replacement prepared");
+        super::settle(&mut core, &mut store, ready);
+        let before = saved_scene_ids(&store);
+        let report = if paint {
+            DrawInput::StepShown {
+                run: R,
+                scene: new,
+                index: 0,
+            }
+        } else {
+            DrawInput::SceneFailed { scene: new }
+        };
+        let settled = core.handle(Input::Drawing(report)).expect("shell report");
+        assert_eq!(cleared_ids(&settled), [if paint { old } else { new }]);
+        super::settle(&mut core, &mut store, settled);
+        assert_eq!(
+            saved_scene_ids(&store),
+            [if paint { new } else { old }],
+            "the original must be recoverable if the shell refused the successor"
+        );
+        assert_eq!(before, [old, new], "StepReady was not first paint");
+    }
+}
+
 fn cloud_redraw_pair(
     core: &mut Coordinator,
     store: &mut Store,
