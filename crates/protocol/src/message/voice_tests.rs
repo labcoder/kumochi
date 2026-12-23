@@ -70,7 +70,7 @@ fn a_silent_reply_range_round_trips_without_a_recorded_payload() {
         text_end: 258,
     };
     let bytes = frame::encode(&message, Pipe::Data).unwrap();
-    assert_eq!(&bytes[HEADER_LEN + 1..], &[7, 127, 0x82, 2]);
+    assert_eq!(&bytes[HEADER_LEN..], &[31, 7, 127, 0x82, 2]);
     assert_eq!(
         frame::read(&mut bytes.as_slice(), Pipe::Data).unwrap(),
         Some(message.clone())

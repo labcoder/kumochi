@@ -1747,6 +1747,63 @@ fn a_silent_segment_names_its_shown_text() {
 }
 
 #[test]
+fn a_paced_drawing_line_names_only_the_silent_text_on_the_grouped_row() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let mut mounted = Mounted::new(0);
+    let run = RunId(7);
+    let line = format!("{}é", "猫".repeat(341));
+    mounted.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 997..=999, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: line.clone().into(),
+            },
+            DataToShell::ReplyUnsegmented {
+                run,
+                text_start: 0,
+                text_end: 1025,
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "\n\nGo.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 1030,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs.frontier(
+            Frontier {
+                run,
+                started: Some(SegmentId(0)),
+                finished: Some(SegmentId(0)),
+                silent: false,
+                heard: true,
+                unspoken: unspoken_bits(&[]),
+            },
+            Instant::now(),
+        );
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+
+    mounted.chat.read(|_, _, shown| {
+        let shown = shown.expect("the reply is shown");
+        assert!(shown.pacing.paced());
+        assert_eq!(shown.part(0).0, format!("{line}\n\nGo."));
+    });
+    assert_eq!(kumo_names(&mounted), [format!("Kumo: {line}")]);
+}
+
+#[test]
 fn day_labels_follow_the_local_date_across_midnight() {
     let noon = SystemTime::UNIX_EPOCH + Duration::from_hours(12);
     let clock = nsh_core::time::Clock::manual(noon);
