@@ -338,11 +338,13 @@ fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
     let heard = link.record_controls();
     let mut session = Some(Session::detached(1, Incarnation(1)));
     let prefs = Settings::default();
+    let mut saved_drawing_notice = SavedDrawingNotice::default();
     let mut driver = Driver {
         link: &link,
         session: &mut session,
         prefs: &prefs,
         drawings: &mut drawings,
+        saved_drawing_notice: &mut saved_drawing_notice,
     };
     driver.connected();
     driver.described(1, &Bounded::default());
