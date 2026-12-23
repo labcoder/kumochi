@@ -11,8 +11,8 @@ use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
-    ComponentBuilder, Element, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled,
-    effect, element_ref, native, on_key, px, signal, size, spawn, text, timer, view, when,
+    ComponentBuilder, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    element_ref, font_scale, native, on_key, px, signal, size, spawn, text, timer, view, when,
 };
 
 use crate::platform::app::{APP_SHOWN_BY, ask};
@@ -20,10 +20,9 @@ use crate::platform::shell::ANSWER;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
 use crate::platform::{ADOPTED, Host as _, Os, Panels as _, QUIT_MARKER};
-use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
-use crate::ui::text::{body, heading, muted};
-use crate::ui::theme::Size;
+use crate::ui::question;
+use crate::ui::text::{body, muted};
 use crate::words::catalog;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,11 +86,14 @@ impl QuitQuestion {
         }
         self.suppress.set(false);
         self.status.set(Some((ticket, Status::Opening)));
+        // As much larger as the text is, so it wraps as it does at 100%. An opening window is kept
+        // inside its display, where the body scrolls.
+        let scale = font_scale().max(1.0);
         let dialog = window()
             .id(format!("working-quit-{}", ticket.serial()))
             .kind(WindowKind::Dialog)
             .attributes(attributes())
-            .default_size(size(px(380.0), px(272.0)))
+            .default_size(size(px(380.0 * scale), px(272.0 * scale)))
             .default_position(WindowPosition::Center);
         let dialog = if let Some(primary) = displays().into_iter().find(|display| display.primary) {
             dialog.display(primary.id)
@@ -252,89 +254,72 @@ impl QuitQuestion {
         let (cancelled, quitting) = (Rc::clone(self), Rc::clone(self));
         let (state, suppress) = (self.status, self.suppress);
         let can_quit = move || matches!(state.get(), Some((id, Status::Ready | Status::SaveFailed)) if id == ticket);
-        view()
-            .size_full()
-            .p(px(20.0))
-            .flex_col()
-            .gap(px(14.0))
-            .bg(|| theme().background)
-            .child(
-                native(QUIT_MARKER)
-                    .prop(ADOPTED, move || {
-                        if adopted.state().is_some() {
-                            JsonValue::from(ticket.serial())
-                        } else {
-                            JsonValue::Null
-                        }
-                    })
-                    .absolute()
-                    .w(px(0.0))
-                    .h(px(0.0)),
-            )
-            .child(heading(
-                strings.with_app(Text::QuitQuestion),
-                Size::TextTitle,
-                Size::LeadingTitle,
-            ))
-            .child(body(strings.get(Text::QuitWorking)))
-            .child(
-                checkbox()
-                    .checked(move || suppress.get())
-                    .disabled(move || state.get() != Some((ticket, Status::Ready)))
-                    .on_change(move |value: &bool| suppress.set(*value))
-                    .flex_row()
+        let suppressing = checkbox()
+            .checked(move || suppress.get())
+            .disabled(move || state.get() != Some((ticket, Status::Ready)))
+            .on_change(move |value: &bool| suppress.set(*value))
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .focus_visible(focus_ring)
+            .indicator_style(|s| {
+                s.size(px(18.0))
                     .items_center()
-                    .gap(px(8.0))
-                    .focus_visible(focus_ring)
-                    .indicator_style(|s| {
-                        s.size(px(18.0))
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .border_2()
-                            .border_color(|| theme().input)
-                            .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
-                    })
-                    .indicator(
-                        text(move || if suppress.get() { "✓" } else { "" })
-                            .text_color(|| theme().primary_foreground),
-                    )
-                    .child(body(strings.get(Text::QuitSuppress))),
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_2()
+                    .border_color(|| theme().input)
+                    .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
+            })
+            .indicator(
+                text(move || if suppress.get() { "✓" } else { "" })
+                    .text_color(|| theme().primary_foreground),
             )
-            .child(when(
-                move || state.get() == Some((ticket, Status::SaveFailed)),
-                || muted(catalog().get(Text::QuitSaveFailed)),
-            ))
-            .child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        action_button(strings.get(Text::QuitCancel), Kind::Secondary, || false)
-                            .element_ref(&cancel)
-                            .on_press(move || cancelled.answer(ticket, Decision::Cancel)),
-                    )
-                    .child(
-                        action_button(strings.get(Text::Quit), Kind::Destructive, move || {
-                            !can_quit()
-                        })
-                        .on_press(move || {
-                            quitting.answer(
-                                ticket,
-                                Decision::Quit {
-                                    suppress: suppress.get_untracked(),
-                                },
-                            );
-                        }),
-                    ),
-            )
+            .child(body(strings.get(Text::QuitSuppress)).flex_shrink(1.0));
+        question::content(
+            strings.with_app(Text::QuitQuestion),
+            view()
+                .gap(px(14.0))
+                .child(body(strings.get(Text::QuitWorking)))
+                .child(suppressing)
+                .child(when(
+                    move || state.get() == Some((ticket, Status::SaveFailed)),
+                    || muted(catalog().get(Text::QuitSaveFailed)),
+                )),
+            (strings.get(Text::QuitCancel), strings.get(Text::Quit)),
+            move || !can_quit(),
+            (cancel, move || cancelled.answer(ticket, Decision::Cancel)),
+            move || {
+                quitting.answer(
+                    ticket,
+                    Decision::Quit {
+                        suppress: suppress.get_untracked(),
+                    },
+                );
+            },
+        )
+        .size_full()
+        .gap(px(14.0))
+        .bg(|| theme().background)
+        .child(
+            native(QUIT_MARKER)
+                .prop(ADOPTED, move || {
+                    if adopted.state().is_some() {
+                        JsonValue::from(ticket.serial())
+                    } else {
+                        JsonValue::Null
+                    }
+                })
+                .absolute()
+                .w(px(0.0))
+                .h(px(0.0)),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Component, NoEvent, Root, Scope, view};
+    use nsh_core::element::{Component, Element, NoEvent, Root, Scope, view};
     use nsh_core::{Core, Points, Size};
 
     use super::*;

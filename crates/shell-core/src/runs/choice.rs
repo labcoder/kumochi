@@ -105,6 +105,11 @@ impl Tracker {
         self.wanted = key.is_some();
     }
 
+    /// `thread`'s stored events changed, so its choice is read again, after any read in flight.
+    pub(super) fn changed(&mut self, thread: ThreadId) {
+        self.wanted |= self.key.is_some_and(|key| key.thread == thread);
+    }
+
     fn follows(&self, selection: u64, thread: ThreadId) -> bool {
         self.key.is_some_and(|key| {
             (key.selection, key.thread) == (selection, thread) && self.session == Some(key.session)
