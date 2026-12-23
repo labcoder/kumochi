@@ -6,7 +6,9 @@ use kumochi_shell_core::platform::host::{HostId, place_above, stands_above};
 use kumochi_shell_core::presence::geometry::peek::{body_bounds, body_span};
 use kumochi_shell_core::presence::kumo::Body;
 use nsh_platform_macos::objc2::{MainThreadMarker, rc::Retained};
-use nsh_platform_macos::objc2_app_kit::{NSNormalWindowLevel, NSPanel, NSScreen, NSView};
+use nsh_platform_macos::objc2_app_kit::{
+    NSApplication, NSNormalWindowLevel, NSPanel, NSScreen, NSView,
+};
 use nsh_platform_macos::objc2_foundation::NSRect;
 use objc2_quartz_core::CATransaction;
 
@@ -72,6 +74,11 @@ pub(in crate::platform::macos) fn number() -> Option<usize> {
     usize::try_from(panel.windowNumber()).ok()
 }
 
+/// Whether the person hid Kumochi, and every window of it with it.
+pub(in crate::platform::macos) fn app_hidden() -> bool {
+    MainThreadMarker::new().is_none_or(|mtm| NSApplication::sharedApplication(mtm).isHidden())
+}
+
 /// Kumo's own window, while it is on the screen.
 pub(in crate::platform::macos) fn kumo() -> Option<usize> {
     let window = binding::kumo(MainThreadMarker::new()?)?;
@@ -79,18 +86,31 @@ pub(in crate::platform::macos) fn kumo() -> Option<usize> {
     window.isVisible().then_some(number)
 }
 
-/// Moves it to `body`, clear unless it is there already, on the level and the Spaces of his window.
+/// Moves it to `body` on the level and the Spaces of his window, and clears it unless its pixels are
+/// right there too. Drawing them again at every step of a host's move can wait for the screen.
 pub(in crate::platform::macos) fn ready(body: Body) -> Option<usize> {
     let mtm = MainThreadMarker::new()?;
-    let (_, frame) = place(mtm, body)?;
+    let ([x, y, ..], frame) = place(mtm, body)?;
     let window = binding::kumo(mtm)?;
     let panel = PANEL.with_borrow_mut(|panel| {
         panel
             .get_or_insert_with(|| new_panel(mtm, PanelInput::Handle))
             .clone()
     });
-    if BODY.get() != Some(body) || panel.frame() != frame {
+    // Moved by as much as its panel, he is drawn in the same pixels of it.
+    let drawn = BODY.get().is_some_and(|old| {
+        place(mtm, old).is_some_and(|([left, top, ..], was)| {
+            let [across, down] = [x - left, y - top].map(f64::from);
+            let floor = [old.floor[0] + across, old.floor[1] + down];
+            body == Body { floor, ..old } && panel.frame() == was
+        })
+    });
+    if drawn {
+        BODY.set(Some(body));
+    } else {
         clear();
+    }
+    if panel.frame() != frame {
         panel.setFrame_display(frame, false);
     }
     panel.setLevel(NSNormalWindowLevel);
@@ -124,6 +144,11 @@ pub(in crate::platform::macos) fn paint(body: Body) -> bool {
     there
 }
 
+/// Whether it has pixels to press.
+pub(in crate::platform::macos) fn painted() -> bool {
+    BODY.get().is_some()
+}
+
 /// Leaves it no pixel to press.
 pub(in crate::platform::macos) fn clear() {
     display(None);
@@ -137,7 +162,6 @@ pub(in crate::platform::macos) fn hide() -> bool {
         return true;
     };
     panel.orderOut(None);
-    CATransaction::flush();
     if !panel.isVisible() {
         return true;
     }

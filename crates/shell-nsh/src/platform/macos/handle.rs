@@ -25,9 +25,27 @@ pub(super) fn shown() -> Option<usize> {
     SEAT.get().and_then(|_| native::number())
 }
 
+/// Puts his window `own` directly above `host`'s, with this one while it is up; whether he is there.
+/// Ordering a window shows it, so with Kumochi hidden nothing is: he keeps his seat, and as he comes
+/// back the host's watch tells of it and he is put there.
+pub(super) fn stand(own: usize, host: HostId) -> bool {
+    if native::app_hidden() {
+        return retire();
+    }
+    if let Some(number) = shown() {
+        if stack(&[own, number], host) {
+            return true;
+        }
+        if !retire() {
+            return false;
+        }
+    }
+    stack(&[own], host)
+}
+
 /// Puts our windows `own`, front to back, directly above `host`'s; whether they are seen there. An
 /// order that has to be made takes the handle's pixels first: it may not come up before him.
-pub(super) fn stack(own: &[usize], host: HostId) -> bool {
+fn stack(own: &[usize], host: HostId) -> bool {
     if native::stands(own, host) {
         return true;
     }
@@ -35,10 +53,10 @@ pub(super) fn stack(own: &[usize], host: HostId) -> bool {
     native::order(own, host) && native::stands(own, host)
 }
 
-/// Puts it under his window as `grip` has him sit, or takes it away; whether his window is still
-/// directly above the host's, and this one is where it belongs.
+/// Puts it under his window as `grip` has him sit, or takes it away, as while Kumochi is hidden;
+/// whether his window is still directly above the host's, and this one is where it belongs.
 pub(super) fn grip(grip: Option<(HostId, Perched)>) -> bool {
-    let Some((host, seat)) = grip else {
+    let Some((host, seat)) = grip.filter(|_| !native::app_hidden()) else {
         return retire();
     };
     let own = native::kumo();
@@ -49,10 +67,10 @@ pub(super) fn grip(grip: Option<(HostId, Perched)>) -> bool {
     retire() && own.is_some_and(|own| stack(&[own], host))
 }
 
-/// Moves it to him, clear until the two are confirmed in order above the host's window. That is read
-/// before the move if it can be: right after one the system answers only once it has drawn that.
+/// Moves it to him, clear until the two are confirmed in order above the host's window. While it has
+/// pixels they are: [`stack`] takes those before it orders anything, and a move changes no order.
 fn put(own: usize, host: HostId, seat: Perched) -> bool {
-    let there = shown().is_some_and(|number| native::stands(&[own, number], host));
+    let there = native::painted();
     native::ready(seat.body)
         .is_some_and(|number| (there || stack(&[own, number], host)) && native::paint(seat.body))
 }
@@ -92,6 +110,11 @@ pub(super) mod native {
         pub(in crate::platform::macos) static UP: Cell<bool> = const { Cell::new(false) };
         /// His window is on screen.
         pub(super) static PICTURE: Cell<bool> = const { Cell::new(true) };
+        pub(super) static APP_HIDDEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn app_hidden() -> bool {
+        APP_HIDDEN.get()
     }
 
     pub(super) fn number() -> Option<usize> {
@@ -129,6 +152,10 @@ pub(super) mod native {
         true
     }
 
+    pub(super) fn painted() -> bool {
+        BODY.get().is_some()
+    }
+
     pub(super) fn clear() {
         BODY.set(None);
     }
@@ -145,7 +172,7 @@ pub(super) mod native {
 mod tests {
     use kumochi_shell_core::presence::kumo::Body;
 
-    use super::native::{BODY, HANDLE, IGNORED, KUMO, ORDERED, PICTURE, STANDING, UP};
+    use super::native::{APP_HIDDEN, BODY, HANDLE, IGNORED, KUMO, ORDERED, PICTURE, STANDING, UP};
     use super::*;
 
     const HOST: HostId = HostId {
@@ -178,19 +205,17 @@ mod tests {
         }
         let seat = Some((HOST, sat(340.0)));
         STANDING.set(None);
-        assert!(stack(&[KUMO, HANDLE], HOST), "the host came forward");
+        assert!(stand(KUMO, HOST), "the host came forward");
         assert_eq!((ORDERED.take(), BODY.get()), (Some(pair), None));
-        for ordered in [None, Some(pair)] {
-            assert!(grip(seat));
-            assert_eq!(ORDERED.take(), ordered);
-            assert_eq!(up(), (true, Some(sat(340.0).body), Some(HANDLE)));
-            STANDING.set(None);
-        }
+        assert!(grip(seat));
+        assert_eq!(ORDERED.take(), None, "seen there already");
+        assert_eq!(up(), (true, Some(sat(340.0).body), Some(HANDLE)));
 
         for (ignored, kept) in [(2, true), (1, false)] {
             STANDING.set(None);
             IGNORED.set(ignored);
-            assert_eq!(grip(seat), kept, "he keeps his seat only where he is seen");
+            assert_eq!(stand(KUMO, HOST), kept, "he keeps his seat only seen there");
+            assert_eq!(grip(seat), kept);
             assert_eq!(ORDERED.take(), Some(alone));
             assert_eq!(up(), gone);
         }
@@ -204,5 +229,25 @@ mod tests {
         assert!(grip(seat));
         assert!(grip(None));
         assert_eq!(up(), gone);
+    }
+
+    /// Mutations: order him, or the handle, while Kumochi is hidden, which would show them; say he
+    /// lost his place over it.
+    #[test]
+    fn nothing_is_shown_while_kumochi_is_hidden_and_he_keeps_his_seat() {
+        let seat = Some((HOST, sat(300.0)));
+        assert!(stand(KUMO, HOST) && grip(seat));
+        STANDING.set(None);
+        ORDERED.set(None);
+        APP_HIDDEN.set(true);
+        PICTURE.set(false);
+        for step in [|| stand(KUMO, HOST), || grip(Some((HOST, sat(300.0))))] {
+            assert!(step());
+            assert_eq!((ORDERED.get(), UP.get(), shown()), (None, false, None));
+        }
+        APP_HIDDEN.set(false);
+        PICTURE.set(true);
+        assert!(stand(KUMO, HOST) && grip(seat));
+        assert_eq!(shown(), Some(HANDLE));
     }
 }

@@ -1444,7 +1444,10 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   directly above. Of several, each has to be the nearest of ours in front of the next. `AppKit`
   says nothing of an order that didn't take, so `stands_above(own, id)` reads the list again for a
   caller that has to know. An order reaches the list only once `AppKit`'s transaction is
-  committed, so that caller flushes it first (measured on macOS 26.5). A host that isn't on screen is refused, so a caller that last read it on
+  committed, so that caller flushes it first (measured on macOS 26.5). The list can also keep one
+  of ours where it stood for a third of a second after it is hidden, so `AppKit` says whether ours
+  are up and the list only how they stand. `place_above` therefore shows one that is hidden; with
+  Kumochi itself hidden the shell doesn't ask it to (`platform/macos/handle.rs`). A host that isn't on screen is refused, so a caller that last read it on
   screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
   when all our windows are brought forward at once, covers the host and not ours until the
   host is next raised.

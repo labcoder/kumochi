@@ -186,28 +186,19 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> Option<()> {
     let Some(host) = host else {
         window.setLevel(NSStatusWindowLevel);
         window.orderFrontRegardless();
-        // Sent now, here and as he is hidden: the next order goes by what the system's list says.
+        // Sent now: the next order goes by how the system's list has him standing.
         CATransaction::flush();
         return Some(());
     };
     // On any other level he would show over every window.
     window.setLevel(NSNormalWindowLevel);
     let own = usize::try_from(window.windowNumber()).ok()?;
-    if let Some(handle) = handle::shown() {
-        if handle::stack(&[own, handle], host) {
-            return Some(());
-        }
-        if !handle::retire() {
-            return None;
-        }
-    }
-    handle::stack(&[own], host).then_some(())
+    handle::stand(own, host).then_some(())
 }
 
 pub(super) fn hide_kumo() {
     if let Some(window) = MainThreadMarker::new().and_then(kumo) {
         window.orderOut(None);
-        CATransaction::flush();
     }
     handle::retire();
 }
