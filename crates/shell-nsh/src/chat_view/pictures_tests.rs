@@ -1190,13 +1190,18 @@ fn an_empty_plate_that_cannot_be_drawn_is_code_in_its_own_card() {
     assert_eq!(empty.count(), 1, "the other keeps its plate");
 }
 
-/// How far `label`'s button reaches past the list's lower edge.
-fn below(m: &Mounted, label: &str) -> f32 {
+/// How far `button` reaches past the list's lower edge.
+fn past(m: &Mounted, button: NodeId) -> f32 {
     let end = |id| {
         let at = m.core.measure(id).expect("it is laid out");
         at.page.y.0 + at.frame.size.height.0
     };
-    end(m.button(label).expect("the button shows")) - end(m.list())
+    end(button) - end(m.list())
+}
+
+/// How far `label`'s button does.
+fn below(m: &Mounted, label: &str) -> f32 {
+    past(m, m.button(label).expect("the button shows"))
 }
 
 /// Brings `label`'s button to 10 points above the list's lower edge.
@@ -1275,14 +1280,46 @@ fn a_second_press_drops_the_scroll_for_the_first() {
 }
 
 #[test]
-fn a_reader_who_moves_as_the_code_is_measured_is_left_there() {
-    let (mut m, before) = drawn_low("Show code");
+fn a_press_on_another_diagram_shows_that_ones_button() {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
+    let answer = [
+        lines(0, 10),
+        fenced(&long),
+        fenced(&long.replace("40", "50")),
+        lines(10, 30),
+    ];
+    let mut m = Mounted::new(&[&answer.join("\n\n")]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    for _ in 0..2 {
+        let asked = m.next();
+        m.answer(asked, limited([440, 100]));
+    }
     m.tap("Show code");
     m.turn();
-    m.turn();
-    assert_eq!(m.offsets, before, "not scrolled yet");
-    m.key("Home");
-    assert_eq!(m.offsets[&m.list()], 0.0);
+    m.press("Show code");
+    let shown = m.buttons("Show picture");
+    assert_eq!(shown.len(), 2);
+    assert!((past(&m, shown[1]) + RING_REACH).abs() < 0.5);
+}
+
+#[test]
+fn a_reader_who_moves_as_the_code_is_measured_is_left_there() {
+    for key in ["Home", "PageUp"] {
+        let (mut unpressed, _) = drawn_low("Show code");
+        unpressed.key(key);
+        let there = unpressed.offsets[&unpressed.list()];
+        for turns in 0..=2 {
+            let (mut m, before) = drawn_low("Show code");
+            m.tap("Show code");
+            for _ in 0..turns {
+                m.turn();
+            }
+            assert_eq!(m.offsets, before, "not scrolled yet");
+            m.key(key);
+            assert_eq!(m.offsets[&m.list()], there, "{key} after {turns}");
+        }
+    }
 }
 
 #[test]

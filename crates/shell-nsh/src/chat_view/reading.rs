@@ -272,7 +272,7 @@ impl List {
 
     pub(super) fn invalidate(self) -> u64 {
         self.serial.with(|s| {
-            *s = (s.0.wrapping_add(1), None);
+            *s = (s.0.wrapping_add(1), s.1, None);
             s.0
         })
     }
@@ -471,7 +471,7 @@ impl List {
         let visit = self.visit.get_untracked();
         let width = self.width.get_untracked();
         let height = self.height.get_untracked();
-        let (serial, _) = self.serial.get();
+        let (serial, ..) = self.serial.get();
         let measured = self.element.measure_scroll_position();
         let end =
             (toward == HistoryEdge::Newer).then(|| (self.element.measure(), self.bottom.measure()));
@@ -543,6 +543,7 @@ impl List {
     }
 
     fn page_by(self, intent: ScrollIntent) {
+        self.press(None);
         let down = intent.edge() == HistoryEdge::Newer;
         let check = if down && self.following_newest() {
             HistoryEdge::Newer
@@ -574,18 +575,23 @@ impl List {
     /// Notes a press that changes the height of the diagram's card at `place`.
     pub(super) fn pressed(self, place: Place) {
         let rows = self.conversation.page.with_untracked(|p| p.mapping);
-        self.serial.with(|s| s.1 = Some((place, rows)));
+        self.press(Some((place, rows)));
+    }
+
+    /// Drops what an earlier press still had to scroll, at once: a page key measures first.
+    fn press(self, on: Option<(Place, Mapping)>) {
+        self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
     }
 
     /// Scrolls just far enough to show `buttons` and a focus ring around them, once the card at
     /// `place` has the height its press gave it. Another press, a move by the reader or new rows
     /// drop that, and a list following its end keeps what is above it in place already.
     pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
-        let (serial, pressed) = self.serial.get();
+        let (serial, presses, pressed) = self.serial.get();
         let Some((_, rows)) = pressed.filter(|(pressed, _)| *pressed == place) else {
             return;
         };
-        self.serial.with(|s| s.1 = None);
+        self.serial.with(|s| s.2 = None);
         let position = self.element.measure_scroll_position();
         let (buttons, list) = (buttons.measure(), self.element.measure());
         spawn(async move {
@@ -593,7 +599,8 @@ impl List {
             else {
                 return;
             };
-            let same = self.serial.get() == (serial, None) && self.current_mapping() == Some(rows);
+            let same = self.serial.get() == (serial, presses, None)
+                && self.current_mapping() == Some(rows);
             if !same || !self.active.get_untracked() || self.following_newest() {
                 return;
             }
