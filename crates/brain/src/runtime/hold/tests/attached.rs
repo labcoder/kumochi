@@ -103,13 +103,17 @@ impl Desk {
 
     /// Takes attached turn `turn` for `to`: what the core then handles, if anything yet.
     fn turn(&mut self, turn: u32, to: &str, image: Result<(), NoImage>) -> Option<Input> {
-        let attached = AttachedTurn {
+        self.takes(AttachedTurn {
             turn,
             thread: None,
             text: "what is this".into(),
             to: recipient(ConnectionKind::ChatGpt, to),
+            sent_on: false,
             image,
-        };
+        })
+    }
+
+    fn takes(&mut self, attached: AttachedTurn) -> Option<Input> {
         let mut link = Link::new(&self.out, &self.queue, &self.ready, &mut self.tap);
         self.brain.attached_turn(attached, &mut link).unwrap()
     }
@@ -190,6 +194,33 @@ async fn an_attached_turn_on_the_shown_model_gets_its_image() {
         panic!("not an attached image: {:?}", picture.screen);
     };
     assert_eq!(image.capture().map(|(_, size)| size), Some([40, 30]));
+    desk.brain.close().await;
+}
+
+/// Words for a local model sent on with an image are handed over as only that image's model's.
+/// Mutation: hand them over as anyone's.
+#[tokio::test]
+async fn an_attached_turn_s_words_stay_only_for_the_model_they_were_sent_on_to() {
+    let scratch = Scratch::new("attached-sent-on");
+    let mut desk = Desk::new(&scratch);
+    for (turn, sent_on) in [(1, false), (2, true)] {
+        desk.upload(turn, [8, 8]);
+        let to = recipient(ConnectionKind::ChatGpt, SOL);
+        let attached = AttachedTurn {
+            turn,
+            thread: None,
+            text: "what is this".into(),
+            to: to.clone(),
+            sent_on,
+            image: Ok(()),
+        };
+        assert_eq!(desk.takes(attached), None);
+        let on_sol = Some(choice(ConnectionKind::ChatGpt, SOL));
+        let Some(Input::TypedPicture(picture)) = desk.read(turn, Ok(on_sol)) else {
+            panic!("no picture");
+        };
+        assert_eq!(picture.sent_on, sent_on.then_some(to));
+    }
     desk.brain.close().await;
 }
 
@@ -345,6 +376,7 @@ async fn a_stop_or_blank_words_refuse_with_no_reason_over_any_other() {
         thread: None,
         text: " ".into(),
         to: recipient(ConnectionKind::ChatGpt, SOL),
+        sent_on: false,
         image: Err(NoImage::Busy),
     };
     let mut link = Link::new(&desk.out, &desk.queue, &desk.ready, &mut desk.tap);

@@ -89,7 +89,11 @@ impl Custody {
             .claims
             .iter()
             .position(|c| c.pair == pair && c.run == Some(run));
-        let claim = at.map(|at| self.claims.remove(at));
+        let mut claim = at.map(|at| self.claims.remove(at));
+        // Only the server on this computer fails so, whatever the shell took the model for.
+        if let Some(claim) = claim.as_mut().filter(|_| why == Some(Why::DeliveryUnknown)) {
+            claim.sent.local = true;
+        }
         self.settle(&mut told);
         if let (Some(claim), Some(why)) = (claim, why) {
             self.home(claim, why, &mut told);
@@ -170,7 +174,7 @@ impl Custody {
         let Some((slot, mint)) = self.minting(claim.slot) else {
             return;
         };
-        let write = slot.home(claim.spent, why, claim.words, || mint.write());
+        let write = slot.home(claim.spent, why, claim.sent, || mint.write());
         told.push(Told::Home {
             slot: claim.slot,
             why,

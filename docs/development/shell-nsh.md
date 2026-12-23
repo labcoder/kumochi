@@ -2009,7 +2009,11 @@ repeat on its delivery line: Try again for one that was never sent, whatever its
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
 delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none: its cause's
-move mends it. The button's name is its label and the message's words. A press goes to the pump as
+move mends it. A message written for the model on this computer that a cloud model would now get
+(`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
+this computer. Press Try again to send it to …", read out politely, and a press under that line sends
+it to that model only. If the model has changed since, the line changes and nothing goes.
+The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
 one that would stop another task's run asks the box's question first,
@@ -2578,9 +2582,10 @@ sequenceDiagram
     `MODEL_WRITE_TIME`, rereads, and the chip and an open picker go back to the saved choice
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
-    default, and while the default is local, or none because the brain couldn't read its settings,
-    the brain refuses every chat's write, so a chat's chip shows its choice but can't be pressed;
-    so does a chat whose own choice is a local model. A chat's picker never lists local models.
+    default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
+    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
+    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once
   the chip edits something else, such as another chat, a New chat promoted to a task or a chat
@@ -2601,6 +2606,8 @@ sequenceDiagram
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
+- **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
+  centred caption before the turn it's about: `chat-turns-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).

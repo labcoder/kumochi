@@ -207,6 +207,22 @@ fn a_summary_too_large_for_the_turn_is_rewritten_under_the_run_then_built_again(
     );
 }
 
+/// The rewrite's own request holds none of the turn's words, so its grant isn't theirs: words sent
+/// on to a cloud model by name stay local until the build after it is granted. Mutation: count any
+/// grant of the run.
+#[test]
+fn a_summarys_grant_never_makes_a_turn_sent_on_the_clouds() {
+    let mut core = compacting();
+    let live = core.current.live_mut().expect("current");
+    live.sent_on = Some(kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").expect("slug"),
+    });
+    assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    let live = core.current.live().expect("current");
+    assert!(live.sent_on.is_some(), "still to be granted");
+}
+
 #[test]
 fn a_closed_text_item_in_a_summary_round_still_stores_the_summary() {
     let mut core = compacting();
