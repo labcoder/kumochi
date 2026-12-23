@@ -16,9 +16,9 @@ use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
     Accessible, AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, Listener,
     Painter, ParentElement, Percentage, SharedString, Spring, StyleRefinement, Styled, Text,
-    canvas, color, dark, px, reduce_motion, stored, text, view, when,
+    canvas, color, dark, font_scale, px, reduce_motion, stored, text, view, when,
 };
-use nsh_core::geometry::{auto, relative};
+use nsh_core::geometry::{Points, auto, relative};
 use nsh_core::{EllipsizeMode, EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
@@ -121,6 +121,12 @@ pub(crate) fn cut_to_fit(
                 .truncate()
                 .text_overflow(cut),
         )
+}
+
+/// The height of a row of compact buttons that keep one line: their label's, at larger text.
+pub(crate) fn compact_height() -> Points {
+    // Segoe UI's line, the taller of the two systems' fonts.
+    px(COMPACT_ICON.max(1.33 * tokens::LABEL_SIZE * font_scale()))
 }
 
 /// Lets a button of `size` grow around its label at larger text, and wrap the label where the
