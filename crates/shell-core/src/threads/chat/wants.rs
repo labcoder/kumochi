@@ -111,10 +111,18 @@ mod tests {
         asked
     }
 
+    /// A name, the sides with more to load, what happens, and the page each look asks for.
+    type Case = (
+        &'static str,
+        Edges,
+        &'static [Step],
+        &'static [Option<HistoryEdge>],
+    );
+
     #[test]
     fn a_page_is_asked_for_only_at_the_edge_the_reader_is_heading_for() {
         #[rustfmt::skip]
-        let table: &[(&str, Edges, &[Step], &[Option<HistoryEdge>])] = &[
+        let table: &[Case] = &[
             ("an arrived page asks for no other while the list stays at the older clamp",
                 BOTH, &[Move(Older), Look(START), Look(START), Look(START)], &[Some(Older), None, None]),
             ("an arrived page asks for no other while the list stays at the newer clamp",
