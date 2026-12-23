@@ -9,7 +9,7 @@ use kumochi_protocol::{
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
 };
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
@@ -457,6 +457,19 @@ impl Conversation {
                                 })
                             })
                             .into(),
+                            false,
+                        ),
+                        _ => Default::default(),
+                    }),
+                RowKey::Notice(Notice::FellBack, Some(id)) => threads
+                    .events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map_or_default(|e| match &e.kind {
+                        PageEventKind::FellBack { why, from, model } => (
+                            self.strings
+                                .with(|s| fell_back_line(s, *why, *from, model))
+                                .into(),
                             false,
                         ),
                         _ => Default::default(),

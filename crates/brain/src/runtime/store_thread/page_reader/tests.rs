@@ -151,6 +151,7 @@ fn turn(id: u64) -> StoreOp {
     StoreOp::BeginTurn {
         thread: ThreadId(id),
         title: Some("t".into()),
+        app: None,
         run: RunId(id),
         text: "words".into(),
         screen: None,
@@ -951,6 +952,7 @@ fn the_helper_keeps_a_raise_made_while_it_ran_and_retries_what_a_reader_held() {
     let big = |id| StoreOp::BeginTurn {
         thread: ThreadId(id),
         title: Some("t".into()),
+        app: None,
         run: RunId(id),
         text: "x".repeat(64 * 1024).into(),
         screen: None,

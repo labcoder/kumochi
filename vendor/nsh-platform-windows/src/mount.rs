@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; scroll views told of their new size (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -256,6 +256,9 @@ impl Mounter {
                     old,
                     self.layout_animation.as_ref(),
                 );
+                if view.kind() == ViewKind::Scroll && !same_size {
+                    crate::scroll::resized(surface, view);
+                }
                 match view.kind() {
                     ViewKind::Stack => crate::navigation::stack_resized(surface, view),
                     ViewKind::Canvas if !same_size => view.changed(),
