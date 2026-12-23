@@ -209,7 +209,9 @@ fn about_s_kumo_keeps_making_happy_moves() {
     // The third round's first hops are under way at 27 seconds: two, one, two, one, two.
     let lifts: Vec<_> = frames.iter().filter_map(|(_, lift)| *lift).collect();
     let tops = lifts.windows(3).filter(|w| w[0] < w[1] && w[1] >= w[2]);
-    assert_eq!(tops.filter(|w| w[1] > 0.08).count(), 8, "{lifts:?}");
+    // At rest he hangs 0.05 off the floor.
+    let hops: Vec<_> = tops.map(|w| w[1]).filter(|top| *top > 0.07).collect();
+    assert_eq!(hops.len(), 8, "{hops:?}");
     let rests = frames.iter().filter(|(asked, _)| !asked).count();
     assert!(rests * 3 > frames.len(), "he rests between moves: {rests}");
     assert_eq!(page.core.measure(kumo).expect("mounted").frame, frame);
