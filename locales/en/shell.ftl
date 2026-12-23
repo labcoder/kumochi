@@ -157,6 +157,12 @@ chat-show-code = Show code
 chat-show-picture = Show picture
 chat-larger = Larger
 chat-smaller = Smaller
+chat-video-play = Play video
+chat-video-pause = Pause
+chat-video-position = Position in the video
+chat-video-missing = That file isn't there.
+chat-video-not-a-file = Kumochi can't open that. The path is a folder or goes through a link.
+chat-video-cant-play = Kumochi can't play that file. It may be damaged, or in a format this computer can't play.
 chat-copied = Copied
 chat-copy-failed = Couldn't copy
 chat-copied-mark = ✓
@@ -223,6 +229,7 @@ work-error = ended in an error
 work-call-stopped = stopped
 turn-busy = Still answering earlier messages. Try again in a moment.
 turn-not-sent = Not sent. Try again.
+turn-not-sent-pictured = { turn-not-sent } { picture-not-kept }
 turn-unsent-kept = Not sent. Your message is kept.
 turn-delivery-unknown = Delivery unknown; check history.
 turn-unsent-restore = Restore
@@ -467,8 +474,10 @@ tasks-all = All tasks
 tasks-next = Next: { $task } ›
 # Beside the open task's name and Rename; it asks first.
 tasks-delete = Delete…
-# Under an open task's state: the app it was started from.
+# Under an open task's state: the app it was started from. Over a new task's box: the app it will be
+# linked to, beside the button that removes the link.
 tasks-linked = Linked to { $app }
+tasks-unlink = Remove link
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # In a wide window: a card's cue that it opens its task, the sidebar's way back, and a count
@@ -707,9 +716,9 @@ hold-failed = Speech input failed. Try again.
 hold-no-connection = No account is ready to answer. Open Settings → Connections to check or connect one.
 hold-lost = Not sent. Hold to try again.
 hold-lost-restored = Not sent. Your words are in the box.
-hold-lost-picture = The picture wasn't kept.
-hold-lost-pictured = { hold-lost } { hold-lost-picture }
-hold-lost-restored-pictured = { hold-lost-restored } { hold-lost-picture }
+picture-not-kept = The picture wasn't kept.
+hold-lost-pictured = { hold-lost } { picture-not-kept }
+hold-lost-restored-pictured = { hold-lost-restored } { picture-not-kept }
 screen-not-included-model = Screen not included: screen sharing isn't available with this model
 screen-not-included-not-ready = Screen not included: the screen wasn't ready
 screen-not-included-nothing-there = Screen not included: nothing under the pointer
