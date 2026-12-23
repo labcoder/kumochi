@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId};
+use kumochi_protocol::message::{
+    RunId, SegmentId,
+    SpokenLanguage::{self, English},
+};
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 
@@ -79,6 +82,7 @@ async fn an_idle_generation_loss_routes_the_next_reply_to_cpu() {
         SegmentId(0),
         24_000,
         "Hello.".to_owned(),
+        English,
         Some(ready),
     );
     pump.credit(RunId(1), 8);
@@ -108,6 +112,7 @@ async fn a_split_says_each_chunk_but_reports_one_segment() {
         SegmentId(0),
         24_000,
         format!("{head} 42!"),
+        English,
         Some(resident(&rig, &commands)),
     );
     pump.credit(run, 8);
@@ -189,7 +194,14 @@ async fn a_reply_keeps_its_voice_when_gpu_readiness_changes() {
         (3, 0, Some(Arc::clone(&ready))),
     ] {
         let (run, segment) = (RunId(run), SegmentId(segment));
-        pump.speak(run, segment, 24_000, "There are 42.".to_owned(), resident);
+        pump.speak(
+            run,
+            segment,
+            24_000,
+            "There are 42.".to_owned(),
+            English,
+            resident,
+        );
         pump.credit(run, 8);
         if run == RunId(2) && segment.0 <= 1 {
             let (id, request) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
@@ -276,6 +288,7 @@ async fn an_ended_reply_lets_go_of_its_gpu_voice() {
             SegmentId(0),
             24_000,
             "Hello.".to_owned(),
+            English,
             Some(Arc::clone(&ready)),
         );
         let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
@@ -331,7 +344,7 @@ async fn an_ended_reply_lets_go_of_its_gpu_voice() {
         })
         .await;
         assert_eq!(released, Ok(()), "stopped: {stopped}");
-        pump.speak(run, SegmentId(1), 24_000, "More.".to_owned(), None);
+        pump.speak(run, SegmentId(1), 24_000, "More.".to_owned(), English, None);
         pump.credit(run, 8);
         assert_eq!(
             timeout(WAIT, pump.next()).await.expect("segment end"),
@@ -359,6 +372,7 @@ async fn abandoning_a_gpu_reply_cancels_its_native_speak() {
         SegmentId(0),
         24_000,
         "Hello.".to_owned(),
+        English,
         Some(Arc::clone(&ready)),
     );
     let (id, request) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
@@ -421,6 +435,7 @@ async fn a_gpu_failure_before_any_sound_moves_the_whole_reply_to_the_cpu() {
                 SegmentId(segment),
                 24_000,
                 "Hello.".to_owned(),
+                English,
                 Some(Arc::clone(&ready)),
             );
             pump.credit(run, 1);
@@ -469,6 +484,7 @@ async fn a_voice_short_of_memory_unloads_once_its_reply_goes_quiet() {
                 SegmentId(segment),
                 24_000,
                 "Hello.".to_owned(),
+                English,
                 Some(Arc::clone(&ready)),
             );
             pump.credit(run, 1);
@@ -522,6 +538,7 @@ async fn a_gpu_failure_after_sound_ends_the_segment() {
         SegmentId(0),
         24_000,
         "Hello.".to_owned(),
+        English,
         Some(Arc::clone(&ready)),
     );
     pump.credit(run, 8);
@@ -579,7 +596,7 @@ async fn no_sentence_is_spoken_after_a_gpu_failure_in_a_heard_reply() {
         let mut speaks = spoken(effects);
         assert_eq!(speaks.len(), 1, "{case}: one sentence at a time");
         let (run, segment, rate, text) = speaks.remove(0);
-        pump.speak(run, segment, rate, text, Some(Arc::clone(&ready)));
+        pump.speak(run, segment, rate, text, English, Some(Arc::clone(&ready)));
         pump.credit(run, 8);
         let (id, _) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
         rig.reply(id, &sound(0)).await;
@@ -652,6 +669,7 @@ async fn a_silent_end_fails_only_a_chunk_with_words() {
             SegmentId(0),
             24_000,
             text.to_owned(),
+            English,
             Some(Arc::clone(&ready)),
         );
         pump.credit(run, 8);
@@ -682,7 +700,9 @@ async fn a_speak_and_an_unload_never_both_win() {
     let (commands, mut events) = mpsc::unbounded_channel();
 
     let ready = resident(&rig, &commands);
-    let speech = ready.speak("First.".to_owned()).expect("the Speak wins");
+    let speech = ready
+        .speak(English, "First.".to_owned())
+        .expect("the Speak wins");
     ready.give_way(0);
     assert!(ready.usable(), "the Speak that won keeps its voice");
     assert!(events.try_recv().is_err());
@@ -695,7 +715,7 @@ async fn a_speak_and_an_unload_never_both_win() {
         Ok(Command::Stop(11, LoadEvent::Failed))
     ));
     assert_eq!(
-        ready.speak("Second.".to_owned()).err(),
+        ready.speak(English, "Second.".to_owned()).err(),
         Some(GpuVoiceError::WorkerLost)
     );
 
@@ -703,7 +723,7 @@ async fn a_speak_and_an_unload_never_both_win() {
     let (shown, _) = watch::channel(Some(Arc::clone(&ready)));
     retire(&shown, 11);
     assert_eq!(
-        ready.speak("Third.".to_owned()).err(),
+        ready.speak(English, "Third.".to_owned()).err(),
         Some(GpuVoiceError::WorkerLost)
     );
     drop(speech);
@@ -712,5 +732,56 @@ async fn a_speak_and_an_unload_never_both_win() {
         matches!(request, VoiceRequest::Cancel { seq: 0 }),
         "no refused Speak reached the worker"
     );
+    rig.actor.abort();
+}
+
+/// The run's first segment sets its language. A GPU voice gets it with every request, and the CPU
+/// voice, which speaks only English, refuses any other.
+#[tokio::test]
+async fn a_run_speaks_the_language_it_started_with() {
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, _) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    let mut pump = pump().await;
+    let run = RunId(1);
+    for (segment, asked) in [(0, SpokenLanguage::Spanish), (1, SpokenLanguage::French)] {
+        pump.speak(
+            run,
+            SegmentId(segment),
+            24_000,
+            "Son 42.".to_owned(),
+            asked,
+            Some(Arc::clone(&ready)),
+        );
+        let (id, request) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+        assert!(matches!(
+            request,
+            VoiceRequest::Speak { lang: SpokenLanguage::Spanish, text, .. }
+                if text == "Son cuarenta y dos."
+        ));
+        let seq = u64::from(segment);
+        pump.credit(run, 1);
+        rig.reply(id, &sound(seq)).await;
+        rig.reply(id, &done(seq, End::Spoken)).await;
+        for expected in [audio(segment, 2048), TtsEvent::Done { segment, total: 1 }] {
+            assert_eq!(
+                timeout(WAIT, pump.next()).await.expect("speech event"),
+                (run, expected)
+            );
+        }
+    }
+    let (mut reply, effects) = speaking("Son 42.\n\nSon 43.\n\n");
+    let (run, segment, rate, text) = spoken(effects).remove(0);
+    pump.speak(run, segment, rate, text, SpokenLanguage::Spanish, None);
+    let (run, event) = timeout(WAIT, pump.next()).await.expect("segment end");
+    assert_eq!(
+        event,
+        TtsEvent::Failed {
+            segment: 0,
+            error: TtsError::Language
+        }
+    );
+    let effects = reply.handle(tts_input(run, event)).expect("current run");
+    assert_eq!(spoken(effects), [], "the rest of the reply stays text");
     rig.actor.abort();
 }

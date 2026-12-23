@@ -197,10 +197,20 @@ are ignored; when both lists contain items, links win and the result says so. Ad
 already in the diagram writes nothing. A text shape merges only with one identical shape label
 at the same position.
 
-Links use the unique eligible same-thread overlay from the same local server, if any. Admission
-checks the target set and revisions captured by the build. Ambiguous or stale targets are refused.
+Links with no matching box names start a new drawing. A lone new box joins the only eligible
+diagram when there is one. Exact matches to live box names must all fit a single same-thread
+diagram from the same local server. If the names span diagrams or leave a tie, the tool explains
+which matched names need clarification. Admission still checks the target set and revisions
+captured by the build; stale targets are refused.
 New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
 New overlays require room without evicting another drawing. Shapes create a separate overlay.
+Compact writes do not release an earlier cloud redraw's original before its successor paints.
+At the four-drawing limit the tool asks the person to make room, not the model to retry. If a
+later compact call in the same round was busy, its round result says an earlier one worked only
+after that drawing was confirmed.
+A refusal can reveal that something is taking up room, not whose drawing it is or what it contains.
+A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
+captured targets. Closing the waiting run or withdrawing its build drops the unexpanded call.
 The offer and active parser do not accept `redraw`. Omission never removes anything, and the model
 is instructed to say it cannot remove existing objects. The dormant replacement planner is
 exercised in tests only. Native history pairs the original compact call with its own result.
@@ -388,8 +398,9 @@ preflight and prompt offer the overlay and the screen.
   step whose own geometry can't be laid out, such as a label with no side left (`NoRoom` at
   `put[i].callout` in that step), fails the call with that error and the usual retry hint. In
   any other scene it is still written uncounted.
-- **Authored style.** New Screen steps lose the [style Kumochi chooses](scene.md#the-screen-surface)
-  before admission, so a written `pad` or `opacity` is ignored, not refused.
+- **Authored style.** New Screen steps lose the [style and label places Kumochi
+  chooses](scene.md#the-screen-surface) before admission, so a written `pad` or `opacity`, or a
+  callout's `at` or `in`, is ignored, not refused.
 - **Stored forms.** The `scene_step` row holds the step from `without_boxes`, and
   `scene_begin` the stamped header; the scene and the shell keep the real boxes in memory. While
   marks are on, every round of a run that took up a screen hold's picture stores its native items

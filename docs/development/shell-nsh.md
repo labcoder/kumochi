@@ -4226,7 +4226,8 @@ Read at the pin, in `nsh-platform-windows/src/app.rs` and what it calls:
 NativeShell's update, network, web view, media and JS features are off, and `deny.toml` bans
 them: its `[[bans.features]]` entries fail `cargo deny check` if `nsh-platform-windows`'s
 `net`, `updater`, `websocket`, `webview`, `dev`, `js` or `media`, `nsh-core`'s `updater`,
-`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. With
+`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. The
+Windows backend's `video` is on ([Videos](#videos)). With
 them off, this root asks for no connection: the engine gets no network, the updater serves only
 JS apps, `nsh_engine::updates::launch` is called only by NativeShell's packaged runners, and only
 the `updater` feature's code can leave work to run at exit.
@@ -4241,6 +4242,54 @@ three under `app_capabilities()` on Windows and macOS and expect no source, besi
 declares nothing and loads them. On the Mac that refusal is the only guard (the macOS backend has
 no features to turn the loading code off; see the pin below), so a change that grants a host turns
 that test red.
+
+## Videos
+
+Nothing in the shell shows a video yet. The backends can play one local MP4 inside this process,
+from a file the shell already opened: `video_file(VideoFile)`. A string source, path or URL, is
+still refused, because the root's capabilities grant no file or host.
+
+```mermaid
+flowchart LR
+    F["an open File"] --> V["VideoFile::mp4: starts with an ftyp box?"]
+    V --> E["video_file(..)"]
+    E --> W["Windows: a stream only the MP4 reader can read"] --> MF["Media Foundation's media engine"]
+    E --> M["Mac: a resource loader for a made-up address"] --> AV["AVFoundation's player"]
+```
+
+- **One file.** The player gets the open handle's bytes and no path, so there is no file or folder
+  to grant. `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it
+  is the local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go
+  of the file too, though its last frame may still show for a removal animation; a system thread
+  that is mid-read keeps it until that read ends.
+- **Its first length.** Each read names its own place in the file and stops at the length the file
+  had when it was opened. A file cut short while it plays ends early on Windows and fails on the Mac.
+- **Only the MP4 reader, on Windows.** `VideoFile::mp4` refuses a file that doesn't start with an
+  `ftyp` box that fits in it, but anything may follow that box. Media Foundation's engine offers a
+  file its MP4 reader refuses to every other reader on the machine, and nothing here checks what
+  those do with a file. So `video/open_file.rs` gives the engine an extension that asks for the reader
+  registered for MP4s and no other, and the stream gives its bytes only to that one. The engine still
+  loads its other readers for a file the MP4 reader refuses (`mfasfsrcsnk`, `mfds`, `mfmkvsrcsnk`,
+  `mfmpeg2srcsnk`, `mfnetsrc` and `mfsrcsnk` on Windows 11). Each is refused at its first read, and
+  can learn only the file's length.
+- **No other file or address.** An MP4 can say that its pictures are elsewhere. Microsoft documents
+  that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
+  crafted files and watches both the address and the file they name, after controls that show each
+  would be seen, and that a clip with the same box beside its own pictures plays. On the Mac the
+  asset forbids every such reference, and isn't used unless AVFoundation confirms it. `cargo test
+  -p nsh-platform-macos --lib native::open_file` loads an open file that way without a window.
+- **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
+  videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
+  else. `media` stays banned.
+- **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
+  `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
+
+**The risk.** The system's decoders run in the shell's process with the user's rights, and they are
+large native code reading a file someone else may have made. A bug in one could crash Kumochi or
+run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
+decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
+user installed for these formats may be used as in any other player. Moving playback into a contained
+process would need its own window and sound path.
 
 ## The NativeShell pin
 
@@ -4266,7 +4315,7 @@ features off and `shader` on. It's a macOS dependency: the Mac backend runs its 
 Mac's tests lay out text with Core Text (`platform::TextEngine`, the platform's engine in headless
 tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
-`webview` or `media` features: its URL-loading, web view and media code is always compiled. A
+`webview`, `video` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
 network host, so keep them that way. It's carried under `vendor/` too (below). Its patch
 runs the backend's four SVG image tests only with the `svg` feature, as the Windows backend's are.
@@ -4519,6 +4568,15 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
+
+On macOS `NshView::set_content_frame` clips a retained text picture when its layer shrinks.
+An old line can still reach the next paragraph from above the viewport or the next column
+from the left. A frame change alone need not mark the text stale, and clearing the stale mark
+only requests a redraw. Installing a matching raster or finishing a synchronous draw removes
+the clip. If the same lines fit a narrower box, the mounter can remove it without repainting:
+it checks after all changes in the batch have marked the text stale, requested a draw or
+installed the new picture. During a window drag the frame can arrive after that check, so the
+mounter checks again when it places the waiting view. Ordinary text scrolls without a clip.
 
 The macOS patch also turns AppKit's own window animation off for each of the app's windows the
 backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,

@@ -299,8 +299,9 @@ semantic admission still refuses them.
   decodes but must meet this rule if admitted again. The restriction does not make a label
   trustworthy. A box target is the only position a screen scene holds.
 - **New model steps.** Before admission, `screen::drop_authored_style` drops a highlight's `pad`
-  and `opacity` and a callout's `opacity`, whatever their value, so the marks take the designer
-  defaults as if the model had left the fields out. This applies to new steps in complete and
+  and `opacity` and a callout's `opacity`, `at` and `in`, whatever their value, so the marks take
+  the designer defaults, and labels the usual place beside their target, as if the model had left
+  the fields out. This applies to new steps in complete and
   streamed Screen calls, including continuations. Layout, storage and the shell get the step
   without them. Ordinary drawings keep the fields, and old records replay with theirs.
 - **Dressing** (`layout::screen`). Chrome is sized in logical pixels: the stamp gives
