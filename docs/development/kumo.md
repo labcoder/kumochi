@@ -237,7 +237,8 @@ sequenceDiagram
   be watched isn't offered.
 - **Always readable.** The label hangs under him, or goes over his head where the work area ends
   too soon below, and it is cut to that work area at the sides (`hung` in `ui/kumo/away.rs`). So a
-  window whose label was drawn is one the person could read.
+  window whose label was drawn is one the person could read. A title bar that reaches onto another
+  display takes him only on the part on the window's own (`seat_target`).
 - **Asked from inside.** A native call can deliver a watch's notice or a pointer message from
   within itself. Both only join a queue, which the call further up serves in order.
 - The label is screen text: it is drawn, its `Debug` prints a length, and nothing logs it.

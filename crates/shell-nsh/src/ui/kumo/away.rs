@@ -376,7 +376,7 @@ fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -
         (floor - HEAD * body.width - gap - height).max(0.0)
     };
     let left = left.max(foot - width / 2.0);
-    let width = right.min(foot + width / 2.0) - left;
+    let width = (right.min(foot + width / 2.0) - left).max(0.0);
     [left, top, width, height].map(|side| (side / here) as f32)
 }
 
