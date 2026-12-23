@@ -4570,6 +4570,15 @@ use, so Cargo runs its unit tests from the workspace. The tray tests run only on
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
+On macOS `NshView::set_content_frame` clips a retained text picture when its layer shrinks.
+An old line can still reach the next paragraph from above the viewport or the next column
+from the left. A frame change alone need not mark the text stale, and clearing the stale mark
+only requests a redraw. Installing a matching raster or finishing a synchronous draw removes
+the clip. If the same lines fit a narrower box, the mounter can remove it without repainting:
+it checks after all changes in the batch have marked the text stale, requested a draw or
+installed the new picture. During a window drag the frame can arrive after that check, so the
+mounter checks again when it places the waiting view. Ordinary text scrolls without a clip.
+
 The macOS patch also turns AppKit's own window animation off for each of the app's windows the
 backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,
 OSC-1794). An overlay's own panel (`popup.rs`) keeps AppKit's default, which wasn't measured.
