@@ -31,7 +31,9 @@ use objc2_foundation::{NSDate, NSTimer};
 
 use super::desktop::{DisplayWatch, Observer, screens};
 use crate::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchError, WatchGen};
-use crate::platform::mac_host::{Follow, Listed, REST, Shown, facts, ours_above, shown, under};
+use crate::platform::mac_host::{
+    Follow, Listed, Mouse, REST, Shown, facts, ours_above, shown, under,
+};
 use crate::presence::desktop::Desktop;
 
 /// Looks a second while a window may be changing, on a screen that doesn't say its own rate.
@@ -80,7 +82,9 @@ pub(crate) fn read(id: HostId) -> Option<Reading> {
 /// [`REST`] while nothing changes, and at the main screen's rate while a mouse button is
 /// down and for half a second after a press, a new front app, a Space change or a change told.
 /// A change of the displays is told as a move too, since the facts read of the same bounds
-/// change with them. Fails closed off the main thread or when the window isn't listed now.
+/// change with them. A change of size with no button down is the system animating the window,
+/// and is told once it settles. Fails closed off the main thread or when the window isn't
+/// listed now.
 // shortcut: a window moved or raised by the keyboard or another app is seen up to `REST` late,
 // and a dragged one trails by a frame; a notice per move needs Accessibility.
 pub(crate) fn watch_host(
@@ -104,10 +108,15 @@ pub(crate) fn watch_host(
         let now = Instant::now();
         // The borrow ends before the listener runs, so it may drop this watch.
         let (seen, over) = looked(id).unzip();
+        let mouse = if NSEvent::pressedMouseButtons() == 0 {
+            Mouse::Up
+        } else {
+            Mouse::Down
+        };
         let told = looking
             .borrow_mut()
-            .poll(seen.as_ref(), over.flatten(), now);
-        if NSEvent::pressedMouseButtons() != 0 || looking.borrow().lively(now) {
+            .poll(seen.as_ref(), over.flatten(), mouse, now);
+        if mouse == Mouse::Down || looking.borrow().lively(now) {
             // SAFETY: the run loop hands the block its own live timer.
             let timer = unsafe { timer.as_ref() };
             timer.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(frame));

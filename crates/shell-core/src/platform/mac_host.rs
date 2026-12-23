@@ -183,6 +183,35 @@ fn pixel(value: f64) -> Option<i32> {
 /// change.
 const LIVELY: Duration = Duration::from_millis(500);
 
+/// How long a window's bounds must stay the same before a change of size nobody's hand made is
+/// over. The system moves an animating window in steps up to 33 ms apart on macOS 26.5
+/// (measured), so two equal looks in a row aren't enough.
+const SETTLE: Duration = Duration::from_millis(100);
+/// How long a window may keep changing size on its own before it's followed again: no system
+/// animation lasts that long, so it's an app resizing itself.
+const HOLD_LIMIT: Duration = Duration::from_secs(1);
+
+/// Whether a mouse button is down at a look: a hand may be moving or resizing the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mouse {
+    Up,
+    Down,
+}
+
+/// How a watch treats the changes of a window that stays on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pace {
+    /// Each change is told.
+    Following,
+    /// Its size is changing with no mouse button down, since `since`: the system is animating
+    /// it into the Dock, a tile or a zoom. Nothing is told until its bounds have stayed the
+    /// same since `still` for [`SETTLE`], so he never rides the animation.
+    Holding { since: Instant, still: Instant },
+    /// It kept changing for [`HOLD_LIMIT`]: each change is told again, and nothing is held
+    /// until its bounds have stayed the same since `still` for [`SETTLE`].
+    Restless { still: Instant },
+}
+
 /// What a watch last saw of its window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sight {
@@ -204,10 +233,11 @@ enum Sight {
 ///
 /// A perch can last hours, so a still window is looked at only [`REST`] apart. The watch looks
 /// at the display's rate for [`LIVELY`] after a press, a new front app, a Space change or a
-/// change it told, and while a mouse button stays down.
+/// change it told, and while a mouse button stays down or a change of size is held.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Follow {
     sight: Sight,
+    pace: Pace,
     /// The nearest window of ours in front of it when last seen on screen.
     above: Option<u32>,
     space: Option<Instant>,
@@ -235,6 +265,7 @@ impl Follow {
                     excused: false,
                 }
             },
+            pace: Pace::Following,
             above,
             space: None,
             lively: None,
@@ -249,7 +280,7 @@ impl Follow {
     /// Whether the next look comes at the display's rate rather than after [`REST`]. A held
     /// mouse button, which is how a window is dragged, asks for that rate too; the watch reads it.
     pub(crate) fn lively(&self, now: Instant) -> bool {
-        self.lively.is_some_and(|until| now < until)
+        self.pace != Pace::Following || self.lively.is_some_and(|until| now < until)
     }
 
     /// The active Space changed. It explains a window that left the screen only inside the
@@ -272,26 +303,30 @@ impl Follow {
     }
 
     /// One poll: `seen` is the window's entry now, none once it's unlisted or another process's,
-    /// and `above` the nearest window of ours in front of it. A change of either is told as a
-    /// move: the host came forward over ours, or ours is in front of it again.
-    #[expect(
-        clippy::float_cmp,
-        reason = "both are the list's own numbers, so any difference is a move"
-    )]
+    /// `above` the nearest window of ours in front of it, and `mouse` whether a button is down.
+    /// A change of its bounds or of `above` is told as a move: it moved, the host came
+    /// forward over ours, or ours is in front of it again. A change of size with no button down
+    /// is held back until it settles, and one that leaves the list is gone at once.
     pub(crate) fn poll(
         &mut self,
         seen: Option<&Listed>,
         above: Option<u32>,
+        mouse: Mouse,
         now: Instant,
     ) -> Option<HostChange> {
         let restacked = std::mem::replace(&mut self.above, above) != above;
         let (sight, told) = match (self.sight, seen) {
             (Sight::Gone, _) => return None,
             (_, None) => (Sight::Gone, Some(HostChange::Gone)),
-            (Sight::On(before), Some(window)) if window.on_screen => (
-                Sight::On(window.bounds),
-                (restacked || before != window.bounds).then_some(HostChange::Moved),
-            ),
+            (Sight::On(before), Some(window)) if window.on_screen => {
+                let moved = self.paced(before, window.bounds, mouse, now);
+                // A hold keeps a change of order back too; its end is always told.
+                let restacked = restacked && !matches!(self.pace, Pace::Holding { .. });
+                (
+                    Sight::On(window.bounds),
+                    moved.or(restacked.then_some(HostChange::Moved)),
+                )
+            }
             (Sight::Off { .. }, Some(window)) if window.on_screen => {
                 (Sight::On(window.bounds), Some(HostChange::Moved))
             }
@@ -312,11 +347,77 @@ impl Follow {
                 }
             }
         };
+        if !matches!((self.sight, sight), (Sight::On(_), Sight::On(_))) {
+            self.pace = Pace::Following;
+        }
         self.sight = sight;
         if told.is_some() {
             self.stir(now);
         }
         told
+    }
+
+    /// What a look tells of a window that stayed on screen, from `before` to `after`. The
+    /// system animates a window into the Dock, a tile or a zoom by changing its size with no
+    /// button down; following that would carry him along, so it's held until the bounds settle
+    /// and then told once. A hand on the mouse resizes it for real, and ends any hold.
+    #[expect(
+        clippy::float_cmp,
+        reason = "both are the list's own numbers, so any difference is a change"
+    )]
+    fn paced(
+        &mut self,
+        before: [f64; 4],
+        after: [f64; 4],
+        mouse: Mouse,
+        now: Instant,
+    ) -> Option<HostChange> {
+        let moved = before != after;
+        let pressed = mouse == Mouse::Down;
+        let since = |at: Instant| now.saturating_duration_since(at);
+        let still_since = |still: Instant| if moved { now } else { still };
+        let (pace, told) = match self.pace {
+            Pace::Holding { .. } if pressed => (Pace::Following, true),
+            Pace::Restless { .. } if pressed => (Pace::Following, moved),
+            Pace::Following if before[2..] != after[2..] && !pressed => (
+                Pace::Holding {
+                    since: now,
+                    still: now,
+                },
+                false,
+            ),
+            Pace::Following => (Pace::Following, moved),
+            Pace::Holding {
+                since: began,
+                still,
+            } => {
+                let still = still_since(still);
+                if since(still) >= SETTLE {
+                    (Pace::Following, true)
+                } else if since(began) >= HOLD_LIMIT {
+                    (Pace::Restless { still }, true)
+                } else {
+                    (
+                        Pace::Holding {
+                            since: began,
+                            still,
+                        },
+                        false,
+                    )
+                }
+            }
+            Pace::Restless { still } => {
+                let still = still_since(still);
+                let pace = if since(still) >= SETTLE {
+                    Pace::Following
+                } else {
+                    Pace::Restless { still }
+                };
+                (pace, moved)
+            }
+        };
+        self.pace = pace;
+        told.then_some(HostChange::Moved)
     }
 }
 
@@ -324,7 +425,10 @@ impl Follow {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Follow, LIVELY, Listed, SPACE_GRACE, Shown, facts, ours_above, shown, under};
+    use super::{
+        Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, ours_above,
+        shown, under,
+    };
     use crate::platform::host::{Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
 
@@ -528,7 +632,8 @@ mod tests {
         let raised = [button, host, other, ours];
         let covered = [other, button, host, ours];
         let mut follow = Follow::new(&host, ours_above(&placed, 4, 7), start);
-        let mut look = |list: &[Listed]| follow.poll(Some(&host), ours_above(list, 4, 7), start);
+        let mut look =
+            |list: &[Listed]| follow.poll(Some(&host), ours_above(list, 4, 7), Mouse::Up, start);
         assert_eq!(look(&placed), None);
         assert_eq!(look(&raised), Some(HostChange::Moved), "ours is under it");
         assert_eq!(look(&raised), None, "told once");
@@ -544,24 +649,28 @@ mod tests {
         let start = Instant::now();
         let still = window(4, 9, 0, AT);
         let mut follow = Follow::new(&still, Some(2), start);
-        assert_eq!(follow.poll(Some(&still), Some(2), start), None);
+        assert_eq!(follow.poll(Some(&still), Some(2), Mouse::Up, start), None);
         assert_eq!(
-            follow.poll(Some(&still), None, start),
+            follow.poll(Some(&still), None, Mouse::Up, start),
             Some(HostChange::Moved),
             "the host came forward"
         );
-        assert_eq!(follow.poll(Some(&still), None, start), None, "told once");
         assert_eq!(
-            follow.poll(Some(&still), Some(2), start),
+            follow.poll(Some(&still), None, Mouse::Up, start),
+            None,
+            "told once"
+        );
+        assert_eq!(
+            follow.poll(Some(&still), Some(2), Mouse::Up, start),
             Some(HostChange::Moved),
             "ours is back above it"
         );
         assert_eq!(
-            follow.poll(Some(&still), Some(5), start),
+            follow.poll(Some(&still), Some(5), Mouse::Up, start),
             Some(HostChange::Moved),
             "another window of ours is the nearest now"
         );
-        assert_eq!(follow.poll(Some(&still), Some(5), start), None);
+        assert_eq!(follow.poll(Some(&still), Some(5), Mouse::Up, start), None);
     }
 
     /// A window sliding off with its Space is still listed and on screen for a moment, with its
@@ -623,16 +732,23 @@ mod tests {
         let mut follow = follow(start);
         let still = window(4, 9, 0, AT);
         let moved = window(4, 9, 0, [11.0, 20.0, 300.0, 200.0]);
-        assert_eq!(follow.poll(Some(&still), None, start), None);
+        assert_eq!(follow.poll(Some(&still), None, Mouse::Up, start), None);
         assert_eq!(
-            follow.poll(Some(&moved), None, start),
+            follow.poll(Some(&moved), None, Mouse::Up, start),
             Some(HostChange::Moved)
         );
-        assert_eq!(follow.poll(Some(&moved), None, start), None, "told once");
-        assert_eq!(follow.poll(None, None, start), Some(HostChange::Gone));
-        assert_eq!(follow.poll(None, None, start), None, "told once");
         assert_eq!(
-            follow.poll(Some(&still), None, start),
+            follow.poll(Some(&moved), None, Mouse::Up, start),
+            None,
+            "told once"
+        );
+        assert_eq!(
+            follow.poll(None, None, Mouse::Up, start),
+            Some(HostChange::Gone)
+        );
+        assert_eq!(follow.poll(None, None, Mouse::Up, start), None, "told once");
+        assert_eq!(
+            follow.poll(Some(&still), None, Mouse::Up, start),
             None,
             "a number seen again after it was gone is another window"
         );
@@ -654,11 +770,14 @@ mod tests {
         spaced.space_changed(start);
         assert!(spaced.lively(last));
         let mut moving = self::follow(start);
-        assert_eq!(moving.poll(Some(&window(4, 9, 0, AT)), None, start), None);
+        assert_eq!(
+            moving.poll(Some(&window(4, 9, 0, AT)), None, Mouse::Up, start),
+            None
+        );
         assert!(!moving.lively(start), "a look that saw nothing");
         let moved = window(4, 9, 0, [11.0, 20.0, 300.0, 200.0]);
         assert_eq!(
-            moving.poll(Some(&moved), None, start),
+            moving.poll(Some(&moved), None, Mouse::Up, start),
             Some(HostChange::Moved)
         );
         assert!(moving.lively(last));
@@ -676,16 +795,19 @@ mod tests {
             ..window(4, 9, 0, AT)
         };
         assert_eq!(
-            follow.poll(Some(&off), None, start),
+            follow.poll(Some(&off), None, Mouse::Up, start),
             Some(HostChange::Moved)
         );
         let before = start + SPACE_GRACE.saturating_sub(Duration::from_millis(1));
-        assert_eq!(follow.poll(Some(&off), None, before), None);
+        assert_eq!(follow.poll(Some(&off), None, Mouse::Up, before), None);
         assert_eq!(
-            follow.poll(Some(&off), None, start + SPACE_GRACE),
+            follow.poll(Some(&off), None, Mouse::Up, start + SPACE_GRACE),
             Some(HostChange::Gone)
         );
-        assert_eq!(follow.poll(Some(&off), None, start + SPACE_GRACE * 2), None);
+        assert_eq!(
+            follow.poll(Some(&off), None, Mouse::Up, start + SPACE_GRACE * 2),
+            None
+        );
     }
 
     /// A Space change heard just before or just after the window left keeps the watch: it's
@@ -704,15 +826,19 @@ mod tests {
                 follow.space_changed(start);
             }
             assert_eq!(
-                follow.poll(Some(&off), None, start),
+                follow.poll(Some(&off), None, Mouse::Up, start),
                 Some(HostChange::Moved)
             );
             if !notice_first {
                 follow.space_changed(start + SPACE_GRACE / 2);
             }
-            assert_eq!(follow.poll(Some(&off), None, later), None, "{notice_first}");
             assert_eq!(
-                follow.poll(Some(&window(4, 9, 0, AT)), None, later),
+                follow.poll(Some(&off), None, Mouse::Up, later),
+                None,
+                "{notice_first}"
+            );
+            assert_eq!(
+                follow.poll(Some(&window(4, 9, 0, AT)), None, Mouse::Up, later),
                 Some(HostChange::Moved),
                 "{notice_first}"
             );
@@ -720,9 +846,12 @@ mod tests {
         let mut stale = follow(start);
         stale.space_changed(start);
         let left = start + SPACE_GRACE;
-        assert_eq!(stale.poll(Some(&off), None, left), Some(HostChange::Moved));
         assert_eq!(
-            stale.poll(Some(&off), None, left + SPACE_GRACE),
+            stale.poll(Some(&off), None, Mouse::Up, left),
+            Some(HostChange::Moved)
+        );
+        assert_eq!(
+            stale.poll(Some(&off), None, Mouse::Up, left + SPACE_GRACE),
             Some(HostChange::Gone),
             "a Space change a whole grace earlier explains nothing"
         );
@@ -742,7 +871,10 @@ mod tests {
             Some(HostChange::Moved),
             "each change is told"
         );
-        assert_eq!(follow.poll(None, None, start), Some(HostChange::Gone));
+        assert_eq!(
+            follow.poll(None, None, Mouse::Up, start),
+            Some(HostChange::Gone)
+        );
         assert_eq!(follow.displays_changed(start), None);
     }
 
@@ -763,34 +895,167 @@ mod tests {
         let left = |start| {
             let mut follow = follow(start);
             assert_eq!(
-                follow.poll(Some(&off), None, start),
+                follow.poll(Some(&off), None, Mouse::Up, start),
                 Some(HostChange::Moved)
             );
             follow
         };
         let mut late = left(start);
-        assert_eq!(late.poll(Some(&off), None, before), None);
+        assert_eq!(late.poll(Some(&off), None, Mouse::Up, before), None);
         late.space_changed(end + tick * 50);
         assert_eq!(
-            late.poll(Some(&off), None, end + tick * 250),
+            late.poll(Some(&off), None, Mouse::Up, end + tick * 250),
             Some(HostChange::Gone),
             "no look came between the grace's end and the notice"
         );
         let mut edge = left(start);
         edge.space_changed(end);
-        assert_eq!(edge.poll(Some(&off), None, end), Some(HostChange::Gone));
+        assert_eq!(
+            edge.poll(Some(&off), None, Mouse::Up, end),
+            Some(HostChange::Gone)
+        );
         let mut inside = left(start);
         inside.space_changed(before);
         assert_eq!(
-            inside.poll(Some(&off), None, end + SPACE_GRACE * 4),
+            inside.poll(Some(&off), None, Mouse::Up, end + SPACE_GRACE * 4),
             None,
             "heard in time"
         );
         let mut armed = Follow::new(&off, None, start);
-        assert_eq!(armed.poll(Some(&off), None, before), None);
-        assert_eq!(armed.poll(Some(&off), None, end), Some(HostChange::Gone));
+        assert_eq!(armed.poll(Some(&off), None, Mouse::Up, before), None);
+        assert_eq!(
+            armed.poll(Some(&off), None, Mouse::Up, end),
+            Some(HostChange::Gone)
+        );
         let mut explained = Follow::new(&off, None, start);
         explained.space_changed(start + tick);
-        assert_eq!(explained.poll(Some(&off), None, end + SPACE_GRACE), None);
+        assert_eq!(
+            explained.poll(Some(&off), None, Mouse::Up, end + SPACE_GRACE),
+            None
+        );
+    }
+
+    fn sized(left: f64, width: f64) -> Listed {
+        window(4, 9, 0, [left, 20.0, width, 200.0])
+    }
+
+    /// A minimize: the window shrinks toward the Dock in steps with no button down, then
+    /// leaves the list. Nothing is told while it shrinks, so he doesn't ride it down, the looks
+    /// stay fast, and he's sent home the moment it's unlisted.
+    /// Mutations: never hold; a hold doesn't keep the looks fast.
+    #[test]
+    fn a_window_shrinking_into_the_dock_is_held_and_then_gone() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut follow = Follow::new(&sized(10.0, 300.0), None, start);
+        for (at, width) in [
+            (17, 280.0),
+            (46, 240.0),
+            (58, 190.0),
+            (88, 120.0),
+            (300, 40.0),
+        ] {
+            assert_eq!(
+                follow.poll(Some(&sized(10.0, width)), None, Mouse::Up, start + ms(at)),
+                None,
+                "{at}"
+            );
+        }
+        assert!(follow.lively(start + ms(300)), "held, so still looked at");
+        assert_eq!(
+            follow.poll(None, None, Mouse::Up, start + ms(310)),
+            Some(HostChange::Gone)
+        );
+    }
+
+    /// A tile or zoom: the window changes size in steps up to 30 ms apart, and looks between
+    /// two steps see the same bounds. Nothing is told until the bounds have been the same for
+    /// the settle time; then one move is told and the window is followed again.
+    /// Mutations: settle on two equal looks; settle one tick early; never settle.
+    #[test]
+    fn a_window_that_settles_into_a_tile_is_told_once_it_is_still() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut follow = Follow::new(&sized(10.0, 300.0), None, start);
+        let mut look = |left, width, at| {
+            follow.poll(Some(&sized(left, width)), None, Mouse::Up, start + ms(at))
+        };
+        assert_eq!(look(10.0, 400.0, 10), None);
+        assert_eq!(
+            look(10.0, 400.0, 18),
+            None,
+            "the same bounds between two steps"
+        );
+        assert_eq!(look(5.0, 500.0, 40), None);
+        assert_eq!(look(0.0, 720.0, 70), None, "the last step");
+        assert_eq!(look(0.0, 720.0, 78), None);
+        let settled = 70 + u64::try_from(SETTLE.as_millis()).expect("fits");
+        assert_eq!(look(0.0, 720.0, settled - 1), None);
+        assert_eq!(look(0.0, 720.0, settled), Some(HostChange::Moved));
+        assert_eq!(look(0.0, 720.0, settled + 8), None, "told once");
+        assert_eq!(
+            look(40.0, 720.0, settled + 300),
+            Some(HostChange::Moved),
+            "a move with no change of size is followed as before"
+        );
+    }
+
+    /// A window that keeps resizing itself isn't held past the limit: it's told then, each
+    /// change after it is told, and only once it has been still can a change be held again.
+    /// Mutations: no limit; the limit one tick early; hold again straight after the limit.
+    #[test]
+    fn a_window_still_changing_after_the_limit_is_followed_again() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let limit = u64::try_from(HOLD_LIMIT.as_millis()).expect("fits");
+        let mut follow = Follow::new(&sized(10.0, 300.0), None, start);
+        let mut width = 300.0;
+        let mut look = |grow: f64, at| {
+            width += grow;
+            follow.poll(Some(&sized(10.0, width)), None, Mouse::Up, start + ms(at))
+        };
+        for at in (0..limit).step_by(50) {
+            assert_eq!(look(1.0, at), None, "{at}");
+        }
+        assert_eq!(look(1.0, limit - 1), None);
+        assert_eq!(look(1.0, limit), Some(HostChange::Moved), "the limit");
+        assert_eq!(look(1.0, limit + 50), Some(HostChange::Moved));
+        assert_eq!(look(0.0, limit + 60), None, "nothing changed");
+        assert_eq!(look(1.0, limit + 100), Some(HostChange::Moved));
+        let still = limit + 100 + u64::try_from(SETTLE.as_millis()).expect("fits");
+        assert_eq!(look(0.0, still), None, "still at last");
+        assert_eq!(look(1.0, still + 10), None, "so a new change is held");
+    }
+
+    /// A resize by hand has a button down: every step is told, and nothing is held. A press
+    /// during a hold ends it at once.
+    /// Mutations: hold with a button down; a press doesn't end a hold.
+    #[test]
+    fn a_resize_by_hand_is_followed_and_a_press_ends_a_hold() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut dragged = Follow::new(&sized(10.0, 300.0), None, start);
+        for (at, width) in [(8, 310.0), (16, 330.0), (24, 360.0)] {
+            assert_eq!(
+                dragged.poll(Some(&sized(10.0, width)), None, Mouse::Down, start + ms(at)),
+                Some(HostChange::Moved),
+                "{at}"
+            );
+        }
+        let mut held = Follow::new(&sized(10.0, 300.0), None, start);
+        let grown = sized(10.0, 400.0);
+        assert_eq!(
+            held.poll(Some(&grown), None, Mouse::Up, start + ms(8)),
+            None
+        );
+        assert_eq!(
+            held.poll(Some(&grown), None, Mouse::Down, start + ms(16)),
+            Some(HostChange::Moved),
+            "the press"
+        );
+        assert_eq!(
+            held.poll(Some(&sized(10.0, 420.0)), None, Mouse::Down, start + ms(24)),
+            Some(HostChange::Moved)
+        );
     }
 }

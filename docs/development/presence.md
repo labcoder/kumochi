@@ -1314,7 +1314,14 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   of an app hidden with Command-H, so each is `Gone` at the first look that finds it unlisted,
   with no second wait. A hidden app's windows leave within 20 ms (measured). A closing or
   minimizing window stays listed for about 0.3 s while the system fades or shrinks it
-  (measured), and its changing bounds are told as `Moved` until it leaves.
+  (measured). So that he doesn't ride it into the Dock, a change of size with no mouse button
+  down is held: the watch tells nothing until the bounds have been the same for 100 ms, then
+  tells one `Moved`, and a window that leaves the list meanwhile is `Gone` at once. He stays
+  where he sat until then, and the same covers a window sliding into a tile or a zoom. The
+  system's steps are up to 33 ms apart (measured), so two equal looks aren't enough. A window
+  still changing after 1 second is an app resizing itself: it's told and followed again, and
+  nothing is held until it has been still for 100 ms. A resize by hand has a button down and
+  is followed step by step, and a press during a hold ends it.
   While a Space slides away its windows are still on screen for a moment with their title
   bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
   gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
