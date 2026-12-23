@@ -126,7 +126,7 @@ fn fixture_list(
 ) -> impl IntoElement {
     let visit = signal(None::<Visit>);
     effect(move || visit.set(active().then(|| Visit::new(host))));
-    content(
+    let (history, recovery) = content(
         conversation,
         field,
         active,
@@ -135,11 +135,15 @@ fn fixture_list(
             inputs.try_send(input).expect("mounted input receiver");
         },
         move || connections.set(connections.get() + 1),
-        Moves {
-            manage_usage: computed(|| true),
-            pick_model: computed(move || picks.get()),
-        },
-    )
+        (
+            Moves {
+                manage_usage: computed(|| true),
+                pick_model: computed(move || picks.get()),
+            },
+            || false,
+        ),
+    );
+    view().size_full().flex_col().child(history).child(recovery)
 }
 
 impl Component for App {

@@ -93,7 +93,7 @@ fn assemble(
     let runs = runs(snapshot, items, turn.run)?;
     let (current, older) = runs.split_last().ok_or(BuildError::NoTurn)?;
 
-    let tools = tools(run.origin);
+    let tools = crate::dispatch::fit_draw(tools(run.origin), run.choice.as_ref());
     let instructions = turn_instructions(run, &tools);
     let mut sources = BTreeSet::from([turn.thread]);
     let summary = summary.map(|summary| summary_item(summary.first, summary.last, &summary.text));

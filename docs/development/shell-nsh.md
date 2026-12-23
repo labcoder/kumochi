@@ -2075,7 +2075,20 @@ state and its press both read the current Connections projection, so a press bef
 bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
-Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
+It scrolls above the pinned message box when there's room for its action and the box's minimum
+height. Below that, the card and the same mounted editor scroll in one viewport. The space below
+the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the viewport to the box. The footer also reveals an already focused editor when the dock
+admits it or the shared scroll range changes, including when the recovery card returns after the
+editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
+the same box. The header and virtual history stay outside that viewport, and the editor's top
+focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
+automatically revealing the editor: its start comes into view on arrival and when the footers
+switch between shared and separate scrolling. The editor can sit partly out of view while that
+warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
+wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
