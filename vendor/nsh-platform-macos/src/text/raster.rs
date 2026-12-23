@@ -1,4 +1,4 @@
-// Modified for Kumochi: share the detached fixture and test shrinking text (docs/development/shell-nsh.md).
+// Modified for Kumochi: share the detached fixture and release the old picture's clip (docs/development/shell-nsh.md).
 //! Texts painted off the main thread.
 //!
 //! A content layer drawn by its delegate (`drawLayer:inContext:`) is drawn
@@ -1365,6 +1365,9 @@ pub(super) fn show(layer: &CALayer, raster: &Raster) -> bool {
     }
     // SAFETY: an IOSurface is a valid `contents` object.
     unsafe { layer.setContents(Some(&object)) };
+    if layer.masksToBounds() {
+        layer.setMasksToBounds(false);
+    }
     true
 }
 
@@ -2600,6 +2603,7 @@ pub(super) mod tests {
         let text = mounted_view(&surface, 701);
         let layer = text.shown_layer().expect("the text layer");
         let viewport = layer.superlayer().expect("the viewport");
+        assert!(!layer.masksToBounds(), "ordinary text needs no clip");
         assert!(
             alpha_before(&layer_pixels(&viewport), 70),
             "the last line shows"
@@ -2623,6 +2627,39 @@ pub(super) mod tests {
         let pixels = layer_pixels(&viewport);
         assert!(!alpha_before(&pixels, 70));
         assert!(alpha_from(&pixels, 90), "the replacement shows on return");
+        assert!(!layer.masksToBounds(), "the redraw retired the old picture");
+    }
+
+    #[test]
+    fn a_frame_only_shrink_clips_the_old_picture_until_the_new_raster_arrives() {
+        let _guard = detached_views_lock();
+        let engine = CoreTextEngine::default();
+        let surface = mounted_surface();
+        let mut state = State::default();
+        let mut items = Vec::from(create_and_insert(703, 0.0, 0.0, 180.0, 32.0));
+        items.push(positioned_text_item(&engine, 703, "old", 96.0));
+        submit(&surface, &MountBatch { items }, &mut state);
+        let text = mounted_view(&surface, 703);
+        let layer = text.shown_layer().expect("the text layer");
+        let viewport = layer.superlayer().expect("the viewport");
+        assert!(alpha_from(&layer_pixels(&viewport), 90));
+
+        for width in [60.0, 80.0] {
+            let items = vec![frame_item(703, 0.0, 0.0, width, 32.0)];
+            submit(&surface, &MountBatch { items }, &mut state);
+            assert!(!text.is_stale(), "only the frame changed");
+            assert!(!alpha_from(&layer_pixels(&viewport), 90));
+        }
+
+        let items = vec![
+            frame_item(703, 0.0, 0.0, 180.0, 32.0),
+            positioned_text_item(&engine, 703, "new", 4.0),
+        ];
+        submit(&surface, &MountBatch { items }, &mut state);
+        let pixels = layer_pixels(&viewport);
+        assert!(alpha_before(&pixels, 70));
+        assert!(!alpha_from(&pixels, 90));
+        assert!(!layer.masksToBounds(), "the fresh raster needs no clip");
     }
 
     /// A hidden text already marked stale keeps its new text and layout but

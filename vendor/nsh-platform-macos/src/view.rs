@@ -791,6 +791,8 @@ define_class!(
                 if desired != asynchronous {
                     layer.setDrawsAsynchronously(desired);
                 }
+            } else if state.text.is_some() && layer.masksToBounds() {
+                layer.setMasksToBounds(false);
             }
         }
 
@@ -3347,7 +3349,6 @@ impl NshView {
         // made when it is inserted, before its text comes.
         if self.kind() == ViewKind::Text || self.state().text.is_some() {
             layer.setContentsGravity(unsafe { kCAGravityBottomLeft });
-            layer.setMasksToBounds(true);
         }
         // The same density a sharpening walk would give it, capped by its
         // size: views that mount while an ancestor is scaled (cards while
@@ -3374,6 +3375,12 @@ impl NshView {
 
     /// Puts its content layer at `bounds` ([`NshView::content_frame`]).
     fn set_content_frame(&self, layer: &CALayer, bounds: CGRect) {
+        if self.state().text.is_some() {
+            let old = layer.bounds().size;
+            if bounds.size.height < old.height || bounds.size.width < old.width {
+                layer.setMasksToBounds(true);
+            }
+        }
         if self.is_leaf_layer() {
             layer.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
         } else {
