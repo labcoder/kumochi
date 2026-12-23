@@ -422,7 +422,7 @@ impl Tail {
             live.c.live.get();
             live.with_part(|source| self.update(prior, source, &cursor))
         })
-        .native_id(&format!(
+        .native_id(format!(
             "nsh:append:{epoch}:{}:{}:{}:{}",
             thread.0, live.run.0, live.part, self.start
         ))

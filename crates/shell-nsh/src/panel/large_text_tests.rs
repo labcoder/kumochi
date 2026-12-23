@@ -1258,6 +1258,7 @@ fn a_long_name_is_cut_beside_its_buttons_at_any_text_size() {
                     title: LONG_NAME.into(),
                     group: Some(Group::Done),
                     stopped: None,
+                    app: None,
                 };
                 state.show_tasks(tasks(Pending::None, open));
                 on(Tab::Tasks, state)

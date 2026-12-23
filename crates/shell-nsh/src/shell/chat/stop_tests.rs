@@ -23,7 +23,7 @@ impl Opened {
     }
 }
 
-fn typed_state(run: u64, turn: u32, phase: Phase) -> LinkEvent {
+pub(super) fn typed_state(run: u64, turn: u32, phase: Phase) -> LinkEvent {
     LinkEvent::RunState {
         generation: 1,
         run: RunId(run),

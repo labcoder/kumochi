@@ -1768,6 +1768,7 @@ fn row(id: u64) -> ThreadRow {
         choice: None,
         task: None,
         last_line: String::new(),
+        app: None,
     }
 }
 

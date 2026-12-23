@@ -1,4 +1,4 @@
-// Modified for Kumochi: reader scroll provenance (docs/development/shell-nsh.md).
+// Modified for Kumochi: reader scroll provenance; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
 //! Scroll views without a toolkit: offsets, wheel / touchpad / touch /
 //! keyboard scrolling with momentum, snapping, paging, rubber banding,
 //! sticky cells, the indicator as a scroll bar, the refresh spinner's
@@ -1935,13 +1935,9 @@ pub fn config(
 /// the next frame, once the rest of the batch (the `ScrollBy` that keeps
 /// the visible content in place) is applied.
 pub fn content(host: &impl ScrollHost, content: Size<Points>) {
-    let Some((past, zooms)) = host.scroll_mut(|s, size| {
+    let Some(zooms) = host.scroll_mut(|s, _| {
         s.content = content;
-        let (p, (min, max)) = (s.pos(), s.range(size));
-        (
-            p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5,
-            s.zooms(),
-        )
+        s.zooms()
     }) else {
         return;
     };
@@ -1949,10 +1945,20 @@ pub fn content(host: &impl ScrollHost, content: Size<Points>) {
         // Centered content moves with its size.
         host.relayout();
     }
-    if past {
+    resized(host);
+    host.redraw();
+}
+
+/// The content or the viewport changed size: an offset now past the end goes
+/// back to it on the next frame, as [`content`] says.
+pub fn resized(host: &impl ScrollHost) {
+    let past = host.scroll(|s, size| {
+        let (p, (min, max)) = (s.pos(), s.range(size));
+        p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5
+    });
+    if past == Some(true) {
         ensure_ticking(host);
     }
-    host.redraw();
 }
 
 /// `ScrollBy`: the core keeps the visible content in place (items above

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::geometry::VisibleTrail;
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
-    RunOrigin, ScreenHolds,
+    RunOrigin,
 };
 use kumochi_shell_core::custody::{Enqueued, Follow, Reader, Retirement};
 use kumochi_shell_core::input::TalkHeld;
@@ -26,7 +26,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
 use kumochi_shell_core::presenter::owner::{Port, scene_effects};
-use kumochi_shell_core::runs::{Applied, HoldState, RunTail, ScreenNotice, ScreenTarget};
+use kumochi_shell_core::runs::{Applied, HoldState, RunTail, Runs, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::Barge;
 use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
@@ -35,7 +35,7 @@ use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps, Tic
 use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{
-    Collection, FailureReason, FailureStage, Offer, Source, Stamp, State,
+    Collection, FailureReason, FailureStage, Offer, Recovery, Source, Stamp, State,
 };
 
 use crate::drawing::{Freeze, ReleaseTarget};
@@ -323,6 +323,20 @@ impl Shell {
     /// answer says the target runs on it, and only while this shell can cover, watch and stamp a
     /// release: drawings, a display, the watch and keys, and the input counter.
     pub(super) fn current_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::screen_notice)
+            .filter(|_| self.prefs.show_screen_choice() == Some(true))
+    }
+
+    /// [`Self::current_offer`] for a typed message that asks for the screen, whatever the
+    /// show-screen choice: that switch is for holds.
+    pub(super) fn typed_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::typed_screen_notice)
+    }
+
+    fn offer_noticed(
+        &self,
+        notice: for<'a> fn(&'a Runs, ScreenTarget<'a>) -> ScreenNotice<'a>,
+    ) -> Option<Offer> {
         let ready = matches!(self.scenes, Scenes::Drawn(_))
             && self.display.is_some()
             && !self.watch_failed
@@ -333,18 +347,15 @@ impl Shell {
             .as_ref()
             .filter(|session| ready && session.open())?;
         let runs = self.chat.screen_runs()?;
-        let Some(ScreenHolds::On { revision, .. }) = runs.screen_holds() else {
-            return None;
-        };
-        let notice = runs.screen_notice(runs.screen_target(&self.prefs));
-        (self.prefs.show_screen_choice() == Some(true) && matches!(notice, ScreenNotice::On(_)))
-            .then(|| Offer {
-                session: session.generation(),
-                choice: self.link.choice_revision(),
-                target: (runs.thread(), runs.revision()),
-                revision: *revision,
-                epoch: 0,
-            })
+        let revision = runs.screen_holds()?.for_typed().ok()?.revision;
+        let notice = notice(&runs, runs.screen_target(&self.prefs));
+        matches!(notice, ScreenNotice::On(_)).then(|| Offer {
+            session: session.generation(),
+            choice: self.link.choice_revision(),
+            target: (runs.thread(), runs.revision()),
+            revision,
+            epoch: 0,
+        })
     }
 
     /// A step of the dock's held talk chord.
@@ -497,6 +508,7 @@ impl Shell {
         let steps = self
             .owner(|mut owner, cx| owner.status(cx, generation, gesture, status, || speech, now));
         self.apply_hold(steps, now);
+        self.hold_unkept(now);
     }
 
     /// A run state the runs applied, followed into the hold.
@@ -515,6 +527,7 @@ impl Shell {
         let steps = self.owner(|mut owner, mut cx| owner.run(&mut cx, run, thread, phase, applied));
         let now = Instant::now();
         self.apply_hold(steps, now);
+        self.hold_unkept(now);
         self.spoken_settle(Some((run, phase)), now);
         // A cancelled input can be named while an unrelated scene is waiting behind it.
         let session = (self.session.clone()).filter(|s| s.generation() == generation);
@@ -628,11 +641,35 @@ impl Shell {
         self.apply_hold(steps, Instant::now());
     }
 
+    /// The words of a hold the brain refused, or whose turn it never kept, go home to the
+    /// conversation it was for, once the failure and the words, from two pipes, are both here.
+    fn hold_unkept(&mut self, now: Instant) {
+        let Some(Recovery {
+            target: (aimed, _),
+            picture,
+            words: Some(words),
+            unkept: Some(unkept),
+            ..
+        }) = self.owner(|mut owner, cx| owner.unkept(&cx))
+        else {
+            return;
+        };
+        let to = Reader::of(&self.chat.runs(), &self.prefs);
+        let says = if picture {
+            Text::HoldLostRestoredPictured
+        } else {
+            Text::HoldLostRestored
+        };
+        self.chat.hold_unkept(unkept, aimed, words, &to, says);
+        self.hold_failed(says, now);
+    }
+
     /// An accepted hold's words, kept for a lost brain until the brain says it stored the turn.
     pub(super) fn hold_data(&mut self, generation: u64, message: &DataToShell) {
         match message {
             DataToShell::HoldWords { gesture, words } => {
                 self.hold.state.words(generation, *gesture, words.clone());
+                self.hold_unkept(Instant::now());
             }
             DataToShell::HoldStored { gesture } => self.hold.state.stored(generation, *gesture),
             _ => {}

@@ -167,6 +167,7 @@ impl Tapped for ControlToShell {
             Self::Scenes { .. } => "Scenes",
             Self::ThreadDeleted { .. } => "ThreadDeleted",
             Self::TurnRefused { .. } => "TurnRefused",
+            Self::TurnKept { .. } => "TurnKept",
             Self::Settings { .. } => "Settings",
             Self::Error(_) => "Error",
             Self::ScenesV1 { .. } => "ScenesV1",
@@ -239,6 +240,7 @@ impl Tapped for ControlToShell {
                     turn: _,
                     reason: _
                 }
+                | Self::TurnKept { run: _, kept: _ }
                 | Self::Error(_)
                 | Self::GitHubError(_)
                 | Self::ThreadsChanged
@@ -284,6 +286,7 @@ impl Tapped for DataToBrain {
             Self::ImageAbort { .. } => "ImageAbort",
             Self::LocalText { .. } => "LocalText",
             Self::RepeatSentOn { .. } => "RepeatSentOn",
+            Self::TaskApp { .. } => "TaskApp",
         }
     }
 
