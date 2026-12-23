@@ -830,7 +830,7 @@ fn open_url_later(surface: &Rc<Surface>, id: u32, url: &str) {
     let spawned = std::thread::Builder::new()
         .name("nsh-open-url".into())
         .spawn(move || {
-            let opened = crate::file_requests::with_com(|| open_url(&url)).unwrap_or_else(|e| {
+            let opened = crate::file_requests::with_com(|| Ok(open_url(&url))).unwrap_or_else(|e| {
                 log::debug!("windows: no COM for opening a URL: {e}");
                 open_url(&url)
             });

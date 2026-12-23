@@ -232,8 +232,6 @@ impl fmt::Debug for Write {
 pub struct Sent {
     /// Empties the field that pressed, if it still holds what it pressed.
     pub clear: Option<Write>,
-    /// The same slot's earlier named turn, whose words its claim let go.
-    pub disposed: Option<u32>,
 }
 
 /// What an editor says of a write: it now stands at `Applied`'s source, or it kept its field.
@@ -281,6 +279,8 @@ pub enum Heard {
         run: RunId,
         thread: ThreadId,
     },
+    /// `TurnKept`: the brain stored the run's turn, so its words are in the chat.
+    Kept { pair: u64, run: RunId },
     Answering {
         pair: u64,
         run: RunId,
@@ -313,9 +313,19 @@ pub enum Told {
         from: Field,
         kind: Kind,
     },
+    /// A hold's words came back to `slot`: into its draft, through the fill `write`, or as its
+    /// unsent item.
+    Spoken {
+        slot: SlotKey,
+        why: Why,
+        write: Option<Write>,
+        /// The hold asked for a picture, which didn't come back.
+        pictured: bool,
+    },
 }
 
-/// Ends that drop sent words instead of returning them.
+/// What the user ends. Esc and Stop keep a sent turn's words until the brain says whether it kept
+/// them; the rest drop them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Veto {
     Stop,
@@ -443,7 +453,7 @@ impl Custody {
 
     /// Whether `slot` holds nothing at all: no editor, draft, item, permit or sent turn.
     pub fn idle(&self, slot: SlotKey) -> bool {
-        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
+        self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.out_for(slot))
     }
 
     /// The conversation `editor` is mounted on.
@@ -837,15 +847,17 @@ impl Custody {
         let Some(slot) = self.slot(key) else {
             return Pressed::Stale;
         };
-        if slot.reserved().is_some() || self.claims.iter().any(|c| c.slot == key && c.run.is_none())
+        if slot.reserved().is_some()
+            || (self.claims.iter()).any(|c| c.slot == key && c.run.is_none() && !c.stopped)
         {
             return Pressed::Kept(Keep::Busy);
         }
         // The brain holds one image a pair until its run takes it, and refuses a second.
         if kind == Kind::Attached
             && (self.slots.iter().any(|slot| slot.sends_image(pair))
-                || (self.claims.iter())
-                    .any(|c| c.pair == pair && c.kind == Kind::Attached && c.run.is_none()))
+                || (self.claims.iter()).any(|c| {
+                    c.pair == pair && c.kind == Kind::Attached && c.run.is_none() && !c.stopped
+                }))
         {
             return Pressed::Kept(Keep::Busy);
         }
@@ -916,11 +928,6 @@ impl Custody {
         let key = slot.key;
         let local = slot.sends_local();
         let (clear, spent) = slot.spend(|| mint.write());
-        let disposed = self
-            .claims
-            .iter()
-            .position(|c| c.slot == key && c.run.is_some())
-            .map(|at| self.claims.remove(at).turn);
         self.claims.push(Claim {
             slot: key,
             pair: permit.pair,
@@ -930,9 +937,11 @@ impl Custody {
             kind: permit.kind,
             field: permit.field,
             run: None,
+            stopped: false,
             sent: Draft { words, local },
+            spoken: None,
         });
-        Sent { clear, disposed }
+        Sent { clear }
     }
 
     /// Link refused the permit's frame: nothing is spent, and the slot may send again. Words whose
@@ -969,12 +978,13 @@ impl Custody {
         }
     }
 
-    /// Ends the claims, pending intent and hold a veto covers; nothing they held comes back.
+    /// Ends the pending intent and hold a veto covers, with nothing they held, and its claims: a
+    /// stopped one's words still come home if the brain never kept them.
     /// Returns the rollbacks that ending them settles, and the hold's retirement.
     pub fn veto(&mut self, veto: Veto) -> (Vec<Told>, Retirement) {
         let key = match veto {
             Veto::Stop => {
-                self.claims.clear();
+                self.stop(|_| true);
                 self.pending = None;
                 let mut told = Vec::new();
                 self.settle(&mut told);
@@ -985,7 +995,7 @@ impl Custody {
                 through,
                 hold,
             } => {
-                self.claims.retain(|c| c.pair != pair || c.turn > through);
+                self.stop(|c| c.pair == pair && c.turn <= through);
                 let mut told = Vec::new();
                 self.settle(&mut told);
                 let retired = hold.map_or(Retirement::NOTHING, |gesture| self.end(gesture, pair));

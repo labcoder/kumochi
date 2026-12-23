@@ -2316,18 +2316,21 @@ async fn the_catalog_is_read_retried_and_cleared_when_the_account_stops_being_us
 }
 
 /// Why no models are listed is known only once the last read failed: not before it ends, nor while
-/// another is out, nor with a list. Mutation: say it whenever a read failed before.
+/// another is out, nor with a list. A list refused for good isn't a passing outage. Mutations: say it
+/// whenever a read failed before; call every failed read unavailable.
 #[tokio::test]
 async fn a_failed_catalog_read_says_why_until_another_starts() {
     let scratch = Scratch::new("account-catalog-unread");
     let store = FakeStore::default();
-    let http = Catalog::answering([(503, String::new()), listing()]);
+    let http = Catalog::answering([(503, String::new()), (400, String::new()), listing()]);
     let mut accounts = seeded(&scratch, &store, http, LATER);
     assert_eq!(accounts.unread(), None);
-    read_ended(&mut accounts).await;
-    assert_eq!(accounts.unread(), Some(FallbackReason::Unavailable));
-    accounts.handle(Input::Op(AccountOp::Retry));
-    assert_eq!(accounts.unread(), None);
+    for why in [FallbackReason::Unavailable, FallbackReason::PlanUnavailable] {
+        read_ended(&mut accounts).await;
+        assert_eq!(accounts.unread(), Some(why));
+        accounts.handle(Input::Op(AccountOp::Retry));
+        assert_eq!(accounts.unread(), None);
+    }
     read_ended(&mut accounts).await;
     assert!(accounts.models().is_some());
     assert_eq!(accounts.unread(), None);
@@ -2360,7 +2363,7 @@ async fn a_message_with_no_chatgpt_models_listed_is_answered_here() {
     };
     let mut brain = test_support::brain_on(&scratch, selected, accounts);
     finish_catalog(&mut brain).await;
-    let serving = serving_here(&mut brain, 1).await;
+    let serving = serving_here(&mut brain, 1, 32_768).await;
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
@@ -2543,7 +2546,7 @@ async fn availability_carries_exactly_the_listings_image_models() {
 /// The image gate's four states, each from its own condition, and closed again after sign-out.
 #[tokio::test]
 async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be_captured() {
-    use crate::runtime::screen_gate::picture_gate;
+    use crate::runtime::screen_gate::{Consent, picture_gate};
     use kumochi_protocol::message::{ModelName, ScreenHolds, ScreenOff};
     let scratch = Scratch::new("account-image-gate");
     let store = FakeStore::default();
@@ -2567,7 +2570,7 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
             &reported_account(accounts),
             choice.map(|choice| (choice.connection, &choice.model)),
             capture,
-            enabled,
+            Consent::new(enabled, false),
         )
     };
     assert_eq!(

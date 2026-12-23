@@ -6,23 +6,31 @@
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
+use std::cmp::Reverse;
+
+use kumochi_protocol::frame::{self, Pipe};
+use kumochi_protocol::local_tier::{LocalTier, Memory};
 use kumochi_protocol::message::{
-    ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalServerState, LocalServerView,
-    LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName, ModelSlug,
+    ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalModelList, LocalModelRow,
+    LocalServerState, LocalServerView, LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
+    ModelSlug, UserError,
 };
 use tokio::task::JoinHandle;
 
 use super::account::Event;
 use super::{Brain, Full, Link};
-use crate::connections::local::catalog::{self, Listed};
+use crate::connections::local::catalog::{self, CATALOG_DEADLINE, Listed};
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{Failure, Named, named};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 use crate::context::window::Window;
-use crate::coordinator::{Availability, BuildKey, Input, LocalArrival, Ready};
+use crate::coordinator::{Availability, BuildKey, Input, LocalArrival, Ready, Served};
 use crate::engines::local::LocalEngine;
 use crate::engines::{self, Cancel, Engine, RunRequest};
+
+/// The most models Settings is sent to pick from [guess].
+const MAX_ROWS: usize = 64;
 
 /// One configured local server. A new endpoint or model is a new server with another name.
 #[derive(Debug)]
@@ -31,7 +39,7 @@ pub(super) struct LocalServer {
     model: LocalModelId,
     /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
     pictures: bool,
-    /// Its model's context size, when its list gives one; a turn asks for it otherwise.
+    /// Its model's context size, when its list gives one; a run asks for it otherwise.
     context: Option<u32>,
     pub(super) fence: Fence,
 }
@@ -53,7 +61,7 @@ impl LocalServer {
             endpoint: self.endpoint,
             model: self.model.clone(),
             screen: false,
-            window: self.context.map(|size| Window::of(Some(size))),
+            served: None,
         }
     }
 
@@ -78,16 +86,25 @@ impl LocalServer {
     }
 }
 
-/// What the picker shows for `model`: its id, or only the file's name when the id is a path, cut to
-/// fit a [`ModelName`].
+/// What the picker and Settings show for `model`: its id, or only the file's name when the id is a
+/// path, cut to fit a [`ModelName`].
 fn shown(model: &LocalModelId) -> ModelName {
-    let id = model.as_str();
-    let name = id
-        .rsplit(['/', '\\'])
-        .find(|part| is_path(id) && !part.trim().is_empty())
-        .unwrap_or(id);
-    let cut: String = name.trim().chars().take(MAX_MODEL_NAME_CHARS).collect();
+    let name = own_name(model).trim();
+    let cut: String = name.chars().take(MAX_MODEL_NAME_CHARS).collect();
     ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
+}
+
+/// All of `model`'s id, or of the file's name when the id is a path.
+fn own_name(model: &LocalModelId) -> &str {
+    let id = model.as_str();
+    id.rsplit(['/', '\\'])
+        .find(|part| is_path(id) && !part.trim().is_empty())
+        .unwrap_or(id)
+}
+
+/// The suggested model `model` is, by its whole name: a longer one can be shown as the same.
+fn suggested(model: &LocalModelId) -> Option<LocalTier> {
+    LocalTier::named(own_name(model))
 }
 
 /// Whether `id` names a file by its path, whose folders can hold the user's name: rooted, relative,
@@ -123,6 +140,16 @@ struct LocalCheck {
     task: JoinHandle<()>,
 }
 
+/// A model list Settings asked for that hasn't arrived. Dropping it closes its connection.
+#[derive(Debug)]
+struct ListRead {
+    generation: u64,
+    /// The connection that asked.
+    epoch: u64,
+    address: LoopbackAddress,
+    _reading: Cancel,
+}
+
 /// The local server, if one is Ready, and the check that hasn't answered, if any.
 #[derive(Debug)]
 pub(super) struct Local {
@@ -133,6 +160,8 @@ pub(super) struct Local {
     /// The model the shell was last told stands in for a default none is saved for.
     pub(super) implied: Option<ModelSlug>,
     check: Option<LocalCheck>,
+    list: Option<ListRead>,
+    /// Numbers the checks and list reads, so an answer counts only for the one still out.
     generation: u64,
     /// The settings write in flight saves or removes the server.
     pub(super) saving: bool,
@@ -147,6 +176,7 @@ impl Default for Local {
             slug: None,
             implied: None,
             check: None,
+            list: None,
             saving: false,
             generation: 0,
             endpoint: LoopbackEndpoint::configured,
@@ -156,11 +186,17 @@ impl Default for Local {
 
 impl Local {
     /// Ends the check that hasn't answered, so its answer never counts.
-    pub(super) fn cancel_check(&mut self) {
+    fn cancel_check(&mut self) {
         if let Some(check) = self.check.take() {
             check.fence.revoke();
             check.task.abort();
         }
+    }
+
+    /// Ends every read of a server's lists.
+    pub(super) fn stop(&mut self) {
+        self.cancel_check();
+        self.list = None;
     }
 
     /// Revokes the server, so nothing built for it connects, writes or reads again.
@@ -171,7 +207,96 @@ impl Local {
     }
 }
 
+/// What Settings is sent of `rows`: as many as [`MAX_ROWS`] and the control pipe's frame hold. When
+/// some are left out, `saved` comes first, then the suggested models from the strongest down.
+fn cut(
+    address: LoopbackAddress,
+    mut list: LocalModelList,
+    saved: Option<&LocalModelId>,
+) -> ControlToShell {
+    let told = |list: &LocalModelList| ControlToShell::LocalModels {
+        address,
+        result: Ok(list.clone()),
+    };
+    let fits = |list: &LocalModelList| {
+        list.rows.len() <= MAX_ROWS && frame::encode(&told(list), Pipe::Control).is_ok()
+    };
+    if !fits(&list) {
+        list.more = true;
+        list.rows
+            .sort_by_key(|row| (Some(&row.model) != saved, Reverse(row.tier)));
+        list.rows.truncate(MAX_ROWS);
+        while !fits(&list) && list.rows.pop().is_some() {}
+    }
+    told(&list)
+}
+
 impl Brain {
+    /// Reads what the server at `endpoint` lists for the connection `epoch`, in place of any list
+    /// still being read.
+    pub(super) fn list_local_models(
+        &mut self,
+        address: LoopbackAddress,
+        endpoint: LoopbackEndpoint,
+        epoch: u64,
+    ) {
+        self.local.generation += 1;
+        let generation = self.local.generation;
+        let events = self.account.reads_tx.clone();
+        let reading = Cancel::spawn(None, async move {
+            let (fence, budget) = (Fence::default(), Budget::default());
+            let offers = catalog::offers(endpoint, &fence, &budget, CATALOG_DEADLINE).await;
+            let memory = tokio::task::spawn_blocking(crate::platform::installed_memory);
+            let memory = memory.await.unwrap_or(Memory::Unknown);
+            let result = offers.map_err(Failure::user_error).map(|offers| {
+                let rows = offers.into_iter().map(|offered| LocalModelRow {
+                    tier: suggested(&offered.model),
+                    name: shown(&offered.model),
+                    model: offered.model,
+                    text_only: offered.text_only,
+                    remote: offered.remote,
+                });
+                LocalModelList {
+                    rows: rows.collect(),
+                    more: false,
+                    memory,
+                }
+            });
+            events.send(Event::LocalListed { generation, result }).ok();
+        });
+        self.local.list = Some(ListRead {
+            generation,
+            epoch,
+            address,
+            _reading: reading,
+        });
+    }
+
+    /// Answers the connection that asked for the list, if it's still here and asked for no other.
+    pub(super) fn local_listed(
+        &mut self,
+        generation: u64,
+        result: Result<LocalModelList, UserError>,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        let read = self
+            .local
+            .list
+            .take_if(|read| read.generation == generation);
+        let Some((read, link)) = read.filter(|read| read.epoch == self.epoch).zip(link) else {
+            return Ok(());
+        };
+        let address = read.address;
+        let saved = self.config.local_server().map(|saved| saved.model);
+        link.control(&match result {
+            Ok(list) => cut(address, list, saved.as_ref()),
+            Err(reason) => ControlToShell::LocalModels {
+                address,
+                result: Err(reason),
+            },
+        })
+    }
+
     /// A local run's engine: only on the server whose tag the run's route carries, so a run never
     /// reaches a server that replaced its own.
     pub(super) fn local_engine(&self, request: &RunRequest) -> Box<dyn Engine> {
@@ -188,12 +313,13 @@ impl Brain {
             .as_ref()
             .zip(local)
             .filter(|(server, local)| server.matches(local))
+            .and_then(|(server, local)| Some((server, local.served.as_ref()?)))
         {
-            Some((server, local)) => Box::new(LocalEngine::new(
+            Some((server, said)) => Box::new(LocalEngine::new(
                 server.endpoint,
                 server.name().slug,
-                server.model.clone(),
-                local.window.unwrap_or(Window::of(None)).answer(),
+                said.name.clone(),
+                said.window.answer(),
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -358,8 +484,6 @@ impl Brain {
                 {
                     Some(server) if server.pictures == pictures => {
                         server.context = context;
-                        let arrival = server.arrival();
-                        self.coordinator.set_local_arrival(Some(arrival));
                         return Ok(());
                     }
                     Some(server) => {
@@ -383,23 +507,27 @@ impl Brain {
         self.report_local(Availability::Unavailable(reason), link)
     }
 
-    /// Asks the server `local` names for its model's context size, which its list doesn't give, for
-    /// the build `key`, and answers [`Input::LocalSized`]. Dropping the [`Cancel`] ends the question
-    /// and closes its connection.
+    /// Asks the server `local` names whether its model runs on this computer and how large its context
+    /// is, for the build `key`, and answers [`Input::LocalSized`]. Dropping the [`Cancel`] ends the
+    /// question and closes its connection.
     pub(super) fn size_local(&self, key: BuildKey, local: &LocalArrival) -> Cancel {
         let server = self.local.server.as_ref();
         let server = server.filter(|server| server.matches(local));
-        let asked = server.map(|server| (server.endpoint, server.fence.clone()));
+        let asked = server.map(|server| (server.endpoint, server.fence.clone(), server.context));
         let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
         Cancel::spawn(None, async move {
-            let size = match asked {
-                Some((endpoint, fence)) => {
-                    catalog::sized(endpoint, &fence, &Budget::default(), &model).await
+            let said = match asked {
+                Some((endpoint, fence, listed)) => {
+                    catalog::sized(endpoint, &fence, &Budget::default(), &model, listed).await
                 }
                 None => Err(Failure::Retired),
             };
-            let size = size.map_err(Failure::user_error);
-            inputs.send(Input::LocalSized { key, size }).ok();
+            let said = said.map(|(name, size)| Served {
+                name,
+                window: Window::of(size),
+            });
+            let said = said.map_err(Failure::user_error);
+            inputs.send(Input::LocalSized { key, served: said }).ok();
         })
     }
 
@@ -431,10 +559,19 @@ mod tests;
 impl Brain {
     /// Replaces the local server, or removes it with `None`, without a check: the old one's
     /// fence is revoked first, so nothing built for it connects, writes or reads again, and only
-    /// then is the change reported, its hold fence applied before this returns.
+    /// then is the change reported, its hold fence applied before this returns. Its runs arrive as if
+    /// the server had already said its context size, so they ask it nothing first.
     pub(super) fn set_local_server(
         &mut self,
         server: Option<(LoopbackEndpoint, LocalModelId)>,
+    ) -> Result<(), Full> {
+        self.set_sized_local_server(server, 32_768)
+    }
+
+    pub(super) fn set_sized_local_server(
+        &mut self,
+        server: Option<(LoopbackEndpoint, LocalModelId)>,
+        context: u32,
     ) -> Result<(), Full> {
         self.local.retire();
         self.local.slug = server
@@ -450,10 +587,19 @@ impl Brain {
                 endpoint,
                 model,
                 pictures: false,
-                context: Some(32_768),
+                context: Some(context),
                 fence: Fence::default(),
             })
             .ready();
-        self.report_local(Availability::Ready(ready), None)
+        self.report_local(Availability::Ready(ready), None)?;
+        let arrival = self.local.server.as_ref().map(|server| LocalArrival {
+            served: Some(Served {
+                name: server.model.clone(),
+                window: Window::of(server.context),
+            }),
+            ..server.arrival()
+        });
+        self.coordinator.set_local_arrival(arrival);
+        Ok(())
     }
 }

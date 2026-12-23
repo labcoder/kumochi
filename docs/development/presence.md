@@ -1250,6 +1250,9 @@ run a normal product session.
 
 ## Held words after a lost brain
 
+NativeShell keeps a hold's words in custody instead (custody.md, "The spoken path"): there this slot has no
+words and only says that a pending hold was lost. The rest is the GPUI shell's.
+
 `Voice.recovery` is one slot, created when a hold is accepted and separate from the
 microphone hold's teardown. It records `Stamp.session`, the gesture, the target thread and
 selection revision, whether the hold asked for a picture, and the words once a matching
@@ -1290,15 +1293,25 @@ a loss before that shows the plain notice.
 The perch (C2b) drops Kumo on another app's title bar. C2b-1 adds the reads and the geometry.
 C2b-2's carry calls them; kumo.md, "The carry", says how.
 
-- `platform::host` in shell-core holds the plain data and the three calls both shells make, with
+- `platform::host` in shell-core holds the plain data and the calls both shells make, with
   one meaning on Windows and the Mac: `host_at(point)` is the window of another app under a
   point, `read(id)` is that same window again, and `watch_host(id, w, heard)` tells `heard` each
-  `HostChange`, tagged `w`, until the watch drops. Every call is the UI thread's, and nothing
+  `HostChange`, tagged `w`, until the watch drops. Each of those is the UI thread's, and nothing
   runs while no watch is alive. The data is `PhysicalRect`, `HostId`, `WatchGen`, `HostChange`,
   the raw caption `Facts`, `Reading` and `Label`. A `Label` is another app's window title on
   Windows and the app's name on the Mac, so it's screen text. It sits in an inline buffer of 64
   UTF-16 units, cut at a unit boundary without half of a surrogate pair, and its `Debug` prints
   only its length. Nothing logs it or sends it to the brain.
+- `app_name(id)` is the name of the app that window belongs to, for a task to be
+  [linked to](store.md#the-app-a-task-is-linked-to). It can wait on a file, so it's never called on
+  the UI thread. It's never the window's title: an app with no name, or one `AppName` refuses, has
+  none. On the Mac it's the label's name. On Windows it's what the Start menu's list calls a packaged
+  app, and nothing if the list has none. Any other program's is the description in its file, in
+  the language that file names first; a program that runs from a share has none, since reading its
+  file would reach the network. A Store app's window sits in a frame of the system's own process,
+  so its name comes from the app's window inside. Programs that run on a shared runtime, such as
+  Java's, are named by that runtime.
+  Nothing calls it yet.
 - `read` answers `Seen` with fresh facts, `Covered` while the window is still that window but
   isn't on screen here, or nothing once it's gone or can't be proved to be that window. A
   `Moved` follows under the watch when `Covered` ends, so a reader only reads after a change.
@@ -1390,16 +1403,18 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
   once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
   its process, with no thread.
-- `place_above(own, id)` puts a window of ours directly above the host in the stacking order,
-  so the system itself hides it when another window covers the host, and shows it over the
-  host otherwise. `own` is the window's handle on Windows and its number on the Mac. It never
-  activates or focuses a window, and does nothing when ours is already there. Neither system
+- `place_above(own, id)` puts windows of ours directly above the host in the stacking order,
+  so the system itself hides them when another window covers the host, and shows them over the
+  host otherwise. `own` lists them front to back, by handle on Windows and by number on the Mac,
+  and they keep that order: a second call for a second window would only swap the two. It never
+  activates or focuses a window, and does nothing when ours are already there. Neither system
   keeps ours there when the host comes forward: the watch tells a `Moved`, and the owner of our
   window calls `place_above` again after its `read`. Our window must be an ordinary one while
   it's placed. On the Mac a floating window's level wins and it shows over every window
   (measured), so that is refused.
 - On Windows `place_above` is one `SetWindowPos` behind the window just above the host
-  (`platform/windows/above.rs`). Our window ends in the host's band: when the window just
+  (`platform/windows/above.rs`), then one for each further window of ours, right behind the one
+  before it. Our window ends in the host's band: when the window just
   above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
   ordinary windows rather than behind that one, where it would become always-on-top and show
   over everything. Most often the window just above a host is a hidden input window its own
@@ -1426,7 +1441,7 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
   a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
   in front of the host, whatever stands between the two, and never fights for the place
-  directly above. A host that isn't on screen is refused, so a caller that last read it on
+  directly above. Of several, each has to be the nearest of ours in front of the next. A host that isn't on screen is refused, so a caller that last read it on
   screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
   when all our windows are brought forward at once, covers the host and not ours until the
   host is next raised.

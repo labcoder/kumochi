@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::geometry::VisibleTrail;
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
-    RunOrigin, ScreenHolds,
+    RunOrigin,
 };
-use kumochi_shell_core::custody::{Enqueued, Follow, Reader, Retirement};
+use kumochi_shell_core::custody::{Custody, Enqueued, Follow, Reader, Retirement};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::{
@@ -26,7 +26,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
 use kumochi_shell_core::presenter::owner::{Port, scene_effects};
-use kumochi_shell_core::runs::{Applied, HoldState, RunTail, ScreenNotice, ScreenTarget};
+use kumochi_shell_core::runs::{Applied, RunTail, Runs, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::Barge;
 use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
@@ -40,7 +40,7 @@ use kumochi_shell_core::voice::{
 
 use crate::drawing::{Freeze, ReleaseTarget};
 
-use super::chat::boxed::DrainSend;
+use super::chat::boxed::{self, DrainSend};
 use super::{
     Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
     WatchPhase,
@@ -323,6 +323,20 @@ impl Shell {
     /// answer says the target runs on it, and only while this shell can cover, watch and stamp a
     /// release: drawings, a display, the watch and keys, and the input counter.
     pub(super) fn current_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::screen_notice)
+            .filter(|_| self.prefs.show_screen_choice() == Some(true))
+    }
+
+    /// [`Self::current_offer`] for a typed message that asks for the screen, whatever the
+    /// show-screen choice: that switch is for holds.
+    pub(super) fn typed_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::typed_screen_notice)
+    }
+
+    fn offer_noticed(
+        &self,
+        notice: for<'a> fn(&'a Runs, ScreenTarget<'a>) -> ScreenNotice<'a>,
+    ) -> Option<Offer> {
         let ready = matches!(self.scenes, Scenes::Drawn(_))
             && self.display.is_some()
             && !self.watch_failed
@@ -333,18 +347,15 @@ impl Shell {
             .as_ref()
             .filter(|session| ready && session.open())?;
         let runs = self.chat.screen_runs()?;
-        let Some(ScreenHolds::On { revision, .. }) = runs.screen_holds() else {
-            return None;
-        };
-        let notice = runs.screen_notice(runs.screen_target(&self.prefs));
-        (self.prefs.show_screen_choice() == Some(true) && matches!(notice, ScreenNotice::On(_)))
-            .then(|| Offer {
-                session: session.generation(),
-                choice: self.link.choice_revision(),
-                target: (runs.thread(), runs.revision()),
-                revision: *revision,
-                epoch: 0,
-            })
+        let revision = runs.screen_holds()?.for_typed().ok()?.revision;
+        let notice = notice(&runs, runs.screen_target(&self.prefs));
+        matches!(notice, ScreenNotice::On(_)).then(|| Offer {
+            session: session.generation(),
+            choice: self.link.choice_revision(),
+            target: (runs.thread(), runs.revision()),
+            revision,
+            epoch: 0,
+        })
     }
 
     /// A step of the dock's held talk chord.
@@ -492,8 +503,7 @@ impl Shell {
         now: Instant,
     ) {
         let speech = self.prefs.speech_input_status();
-        self.chat
-            .custody(|custody| custody.status(gesture, generation, status));
+        self.chat.hold_status(gesture, generation, status);
         let steps = self
             .owner(|mut owner, cx| owner.status(cx, generation, gesture, status, || speech, now));
         self.apply_hold(steps, now);
@@ -509,7 +519,7 @@ impl Shell {
         applied: &mut Applied,
     ) {
         let (run, thread) = (tail.run, tail.thread);
-        if let Some(HoldState::Adopted(gesture)) = applied.hold {
+        if let Some(RunOrigin::Hold { gesture }) = origin {
             self.chat.adopted(gesture, generation, tail);
         }
         let steps = self.owner(|mut owner, mut cx| owner.run(&mut cx, run, thread, phase, applied));
@@ -605,36 +615,38 @@ impl Shell {
         self.owner(|_, mut cx| owner::drain(&mut cx, queued.as_ref()));
     }
 
-    /// The brain was lost: a pending hold says so, and words of a turn it never stored go back
-    /// to the box through custody when it still shows the hold's target.
+    /// The brain was lost: a pending hold says so. Custody brings home the words of every hold it
+    /// never stored; the peek says so of the ones the box will show.
     pub(super) fn hold_lost(&mut self) {
         self.hold.gates.present(None);
         let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);
         self.apply_barge(dropped, Instant::now());
-        let target = self.chat.runs().target();
-        let mut kept = None;
-        // `lose` gives back only a hold made on a thread, which New hasn't.
-        let steps = self.owner(|mut owner, cx| {
-            owner.lose(&cx, |words| {
-                kept = Some(words);
-                true
-            })
-        });
-        if let Some(words) = kept {
-            let to = Reader::of(&self.chat.runs(), &self.prefs);
-            let says = self.hold.state.lost.unwrap_or(Text::HoldLostRestored);
-            self.chat.hold_home(target, words, &to, says);
+        // The voice owner has no words here, so of a pending hold it says they are lost.
+        let steps = self.owner(|mut owner, cx| owner.lose(&cx, |_| false));
+        let now = Instant::now();
+        self.apply_hold(steps, now);
+        if let Some(pictured) = self.chat.custody(Custody::spoken_lost) {
+            self.hold_failed(boxed::spoken_says(pictured), now);
         }
-        self.apply_hold(steps, Instant::now());
     }
 
-    /// An accepted hold's words, kept for a lost brain until the brain says it stored the turn.
+    /// The peek says what became of a hold's words the brain never kept, once they are in the box.
+    pub(super) fn spoken_told(&mut self, now: Instant) {
+        if let Some(says) = self.chat.take_spoken() {
+            self.hold_failed(says, now);
+        }
+    }
+
+    /// A hold's words are custody's until the brain says it stored the turn.
     pub(super) fn hold_data(&mut self, generation: u64, message: &DataToShell) {
         match message {
             DataToShell::HoldWords { gesture, words } => {
-                self.hold.state.words(generation, *gesture, words.clone());
+                (self.chat).hold_words(*gesture, generation, words.clone());
             }
-            DataToShell::HoldStored { gesture } => self.hold.state.stored(generation, *gesture),
+            DataToShell::HoldStored { gesture } => {
+                self.hold.state.stored(generation, *gesture);
+                (self.chat).custody(|custody| custody.stored(*gesture, generation));
+            }
             _ => {}
         }
     }
@@ -1339,9 +1351,12 @@ impl Shell {
         });
         // Told the brain, or not: custody's hold opens, or ends unpublished.
         let opened = self.hold.state.owns(gesture);
+        let to = Reader::of(&self.chat.runs(), &self.prefs);
+        let pictured = (self.hold.state.recovery.as_ref()).is_some_and(|slot| slot.picture);
         self.chat.custody(|custody| {
             if opened {
                 custody.opened(gesture, pair);
+                custody.listens(gesture, pair, to, pictured);
             } else {
                 drop(custody.end(gesture, pair));
             }

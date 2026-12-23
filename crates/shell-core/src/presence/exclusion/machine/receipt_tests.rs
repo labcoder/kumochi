@@ -115,6 +115,7 @@ fn an_exclude_unanswered_at_the_bound_restores_every_receipt_held() {
                 Slot::Settings,
                 Slot::Drawing,
                 Slot::Onboarding,
+                Slot::Kumo,
             ]
         ),
         "the unanswered exclude and the ones never asked hold receipts too"
@@ -126,7 +127,7 @@ fn an_unanswered_restore_stays_busy_past_any_time_until_its_surface_is_gone() {
     let mut owner = Exclusion::default();
     let now = Instant::now();
     let key = snapshotted(&mut owner, now, None);
-    assert_eq!(drain(&mut owner).len(), 8);
+    assert_eq!(drain(&mut owner).len(), 9);
     owner.overdue(now + ACQUIRE_BOUND);
     for ask in drain(&mut owner) {
         if ask.slot != Slot::Drawing {
@@ -158,7 +159,7 @@ fn a_restore_confirmed_after_the_bound_frees_the_lease() {
     let mut owner = Exclusion::default();
     let now = Instant::now();
     snapshotted(&mut owner, now, None);
-    assert_eq!(drain(&mut owner).len(), 8);
+    assert_eq!(drain(&mut owner).len(), 9);
     owner.overdue(now + ACQUIRE_BOUND);
     let restores = drain(&mut owner);
     assert_eq!(ops(&restores), each(Op::Restore, &SLOTS));
@@ -233,7 +234,7 @@ fn the_bound_fires_at_its_exact_instant_and_not_a_nanosecond_before() {
     let mut owner = Exclusion::default();
     let now = Instant::now();
     snapshotted(&mut owner, now, None);
-    assert_eq!(drain(&mut owner).len(), 8);
+    assert_eq!(drain(&mut owner).len(), 9);
     let bound = now + ACQUIRE_BOUND;
     owner.overdue(
         bound
@@ -286,7 +287,7 @@ fn a_slot_opened_while_acquiring_granted_or_restoring() {
     let now = Instant::now();
     let key = snapshotted(&mut owner, now, Some(Slot::Text));
     let excludes = drain(&mut owner);
-    assert_eq!(excludes.len(), 7);
+    assert_eq!(excludes.len(), 8);
     assert_eq!(owner.opened(Slot::Text), Ok(()));
     let text = drain(&mut owner);
     assert_eq!(ops(&text), [(Op::Snapshot, Slot::Text)]);
@@ -349,8 +350,8 @@ fn an_answer_at_the_bound_counts_for_nothing_whether_or_not_the_timer_ran() {
         let mut owner = Exclusion::default();
         snapshotted(&mut owner, now, None);
         let excludes = drain(&mut owner);
-        confirm(&mut owner, &excludes[..7], now);
-        owner.excluded(excludes[7].id, Ok(()), at);
+        confirm(&mut owner, &excludes[..8], now);
+        owner.excluded(excludes[8].id, Ok(()), at);
         assert_eq!(owner.stand(), stand);
         if stand == Stand::Restoring {
             assert_eq!(ops(&drain(&mut owner)), each(Op::Restore, &SLOTS));
@@ -359,8 +360,8 @@ fn an_answer_at_the_bound_counts_for_nothing_whether_or_not_the_timer_ran() {
     let mut owner = Exclusion::default();
     owner.begin(9, TURN, now).unwrap();
     let snapshots = drain(&mut owner);
-    read(&mut owner, &snapshots[..7], now);
-    read(&mut owner, &snapshots[7..], bound);
+    read(&mut owner, &snapshots[..8], now);
+    read(&mut owner, &snapshots[8..], bound);
     assert_eq!((owner.stand(), owner.next_ask()), (Stand::Idle, None));
 }
 
@@ -507,7 +508,7 @@ struct Recorder {
     snapshot_fails: Option<Slot>,
     exclude_fails: Option<Slot>,
     restore_fails: Vec<Slot>,
-    gone: [Rc<Cell<bool>>; 8],
+    gone: [Rc<Cell<bool>>; 9],
 }
 
 impl Recorder {
@@ -566,16 +567,16 @@ fn the_driver_acquires_and_cleans_up_with_the_same_calls_in_the_same_order() {
     assert!(owner.live(key.generation()), "a clean acquire is granted");
     assert_eq!(
         surfaces.take(),
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 X6 X7"
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 X7 X8"
     );
     assert_eq!(owner.cleanup(&mut surfaces), Ok(()));
-    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7");
+    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7 R8");
     assert_eq!(owner.stand(), Stand::Idle);
 }
 
 #[test]
 fn the_driver_stops_at_a_failed_snapshot_and_rolls_back_a_failed_exclude() {
-    const SNAPSHOT_FAILS: [&str; 8] = [
+    const SNAPSHOT_FAILS: [&str; 9] = [
         "S0",
         "S0 S1",
         "S0 S1 S2",
@@ -584,16 +585,18 @@ fn the_driver_stops_at_a_failed_snapshot_and_rolls_back_a_failed_exclude() {
         "S0 S1 S2 S3 S4 S5",
         "S0 S1 S2 S3 S4 S5 S6",
         "S0 S1 S2 S3 S4 S5 S6 S7",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8",
     ];
-    const EXCLUDE_FAILS: [&str; 8] = [
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 X6 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 X6 X7 R0 R1 R2 R3 R4 R5 R6 R7",
+    const EXCLUDE_FAILS: [&str; 9] = [
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 X7 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 X7 X8 R0 R1 R2 R3 R4 R5 R6 R7 R8",
     ];
     for (slot, (snapshot, exclude)) in SLOTS
         .into_iter()
@@ -637,7 +640,7 @@ fn the_driver_keeps_a_failed_restore_as_debt_and_retries_only_it() {
     surfaces.take();
     surfaces.restore_fails = vec![Slot::Proxy, Slot::Drawing];
     assert_eq!(owner.cleanup(&mut surfaces), Err(Error::Surface));
-    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7");
+    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7 R8");
     assert_eq!(owner.stand(), Stand::Debt);
     assert_eq!(
         owner.acquire(10, TURN, Instant::now(), &mut surfaces),
@@ -672,6 +675,6 @@ fn the_driver_covers_a_reopened_slot_and_settles_a_gone_receipt_without_a_restor
     );
     // The synchronous machine also restored the gone receipt here; both adapters answered that
     // call before any native call, so the core settles it instead.
-    assert_eq!(surfaces.take(), "S6 R0 R1 R2 R3 R4 R5 R7");
+    assert_eq!(surfaces.take(), "S6 R0 R1 R2 R3 R4 R5 R7 R8");
     assert_eq!(owner.stand(), Stand::Idle);
 }

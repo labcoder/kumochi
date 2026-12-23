@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, ConnectionKind, DEFAULT_WARN_ON_WORKING_QUIT,
     DockPosition, ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, ModelChoice,
     OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
-    ShortcutView, SttUnload, ThreadId, UserName,
+    ShortcutView, SpokenLanguage, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -57,6 +57,7 @@ const SCREEN_HOLDS: &str = "screen_holds";
 const SHOW_SCREEN: &str = "show_screen";
 const INSTALLED: &str = "installed";
 const REMOVING: &str = "removing";
+const SPOKEN_LANGUAGE: &str = "spoken_language";
 
 /// Why a settings change was refused.
 #[derive(Debug, thiserror::Error)]
@@ -105,6 +106,7 @@ pub(crate) struct Config {
     github_tuning: GitHubTuning,
     model_tuning: ModelTuning,
     run_tuning: RunTuning,
+    spoken_language: SpokenLanguage,
     oauth_tuning: OAuthTuning,
     token_tuning: TokenTuning,
     drawing_tuning: DrawingTuning,
@@ -227,6 +229,7 @@ impl Config {
             github_tuning: GitHubTuning::from_table(&table),
             model_tuning: ModelTuning::from_table(&table),
             run_tuning: RunTuning::from_table(&table),
+            spoken_language: spoken_language_of(&table),
             oauth_tuning: OAuthTuning::from_table(&table),
             token_tuning: TokenTuning::from_table(&table),
             drawing_tuning: DrawingTuning::from_table(&table),
@@ -252,6 +255,7 @@ impl Config {
             github_tuning: GitHubTuning::default(),
             model_tuning: ModelTuning::default(),
             run_tuning: RunTuning::default(),
+            spoken_language: SpokenLanguage::default(),
             oauth_tuning: OAuthTuning::default(),
             token_tuning: TokenTuning::default(),
             drawing_tuning: DrawingTuning::default(),
@@ -332,6 +336,18 @@ impl Config {
         })
     }
 
+    /// Whether the user's Off for show-screen is known to be on disk: a stored `false` under its own
+    /// key, or under `screen_holds` when it has none. A file that can't be read, a value that isn't
+    /// a boolean and a write whose outcome isn't known all read as off without being one.
+    pub(crate) fn show_screen_saved_off(&self) -> bool {
+        let Ok(table) = &self.table else {
+            return false;
+        };
+        let voice = table.get(VOICE).and_then(Value::as_table);
+        let stored = voice.and_then(|voice| voice.get(SHOW_SCREEN).or(voice.get(SCREEN_HOLDS)));
+        !self.unconfirmed && stored.and_then(Value::as_bool) == Some(false)
+    }
+
     pub(crate) fn queued_hold_preferences_known(&self) -> bool {
         let Ok(table) = &self.table else {
             return false;
@@ -358,6 +374,11 @@ impl Config {
 
     pub(crate) fn run_tuning(&self) -> RunTuning {
         self.run_tuning
+    }
+
+    // shortcut: read once at start; it joins `SettingsView` when a Settings row can change it.
+    pub(crate) fn spoken_language(&self) -> SpokenLanguage {
+        self.spoken_language
     }
 
     pub(crate) fn oauth_tuning(&self) -> OAuthTuning {
@@ -576,8 +597,8 @@ impl Config {
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
-            // Taken before it's staged: a check writes nothing.
-            SettingsOp::CheckLocalServer => {}
+            // Taken before they're staged: neither writes anything.
+            SettingsOp::CheckLocalServer | SettingsOp::ListLocalModels(_) => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })
@@ -902,6 +923,22 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         warn_on_working_quit,
         help_instructions,
     }
+}
+
+/// The language spoken replies use; an absent or unknown one is English.
+fn spoken_language_of(table: &Table) -> SpokenLanguage {
+    let Some(value) = table
+        .get(VOICE)
+        .and_then(Value::as_table)
+        .and_then(|voice| voice.get(SPOKEN_LANGUAGE))
+    else {
+        return SpokenLanguage::default();
+    };
+    SpokenLanguage::ALL
+        .into_iter()
+        .find(|language| value.as_str() == Some(language.tag()))
+        .or_else(|| invalid(SPOKEN_LANGUAGE))
+        .unwrap_or_default()
 }
 
 /// The saved help instructions; an invalid value reads as none and stays until the user sets it.

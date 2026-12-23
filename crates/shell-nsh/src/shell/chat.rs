@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
     PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
     TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
-use kumochi_shell_core::custody::Veto;
+use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
@@ -21,7 +21,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
-    MineFacts, Reading, RowKey, RunPreview,
+    MineFacts, Reading, RowKey, RunPreview, Tail,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads, Turn};
 
@@ -234,6 +234,7 @@ struct Model {
     handoff: Option<AnswerHandoff>,
     visit: Option<Visit>,
     version: u64,
+    sent: u64,
     retired_at: u64,
     /// Counts the clears, lost connections and erases, which nothing drawn from the conversation
     /// outlives.
@@ -328,6 +329,18 @@ impl Model {
             self.threads.current_row(thread)
         } else {
             self.browse.row(thread)
+        }
+    }
+
+    fn follow_sent(&mut self, target: Option<ThreadId>) {
+        if target.is_some() && self.member().0.open == target {
+            let history = self.conversation();
+            if history.chat_tail() != Tail::Unknown || !history.reading() {
+                history.latest_chat();
+            }
+            self.sent = self.sent.wrapping_add(1);
+            self.refresh();
+            self.changed = true;
         }
     }
 
@@ -495,6 +508,7 @@ impl Chat {
             handoff: None,
             visit: None,
             version: 0,
+            sent: 0,
             retired_at: 0,
             forgotten: 0,
             project: true,
@@ -555,9 +569,11 @@ impl Chat {
     ) -> Option<(String, ScreenRecipient)> {
         let m = self.0.borrow();
         let asked = (m.compose.repeat_line.as_ref()).filter(|asked| asked.event == event)?;
-        let line = match asked.how {
-            RepeatHow::TryAgain => Text::ChatTryAgainWrittenForLocal,
-            RepeatHow::AskAgain => Text::ChatAskAgainWrittenForLocal,
+        let line = match (asked.how, m.member().0.fell_back(event)) {
+            (RepeatHow::TryAgain, false) => Text::ChatTryAgainWrittenForLocal,
+            (RepeatHow::AskAgain, false) => Text::ChatAskAgainWrittenForLocal,
+            (RepeatHow::TryAgain, true) => Text::ChatTryAgainFellBack,
+            (RepeatHow::AskAgain, true) => Text::ChatAskAgainFellBack,
         };
         Some((strings.with_model(line, &asked.model), asked.to.clone()))
     }
@@ -648,6 +664,10 @@ impl Chat {
 
     pub(crate) fn version(&self) -> u64 {
         self.0.borrow().version
+    }
+
+    pub(crate) fn sent(&self) -> u64 {
+        self.0.borrow().sent
     }
 
     /// Which stretch of a conversation this is: another thread or connection is a new one, and so is
@@ -1331,6 +1351,23 @@ impl Shell {
                     .filter(|s| s.generation() == *generation)?;
                 let reading = m.reading();
                 m.previews.settle(reading, *request, result.clone());
+            }
+            &LinkEvent::TurnKept {
+                generation,
+                run,
+                kept,
+            } => {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.generation() == generation)?;
+                if kept {
+                    m.runs.turn_kept(run);
+                    let pair = generation;
+                    m.box_heard(Some(Heard::Kept { pair, run }), None);
+                } else {
+                    m.runs.turn_unkept(run);
+                }
+                return None;
             }
             &LinkEvent::RunState {
                 generation,

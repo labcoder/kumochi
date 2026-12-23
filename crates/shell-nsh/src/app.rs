@@ -144,7 +144,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
-    windows.max = Some(6);
+    windows.max = Some(7);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -456,10 +456,9 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
-                // Dormant: no view opens a file window yet, so none is left waiting on one (OSC-857).
                 Next::PickImage(id) => {
-                    let failed = shell::chat::attach::FilePicked::Failed;
-                    drop(poster.try_send(NativeEvent::ImagePicked(id, failed)));
+                    let natives = poster.clone();
+                    root.run(|| shared_view.pick_image(id, natives));
                 }
                 Next::SealImage(seal) => {
                     let route = poster.clone();

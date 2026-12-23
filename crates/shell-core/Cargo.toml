@@ -119,6 +119,7 @@ windows = { version = "0.62", features = [
     "Win32_Media_Audio",
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
@@ -163,6 +164,11 @@ kumochi-brain = { path = "../brain", features = ["test-support"] }
 [target.'cfg(windows)'.dev-dependencies]
 kumochi-process = { workspace = true, features = ["test-support"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }
+# Real cloud placeholders for the picked-file tests.
+windows = { version = "0.62", features = [
+    "Win32_Storage_CloudFilters",
+    "Win32_System_CorrelationVector",
+] }
 
 [features]
 # The fixtures the shell's tests share with the core's.

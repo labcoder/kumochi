@@ -1,4 +1,4 @@
-// Modified for Kumochi: reader scroll provenance (docs/development/shell-nsh.md).
+// Modified for Kumochi: reader scroll provenance; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
 //! Scroll views without a toolkit: offsets, wheel / touchpad / touch /
 //! keyboard scrolling with momentum, snapping, paging, rubber banding,
 //! sticky cells, the indicator as a scroll bar, the refresh spinner's
@@ -1935,13 +1935,9 @@ pub fn config(
 /// the next frame, once the rest of the batch (the `ScrollBy` that keeps
 /// the visible content in place) is applied.
 pub fn content(host: &impl ScrollHost, content: Size<Points>) {
-    let Some((past, zooms)) = host.scroll_mut(|s, size| {
+    let Some(zooms) = host.scroll_mut(|s, _| {
         s.content = content;
-        let (p, (min, max)) = (s.pos(), s.range(size));
-        (
-            p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5,
-            s.zooms(),
-        )
+        s.zooms()
     }) else {
         return;
     };
@@ -1949,10 +1945,20 @@ pub fn content(host: &impl ScrollHost, content: Size<Points>) {
         // Centered content moves with its size.
         host.relayout();
     }
-    if past {
+    resized(host);
+    host.redraw();
+}
+
+/// The content or the viewport changed size: an offset now past the end goes
+/// back to it on the next frame, as [`content`] says.
+pub fn resized(host: &impl ScrollHost) {
+    let past = host.scroll(|s, size| {
+        let (p, (min, max)) = (s.pos(), s.range(size));
+        p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5
+    });
+    if past == Some(true) {
         ensure_ticking(host);
     }
-    host.redraw();
 }
 
 /// `ScrollBy`: the core keeps the visible content in place (items above
@@ -2858,9 +2864,14 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     }
     let (start, len) = (start.0, len.0);
-    let Some((base, pos, dim, min, max)) = host.scroll(|s, size| {
+    let Some((base, pos, dim, min, max, motion)) = host.scroll(|s, size| {
         let (min, max) = s.limits(size);
-        (s.goal(), s.offset(), s.viewport(size), min, max)
+        let motion = if s.behavior.reader_focus {
+            Motion::Reader
+        } else {
+            Motion::Other
+        };
+        (s.goal(), s.offset(), s.viewport(size), min, max, motion)
     }) else {
         return Points(0.0);
     };
@@ -2872,7 +2883,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     }
     interrupt(host);
-    animate_along(host, to, ANIMATION, Motion::Other, false, true);
+    animate_along(host, to, ANIMATION, motion, false, true);
     Points(to - base)
 }
 

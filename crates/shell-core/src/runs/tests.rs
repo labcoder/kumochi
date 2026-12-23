@@ -155,6 +155,7 @@ fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consen
             state: TaskState::NeedsYou,
         }),
         last_line: String::new(),
+        app: None,
     };
     let working = WorkingTask {
         thread: ThreadId(9),
@@ -433,6 +434,40 @@ fn a_stopped_turns_refusal_returns_new_without_its_text() {
     assert_eq!(runs.target(), Target::New);
 }
 
+/// A thread named for a turn the brain never kept was never made, whatever the error, so New is the
+/// target again; the failure of a turn it kept leaves the task. Mutation: return New only for the
+/// known refusals.
+#[test]
+fn a_new_turn_the_brain_never_kept_returns_new_whatever_the_error() {
+    for (error, unkept) in [
+        (None, true),
+        (Some(ErrorKey::ModelUnavailable), true),
+        (Some(ErrorKey::LocalMoved), true),
+        (None, false),
+        (Some(ErrorKey::ModelUnavailable), false),
+    ] {
+        let mut runs = answering(1);
+        assert!(runs.select_thread(None));
+        submit(&mut runs, "first");
+        let (run, thread) = (RunId(11), ThreadId(22));
+        let origin = Some(RunOrigin::Typed { turn: 1 });
+        runs.apply_state(run, thread, Phase::Thinking, origin);
+        if unkept {
+            runs.turn_unkept(run);
+        }
+        let reason = error.map(Into::into);
+        let (applied, _) = runs.apply_run_state(run, thread, Phase::Failed, reason, None);
+        let case = format!("{error:?}, unkept {unkept}");
+        assert_eq!(applied.restore.is_some(), unkept, "{case}");
+        let target = if unkept {
+            Target::New
+        } else {
+            Target::Task(thread)
+        };
+        assert_eq!(runs.target(), target, "{case}");
+    }
+}
+
 #[test]
 fn scene_registration_is_exact_and_lasts_until_the_raw_end_on_this_pair() {
     let mut runs = Runs::default();
@@ -560,7 +595,7 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
                 stop: Some(stop(21)),
                 credit: BYTES,
                 visible: false,
-                restore: None
+                restore: None,
             },
         );
         assert!(runs.submitted.is_empty());
@@ -598,6 +633,7 @@ fn switching_a_cached_main_row_before_settings_keeps_kumo_symbolic() {
         choice: None,
         task: None,
         last_line: String::new(),
+        app: None,
     };
     let mut runs = Runs::default();
     runs.select_thread(Some(ThreadId(9)));

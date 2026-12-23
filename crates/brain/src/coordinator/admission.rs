@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use kumochi_protocol::message::{ConnectionKind, ErrorKey, ModelSlug, RunId, ThreadId, UserError};
 
 use super::inline::Inline;
-use super::{Coordinator, Effect, SendKey, Stale, StoreOp};
+use super::{Coordinator, Effect, SendKey, Served, Stale, StoreOp};
 use crate::context::{Built, ConnectionTag, Origin, PictureRecipient, Route, RunSnapshot};
 use crate::engines::anthropic::live::Motion;
 use crate::engines::{CallId, DRAW, RunRequest, ToolName};
@@ -127,7 +127,7 @@ pub(super) struct Build {
     /// Claude Code observed a provider failure while answering this build.
     pub(super) provider_failed: bool,
     /// The admitted request offered the draw tool, or the dev fixture answers (D13-H2).
-    offers_draw: bool,
+    draw: Option<DrawOffer>,
     /// The admitted request carries the hold's image.
     pictured: bool,
     /// The admitted request replays a stored screen draw.
@@ -146,6 +146,22 @@ pub(super) struct Build {
     pub(super) inline: Option<Inline>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrawOffer {
+    Full,
+    Small,
+}
+
+impl DrawOffer {
+    fn of(tool: &crate::context::ToolSchema) -> Self {
+        if crate::context::window::is_small_draw(tool) {
+            Self::Small
+        } else {
+            Self::Full
+        }
+    }
+}
+
 impl Build {
     pub(super) fn new(
         key: BuildKey,
@@ -160,7 +176,7 @@ impl Build {
             blocked: BTreeSet::new(),
             admitted: false,
             provider_failed: false,
-            offers_draw: false,
+            draw: None,
             pictured: false,
             screen_replay: false,
             screen_digests: Vec::new(),
@@ -187,7 +203,11 @@ impl Build {
     }
 
     pub(super) fn offers_draw(&self) -> bool {
-        self.offers_draw
+        self.draw.is_some()
+    }
+
+    pub(super) fn offers_small_draw(&self) -> bool {
+        self.draw == Some(DrawOffer::Small)
     }
 
     pub(super) fn offered(&self) -> &[ToolName] {
@@ -499,8 +519,9 @@ impl Coordinator {
         self.admit_built(key, made, effects)
     }
 
-    /// Asks the local server the run arrived under how large its context is, before anything is
-    /// built to fit it. The run's deadline allows for a server busy with another answer.
+    /// Asks the local server the run arrived under whether its model runs on this computer and how
+    /// large its context is, before anything is built to fit it. The run's deadline allows for a server
+    /// busy with another answer.
     fn ask_size(&mut self, key: BuildKey, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         let current = self.current(key.run)?;
         let local = current.arrived.local().ok_or(Stale)?;
@@ -521,16 +542,16 @@ impl Coordinator {
     pub(super) fn local_sized(
         &mut self,
         key: BuildKey,
-        size: Result<Option<u32>, UserError>,
+        served: Result<Served, UserError>,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         let current = self.current(key.run)?;
         if current.build.as_ref().is_none_or(|build| build.key != key) {
             return Err(Stale);
         }
-        match size {
-            Ok(size) => {
-                current.arrived.sized(size);
+        match served {
+            Ok(served) => {
+                current.arrived.serve(served);
                 self.build(key.run, key.round, effects);
                 Ok(())
             }
@@ -546,8 +567,13 @@ impl Coordinator {
     ) -> Result<(), Stale> {
         let pending = self.pending_deletes();
         let main = self.main_thread;
-        let offers_draw =
-            made.request.tools.iter().any(|tool| tool.name == DRAW) || self.trusted_draw();
+        let draw = made
+            .request
+            .tools
+            .iter()
+            .find(|tool| tool.name == DRAW)
+            .map(DrawOffer::of)
+            .or_else(|| self.trusted_draw().then_some(DrawOffer::Full));
         let current = self.current(key.run)?;
         let thread = current.thread;
         if made.left_out {
@@ -607,7 +633,7 @@ impl Coordinator {
                 .screen()
                 .is_some_and(crate::context::Screen::is_picture);
         let build = current.build.as_mut().expect("the build was just matched");
-        build.offers_draw = offers_draw;
+        build.draw = draw;
         build.pictured = image;
         build.screen_replay = request
             .input
@@ -667,6 +693,11 @@ impl Coordinator {
         let ready = build.blocked.is_empty();
         current.withdraw_work();
         super::reply_mood::withdraw(current, effects);
+        if let Some(call) = self.drawing.withdraw_small(key)
+            && let Some(draw) = current.draw_calls.iter().find(|draw| draw.call == call)
+        {
+            current.ledger.withdraw_draw(&draw.key);
+        }
         self.revoke_mcp(key.run, effects);
         self.close_provider_round(key.run, effects);
         if let Ok(current) = self.current(key.run) {

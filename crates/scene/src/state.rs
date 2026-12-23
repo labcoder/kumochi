@@ -211,6 +211,20 @@ pub struct Preparation {
     retained_bytes: usize,
     pub(crate) original_bytes: usize,
 }
+impl Preparation {
+    /// The ticket a prepared step holds: only preparation reads the sizing facts, so it has none.
+    pub(crate) fn held(&self) -> Self {
+        Self {
+            owner: Arc::clone(&self.owner),
+            step: Arc::clone(&self.step),
+            run: Arc::clone(&self.run),
+            extras: Arc::clone(&self.extras),
+            path_scales: BTreeMap::new(),
+            views: Vec::new(),
+            ..*self
+        }
+    }
+}
 impl fmt::Debug for Preparation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Preparation")
@@ -397,6 +411,11 @@ impl SceneState {
         self.objects
             .iter()
             .map(|(id, object)| (id, object.handle, object.kind.name()))
+    }
+
+    /// Returns lifetime object and step IDs, including compiled, removed and cut objects.
+    pub fn reserved_ids(&self) -> impl Iterator<Item = &WireId> {
+        self.reserved.iter().chain(self.step_ids.keys())
     }
 
     /// Returns logical work still charged, including pending removals.

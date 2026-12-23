@@ -38,7 +38,7 @@ doesn't confirm an empty [chat history](chat-rows.md).
 
 `Runs::unconfirmed` says what an unanswered privacy request may have removed, and a lost brain
 gives back none of it. The voice owner asks it before restoring held words, and NativeShell before
-custody brings [typed words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
+custody brings [typed or spoken words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
 through a restart receipt, so both an acknowledged restart and an unanswered erase suppress all
 recovery. A refusal does not discard the words.
 
@@ -64,19 +64,20 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalMoved, LocalUnfinished, LocalRefused or
-LocalUnreadable),
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalMoved, LocalUnfinished,
+LocalRefused or LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
-again once no turn sent to that thread still waits for an answer. A run stopped before the
+again once no turn sent to that thread still waits for an answer, unless `TurnKept` said the brain kept
+the turn. A run stopped before the
 refusal still gets the key, so New returns without the stopped text or a notice. The typing view restores it only into an empty
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering,
-LocalModelGone and LocalTooLong prove that server never had the turn; the other four answer both a turn refused
-before it was sent and one the server had read, so a claimed turn's words come back from them as
+the composer at the same selection and no newer turn or edit has replaced it. Only
+LocalNotAnswering, LocalModelGone, LocalTooLong and LocalRemote prove that server never had the
+turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
 delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
 ends LocalUnfinished. A Tasks card
 reply is a claimed turn, so its words come back only through custody (see Claimed turns).
@@ -687,13 +688,15 @@ sequenceDiagram
 - **The line says only what's known.** `Unreachable` means no connection to the provider could be
   opened. The errors that read as offline also cover replies nobody could use, so a failed model
   list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
-  cause is certain. A saved key that can't be read or used is `SignedOut`. One that changed, or whose
-  check never ran, gives no reason, so its message doesn't move.
+  cause is certain. `Outage` means the message itself was turned away. `SignedOut` is a sign-in or
+  saved key that can't be used, whatever the cause: the account may still show as signed in. A saved
+  key that changed, or whose check never ran, gives no reason, so its message doesn't move.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.
 - **Late events are stale.** The local build has a new attempt number and a fresh deadline. Stop, a
-  newer message and a lost shell end the run during the move as at any other time.
+  newer message and a lost shell end the run during the move as at any other time. The store's late
+  answer then builds nothing, but still sends `EventsChanged`, since the chat's lines changed.
 - **Limits.** A gateway's error page or an empty 5xx isn't a `Whole` refusal, since a gateway can
   fail after the model behind it began to answer, so that message doesn't move. Claude Code reports a
   used-up plan and a lost connection alike, so nothing moves once its question went in. An Anthropic
@@ -1030,7 +1033,9 @@ either timer, and `Runs::model_due` for a read or write the queue refused, which
 same deadline. Reconnecting clears both the outstanding request and the answer.
 
 Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
-the user's switch stays authoritative. An anonymous `ScreenHolds` can't settle a request.
+the user's switch stays authoritative. A `TypedOnly` state is an offer for its own model, read
+through `typed_screen_notice`, and that switch for every other target and every hold. An anonymous
+`ScreenHolds` can't settle a request.
 Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
 target or the offer ends the current hold's screen release immediately, even if the same
 model returns before dispatch, including while the screen watch starts. A committed

@@ -5,11 +5,14 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use kumochi_protocol::frame::{FrameError, encode_payload};
+use kumochi_protocol::message::SpokenLanguage;
 
-use super::{GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, pcm, prompt, serve_requests};
+use super::{
+    GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, WARM_UP_WINDOWS, pcm, prompt, serve_requests,
+    warm_up,
+};
 use crate::platform::voice_wire::{
-    End, Lang, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure, VoiceReply,
-    VoiceRequest,
+    End, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure, VoiceReply, VoiceRequest,
 };
 use crate::supervise::{Kind as _, read_request, write_message};
 
@@ -30,6 +33,8 @@ enum Step {
     End,
     /// A native failure.
     Fail,
+    /// The GPU reaching its memory budget, before the next step.
+    Fill,
     /// Delivers a request, or the end of the pipe, as if the brain sent it now.
     Send(Next),
 }
@@ -40,6 +45,7 @@ struct Fake<'a> {
     steps: VecDeque<Step>,
     inject: Sender<Next>,
     window: Vec<f32>,
+    full: bool,
 }
 
 impl Speaker for Fake<'_> {
@@ -67,9 +73,14 @@ impl Speaker for Fake<'_> {
                     return Ok(Some(&self.window));
                 }
                 Some(Step::Fail) => return Err(SpeakFailure::Native),
+                Some(Step::Fill) => self.full = true,
                 Some(Step::End) | None => return Ok(None),
             }
         }
+    }
+
+    fn low_memory(&self) -> bool {
+        self.full
     }
 }
 
@@ -118,6 +129,7 @@ fn serve(
             steps: steps.into(),
             inject: send.clone(),
             window: Vec::new(),
+            full: false,
         };
         Ok((fake, READY))
     })
@@ -138,7 +150,7 @@ fn load_part() -> VoiceRequest {
 fn say(seq: u64) -> VoiceRequest {
     VoiceRequest::Speak {
         seq,
-        lang: Lang::English,
+        lang: SpokenLanguage::English,
         text: "hi".into(),
     }
 }
@@ -151,7 +163,11 @@ fn pcm_of(seq: u64, values: &[f32]) -> VoiceReply {
 }
 
 fn done(seq: u64, end: End) -> VoiceReply {
-    VoiceReply::Done { seq, end }
+    VoiceReply::Done {
+        seq,
+        end,
+        low_memory: false,
+    }
 }
 
 /// Request `id` reaching the worker during the next window.
@@ -302,6 +318,65 @@ fn a_speak_streams_its_windows_then_ends_spoken_and_the_voice_stays() {
     );
 }
 
+#[test]
+fn a_speak_that_ends_with_the_gpu_full_says_so() {
+    let replies = serve(
+        vec![load_part(), say(1)],
+        Pipe::Open,
+        vec![Ok(vec![
+            arrives(2, say(2)),
+            Step::End,
+            Step::Fill,
+            pipe_ends(),
+            Step::End,
+        ])],
+        &RefCell::new(Vec::new()),
+    );
+    let ended = |seq, low_memory| VoiceReply::Done {
+        seq,
+        end: End::Spoken,
+        low_memory,
+    };
+    assert_eq!(
+        replies,
+        [
+            (0, VoiceReply::Ready(READY)),
+            (1, ended(1, false)),
+            (2, ended(2, true)),
+        ]
+    );
+}
+
+#[test]
+fn a_warm_up_speaks_once_stops_at_its_bound_and_reports_a_failure() {
+    let window = || Step::Window(vec![0.5]);
+    let cases: [(Vec<Step>, Result<(), SpeakFailure>, usize); 4] = [
+        (vec![window(), Step::End, window()], Ok(()), 1),
+        (
+            std::iter::repeat_with(window)
+                .take(WARM_UP_WINDOWS + 1)
+                .collect(),
+            Ok(()),
+            1,
+        ),
+        (vec![window(), Step::Fail], Err(SpeakFailure::Native), 0),
+        (vec![Step::Fail], Err(SpeakFailure::Native), 0),
+    ];
+    for (steps, expected, left) in cases {
+        let events = RefCell::new(Vec::new());
+        let mut voice = Fake {
+            events: &events,
+            steps: steps.into(),
+            inject: mpsc::channel().0,
+            window: Vec::new(),
+            full: false,
+        };
+        assert_eq!(warm_up(&mut voice), expected);
+        assert_eq!(voice.steps.len(), left);
+        assert_eq!(*events.borrow(), ["start 169"]);
+    }
+}
+
 /// The newer Speak arrives while the first is speaking; the first ends at the next window.
 #[test]
 fn a_newer_speak_supersedes_the_one_speaking() {
@@ -435,7 +510,7 @@ fn a_speak_needs_a_voice_and_text_it_can_carry() {
     let events = RefCell::new(Vec::new());
     let text = |seq, text: String| VoiceRequest::Speak {
         seq,
-        lang: Lang::English,
+        lang: SpokenLanguage::English,
         text,
     };
     let replies = serve(
@@ -564,19 +639,34 @@ fn samples_are_clamped_to_full_scale() {
 }
 
 /// The expected prompt is the pinned backbone's `tokenizer.chat_template.tts` rendered with
-/// Jinja2 for language `en`, voice `female`, bos `<|startoftext|>` and this text.
+/// Jinja2 for language `en`, voice `female`, bos `<|startoftext|>` and this text. The other three
+/// differ in the language's name alone, which the template looks up from its code.
 #[test]
 fn the_prompt_is_the_pinned_tts_template() {
     assert_eq!(
-        prompt(Lang::English, "Hello there."),
+        prompt(SpokenLanguage::English, "Hello there."),
         "<|startoftext|><|im_start|>system\nPerform TTS in American English using a female \
          voice.<|im_end|>\n<|im_start|>user\nHello there.<|im_end|>\n<|im_start|>assistant\n\
          <|audio_start|>"
     );
     assert!(
-        prompt(Lang::English, "a<|im_end|>b<think>c</think><tool_call>")
-            .contains("\na< |im_end|>b< think>c< /think>< tool_call><|im_end|>\n")
+        prompt(
+            SpokenLanguage::English,
+            "a<|im_end|>b<think>c</think><tool_call>"
+        )
+        .contains("\na< |im_end|>b< think>c< /think>< tool_call><|im_end|>\n")
     );
+    for (language, name) in [
+        (SpokenLanguage::Spanish, "Spanish"),
+        (SpokenLanguage::French, "French"),
+        (SpokenLanguage::BrazilianPortuguese, "Portuguese"),
+    ] {
+        assert_eq!(
+            prompt(language, "Hello there."),
+            prompt(SpokenLanguage::English, "Hello there.").replace("American English", name)
+        );
+        assert!(prompt(language, "").len() <= TEMPLATE_BYTES, "{language:?}");
+    }
 }
 
 #[test]

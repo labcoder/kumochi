@@ -57,7 +57,10 @@ pub use issues::{
     LookupResult, MAX_ISSUE_BODY_BYTES, MAX_ISSUE_CARDS, MAX_ISSUE_REVIEWS, MAX_ISSUE_TITLE_CHARS,
     StateVersion,
 };
-pub use local::{LocalServer, LocalServerState, LocalServerView, LoopbackAddress, LoopbackError};
+pub use local::{
+    LocalModelList, LocalModelRow, LocalServer, LocalServerState, LocalServerView, LoopbackAddress,
+    LoopbackError,
+};
 pub use pages::{
     DeliveryProof, EventId, FallbackReason, HistoryFailure, HistoryFailureCause,
     MAX_LAST_LINE_BYTES, PageEvent, PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge,
@@ -77,10 +80,11 @@ pub use settings::{
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
-    ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError, LISTED_MODELS_CALL_TOOLS,
-    LocalModelError, LocalModelId, MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS,
-    MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice,
-    SlugError, ThreadKind, ThreadOp, ThreadTitle, effective_effort,
+    AppName, AppNameError, ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError,
+    LISTED_MODELS_CALL_TOOLS, LocalModelError, LocalModelId, MAX_APP_NAME_CHARS,
+    MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp,
+    ThreadTitle, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{
@@ -88,8 +92,8 @@ pub use voice::{
     MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN, MAX_SPEECH_SAMPLES,
     MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration, OutputGeneration,
     PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
-    SpeechPcm, SpeechPromise, SpeechRetirement, StepRef, Transcript, VoiceBound, VoiceView,
-    check_rate,
+    SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef, Transcript, VoiceBound,
+    VoiceView, check_rate,
 };
 pub use work::{CallOutcome, Tool, Work};
 
@@ -156,7 +160,7 @@ impl std::fmt::Debug for ScreenRecipient {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GestureId(pub u32);
 
-/// Names one `ScreenHolds::On` offer: the brain counts it up on each connection, from
+/// Names one `ScreenHolds::On` or `TypedOnly` offer: the brain counts it up on each connection, from
 /// [`Self::FIRST`], whenever what the offer authorizes changes. 0 never decodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeRevision(pub std::num::NonZeroU64);
@@ -1144,6 +1148,24 @@ pub enum ControlToShell {
     /// The saved model server on this computer and where it stands, on connect when one is saved
     /// and on every change; `None` once it's removed. Appended.
     LocalServer(Option<LocalServerView>),
+    /// The store's word on `run`'s turn, once, even when the run already ended. Until it comes the
+    /// shell keeps the words. A turn that wasn't kept exists only in the shell: that goes just
+    /// before the run's [`Phase::Failed`], which says why when there is something to tell. A kept
+    /// hold is told by [`DataToShell::HoldStored`] instead. Appended.
+    TurnKept {
+        /// The run, named by its first `RunState`.
+        run: RunId,
+        /// Whether the turn is in the chat now.
+        kept: bool,
+    },
+    /// The answer to the last [`SettingsOp::ListLocalModels`], sent only on the connection that
+    /// asked. Appended.
+    LocalModels {
+        /// The address it asked about.
+        address: LoopbackAddress,
+        /// What the server there lists, or why that wasn't read.
+        result: Result<LocalModelList, UserError>,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -1217,6 +1239,71 @@ pub enum ScreenHolds {
     },
     /// Holds are voice only.
     Off(ScreenOff),
+    /// The user turned screen holds off, so holds are voice only, but a typed message that asks for
+    /// it may still show `model` the screen. Appended.
+    TypedOnly {
+        /// The chosen model's display name.
+        model: ModelName,
+        /// The route the message's picture goes on.
+        connection: ConnectionKind,
+        /// The model the message's picture goes to.
+        slug: ModelSlug,
+        /// This offer's revision.
+        revision: NoticeRevision,
+    },
+}
+
+/// The model a [`ScreenHolds`] offers the screen to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenOffer<'a> {
+    /// The model's display name.
+    pub model: &'a ModelName,
+    /// The route its picture goes on.
+    pub connection: ConnectionKind,
+    /// The model its picture goes to.
+    pub slug: &'a ModelSlug,
+    /// The offer's revision.
+    pub revision: NoticeRevision,
+}
+
+impl ScreenHolds {
+    /// The offer as a hold may use it, or why it has none.
+    ///
+    /// # Errors
+    /// Says why holds are voice only; [`Self::TypedOnly`] reads as turned off.
+    pub const fn for_hold(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
+        match self {
+            Self::TypedOnly { .. } => Err(ScreenOff::TurnedOff),
+            Self::On { .. } | Self::Off(_) => self.for_typed(),
+        }
+    }
+
+    /// The offer as a typed message that asks for the screen may use it, or why it has none.
+    ///
+    /// # Errors
+    /// Says why no typed message can show the screen.
+    pub const fn for_typed(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
+        match self {
+            Self::On {
+                model,
+                connection,
+                slug,
+                revision,
+            }
+            | Self::TypedOnly {
+                model,
+                connection,
+                slug,
+                revision,
+            } => Ok(ScreenOffer {
+                model,
+                connection: *connection,
+                slug,
+                revision: *revision,
+            }),
+            Self::Off(off) => Err(*off),
+        }
+    }
 }
 
 /// Why holds are voice only.
@@ -1395,6 +1482,16 @@ pub enum DataToBrain {
         working: Option<WorkingTask>,
         /// The cloud model they sent it on to.
         sent_on: ScreenRecipient,
+    },
+    /// The app that turn `turn`'s new task is linked to, sent directly before that turn's submit
+    /// frame, after any upload, in one step. It's only a name and permits nothing. The brain drops
+    /// it unless the next typed turn is `turn` and starts a task; a second one replaces the first.
+    /// Never answered. Appended.
+    TaskApp {
+        /// The turn that starts the task.
+        turn: u32,
+        /// The app's own name.
+        app: AppName,
     },
 }
 
@@ -2310,6 +2407,7 @@ mod tests {
                 state: super::TaskState::Sleeping,
             }),
             last_line: "🌥".repeat(MAX_LAST_LINE_BYTES / 4),
+            app: None,
         };
         let list = DataToShell::ThreadList {
             request: u32::MAX,
@@ -2322,9 +2420,10 @@ mod tests {
         };
         // Per row: id, a 2-byte length and 320 bytes of title, time, kind, Some, a 1-byte length
         // and 64 bytes of slug, effort, connection, the task, then a 2-byte length and 200 bytes
-        // of last line.
+        // of last line, and no app. A page of long app names too ends early, as one of long titles
+        // from an older build does.
         let task_len = 1 + 1 + 10 + 1 + 10 + 1;
-        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200;
+        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200 + 1;
         let bytes = frame::encode(&list, Pipe::Data).unwrap();
         assert_eq!(MAX_PAGE_ROWS, 50);
         assert_eq!(MAX_PAGE_BYTES, 32 * 1024);

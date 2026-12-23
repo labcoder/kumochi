@@ -42,6 +42,8 @@ pub(crate) use tests::mcp::draft::draft_launch;
 pub(crate) use tests::routes::pictured_claude_run;
 #[cfg(all(test, windows))]
 pub(crate) use tests::routes::{built_for, pictured_run};
+#[cfg(test)]
+pub(crate) use tests::speech::speaking;
 mod thread_op;
 mod tools;
 mod typed;
@@ -50,9 +52,10 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort, HeldScreen,
-    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
-    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
+    AppName, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort,
+    HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, RunOrigin, SceneId, SegmentId,
+    SpeechDecision, SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
+    WorkingTask,
 };
 
 use crate::config::DefaultIntent;
@@ -78,7 +81,7 @@ pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
-pub use store_op::{Audience, LocalArrival, ReplyText, StoreOp, SummaryText};
+pub use store_op::{Audience, LocalArrival, ReplyText, Served, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
 pub use typed::{Picked, TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
@@ -317,8 +320,8 @@ pub enum Input {
     LocalSized {
         /// The build that waits for it.
         key: BuildKey,
-        /// The size, none from a server that doesn't say, or why the server didn't answer.
-        size: Result<Option<u32>, UserError>,
+        /// What it said, or why the run can't go on.
+        served: Result<Served, UserError>,
     },
     /// The transport is about to send this build's or job's body and waits for `Grant` or
     /// `Rebuild`.
@@ -739,8 +742,8 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
-    /// Ask a local server for its model's context size, which its list doesn't give; it reports
-    /// `LocalSized`. `CancelEngine` ends it.
+    /// Ask a local server whether its model runs on this computer and how large its context is; it
+    /// reports `LocalSized`. `CancelEngine` ends it.
     SizeLocal {
         /// The build that waits for it.
         key: BuildKey,
@@ -1173,6 +1176,11 @@ impl Run {
         self.build.as_ref().is_some_and(admission::Build::admitted)
     }
 
+    /// The shell hears of it: it goes on, or ended with that shell there.
+    fn told(&self) -> bool {
+        (self.ending.as_ref()).is_none_or(|ending| ending.notify == Notify::Shell)
+    }
+
     fn outstanding(&self) -> bool {
         !self.turn_stored || self.acked < self.sent() || self.tools.writing()
     }
@@ -1230,6 +1238,8 @@ pub struct Coordinator {
     model_choices: model_choice::ModelChoices,
     /// The turns taken on this connection.
     turns_read: u32,
+    /// The app named for a typed turn's new task, until the next typed turn or the pair's end.
+    task_app: Option<(u32, AppName)>,
     /// A delete on this connection was refused, so its thread wasn't hidden.
     refused_delete: bool,
     /// Build attempts started, so each has its own serial.
@@ -1363,6 +1373,7 @@ impl Coordinator {
             spoken: false,
             narration: None,
             preview: preview::Preview::default(),
+            task_app: None,
         }
     }
 
@@ -1425,6 +1436,12 @@ impl Coordinator {
     /// How many ended runs still wait on the store.
     pub fn ending_runs(&self) -> usize {
         self.ending.len()
+    }
+
+    /// The app's name that came with the typed turn taken next, and the turn it's for. A turn that
+    /// came with none clears an earlier one's.
+    pub(crate) fn name_app(&mut self, app: Option<(u32, AppName)>) {
+        self.task_app = app;
     }
 
     /// Acts on one input, once a bound Claude Code launch that lost its authority is revoked, so
@@ -1611,7 +1628,7 @@ impl Coordinator {
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
-            Input::LocalSized { key, size } => self.local_sized(key, size, &mut effects)?,
+            Input::LocalSized { key, served } => self.local_sized(key, served, &mut effects)?,
             Input::SendReady { key, hold } => {
                 self.request_send(key, hold, None, &mut effects);
             }
@@ -1792,11 +1809,11 @@ impl Coordinator {
             }
             input @ (Input::Delete { .. } | Input::Deleted { .. }) => {
                 self.deletion(&input, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::MainChatStored { key, outcome } => {
                 self.main_chat_stored(key, outcome, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::ThreadOp(op) => self.thread_op(op, &mut effects),
             Input::Engines(kind, now) => self.available(kind, now, &mut effects),
@@ -1893,6 +1910,11 @@ impl Coordinator {
         found.turn_stored = true;
         if let Some(hold) = &found.hold {
             effects.push(Effect::HoldStored(hold.key));
+        } else if found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: true,
+            }));
         }
         if found.ending.is_some() {
             self.settle(run, effects);
@@ -2124,6 +2146,27 @@ impl Coordinator {
         )
     }
 
+    /// The thread a turn goes in. A new one comes with its title and the app named for this turn.
+    fn place(
+        &mut self,
+        thread: Option<ThreadId>,
+        words: &Words,
+        origin: RunOrigin,
+    ) -> (ThreadId, Option<Content>, Option<AppName>) {
+        if let Some(thread) = thread {
+            return (thread, None, None);
+        }
+        self.last_thread = ThreadId(self.last_thread.0 + 1);
+        let Words::Typed(text) = words else {
+            return (self.last_thread, None, None);
+        };
+        let app = self
+            .task_app
+            .take_if(|(turn, _)| origin == RunOrigin::Typed { turn: *turn })
+            .map(|(_, app)| app);
+        (self.last_thread, Some(title(text).into()), app)
+    }
+
     fn start_turn(
         &mut self,
         origin: kumochi_protocol::message::RunOrigin,
@@ -2155,16 +2198,7 @@ impl Coordinator {
         });
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
-        let (thread, title) = if let Some(thread) = thread {
-            (thread, None)
-        } else {
-            self.last_thread = ThreadId(self.last_thread.0 + 1);
-            let title = match &words {
-                Words::Typed(text) => Some(title(text).into()),
-                Words::Repeat(..) => None,
-            };
-            (self.last_thread, title)
-        };
+        let (thread, title, app) = self.place(thread, &words, origin);
         if let Some(hold) = &mut hold {
             hold.defaults.origin = admission::origin(thread, self.main_thread);
         }
@@ -2192,6 +2226,7 @@ impl Coordinator {
             Words::Typed(text) => StoreOp::BeginTurn {
                 thread,
                 title,
+                app,
                 run,
                 text,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
@@ -2410,6 +2445,7 @@ impl Coordinator {
     /// The oldest unanswered operation of `run` failed: the turn, a step, or the outcome.
     /// A run whose turn or write wasn't stored fails; `reason`, when the store refused the turn,
     /// goes with the failure an already ending run is told, so a stopped run's shell learns it too.
+    /// The shell is told first when it was the turn itself that wasn't kept.
     fn store_failed(
         &mut self,
         run: RunId,
@@ -2432,8 +2468,20 @@ impl Coordinator {
             }));
             return Ok(());
         }
-        if self.find(run)?.begin.is_some() {
+        let found = self.find(run)?;
+        if found.begin.is_some() {
             return Err(Stale);
+        }
+        // A run may have failed, and said so, before its turn's write did: the word and a failure go
+        // together, so it fails again.
+        let again = !found.turn_stored
+            && (found.ending.as_ref())
+                .is_some_and(|ending| matches!(ending.outcome, RunEnd::Failed(_)));
+        if !found.turn_stored && found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: false,
+            }));
         }
         if let Ok(current) = self.current(run) {
             if !current.outstanding() {
@@ -2461,14 +2509,13 @@ impl Coordinator {
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
             && !ending.quieting
-            && !ending.failed
-            && !matches!(ending.outcome, RunEnd::Failed(_));
+            && (again || !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)));
         if tell_end {
             effects.push(Effect::Control(ControlToShell::RunState {
                 run: id,
                 thread,
                 phase: Phase::Failed,
-                error: reason,
+                error: reason.or_else(|| ended.error.clone()),
                 origin: None,
             }));
         }

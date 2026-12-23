@@ -4,13 +4,17 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{LocalModelId, MAX_LOCAL_MODEL_BYTES};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists, sized};
+use super::{
+    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, Offered, listed, lists, offers,
+    sized,
+};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
+use crate::connections::local::tests::read_request;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 
@@ -32,18 +36,6 @@ async fn listener() -> (TcpListener, LoopbackEndpoint) {
         listener,
         LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}")),
     )
-}
-
-/// The request's bytes, through its blank line.
-async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 1024];
-    while !bytes.ends_with(b"\r\n\r\n") {
-        let read = stream.read(&mut chunk).await.expect("read");
-        assert_ne!(read, 0, "the request ended early");
-        bytes.extend_from_slice(&chunk[..read]);
-    }
-    bytes
 }
 
 /// One connection: reads the request, writes `response`, closes. Returns the request.
@@ -290,6 +282,12 @@ async fn a_model_is_sized_by_its_own_meta() {
         (r#"{"id":"m","meta":{}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":null}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":-1}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":0}}"#, None),
+        (r#"{"id":"m","meta":{"n_ctx":2048,"n_ctx":32768}}"#, None),
+        (
+            r#"{"id":"m","meta":{"n_ctx":0}},{"id":"m","meta":{"n_ctx":2048}}"#,
+            Some(2_048),
+        ),
         (r#"{"id":"m","meta":{"n_ctx":1.5}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":4294967296}}"#, None),
         (r#"{"id":"m","meta":{"n_ctx":"8192"}}"#, None),
@@ -300,56 +298,256 @@ async fn a_model_is_sized_by_its_own_meta() {
     }
 }
 
-/// Ollama's `/api/ps` in its documented shape: the loaded model's own size, asked for on the same
-/// server under the list's limits. A model that isn't loaded, or a server that isn't Ollama, gives
-/// none; a server that doesn't finish its answer is a failure.
+/// A server that answers each of `answers` in turn, then checks that nothing more is asked; and the
+/// requests it got.
+async fn answering(answers: Vec<Vec<u8>>) -> (LoopbackEndpoint, JoinHandle<Vec<String>>) {
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        for answer in answers {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let request = read_request(&mut stream).await;
+            stream.write_all(&answer).await.expect("write");
+            asked.push(String::from_utf8(request).expect("utf-8"));
+        }
+        let more = timeout(QUIET, listener.accept()).await;
+        assert!(more.is_err(), "nothing more is asked");
+        asked
+    });
+    (endpoint, server)
+}
+
+/// Asks a server that answers each of `answers` in turn how large the context of `model` is, its list
+/// having said `listed`; and the requests it got.
+async fn asked_for(
+    model: &str,
+    listed: Option<u32>,
+    answers: Vec<Vec<u8>>,
+) -> (Result<Option<u32>, Failure>, Vec<String>) {
+    let (found, asked) = named_for(model, listed, answers).await;
+    (found.map(|(_, size)| size), asked)
+}
+
+/// As [`asked_for`], with the name the server is to be asked for the model by.
+async fn named_for(
+    model: &str,
+    listed: Option<u32>,
+    answers: Vec<Vec<u8>>,
+) -> (Result<(String, Option<u32>), Failure>, Vec<String>) {
+    let (endpoint, server) = answering(answers).await;
+    let (fence, budget) = (Fence::default(), Budget::default());
+    let found = sized(endpoint, &fence, &budget, &id(model), listed).await;
+    let asked = timeout(BOUND, server).await.expect("served");
+    let found = found.map(|(name, size)| (name.as_str().to_owned(), size));
+    (found, asked.expect("server"))
+}
+
+fn status(status: u16) -> Vec<u8> {
+    format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n").into_bytes()
+}
+
+/// `/api/tags` listing `model`, with `more` in its entry.
+fn tags(model: &str, more: &str) -> Vec<u8> {
+    ok(&format!(
+        r#"{{"models":[{{"name":"{model}","model":"{model}","size":1{more}}}]}}"#
+    ))
+}
+
+fn starts(asked: &[String]) -> Vec<&str> {
+    let starts = asked.iter().filter_map(|asked| asked.split(" HTTP").next());
+    starts.collect()
+}
+
+/// Ollama's `/api/ps` in its documented shape: the loaded model's own size, with nothing to load. A
+/// loaded model with no size, or a server that isn't Ollama, gives what its list gave, if anything; a
+/// server that fails or doesn't finish its answer is a failure.
 #[tokio::test]
 async fn ollama_says_what_a_loaded_models_context_is() {
     let documented = r#"{"models":[{"name":"m:latest","model":"m:latest","size":6591830464,"digest":"a2af6cc3eb7f","details":{"parent_model":"","format":"gguf","family":"gemma3","families":["gemma3"],"parameter_size":"4.3B","quantization_level":"Q4_K_M"},"expires_at":"2025-10-17T16:47:07.93355-07:00","size_vram":5333539264,"context_length":32768}]}"#;
-    let crowd = |count: usize| {
-        let models = vec![r#"{"model":"m:latest","context_length":7}"#; count].join(",");
-        format!(r#"{{"models":[{models}]}}"#)
-    };
-    for (body, model, expected) in [
-        (documented.to_owned(), "m:latest", Ok(Some(32_768))),
-        (documented.to_owned(), "m", Ok(None)),
-        (r#"{"models":[]}"#.to_owned(), "m:latest", Ok(None)),
+    let twice = r#"{"models":[{"model":"m:latest","context_length":0},{"model":"m:latest","context_length":7}]}"#;
+    for (answer, listed, expected) in [
+        (ok(documented), None, Ok(Some(32_768))),
+        (ok(documented), Some(9), Ok(Some(9))),
+        (ok(r#"{"models":[{"model":"m:latest"}]}"#), None, Ok(None)),
+        (ok(twice), None, Ok(Some(7))),
+        (ok(r#"{"models":{}}"#), None, Ok(None)),
+        (ok(r#"{"data":[]}"#), Some(9), Ok(Some(9))),
+        (ok(""), None, Ok(None)),
+        (status(404), None, Ok(None)),
+        (status(404), Some(9), Ok(Some(9))),
+        (status(500), None, Err(Failure::Refused { status: 500 })),
         (
-            r#"{"models":[{"model":"m:latest"}]}"#.to_owned(),
-            "m:latest",
-            Ok(None),
-        ),
-        (crowd(MAX_LISTED), "m:latest", Ok(Some(7))),
-        (crowd(MAX_LISTED + 1), "m:latest", Ok(None)),
-        (r#"{"models":{}}"#.to_owned(), "m:latest", Ok(None)),
-        (r#"{"data":[]}"#.to_owned(), "m:latest", Ok(None)),
-        (String::new(), "m:latest", Ok(None)),
-    ] {
-        let (listener, endpoint) = listener().await;
-        let server = serve(listener, ok(&body));
-        let found = sized(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
-        assert_eq!(found, expected, "{model} {}", &body[..body.len().min(80)]);
-        let request = timeout(BOUND, server)
-            .await
-            .expect("served")
-            .expect("server");
-        assert!(request.starts_with(b"GET /api/ps HTTP/1.1\r\nHost: 127.0.0.1:"));
-    }
-    for (response, expected) in [
-        ("HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n", Ok(None)),
-        (
-            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{".to_vec(),
+            None,
             Err(Failure::Truncated),
         ),
     ] {
-        let (listener, endpoint) = listener().await;
-        let server = serve(listener, response.into());
-        let found = sized(endpoint, &Fence::default(), &Budget::default(), &id("m")).await;
-        assert_eq!(found, expected, "{response}");
-        timeout(BOUND, server)
-            .await
-            .expect("served")
-            .expect("server");
+        let case = String::from_utf8_lossy(&answer).into_owned();
+        let (found, asked) =
+            asked_for("m:latest", listed, vec![tags("m:latest", ""), answer]).await;
+        assert_eq!(found, expected, "{case}");
+        assert_eq!(starts(&asked), ["GET /api/tags", "GET /api/ps"]);
+        assert!(asked[1].contains("\r\nHost: 127.0.0.1:"));
+    }
+}
+
+/// A model that runs on Ollama's servers is refused with nothing posted, loaded here or not and
+/// whatever its list gave: one `/api/tags` says so of, under any name, and one Ollama passes on by its
+/// name. A name like that means nothing on a server that isn't Ollama.
+#[tokio::test]
+async fn a_model_on_ollamas_servers_is_refused_with_nothing_posted() {
+    const PS: &str = r#"{"models":[]}"#;
+    let host = r#","remote_host":"https://ollama.com:443""#;
+    let upstream = r#","remote_model":"big:120b""#;
+    for (model, more, listed) in [
+        ("m", host, None),
+        ("m", upstream, None),
+        ("m", host, Some(32_768)),
+    ] {
+        let (found, asked) = asked_for(model, listed, vec![tags(model, more)]).await;
+        assert_eq!(found, Err(Failure::Remote), "{more}");
+        assert_eq!(starts(&asked), ["GET /api/tags"]);
+    }
+    let both = format!(r#"{{"models":[{{"model":"m"{host}}},{{"model":"m"}}]}}"#);
+    let (found, _) = asked_for("m", None, vec![ok(&both)]).await;
+    assert_eq!(found, Err(Failure::Remote));
+    for model in ["big:cloud", "big:120b-cloud", "big:120b-CLOUD"] {
+        let (found, asked) = asked_for(model, None, vec![tags(model, ""), ok(PS)]).await;
+        assert_eq!(found, Err(Failure::Remote), "{model}");
+        assert_eq!(starts(&asked), ["GET /api/tags", "GET /api/ps"]);
+        let (found, _) = asked_for(model, Some(9), vec![status(404), status(404)]).await;
+        assert_eq!(found, Ok(Some(9)), "{model}");
+    }
+}
+
+/// A server that answers either of Ollama's paths is asked for the model by a name Ollama runs only on
+/// this computer, sized or not; any other is asked by the model's own id. One that lists its models but
+/// doesn't answer `/api/ps` is still Ollama: what it doesn't list, or passes on by name, is refused.
+#[tokio::test]
+async fn ollama_is_asked_for_a_model_as_a_local_one() {
+    let ps = || ok(r#"{"models":[{"model":"m:8b","context_length":7}]}"#);
+    let unread = || ok("{}");
+    for (model, listed, answers, expected) in [
+        (
+            "m:8b",
+            None,
+            [tags("m:8b", ""), ps()],
+            Ok(("m:8b:local", Some(7))),
+        ),
+        (
+            "m:8b",
+            Some(9),
+            [tags("m:8b", ""), ps()],
+            Ok(("m:8b:local", Some(9))),
+        ),
+        (
+            "m:8b",
+            None,
+            [tags("m:8b", ""), unread()],
+            Ok(("m:8b:local", None)),
+        ),
+        (
+            "m:8b",
+            Some(9),
+            [tags("m:8b", ""), status(404)],
+            Ok(("m:8b:local", Some(9))),
+        ),
+        (
+            "m:8b",
+            Some(9),
+            [status(404), status(404)],
+            Ok(("m:8b", Some(9))),
+        ),
+        ("m:8b", None, [unread(), unread()], Ok(("m:8b", None))),
+        (
+            "m:8b",
+            Some(9),
+            [tags("x:8b", ""), status(404)],
+            Err(Failure::Unlisted),
+        ),
+        (
+            "m:cloud",
+            Some(9),
+            [tags("m:cloud", ""), unread()],
+            Err(Failure::Remote),
+        ),
+    ] {
+        let (found, _) = named_for(model, listed, answers.to_vec()).await;
+        let expected = expected.map(|(name, size): (&str, _)| (name.to_owned(), size));
+        assert_eq!(found, expected, "{model} {listed:?}");
+    }
+    let long = "m".repeat(MAX_LOCAL_MODEL_BYTES);
+    let (found, _) = named_for(&long, Some(9), vec![tags(&long, ""), unread()]).await;
+    assert_eq!(found, Err(Failure::Request));
+}
+
+/// On a server that answers `/api/ps`, a model is loaded or used only once `/api/tags` has listed it.
+/// Empty remote fields say it runs here, and so does a name with `cloud` anywhere but in its tag.
+#[tokio::test]
+async fn ollama_has_to_list_a_model_as_its_own() {
+    let running = |model| {
+        ok(&format!(
+            r#"{{"models":[{{"model":"{model}","context_length":7}}]}}"#
+        ))
+    };
+    for (listing, expected) in [
+        (status(404), Err(Failure::Protocol)),
+        (ok("{}"), Err(Failure::Protocol)),
+        (tags("m:latest", ""), Err(Failure::Unlisted)),
+        (ok(r#"{"models":[]}"#), Err(Failure::Unlisted)),
+        (
+            tags("m", r#","remote_host":"","remote_model":null"#),
+            Ok(Some(7)),
+        ),
+    ] {
+        let case = String::from_utf8_lossy(&listing).into_owned();
+        let (found, asked) = asked_for("m", None, vec![listing, running("m")]).await;
+        assert_eq!(found, expected, "{case}");
+        assert_eq!(starts(&asked), ["GET /api/tags", "GET /api/ps"]);
+    }
+    let (found, _) = asked_for("m", None, vec![status(500)]).await;
+    assert_eq!(found, Err(Failure::Refused { status: 500 }));
+    for model in ["my-cloud", "cloud:7b", "host:1/x-cloud"] {
+        let (found, _) = asked_for(model, None, vec![tags(model, ""), running(model)]).await;
+        assert_eq!(found, Ok(Some(7)), "{model}");
+    }
+}
+
+/// A model Ollama hasn't loaded is loaded by an empty chat, which holds nothing but its id, and then
+/// asked about again. One the server won't load is a failure; an answer to the load that can't be
+/// read, or a size still missing after it, isn't.
+#[tokio::test]
+async fn a_model_that_isnt_loaded_is_loaded_and_then_sized() {
+    const LOADED: &str = r#"{"model":"m","message":{"role":"assistant","content":""},"done_reason":"load","done":true}"#;
+    const OTHER: &str = r#"{"models":[{"model":"m:latest","context_length":7}]}"#;
+    const SIZED: &str = r#"{"models":[{"model":"m","context_length":32768}]}"#;
+    let whole = [
+        "GET /api/tags",
+        "GET /api/ps",
+        "POST /api/chat",
+        "GET /api/ps",
+    ];
+    for (load, after, expected) in [
+        (ok(LOADED), Some(SIZED), Ok(Some(32_768))),
+        (ok(LOADED), Some(OTHER), Ok(None)),
+        (ok("{}\n{}"), Some(SIZED), Ok(Some(32_768))),
+        (status(500), None, Err(Failure::Refused { status: 500 })),
+    ] {
+        let answers = [
+            Some(tags("m", "")),
+            Some(ok(OTHER)),
+            Some(load),
+            after.map(ok),
+        ];
+        let (found, asked) = asked_for("m", None, answers.into_iter().flatten().collect()).await;
+        assert_eq!(found, expected);
+        assert_eq!(starts(&asked), whole[..3 + usize::from(after.is_some())]);
+        let (_, body) = asked[2].split_once("\r\n\r\n").expect("a body");
+        let body: serde_json::Value = serde_json::from_str(body).expect("json");
+        assert_eq!(
+            body,
+            serde_json::json!({ "model": "m:local", "messages": [] })
+        );
     }
 }
 
@@ -464,6 +662,102 @@ async fn the_list_may_hold_its_cap_of_entries_counted_before_any_is_skipped() {
     assert_eq!(check(ok(&entries(skipped))).await, Err(Failure::Protocol));
     let repeated = std::iter::repeat_n("same".to_owned(), MAX_LISTED + 1);
     assert_eq!(check(ok(&entries(repeated))).await, Err(Failure::Protocol));
+}
+
+/// What a server that answers each of `answers` in turn offers, and the requests it got.
+async fn offered_by(answers: Vec<Vec<u8>>) -> (Result<Vec<Offered>, Failure>, Vec<String>) {
+    let (endpoint, server) = answering(answers).await;
+    let (fence, budget) = (Fence::default(), Budget::default());
+    let offered = offers(endpoint, &fence, &budget, CATALOG_DEADLINE).await;
+    let asked = timeout(BOUND, server).await.expect("served");
+    (offered, asked.expect("server"))
+}
+
+#[derive(Clone, Copy)]
+enum Runs {
+    Here,
+    HereTextOnly,
+    Away,
+}
+
+fn offer(model: &str, runs: Runs) -> Offered {
+    Offered {
+        model: id(model),
+        text_only: matches!(runs, Runs::HereTextOnly),
+        remote: matches!(runs, Runs::Away),
+    }
+}
+
+/// Ollama's own list says which models it passes on, by any entry of an exact name. A name alone says
+/// so only there: `llama-server`, which doesn't know that list, can call a model anything.
+#[tokio::test]
+async fn a_server_offers_its_models_and_says_which_run_elsewhere() {
+    let listing = ok(
+        r#"{"data":[{"id":"qwen3:8b"},{"id":"kimi-k3:cloud"},{"id":"mine"},{"id":"a\u0007b"},
+        {"id":"qwen3:8b-x"},{"id":"t","architecture":{"input_modalities":["text"]}}]}"#,
+    );
+    let tags = ok(
+        r#"{"models":[{"model":"qwen3:8b","remote_host":""},{"model":"mine"},
+        {"model":"mine","remote_host":"https://ollama.com"},{"model":"qwen3:8b-x","remote_model":"y"}]}"#,
+    );
+    let (found, asked) = offered_by(vec![listing.clone(), tags]).await;
+    assert_eq!(
+        found,
+        Ok(vec![
+            offer("qwen3:8b", Runs::Here),
+            offer("kimi-k3:cloud", Runs::Away),
+            offer("mine", Runs::Away),
+            offer("qwen3:8b-x", Runs::Away),
+            offer("t", Runs::HereTextOnly),
+        ])
+    );
+    assert_eq!(starts(&asked), ["GET /v1/models", "GET /api/tags"]);
+    let (found, _) = offered_by(vec![listing, status(404)]).await;
+    assert_eq!(
+        found,
+        Ok(vec![
+            offer("qwen3:8b", Runs::Here),
+            offer("kimi-k3:cloud", Runs::Here),
+            offer("mine", Runs::Here),
+            offer("qwen3:8b-x", Runs::Here),
+            offer("t", Runs::HereTextOnly),
+        ])
+    );
+}
+
+/// A list that can't be told local from remote isn't offered, and one that wasn't read asks no more.
+#[tokio::test]
+async fn nothing_is_offered_from_a_server_that_fails() {
+    let listing = ok(r#"{"data":[{"id":"m"}]}"#);
+    let (found, _) = offered_by(vec![listing, status(500)]).await;
+    assert_eq!(found, Err(Failure::Refused { status: 500 }));
+    let (found, asked) = offered_by(vec![status(404)]).await;
+    assert_eq!(found, Err(Failure::Refused { status: 404 }));
+    assert_eq!(starts(&asked), ["GET /v1/models"]);
+}
+
+/// Both lists share one deadline, so a slow first one leaves the second less.
+#[tokio::test]
+async fn a_server_silent_about_its_tags_ends_the_offer_at_the_deadline() {
+    let (listener, endpoint) = listener().await;
+    let deadline = Duration::from_millis(800);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        tokio::time::sleep(deadline / 2).await;
+        let listing = ok(r#"{"data":[{"id":"m"}]}"#);
+        stream.write_all(&listing).await.expect("write");
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        stream.read(&mut [0; 8]).await.unwrap_or(0)
+    });
+    let started = tokio::time::Instant::now();
+    let (fence, budget) = (Fence::default(), Budget::default());
+    let found = offers(endpoint, &fence, &budget, deadline).await;
+    assert_eq!(found, Err(Failure::Deadline));
+    assert!(started.elapsed() < deadline + QUIET, "one deadline");
+    let left = timeout(BOUND, server).await.expect("closed");
+    assert_eq!(left.expect("server"), 0);
 }
 
 #[tokio::test]

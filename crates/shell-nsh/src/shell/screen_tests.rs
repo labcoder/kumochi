@@ -171,6 +171,26 @@ fn a_tasks_own_screen_offer_is_used_when_the_default_cannot_see() {
     ));
 }
 
+/// A lost hold that was to show the screen gives its words back and says its picture is gone.
+/// Mutation: keep the words as a voice hold's.
+#[test]
+fn a_lost_screen_holds_words_say_the_picture_wasnt_kept() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = screen_ready(now);
+    let _ = screen_hold(&mut shell, &stage, now);
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: G1,
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(now).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestoredPictured));
+}
+
 #[test]
 fn an_own_model_answer_after_key_down_cannot_upgrade_the_hold() {
     let now = Instant::now();
@@ -1558,6 +1578,7 @@ fn listed(shell: &mut Shell, choice: Option<ModelChoice>) {
             choice,
             task: None,
             last_line: String::new(),
+            app: None,
         };
         let list = DataToShell::ThreadList {
             request,
@@ -3117,6 +3138,44 @@ fn screen_holds_turned_off_clear_the_marks_and_skip_later_ones() {
     assert_eq!(skipped(&heard), [SceneId(11)]);
 }
 
+/// The switch going off clears the marks when typed messages keep the offer too; a later typed-only
+/// offer isn't the switch going off, so it leaves marks up. Mutations: clear only on `Off`; clear
+/// on every typed-only state.
+#[test]
+fn only_the_switch_going_off_clears_the_marks_under_a_typed_only_offer() {
+    let typed_only = || {
+        let ScreenHolds::On {
+            model,
+            connection,
+            slug,
+            revision,
+        } = on()
+        else {
+            unreachable!();
+        };
+        LinkEvent::ScreenHolds {
+            generation: 1,
+            state: ScreenHolds::TypedOnly {
+                model,
+                connection,
+                slug,
+                revision,
+            },
+        }
+    };
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.apply(typed_only());
+    assert_eq!(presenter(&shell).marks_shown(), None);
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell
+        .chat
+        .runs_mut()
+        .set_screen_holds(ScreenHolds::Off(ScreenOff::TurnedOff));
+    shell.apply(typed_only());
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+}
+
 /// The answer of run 2, still answering, whose marks were skipped because the screen changed.
 fn answer_skipped(now: Instant) -> Shell {
     let (mut shell, heard, _, bit) = marks_released(now);
@@ -3487,6 +3546,70 @@ fn a_pictured_send_goes_once_after_its_last_exclude_and_the_watch_start() {
     };
     assert_eq!((write.if_at, sent.as_str()), (pressed, WORDS));
     assert!(!typed.checked(), "the check was used");
+}
+
+/// With "Kumo can see what you see" off, holds have no offer, a message without the tick goes as
+/// words alone, and a ticked one asks for its one picture. Mutations: offer the screen to holds
+/// under a typed-only state; ask for the screen without the tick; gate the tick by the switch.
+#[test]
+fn a_switched_off_screen_goes_only_with_a_ticked_message() {
+    let now = Instant::now();
+    // The brain's offer and the saved choice each refuse a hold on their own.
+    let switched_off = |saved: bool| {
+        let mut typed = typed_ready(now);
+        let [mut off, _] = defaulted(1, &luna());
+        let LinkEvent::Settings { view, .. } = &mut off else {
+            unreachable!("a pair's settings");
+        };
+        view.show_screen = !saved;
+        typed.shell.apply(off);
+        assert_eq!(typed.shell.current_offer().is_none(), saved);
+        let ScreenHolds::On {
+            model,
+            connection,
+            slug,
+            revision,
+        } = on()
+        else {
+            unreachable!();
+        };
+        typed.shell.apply(LinkEvent::ScreenHolds {
+            generation: 1,
+            state: ScreenHolds::TypedOnly {
+                model,
+                connection,
+                slug,
+                revision: revision.next(),
+            },
+        });
+        typed
+    };
+    assert!(switched_off(false).shell.current_offer().is_none());
+    let mut typed = switched_off(true);
+    assert!(
+        typed.shell.current_offer().is_none(),
+        "a hold is voice only"
+    );
+    typed.press("plain words", now);
+    assert!(matches!(
+        &typed.turns()[..],
+        [DataToBrain::TextSubmit { screen: ScreenChoice::None, text, .. }] if text == "plain words"
+    ));
+    let mut typed = switched_off(true);
+    typed.send_pictured(WORDS, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let turns = typed.turns();
+    let [
+        DataToBrain::TextSubmit {
+            screen: ScreenChoice::Screen(release),
+            ..
+        },
+    ] = &turns[..]
+    else {
+        panic!("one pictured turn: {turns:?}");
+    };
+    assert_eq!(release.notice, NoticeRevision::FIRST.next());
 }
 
 /// Esc while a pictured send is covered writes nothing, even once the cover answers; the watch

@@ -127,6 +127,7 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
         Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: Some("exact recognized words".into()),
+            app: None,
             run: R,
             text: "exact recognized words".into(),
             screen: None,
@@ -734,6 +735,7 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: R,
                 text: "words".into(),
                 screen: held,
@@ -829,6 +831,13 @@ fn a_held_turn_whose_write_fails_sends_nothing_and_fails_the_run() {
             ..
         })
     )));
+    assert!(
+        effects.contains(&Effect::Control(ControlToShell::TurnKept {
+            run: R,
+            kept: false
+        })),
+        "its words are the shell's to give back"
+    );
     assert_eq!(core.current_run(), None);
     assert_eq!(core.handle(Input::TurnStored { run: R }), Err(Stale));
 }
@@ -1027,7 +1036,7 @@ fn local_arrived(core: &mut Coordinator, tag: u64) {
         endpoint: endpoint(),
         model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
         screen: false,
-        window: Some(crate::context::window::Window::of(Some(32_768))),
+        served: Some(crate::coordinator::Served::plain("captured")),
     }));
 }
 
@@ -1156,7 +1165,7 @@ fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
             endpoint: endpoint(),
             model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
-            window: Some(crate::context::window::Window::of(Some(32_768))),
+            served: Some(crate::coordinator::Served::plain("captured")),
         };
         let case = format!("{switch} {listed} {pictured}");
         assert_eq!(local_arrival(&submitted), kept, "{case}");
@@ -1229,7 +1238,7 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
             endpoint: endpoint(),
             model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
-            window: Some(crate::context::window::Window::of(Some(32_768))),
+            served: Some(crate::coordinator::Served::plain("captured")),
         };
         assert_eq!(local_arrival(&effects), kept, "{kind:?} {tag}");
     }
@@ -1582,6 +1591,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
         effects.contains(&Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: None,
+            app: None,
             run: NEXT,
             text: "second".into(),
             screen: Some(HeldScreen::Withdrawn),
@@ -1617,6 +1627,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
         effects.contains(&Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: None,
+            app: None,
             run: NEXT,
             text: "second".into(),
             screen: Some(HeldScreen::Unsent),

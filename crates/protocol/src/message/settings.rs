@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{LocalServer, ModelChoice, ShortcutChord, ShortcutView, ThreadId};
+use super::{LocalServer, LoopbackAddress, ModelChoice, ShortcutChord, ShortcutView, ThreadId};
 use crate::voice::VoicePart;
 
 /// The longest name, in Unicode scalar values.
@@ -456,6 +456,9 @@ pub enum SettingsOp {
     SetLocalServer(Option<LocalServer>),
     /// Check the saved model server again; it saves nothing. Appended.
     CheckLocalServer,
+    /// Read which models the server at this address lists; it saves nothing. A newer one takes its
+    /// place, and the last is answered with [`super::ControlToShell::LocalModels`]. Appended.
+    ListLocalModels(LoopbackAddress),
 }
 
 impl SettingsOp {
@@ -490,7 +493,8 @@ impl SettingsOp {
             | Self::SetMicrophone(_)
             | Self::SetWarnOnWorkingQuit(_)
             | Self::SetHelpInstructions(_)
-            | Self::CheckLocalServer => false,
+            | Self::CheckLocalServer
+            | Self::ListLocalModels(_) => false,
         }
     }
 }

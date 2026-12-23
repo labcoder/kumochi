@@ -207,6 +207,25 @@ fn he_hides_with_his_host_and_flies_home_above_everything() {
     assert_eq!(rig.pose(body(480.0), None), [flying], "raised once");
 }
 
+/// Mutations: leave him hidden once a capture is over, seated or on the way home; show him while his
+/// host is covered.
+#[test]
+fn he_stands_where_he_belongs_once_a_capture_is_over() {
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert_eq!(rig.windows.own.take(), [Own::Stand(Some(HOST))]);
+
+    rig.changed(watch, Some(Reading::Covered));
+    rig.windows.own.take();
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert_eq!(rig.windows.own.take(), [], "hidden with his host");
+
+    assert_eq!(rig.changed(watch, None), [Told::Seat(None)]);
+    assert_eq!(rig.ask(Ask::Uncovered), []);
+    assert_eq!(rig.windows.own.take(), [Own::Stand(None)]);
+}
+
 /// Mutations: end the seat at the first refusal; leave him showing where the host was.
 #[test]
 fn a_host_that_slides_away_as_he_follows_keeps_his_seat() {

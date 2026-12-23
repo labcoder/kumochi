@@ -64,7 +64,7 @@ impl ScreenSend {
 impl Shell {
     /// The check the box's context would be ticked as now; none while no screen is offered.
     pub(super) fn screen_now(&self) -> Option<ScreenCheck> {
-        self.current_offer().map(|offer| ScreenCheck {
+        self.typed_offer().map(|offer| ScreenCheck {
             target: offer.target.1,
             pair: offer.session,
             choice: offer.choice,
@@ -212,9 +212,7 @@ impl Shell {
         self.capture.publish(lease, pair, CaptureFor::Turn(turn));
         let mut m = self.chat.0.borrow_mut();
         m.compose.pictured = Some((pair, turn, source.editor));
-        let clear = (m.compose.boxes.custody)
-            .sent(owed.take(), turn, words.as_str().into())
-            .clear;
+        let clear = m.sent(owed.take(), turn, words.as_str().into()).clear;
         if let Some(write) = clear {
             m.tell(BoxTold::Clear { write, sent: words });
         }

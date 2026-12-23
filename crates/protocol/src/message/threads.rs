@@ -10,6 +10,8 @@ use super::{ConnectionKind, NameError, ThreadId};
 
 /// The longest thread title, in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 80;
+/// The longest name of an app a task is linked to, in Unicode scalar values [local policy].
+pub const MAX_APP_NAME_CHARS: usize = 64;
 /// The longest model slug, in bytes.
 pub const MAX_SLUG_BYTES: usize = 64;
 /// The longest id of a model on the user's own server, in bytes [local policy]: `llama-server` lists
@@ -102,6 +104,70 @@ impl TryFrom<String> for ModelSlug {
 impl From<ModelSlug> for String {
     fn from(slug: ModelSlug) -> String {
         slug.0
+    }
+}
+
+/// An app's name broke the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "an app's name is 1–64 characters on one line, with a letter or digit and no control or hidden direction characters"
+)]
+pub struct AppNameError;
+
+/// The name of the app a task is linked to, as its system shows it, never a window's title:
+/// 1–[`MAX_APP_NAME_CHARS`] characters on one line, one of them a letter or digit, with nothing that
+/// reorders or hides text. The app chooses it and it's screen text, so `Debug` prints only its length.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AppName(String);
+
+impl AppName {
+    /// Checks `text` against the rule, trimming it first.
+    ///
+    /// # Errors
+    /// [`AppNameError`] when it's empty, too long, or holds a character the rule leaves out.
+    pub fn new(text: &str) -> Result<Self, AppNameError> {
+        let name = checked(text, MAX_APP_NAME_CHARS).map_err(|_| AppNameError)?;
+        // Marks that turn text around, and characters that show nothing. The joiners U+200C and
+        // U+200D stay, since real names use them.
+        let hides = |c| {
+            matches!(c, '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E0FFF}')
+        };
+        // The Hangul fillers count as letters and draw nothing.
+        let draws =
+            |c: char| c.is_alphanumeric() && !matches!(c, '\u{115F}' | '\u{1160}' | '\u{FFA0}');
+        if name.contains(hides) || !name.contains(draws) {
+            return Err(AppNameError);
+        }
+        Ok(Self(name))
+    }
+
+    /// The name's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for AppName {
+    type Error = AppNameError;
+
+    fn try_from(text: String) -> Result<Self, AppNameError> {
+        Self::new(&text)
+    }
+}
+
+impl From<AppName> for String {
+    fn from(name: AppName) -> String {
+        name.0
+    }
+}
+
+impl fmt::Debug for AppName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AppName(len={})", self.0.chars().count())
     }
 }
 
@@ -442,6 +508,52 @@ mod tests {
             postcard::from_bytes::<ThreadTitle>(&bytes),
             Err(postcard::Error::SerdeDeCustom)
         );
+    }
+
+    #[test]
+    fn app_names_are_one_trimmed_line_of_1_to_64_characters_that_hide_nothing() {
+        let ok = |text: &str| AppName::new(text).map(|name| name.as_str().to_owned());
+        assert_eq!(ok("  Notes \t"), Ok("Notes".to_owned()));
+        for joined in ["می\u{200C}خواهم", "👩\u{200D}💻 Code"] {
+            assert_eq!(ok(joined), Ok(joined.to_owned()));
+        }
+        assert_eq!(ok("Ignore \"this\""), Ok("Ignore \"this\"".to_owned()));
+        assert_eq!(ok(&"界".repeat(MAX_APP_NAME_CHARS)), Ok("界".repeat(64)));
+        for bad in [
+            "",
+            " \n ",
+            &"a".repeat(65),
+            "No\ntes",
+            "No\u{7}tes",
+            "No\u{2028}tes",
+            "No\u{202E}tes",
+            "No\u{2066}tes",
+            "No\u{200F}tes",
+            "No\u{E0041}tes",
+            "\u{200B}",
+            "Notes\u{2060}",
+            "Notes\u{2064}",
+            "\u{3164}",
+            "No\u{FEFF}tes",
+            "Notes\u{E0100}",
+            "Notes\u{E0FFF}",
+            "\u{200D}\u{200C}",
+            "\u{AD}",
+            "\u{180E}",
+            "\u{2800}",
+            "\u{FE0F}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}",
+        ] {
+            assert_eq!(ok(bad), Err(AppNameError), "{bad:?}");
+        }
+        let bytes = postcard::to_allocvec(&"a\nb").expect("encodes");
+        assert_eq!(
+            postcard::from_bytes::<AppName>(&bytes),
+            Err(postcard::Error::SerdeDeCustom)
+        );
+        let name = AppName::new("Notes").expect("a name");
+        assert_eq!(format!("{name:?}"), "AppName(len=5)");
     }
 
     #[test]

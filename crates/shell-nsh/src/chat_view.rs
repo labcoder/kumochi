@@ -9,13 +9,13 @@ use kumochi_protocol::{
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
 };
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
-    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
+    ListLayout, Memo, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString, Signal,
+    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
     provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
@@ -115,7 +115,6 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 /// One list cell's inputs.
 #[derive(Clone, PartialEq)]
 struct Cell {
-    index: usize,
     key: RowKey,
     row: Row,
     previous: Option<Row>,
@@ -126,6 +125,7 @@ struct Cell {
 #[derive(PartialEq)]
 struct Page {
     life: Option<(u64, ThreadId)>,
+    sent: u64,
     mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
@@ -235,6 +235,7 @@ impl Conversation {
         });
         Page {
             life: chat.reading_life(),
+            sent: chat.sent(),
             mapping,
             rows,
             tail,
@@ -248,13 +249,15 @@ impl Conversation {
 
     pub(crate) fn changed(self) {
         let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
-        let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
+        let (life, writing, sent) = self
+            .chat
+            .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
         // What was left goes before any frame, which a hidden host doesn't draw.
         if left
             || life.is_none()
-            || self
-                .page
-                .with_untracked(|page| page.life != life || (page.writing && !writing))
+            || self.page.with_untracked(|page| {
+                page.life != life || page.sent != sent || (page.writing && !writing)
+            })
         {
             self.publish();
             return;
@@ -290,11 +293,14 @@ impl Conversation {
             (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
         });
         if let Some((version, page)) = page {
-            if self.page.with_untracked(|old| old.life != page.life) {
-                self.opened.with(HashMap::clear);
+            let retired = self.page.with_untracked(|old| old.life != page.life);
+            if retired || self.page.with_untracked(|old| old.sent != page.sent) {
                 self.known_end.replace(None);
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
+            }
+            if retired {
+                self.opened.with(HashMap::clear);
             } else {
                 if let Some(alias) = page.alias.as_ref().filter(|alias| {
                     self.page
@@ -388,6 +394,9 @@ impl Conversation {
         if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
         }
+        if matches!(key, RowKey::Notice(Notice::ModelChanged, Some(_))) {
+            self.version.get();
+        }
         self.chat.with(|chat| {
             chat.read(|threads, _, shown| match key {
                 RowKey::Day(day) => (
@@ -412,8 +421,6 @@ impl Conversation {
                         .into(),
                     false,
                 ),
-                // shortcut: a line drawn before its connection's catalog arrives keeps the model's
-                // id until the row is drawn again; make the catalog a signal if that shows.
                 RowKey::Notice(Notice::ModelChanged, Some(id)) => threads
                     .events
                     .iter()
@@ -430,6 +437,19 @@ impl Conversation {
                                 })
                             })
                             .into(),
+                            false,
+                        ),
+                        _ => Default::default(),
+                    }),
+                RowKey::Notice(Notice::FellBack, Some(id)) => threads
+                    .events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .map_or_default(|e| match &e.kind {
+                        PageEventKind::FellBack { why, from, model } => (
+                            self.strings
+                                .with(|s| fell_back_line(s, *why, *from, model))
+                                .into(),
                             false,
                         ),
                         _ => Default::default(),
@@ -642,7 +662,6 @@ impl List {
         self.conversation.page.with(|p| {
             let &(key, row) = p.rows.get(index)?;
             Some(Cell {
-                index,
                 key,
                 row,
                 previous: index.checked_sub(1).map(|i| p.rows[i].1),
@@ -652,10 +671,14 @@ impl List {
         })
     }
 
-    fn cell(self, cell: &Cell, first_visible: Signal<bool>) -> impl IntoElement + use<> {
+    fn cell(
+        self,
+        at: Position,
+        cell: &Cell,
+        first_visible: Signal<bool>,
+    ) -> impl IntoElement + use<> {
         let visit = self.visit.get();
         let &Cell {
-            index,
             key,
             row,
             previous,
@@ -668,7 +691,7 @@ impl List {
             _ => 8.0,
         };
         let mut view = view()
-            .native_id(&self.tag.with(|host| format!("{host}:{index}")))
+            .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
@@ -695,11 +718,13 @@ impl List {
                 move || c.page.with(|p| p.rows.len()),
                 move |at| {
                     let cell = computed(move || self.cell_of(at.index()));
-                    dynamic(move || cell.with(|c| c.as_ref().map(|c| self.cell(c, first_visible))))
+                    dynamic(move || {
+                        cell.with(|c| c.as_ref().map(|c| self.cell(at, c, first_visible)))
+                    })
                 },
             )
             .element_ref(&self.element)
-            .native_id(&self.tag.get())
+            .native_id(self.tag)
             .viewability(Viewability {
                 item_visible_threshold: Some(percentage(1.0)),
                 ..Default::default()
@@ -760,6 +785,7 @@ impl List {
                     self.move_cursor(key);
                 }
             })
+            .reader_focus(true)
             .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
                 if Some(event.scope) == visit {
                     self.scrolled(event);
@@ -813,11 +839,13 @@ pub(crate) fn content(
 ) -> (impl IntoElement, impl IntoElement) {
     let active = computed(active);
     let life = conversation.life;
+    let submission = computed(move || conversation.page.with(|p| p.sent));
     let scope = computed(move || {
         if !active.get() || life.get().is_none() {
             return None;
         }
         let visit = authority.get()?;
+        submission.get();
         let id = conversation.visits.with(|v| {
             *v = v.wrapping_add(1);
             *v

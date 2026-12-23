@@ -16,6 +16,7 @@ use super::{Natives, Weights};
 use crate::platform::ModelFiles;
 use crate::platform::voice_wire::{LoadFailure, MAX_TEXT_BYTES, SpeakFailure};
 use crate::platform::voice_worker::{Speaker, TEMPLATE_BYTES};
+use crate::voice_gpu::memory::over_budget;
 
 /// Tokens of context: the prompt, which decodes from position 0, then one position per audio frame.
 /// A full context fails the Speak as a native failure, which uses the worker up, so the text's
@@ -55,6 +56,7 @@ const NO_TOKEN: i32 = -1;
 
 /// A loaded voice. Neither `Send` nor `Sync`, like the natives it borrows.
 pub(crate) struct Voice<'n> {
+    natives: &'n Natives,
     fns: &'n Fns,
     file: *mut CFile,
     model: *mut RawModel,
@@ -181,6 +183,12 @@ impl Speaker for Voice<'_> {
             .extend(samples.iter().map(|sample| f32::from_ne_bytes(*sample)));
         Ok(Some(&self.window))
     }
+
+    fn low_memory(&self) -> bool {
+        self.natives
+            .gpu_memory()
+            .is_some_and(|memory| over_budget(memory.free))
+    }
 }
 
 impl Drop for Voice<'_> {
@@ -224,6 +232,7 @@ impl Natives {
             held,
         } = weights;
         let mut voice = Voice {
+            natives: self,
             fns: &self.fns,
             file: null_mut(),
             model: null_mut(),

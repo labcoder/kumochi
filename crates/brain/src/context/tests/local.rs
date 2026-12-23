@@ -87,7 +87,7 @@ fn drawn(
 ) -> Result<Built, BuildError> {
     let limits = Limits {
         bound,
-        ..Window::of(Some(262_144)).limits(run.origin)
+        ..Window::of(Some(262_144)).limits()
     };
     limited(world, run, turn, drawings, limits)
 }
@@ -226,6 +226,13 @@ fn a_local_task_replays_its_own_rounds_and_is_offered_draw_alone() {
     );
     let offered: Vec<_> = built.request.tools.iter().map(|tool| tool.name).collect();
     assert_eq!(offered, ["draw"]);
+    let properties = built.request.tools[0].parameters["properties"]
+        .as_object()
+        .expect("draw properties");
+    assert_eq!(
+        properties.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["alt", "links", "shapes"]
+    );
 }
 
 /// A result that quotes history or recalls other threads, however its call pairs up, is never
@@ -542,8 +549,8 @@ fn a_small_context_is_offered_no_drawing_and_told_to_say_so() {
     let (_, current) = local_run(&mut world, task, "draw a cat", None);
     let run = local_snapshot(task);
     let drawings = crate::drawing::Digest::of(r#"[{"begin":{"name":"box"},"objects":[]}]"#);
-    for (size, draws) in [(None, false), (Some(32_768), true)] {
-        let limits = Window::of(size).limits(run.origin);
+    for (size, draws) in [(Some(1_024), false), (None, true), (Some(32_768), true)] {
+        let limits = Window::of(size).limits();
         let bound = limits.bound;
         let built = limited(&world, &run, (task, current), &drawings, limits).expect("built");
         let request = &built.request;
@@ -603,7 +610,7 @@ fn a_history_read_that_stopped_early_left_older_turns_out() {
     let run = local_snapshot(task);
     let all = built(&world, &run, (task, current), BOUND).expect("built");
     assert!(!all.left_out);
-    let limits = Window::of(None).limits(run.origin);
+    let limits = Window::of(None).limits();
     let raw = 64 * (call.len() + "ok".len());
     let limits = Limits {
         bound: raw - 1,

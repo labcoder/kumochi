@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; a video's open file (docs/development/shell-nsh.md).
 //! Platform-independent core of nsh.
 //!
 //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,
@@ -108,6 +108,7 @@ pub mod transition;
 #[doc(hidden)]
 pub mod url_host;
 pub mod url_scheme;
+mod video_file;
 pub mod web_resource;
 pub mod websocket;
 pub mod webview;
@@ -192,4 +193,5 @@ pub use crate::{
     transform::{
         Decomposed, MAX_TRANSFORMS, Matrix, Transform, TransformKind, TransformOp, translation,
     },
+    video_file::VideoFile,
 };

@@ -239,6 +239,7 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
                         choice: None,
                         task: None,
                         last_line: String::new(),
+                        app: None,
                     }],
                     next: None,
                 },
@@ -305,6 +306,7 @@ struct Mounted {
     /// Each view's mask gradients, as last mounted.
     masks: HashMap<NodeId, Vec<Gradient>>,
     content_sizes: HashMap<NodeId, Size<Points>>,
+    scroll_behavior: HashMap<NodeId, Box<nsh_core::ScrollBehavior>>,
     saw_latest: bool,
     applied: HashMap<NodeId, u32>,
     chat: Chat,
@@ -345,6 +347,10 @@ impl Mounted {
             }
         });
         chat.fixture_input(&Input::Enter);
+        Self::from_chat::<TWO_LISTS>(chat)
+    }
+
+    fn from_chat<const TWO_LISTS: bool>(chat: Chat) -> Self {
         let (changes, feed) = async_channel::unbounded();
         let (send, inputs) = async_channel::unbounded();
         let connections = Rc::new(Cell::new(0));
@@ -376,6 +382,7 @@ impl Mounted {
             styles: HashMap::new(),
             masks: HashMap::new(),
             content_sizes: HashMap::new(),
+            scroll_behavior: HashMap::new(),
             saw_latest: false,
             applied: HashMap::new(),
             chat,
@@ -441,6 +448,9 @@ impl Mounted {
                     }
                     MountItem::ScrollContent { id, size } => {
                         self.content_sizes.insert(id, size);
+                    }
+                    MountItem::ScrollBehavior { id, behavior } => {
+                        self.scroll_behavior.insert(id, behavior);
                     }
                     MountItem::ScrollBy { id, .. }
                     | MountItem::Command {
@@ -625,6 +635,11 @@ impl Mounted {
     }
 
     fn unmarked_gesture(&mut self, dy: f32, geometry: Geometry) {
+        let sample = self.unmarked_sample(dy, geometry);
+        self.native_reader(sample);
+    }
+
+    fn unmarked_sample(&self, dy: f32, geometry: Geometry) -> ReaderScrollEvent {
         let mut sample = self.physical_sample();
         sample.row = None;
         sample.row_size = Size::default();
@@ -636,7 +651,7 @@ impl Mounted {
         }
         sample.delta.y = Points(dy);
         sample.offset.y += Points(dy);
-        self.native_reader(sample);
+        sample
     }
 
     fn native_reader(&mut self, sample: ReaderScrollEvent) {
@@ -2224,11 +2239,17 @@ fn latests_slot_keeps_the_lists_viewport_and_extent_as_reaching_the_end_hides_it
 
 /// Kumo's live answer in `m` grows by `delta`, shown at the next publish.
 fn stream(m: &mut Mounted, delta: &str) {
-    m.chat.fixture_update(|_, runs| {
-        runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
+    m.chat.fixture_update(|threads, runs| {
+        let run = runs.stoppable().unwrap_or(RunId(7));
+        runs.apply_state(
+            run,
+            threads.open.expect("open chat"),
+            Phase::Answering,
+            None,
+        );
         runs.apply_data(
             DataToShell::AssistantText {
-                run: RunId(7),
+                run,
                 delta: delta.into(),
             },
             1,
@@ -2247,9 +2268,48 @@ fn arrived(m: &mut Mounted) {
     m.chat.fixture_input(&input);
 }
 
+pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
+    let mut m = Mounted::from_chat::<false>(chat);
+    let end = m.position();
+    m.scroll(m.end() - 100.0);
+    m.reading(HistoryEdge::Inside);
+    assert_ne!(m.position(), end, "the reader left the end");
+    assert!(m.button("Latest ↓").is_some(), "reading back offers Latest");
+    let list = m.list();
+    let applied = m.applied.get(&list).copied().unwrap_or_default();
+    let delayed = m.sample_to(m.end() - 120.0);
+    let partial = m.unmarked_sample(20.0, Geometry::Unavailable);
+    m.chat.take_change();
+    send();
+    assert!(m.chat.take_change(), "the send wakes Chat");
+    m.change(Change::Publish);
+    assert_eq!(m.button("Latest ↓"), None, "the send resumes following");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "the send reaches the end"
+    );
+    m.core.reader_scrolled(list, applied, delayed);
+    m.core.reader_scrolled(list, applied, partial);
+    m.settle();
+    assert_eq!(m.button("Latest ↓"), None, "a pre-send move arrived late");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "a late move cannot displace the reader"
+    );
+    let before = m.end();
+    stream(&mut m, "One line\nand another\nand one more\nand a fourth");
+    m.change(Change::Publish);
+    assert!(m.end() > before, "the answer grew");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "the next arrival stays in view"
+    );
+}
+
 struct ThumbHost {
     state: RefCell<ScrollState>,
     viewport: Size<Points>,
+    reader: Cell<Option<Points>>,
 }
 
 impl ScrollHost for ThumbHost {
@@ -2272,6 +2332,9 @@ impl ScrollHost for ThumbHost {
     fn event(&self, _: EventKind, _: EventPayload) {}
     fn report(&self, _: Point<Points>, _: u32) {}
     fn moved(&self, _: Point<Points>) {}
+    fn reader_moved(&self, offset: Point<Points>, _: Point<Points>) {
+        self.reader.set(Some(offset.y));
+    }
     fn pulled(&self, _: Points) {}
     fn relayout(&self) {}
     fn redraw(&self) {}
@@ -2291,7 +2354,37 @@ fn scroll_host(sample: &ReaderScrollEvent) -> ThumbHost {
     ThumbHost {
         state: RefCell::new(state),
         viewport: sample.size,
+        reader: Cell::new(None),
     }
+}
+
+#[test]
+fn revealing_keyboard_focus_above_the_viewport_pauses_following() {
+    let mut m = Mounted::new(1);
+    let host = scroll_host(&m.physical_sample());
+    host.state
+        .borrow_mut()
+        .behavior
+        .clone_from(&m.scroll_behavior[&m.list()]);
+    assert_eq!(scroll::reveal(&host, px(32.0), px(20.0)), px(0.0));
+    assert_eq!(host.reader.take(), None);
+    let moved = scroll::reveal(&host, px(-150.0), px(20.0));
+    assert!(moved.0 <= -150.0);
+    scroll::frame(&host, 1000.0);
+    let y = host.state.borrow().y;
+    let sample = m.sample_to(y.0);
+    assert_eq!(sample.delta.y, moved);
+    assert_eq!(host.reader.take(), Some(y));
+    m.native_reader(sample);
+    m.settle();
+    assert!(m.button("Latest ↓").is_some());
+    let at = m.reading(HistoryEdge::Inside);
+    stream(&mut m, "Background answer");
+    m.change(Change::Publish);
+    assert!(m.button("Kumo is answering ↓").is_some());
+    m.core.set_viewport(Size::new(px(280.0), px(240.0)));
+    m.settle();
+    m.assert_at(at);
 }
 
 fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
@@ -3283,6 +3376,91 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
         m.selected_message(),
         "You: Row 1 with text that wraps at a narrow width."
     );
+}
+
+#[test]
+fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
+    let mut m = Mounted::new(4);
+    assert_eq!(m.window(), (51, 250));
+    m.chat.fixture_update(|threads, _| {
+        let last = &mut threads.events[0];
+        last.kind = PageEventKind::AssistantText;
+        last.text = "```\nlet x = 1;\n```".into();
+    });
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    m.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    m.core.set_access(Arc::new(nsh_core::access::Access {
+        declared: crate::platform::app::app_capabilities(),
+        granted: None,
+    }));
+    stream(&mut m, "Later answer");
+    m.change(Change::Publish);
+    let copy = m.control("Copy code").expect("code block");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    let header = m.parents[&copy];
+    assert_eq!(m.styles[&header].0, 1.0);
+
+    m.chat.fixture_update(|threads, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(251),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: "Later answer".into(),
+            cut: false,
+        }];
+        events.extend(threads.events.iter().take(49).cloned());
+        let next = events.last().map(|e| e.id);
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (52, 251), "the older answer moved up one row");
+    assert_eq!(m.control("Copy code"), Some(copy), "the same Tab stop");
+    assert!(m.focus_stops().contains(&copy));
+    assert_eq!(m.styles[&header].0, 1.0, "still showing keyboard focus");
+    m.press_node(copy);
+    assert_eq!(clipboard.text().as_deref(), Some("let x = 1;"));
+}
+
+#[test]
+fn a_mounted_model_change_names_the_model_as_soon_as_its_catalog_arrives() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+
+    let connection = ConnectionKind::ChatGpt;
+    let model = ModelSlug::new("gpt-a").unwrap();
+    let choice = Some(ModelChoice {
+        connection,
+        model: model.clone(),
+        effort: Effort::Low,
+    });
+    let mut m = stored(&[(PageEventKind::ModelChanged { choice }, "")]);
+    assert!(m.words().contains(&"Now on gpt-a · Low"));
+    let info = ModelInfo {
+        slug: model,
+        display_name: ModelName::new("Luna").unwrap(),
+        supported_efforts: None,
+    };
+    m.chat.set_models(std::iter::once((connection, &info)));
+    m.change(Change::Publish);
+    assert!(m.words().contains(&"Now on Luna"));
 }
 
 #[test]
@@ -4306,6 +4484,27 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(m.words().contains(&MINE), "the message itself is unchanged");
 }
 
+/// The line under a turn that fell back says why, and which model answered. Mutation: show the
+/// event's own text, which is empty.
+#[test]
+fn a_turn_that_fell_back_shows_why_and_who_answered() {
+    use kumochi_protocol::message::{ConnectionKind, FallbackReason, ModelName};
+
+    let line = PageEventKind::FellBack {
+        why: FallbackReason::PlanUsedUp,
+        from: ConnectionKind::ChatGpt,
+        model: ModelName::new("Qwen3 8B").expect("name"),
+    };
+    let m = stored(&[
+        (PageEventKind::User, MINE),
+        (line, ""),
+        (PageEventKind::AssistantText, "Hello"),
+    ]);
+    assert!(m.words().contains(
+        &"Your ChatGPT plan is used up for now. I moved this one to Qwen3 8B on this computer."
+    ));
+}
+
 /// A held-back repeat's row shows its line and stays pressable, and the press says which model that
 /// line named; a message that was never the local model's shows none.
 #[test]
@@ -4671,6 +4870,7 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
                 state: TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: None,
         };
         threads.receive(
             DataToShell::ThreadList {
