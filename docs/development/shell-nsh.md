@@ -4257,11 +4257,17 @@ upgrade, re-vendor the packages and their Apache licence, then reapply or retire
 
 Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
 controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
-Welcome, the Settings body, confirmation and erase recovery, and the drawing dismissal choices
-use the Rust-only `Scroll::keep_content_mounted`. The scroll window still clips painting and
-hit testing, and hidden or disabled controls still take no Tab stop. The setting applies to
-one viewport: nested scrolls have their own policy, and chat history, Tasks and the model
-picker list keep their existing culling or virtualization. Upstream `58f2f641` still culls these
+Welcome, both Settings columns, confirmation and erase recovery, and the drawing dismissal choices
+use the Rust-only `Scroll::keep_content_mounted`. The Settings section tabs scroll independently
+of the form so the selected tab and its focus ring can be revealed even at large text sizes.
+Confirmation bodies take a keyboard stop only while their copy overflows; Cancel still takes
+initial focus and both buttons stay outside the scroll. On Windows, a focused scroll view gets
+its scroll keys on its own axis before the pointer fallback; native text fields keep their keys.
+The scroll window still clips painting and hit testing, and hidden or disabled controls still
+take no Tab stop. The setting applies to one viewport: an outer culling walk doesn't enter
+a newly mounted retained scroll, and retaining an outer form doesn't keep an ordinary inner list.
+Chat history, Tasks and the model picker list keep their existing culling or virtualization.
+Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
