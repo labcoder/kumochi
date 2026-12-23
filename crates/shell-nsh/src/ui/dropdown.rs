@@ -31,6 +31,8 @@ pub(crate) fn dropdown(
     )
 }
 
+/// A dropdown that gives way to its row. The first title is the app's own words and wraps; the rest
+/// are names from outside, such as a device's, kept to one line and whole in the list.
 pub(crate) fn fitting_dropdown(
     label: String,
     titles: Vec<String>,
@@ -74,7 +76,7 @@ fn picker(
         .collect();
     let (value, shown) = (chosen.clone(), chosen);
     let (dim, dim_edge) = (disabled.clone(), disabled.clone());
-    let empty = shown.clone();
+    let (empty, first) = (shown.clone(), shown.clone());
     let ink = move || {
         if dim() || empty().is_none() {
             theme().muted_foreground
@@ -133,7 +135,7 @@ fn picker(
                     .line_height(|| px(length(Size::LeadingBody, 20.0)))
                     .flex_shrink(1.0)
                     .min_w(px(0.0))
-                    .style_when(move || fit && !large_text(), Styled::truncate)
+                    .style_when(move || fit && first() != Some(0), Styled::truncate)
                     .text_color(ink),
                 )
                 .child(
