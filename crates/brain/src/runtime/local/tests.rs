@@ -1136,7 +1136,8 @@ async fn settings_lists_a_servers_models_and_saves_nothing() {
         .expect("accept");
     crate::connections::local::tests::read_request(&mut asking).await;
     change(&mut brain, &mut link, list(endpoint)).await;
-    let closed = timeout(BOUND, asking.read(&mut [0; 8])).await;
+    // Sooner than its own deadline would end it.
+    let closed = timeout(Duration::from_secs(2), asking.read(&mut [0; 8])).await;
     assert_eq!(closed.expect("closed").unwrap_or(0), 0, "the replaced one");
     read_out(&mut brain, &mut link).await;
     let only = kumochi_protocol::message::LocalModelRow {
