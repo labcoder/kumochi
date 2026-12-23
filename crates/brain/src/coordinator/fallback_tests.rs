@@ -490,30 +490,32 @@ fn a_move_that_isnt_stored_ends_the_run_with_the_first_error() {
     }
 }
 
-/// Stop while the move is being stored ends the run, and the store's late answer builds nothing.
+/// Stop, or the run's deadline, while the move is being stored ends the run, and the store's late
+/// answer builds nothing.
 /// A newer message does the same, and only a message no cloud model was sent reads as unsent.
 #[test]
 fn a_run_stopped_or_replaced_during_its_move_never_reaches_the_local_model() {
-    let mut core = core();
-    sending(&mut core, Some(MAIN));
-    finish(&mut core, overloaded());
-    let effects = core
-        .handle(Input::Stop {
-            run: R,
-            revealed: Vec::new(),
-        })
-        .expect("current");
-    assert_eq!(
-        end_of(&effects),
-        Some(RunEnd::Interrupted(Interruption::Stop))
-    );
-    assert!(
-        core.handle(Input::FellBack {
-            run: R,
-            stored: true
-        })
-        .is_err()
-    );
+    let stop = Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    for (input, end) in [
+        (stop, RunEnd::Interrupted(Interruption::Stop)),
+        (Input::Deadline { run: R }, RunEnd::Failed(Failure::Budget)),
+    ] {
+        let mut core = self::core();
+        sending(&mut core, Some(MAIN));
+        finish(&mut core, overloaded());
+        let effects = core.handle(input).expect("current");
+        assert_eq!(end_of(&effects), Some(end));
+        assert!(
+            core.handle(Input::FellBack {
+                run: R,
+                stored: true
+            })
+            .is_err()
+        );
+    }
 
     for (failure, end) in [
         (overloaded(), Interruption::Replaced),
