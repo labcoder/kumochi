@@ -146,6 +146,7 @@ impl Mounted {
             kind: PageEventKind::AssistantText,
             text: (*text).to_owned(),
             cut: false,
+            written: false,
         });
         Self::of(events.collect(), switch)
     }
@@ -904,6 +905,7 @@ fn an_answers_first_two_svgs_are_drawn_however_work_splits_it() {
         kind: PageEventKind::AssistantText,
         text,
         cut: false,
+        written: false,
     };
     let work = |id| PageEvent {
         kind: PageEventKind::ToolCall {
@@ -980,6 +982,7 @@ fn an_answer_just_written_counts_its_svgs_once_history_takes_its_rows() {
             kind,
             text,
             cut: false,
+            written: false,
         };
         let mut events = Vec::new();
         for (n, text) in (0..).zip(parts) {
@@ -1527,6 +1530,7 @@ fn page_of(from: u64, at: u64, diagram: &str) -> Vec<PageEvent> {
             format!("Line {id} of it.")
         },
         cut: false,
+        written: false,
     };
     (from..from + 50).rev().map(event).collect()
 }

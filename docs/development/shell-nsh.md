@@ -4400,11 +4400,11 @@ flowchart LR
   (`shell-core::clip`). A network path, a device path, a web address, a relative path and one through
   `..` show no card, and neither does a path in an answer. The model gets the same text as before, and
   `ClipPath`'s `Debug` leaves the path out.
-- **A model's words in the person's turn.** One stored user turn isn't the person's own: an
-  [ask about a drawing's part](runs.md#asking-about-a-part) quotes the part's label, its description
-  and the drawing's text, all written by the model. A path in one of those would get a card. This
-  shell doesn't send that ask, and the card is off. Before it is switched on, a stored turn has to say
-  whether the person wrote it.
+- **A model's words in the person's turn.** An
+  [ask about a drawing's part](runs.md#asking-about-a-part) is stored as a user turn but quotes the
+  part's label, its description and the drawing's text, all written by the model. So only a turn the
+  store marks as typed or spoken (`PageEvent::written`) shows a card. A turn stored before that mark
+  existed shows none.
 - **Nothing before the press.** The card doesn't look at the file, or even at whether it is there.
 - **The checks at the press** (`shell-core::platform::clip`). The folders are looked at from the root
   down, and a linked one, a junction too, is refused before anything in it is looked at. Windows

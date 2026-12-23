@@ -994,6 +994,7 @@ mod tests {
                         kind: PageEventKind::User,
                         text: "What do you see?".into(),
                         cut: false,
+                        written: false,
                     }],
                     next: None,
                 },
