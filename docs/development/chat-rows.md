@@ -143,18 +143,19 @@ for one, the same for both edges. It knows nothing about how the list is drawn.
 
 | Part | What it is | Who changes it |
 | --- | --- | --- |
-| `Wants` | The edge the reader is heading for, or `Fitting`, or nothing | Any reader motion sets the edge, and turning round replaces it. Opening the conversation sets `Fitting`. An admitted page sets nothing. |
+| `Wants` | The edge the reader is heading for, or `Fitting`, or nothing | Any reader motion sets the edge, and turning round replaces it. Opening the conversation or jumping to the newest sets `Fitting`. An admitted page sets nothing. |
 | `at` | The edges in view at the host's last settled look, for the current visit and `Mapping` | The host, each time the list settles |
 | `more` | Whether each side has more to load, or `None` while a read is in flight | `Threads` |
 
 A page is asked for when the reader is heading for an edge, the look found that edge in view,
 that side has more and no read is in flight. A list that fits its viewport shows both edges and
 no motion can reach either, so `Fitting` asks for one page, older first, each time the
-conversation is opened.
+conversation is opened or the reader jumps to the newest.
 
 `Wants::look` spends the want only when `Threads::chat_scrolled` admits the page. So a page that
 arrives never asks for the next by itself, however the list settles, and a refused page or a
-move made while another read was in flight is still owed at the next look.
+move made while another read was in flight is still owed at the next look. The host takes that
+look again when the read ends, if the rows are the same.
 
 The greeting offers typing alone while the dock's keys aren't heard: the backend has none, or
 they were refused or lost. The same goes while the shortcut is off, because its keys refused it or

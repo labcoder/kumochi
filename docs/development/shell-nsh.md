@@ -5100,7 +5100,17 @@ place a page is asked for:
   viewport or reader moved while it was measured. Older messages is a look from the start of
   the list, where the button is drawn.
 
+An edge is in view from half a point short of its clamp, for a sample and for a measured look
+alike: the engine moves a list no nearer than that, so a notch from there moves nothing.
+
 So a page that arrives is looked at, but asks for nothing: only the reader's next move does.
+
+A look that arrives while another read is in flight can't ask, and nothing need change when
+that read ends. The shell keeps that look and takes it again, once, when the read ends with the
+same mapping. Any new heading, a jump to the newest or leaving drops it.
+
+The list hears every notch over it, including one the composer's own scroll still owns. At a
+clamp under the pointer that notch loads one page, and the reader's place is kept.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.

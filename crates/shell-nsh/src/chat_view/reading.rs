@@ -12,6 +12,9 @@ use super::{
     Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
 };
 
+/// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
+const CLAMP: f32 = 0.5;
+
 fn keeps_local_inset(key: RowKey) -> bool {
     matches!(
         key,
@@ -207,8 +210,9 @@ impl List {
         }
         // The sample is a settled look of its own: its offset and extent come from one snapshot.
         let at = Edges {
-            older: event.offset.y.0 <= 0.0,
-            newer: event.offset.y.0 >= (event.content_size.height.0 - event.size.height.0).max(0.0),
+            older: event.offset.y.0 <= CLAMP,
+            newer: event.offset.y.0 + CLAMP
+                >= (event.content_size.height.0 - event.size.height.0).max(0.0),
         };
         if at.newer && event.delta.y.0 > 0.0 && tail == Tail::Newest {
             self.track_viewport(Viewport::FollowingEnd(event.size));
@@ -268,6 +272,8 @@ impl List {
 
     /// A wheel notch always says where the reader is heading. One that moves the list is followed
     /// by its sample; one at the clamp moves nothing, so the list is looked at on the next frame.
+    // shortcut: a notch the composer's scroll still owns is heard here too, and at a clamp under
+    // the pointer it loads one page; ask the engine which view a notch moved if that is seen.
     pub(super) fn wheel(self, visit: Option<u64>, event: &WheelEvent) {
         let (x, y) = event.delta.xy();
         if self.accepts(visit)
@@ -507,7 +513,8 @@ impl List {
         spawn(async move {
             let position = measured.await;
             let mut at = Edges {
-                older: position.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP),
+                older: position
+                    .is_some_and(|pos| pos.index == 0 && pos.offset.0 <= CLAMP - LIST_TOP),
                 newer: false,
             };
             if let Some((viewport, bottom)) = end {
@@ -517,8 +524,8 @@ impl List {
                             && viewport.frame.size.height == height
                             && bottom.frame.size.height.0 > 0.0 =>
                     {
-                        at.newer =
-                            bottom.page.y + bottom.frame.size.height <= viewport.page.y + height;
+                        at.newer = bottom.page.y.0 + bottom.frame.size.height.0
+                            <= viewport.page.y.0 + height.0 + CLAMP;
                     }
                     _ if must => return,
                     _ => {}

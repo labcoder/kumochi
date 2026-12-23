@@ -3400,35 +3400,120 @@ fn a_history_that_fits_loads_one_page_for_each_time_it_is_opened() {
 
 #[test]
 fn a_page_held_back_by_a_refresh_is_loaded_when_the_refresh_lands() {
-    let mut m = Mounted::new(0);
-    m.core.set_viewport(Size::new(px(480.0), px(480.0)));
-    m.settle();
-    m.chat
-        .fixture_update(|threads, _| reply(threads, &older(None), 250..=250, Some(250)));
-    m.change(Change::Publish);
-    let owed = m.sent().expect("the look at the history that fits");
-    assert!(matches!(owed, Input::Scrolled(_, _, BOTH)));
-    let mut refresh = 0;
-    m.chat.fixture_update(|threads, _| {
-        threads.events_changed(MAIN);
-        refresh = request(threads, &older(None));
-    });
-    m.chat.fixture_input(&owed);
-    m.change(Change::Publish);
-    m.chat.fixture_update(|threads, _| {
-        assert!(
-            threads.requests().is_empty(),
-            "the refresh that started first owns the read"
-        );
-        receive_history(threads, refresh, 250..=250, Some(250));
-    });
-    m.change(Change::Publish);
+    // A refresh that starts and lands between two frames is never drawn, and changes no row.
+    for drawn in [true, false] {
+        let mut m = Mounted::new(0);
+        m.core.set_viewport(Size::new(px(480.0), px(480.0)));
+        m.settle();
+        m.chat
+            .fixture_update(|threads, _| reply(threads, &older(None), 250..=250, Some(250)));
+        m.change(Change::Publish);
+        let owed = m.sent().expect("the look at the history that fits");
+        assert!(matches!(owed, Input::Scrolled(_, _, BOTH)));
+        let mut refresh = 0;
+        m.chat.fixture_update(|threads, _| {
+            threads.events_changed(MAIN);
+            refresh = request(threads, &older(None));
+        });
+        m.chat.fixture_input(&owed);
+        if drawn {
+            m.change(Change::Publish);
+        }
+        m.chat.fixture_update(|threads, _| {
+            assert!(
+                threads.requests().is_empty(),
+                "the refresh that started first owns the read"
+            );
+            receive_history(threads, refresh, 250..=250, Some(250));
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        m.chat
+            .fixture_update(|threads, _| reply(threads, &older(Some(250)), 249..=249, Some(249)));
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        no_page_is_asked_for(&m, "the page the refresh held back was the only one owed");
+    }
+}
+
+#[test]
+fn a_jump_to_the_newest_stops_heading_for_older_messages() {
+    let mut m = Mounted::ending_at(4, 300);
+    m.scroll(m.end() - 120.0);
     apply_reader_inputs(&mut m);
+    m.chat.fixture_input(&Input::Latest);
+    // Only the start in view: a list that fits would have both edges in view.
+    let mapping = m.chat.read(|_, rows, _| rows.mapping());
     m.chat
-        .fixture_update(|threads, _| reply(threads, &older(Some(250)), 249..=249, Some(249)));
-    m.change(Change::Publish);
+        .fixture_input(&Input::Scrolled(mapping, Reading::Following, START));
+    no_page_is_asked_for(&m, "the reader left for the newest messages");
+}
+
+/// The engine moves a list no nearer to a clamp than half a point. A reader who stops there has
+/// reached the edge, whether a notch that moves nothing or their own motion says so.
+#[test]
+fn half_a_point_short_of_the_start_is_the_start() {
+    let mut m = Mounted::ending_at(4, 300);
+    m.scroll(120.0);
     apply_reader_inputs(&mut m);
-    no_page_is_asked_for(&m, "the page the refresh held back was the only one owed");
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    for first in [101, 91] {
+        m.chat.fixture_update(|threads, _| {
+            reply_unseen(
+                threads,
+                &older(Some(first)),
+                first - 10..=first - 1,
+                Some(first - 10),
+            );
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        if first == 101 {
+            m.move_to(0.5);
+            apply_reader_inputs(&mut m);
+            assert_eq!(m.physical_sample().offset.y, px(0.5));
+            only_a_notch_toward_the_clamp_pages(&mut m, -1.0);
+        }
+    }
+    m.scroll(120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(0.5);
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(81)));
+    });
+}
+
+#[test]
+fn half_a_point_short_of_the_end_is_the_end() {
+    let mut m = at_a_newer_clamp_that_pages_leave_in_view();
+    for last in [210, 220] {
+        m.chat.fixture_update(|threads, _| {
+            reply_unseen(
+                threads,
+                &newer_page(last),
+                last + 1..=last + 10,
+                Some(last + 10),
+            );
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        if last == 210 {
+            m.move_to(m.end() - 0.5);
+            apply_reader_inputs(&mut m);
+            assert_eq!(m.physical_sample().offset.y, px(m.end() - 0.5));
+            only_a_notch_toward_the_clamp_pages(&mut m, 1.0);
+        }
+    }
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end() - 0.5);
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &newer_page(230));
+    });
 }
 
 /// One notch of a wheel toward an edge. The scroll host moves the list and reports the reader's

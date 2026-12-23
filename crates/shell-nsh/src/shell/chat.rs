@@ -239,6 +239,8 @@ struct Model {
     visit: Option<Visit>,
     /// The page of history the visit's reader is owed, and the conversation it was owed on.
     wants: (Option<(u64, ThreadId)>, Wants),
+    /// The visit's last look, while a read in flight holds it back: taken again when the read ends.
+    held: Option<(Mapping, Reading, Edges)>,
     version: u64,
     sent: u64,
     retired_at: u64,
@@ -343,6 +345,7 @@ impl Model {
             let history = self.conversation();
             if history.chat_tail() != Tail::Unknown || !history.reading() {
                 history.latest_chat();
+                self.want(Wants::Fitting);
             }
             self.sent = self.sent.wrapping_add(1);
             self.refresh();
@@ -350,7 +353,47 @@ impl Model {
         }
     }
 
+    /// Replaces what the reader is owed. A look held back for the old want goes with it.
+    fn want(&mut self, wants: Wants) {
+        self.wants = (self.reading(), wants);
+        self.held = None;
+    }
+
+    /// The one place a page of history is asked for: a look at the current rows.
+    fn look(&mut self, mapping: Mapping, reading: Reading, at: Edges) -> bool {
+        self.project();
+        // Another conversation in the same visit is opened, not headed for.
+        if self.wants.0 != self.reading() {
+            self.want(Wants::Fitting);
+        }
+        let (threads, rows) = self.member();
+        if mapping != rows.mapping() {
+            return false;
+        }
+        let more = Edges {
+            older: threads.before.is_some(),
+            newer: threads.has_newer_events(),
+        };
+        let busy = threads.reading();
+        self.held = busy.then_some((mapping, reading, at));
+        let mut wants = self.wants.1;
+        let admitted = wants.look(at, (!busy).then_some(more), |edge| {
+            let edge = edge.unwrap_or(HistoryEdge::Inside);
+            self.conversation().chat_scrolled(reading, edge)
+        });
+        self.wants.1 = wants;
+        admitted
+    }
+
     fn refresh(&mut self) {
+        self.project = true;
+        if self.visit.is_some()
+            && self.wants.0 == self.reading()
+            && !self.member().0.reading()
+            && let Some((mapping, reading, at)) = self.held.take()
+        {
+            self.look(mapping, reading, at);
+        }
         self.published = self.runs.shown().map(paced);
         self.version = self.version.wrapping_add(1);
         self.project = true;
@@ -514,6 +557,7 @@ impl Chat {
             handoff: None,
             visit: None,
             wants: (None, Wants::Nothing),
+            held: None,
             version: 0,
             sent: 0,
             retired_at: 0,
@@ -805,39 +849,17 @@ impl Chat {
             }
             Input::Enter => {
                 m.visit = Some(visit);
-                m.wants = (None, Wants::Fitting);
+                m.want(Wants::Fitting);
             }
             _ if m.visit.as_ref() != Some(&visit) => return,
-            Input::Heading(edge) => {
-                m.wants = (m.reading(), Wants::Toward(*edge));
-                return;
+            Input::Heading(edge) => return m.want(Wants::Toward(*edge)),
+            Input::Scrolled(mapping, reading, at) if !m.look(*mapping, *reading, *at) => return,
+            Input::Scrolled(..) => {}
+            // A jump to the newest is owed what an opened list is: a page only if it fits.
+            Input::Latest => {
+                m.conversation().latest_chat();
+                m.want(Wants::Fitting);
             }
-            // The one place a page of history is asked for: a look at the current rows.
-            Input::Scrolled(mapping, reading, at) => {
-                m.project();
-                // Another conversation in the same visit is opened, not headed for.
-                if m.wants.0 != m.reading() {
-                    m.wants = (m.reading(), Wants::Fitting);
-                }
-                let (threads, rows) = m.member();
-                if *mapping != rows.mapping() {
-                    return;
-                }
-                let more = Edges {
-                    older: threads.before.is_some(),
-                    newer: threads.has_newer_events(),
-                };
-                let (more, mut wants) = ((!threads.reading()).then_some(more), m.wants.1);
-                let admitted = wants.look(*at, more, |edge| {
-                    let edge = edge.unwrap_or(HistoryEdge::Inside);
-                    m.conversation().chat_scrolled(*reading, edge)
-                });
-                m.wants.1 = wants;
-                if !admitted {
-                    return;
-                }
-            }
-            Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
             Input::Repeat(..)
             | Input::CarryOn(_)
