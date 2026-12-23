@@ -345,7 +345,11 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
             .expect("a load")
             .split_once("\r\n\r\n")
             .expect("a body");
-        assert_eq!(load, r#"{"messages":[],"model":"m:local"}"#);
+        let load: serde_json::Value = serde_json::from_str(load).expect("json");
+        assert_eq!(
+            load,
+            serde_json::json!({ "model": "m:local", "messages": [] })
+        );
         let order = order.iter().map(|request| request.lines().next());
         assert_eq!(
             order.collect::<Option<Vec<_>>>().expect("requests"),

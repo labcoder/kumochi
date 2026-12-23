@@ -533,7 +533,11 @@ async fn a_model_that_isnt_loaded_is_loaded_and_then_sized() {
         assert_eq!(found, expected);
         assert_eq!(starts(&asked), whole[..3 + usize::from(after.is_some())]);
         let (_, body) = asked[2].split_once("\r\n\r\n").expect("a body");
-        assert_eq!(body, r#"{"messages":[],"model":"m:local"}"#);
+        let body: serde_json::Value = serde_json::from_str(body).expect("json");
+        assert_eq!(
+            body,
+            serde_json::json!({ "model": "m:local", "messages": [] })
+        );
     }
 }
 
