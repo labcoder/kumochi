@@ -1108,9 +1108,8 @@ U+200D are allowed. It's checked on both sides, and its `Debug` prints only a le
 `ControlToBrain::HoldApp { gesture, app }` appends control tag 52 and does the same for a hold's words.
 The shell sends it as the keys come up, before that hold's `KeyUp`, and a name that can't be queued fails
 the hold. The brain keeps it with the pending hold only: another gesture's name is dropped, a second one
-replaces the first, and a hold that ends takes it along. A hold for an open task never uses it. The brain
-takes a name only once it has admitted the hold. The shell can't send one with words sooner, because the
-microphone starts after that.
+replaces the first, and a hold that ends takes it along. It can come while the brain still reads the
+hold's thread. A hold for an open task never uses it.
 
 Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)).
 Only a double tap while Kumo sits on an app links one, and he can't be dropped on one while
