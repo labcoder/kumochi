@@ -299,7 +299,9 @@ fn the_draw_tool_offers_the_screen_and_the_marking_paragraph() {
     assert_eq!(tool.name, "draw");
     assert!(
         tool.description
-            .starts_with(include_str!("../../../prompts/draw.md"))
+            .starts_with(crate::dispatch::sent(include_str!(
+                "../../../prompts/draw.md"
+            )))
     );
     assert!(tool.description.contains("\n\nMarking the user's screen. "));
     assert_eq!(
