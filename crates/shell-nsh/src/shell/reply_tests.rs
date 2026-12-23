@@ -144,7 +144,8 @@ fn a_short_reply_shows_until_it_has_been_read() {
 
 /// A long reply that comes at once is said whole when it's complete, written out to its last
 /// words, and closes after the time to read them. Nothing wakes the pump to write after that.
-/// Mutations: start the time at the reply's end; announce the written words; wake again.
+/// Mutations: start the time at the reply's end; announce the written words; wake again; ask for a
+/// wake at every turn of the pump.
 #[test]
 fn a_long_reply_is_written_out_then_read() {
     let now = Instant::now();
@@ -158,6 +159,8 @@ fn a_long_reply_is_written_out_then_read() {
     assert!(begun.said[0].is_current(None), "with no peek open");
     let shown = format!("{:?} {:?}", begun.said, begun.copy);
     assert!(!shown.contains("Sentinel"), "{shown}");
+    let again = at(&mut shell, now).wakes;
+    assert!(again.is_empty(), "one wake at a time: {again:?}");
     let (end, all, steps) = written(&mut shell, now);
     let letters = LONG_SAID.chars().filter(|c| *c != ' ').count();
     assert_eq!(all.lines(), Some((LONG_SAID, "", Some(true))));
