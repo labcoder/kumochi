@@ -33,9 +33,9 @@ use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError,
-    WorkingTask,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SavedChoice,
+    SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind,
+    ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -56,8 +56,9 @@ enum AnswerText {
 }
 /// Room in a data frame for a `TextSubmit`'s other fields [guess].
 const SUBMIT_OVERHEAD: usize = 64;
-/// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding.
-const PICTURED_OVERHEAD: usize = 66;
+/// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding, with the model its
+/// words were sent on to.
+const PICTURED_OVERHEAD: usize = 132;
 /// Room for an attached image's `TextSubmit`'s other fields, each at its longest encoding.
 const ATTACHED_OVERHEAD: usize = 87;
 
@@ -65,8 +66,10 @@ const ATTACHED_OVERHEAD: usize = 87;
 fn overhead(screen: &ScreenChoice) -> usize {
     match screen {
         ScreenChoice::None => SUBMIT_OVERHEAD,
-        ScreenChoice::Include { .. } | ScreenChoice::Screen(_) => PICTURED_OVERHEAD,
-        ScreenChoice::Attached(_) => ATTACHED_OVERHEAD,
+        ScreenChoice::Include { .. } | ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..) => {
+            PICTURED_OVERHEAD
+        }
+        ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_) => ATTACHED_OVERHEAD,
     }
 }
 
@@ -133,7 +136,11 @@ const UNPROVEN: [ErrorKey; 4] = [
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
 /// named for New was never made.
-const UNKEPT: [ErrorKey; 2] = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
+const UNKEPT: [ErrorKey; 3] = [
+    ErrorKey::ConfigUnreadable,
+    ErrorKey::LocalOff,
+    ErrorKey::LocalUnsent,
+];
 
 /// Why a turn wasn't sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,6 +594,11 @@ impl Runs {
             return Choice::Unknown;
         }
         self.choice.choice(self.revision, self.thread())
+    }
+
+    /// What a write not settled yet asks for on the target; `None` while none is out.
+    pub fn model_asked(&self) -> Option<SavedChoice> {
+        self.choice.asked(self.revision, self.thread())
     }
 
     /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,

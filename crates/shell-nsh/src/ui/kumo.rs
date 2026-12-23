@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
-use kumochi_shell_core::presence::geometry::peek::RoundedRect;
+use kumochi_shell_core::presence::geometry::peek::{KUMO_UNITS as BODY, RoundedRect};
 use kumochi_shell_core::presence::kumo::{
-    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake, voice_level,
+    Body, DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake,
+    voice_level,
 };
 use kumochi_shell_core::voice::level::VoiceLevel;
 
@@ -28,10 +29,6 @@ pub(crate) mod view;
 /// Whether a Ready Kumo blinks at rest in the panel's header, where it's ambient. Off for now;
 /// the peek still blinks.
 const HEADER_BLINKS: bool = false;
-
-/// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over
-/// this is the points in one unit.
-const BODY: f32 = 1.82;
 
 /// The drawn body's width over the presenter's cloud's, 1.82 to about 1.6: an offset in the
 /// presenter's units times this is the same offset in the drawing's.
@@ -128,6 +125,11 @@ const SPREAD: [f32; 2] = [0.93, 0.06];
 /// its rise and its drop. The light fades to nothing inside it.
 const BOX: [f32; 3] = [2.1, 2.4, 1.1];
 const HEADER_UNIT: f32 = 40.0 / BODY;
+/// Where Kumo's floor sits in an open panel, from the side the layout starts at and from the top.
+/// Text size doesn't move him.
+const HEADER_FLOOR: [f32; 2] = [40.0, 41.0];
+/// The width at that side of the panel that Kumo stands in, with the gap to what is beside him.
+pub(crate) const HEADER_ROOM: f32 = 68.0;
 
 const PUFF_WIDTH: f32 = 15.0;
 const PUFF_SCALE: f32 = 1.5;
@@ -163,6 +165,61 @@ impl Place {
         let [near, mid, far] = self.puffs;
         [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
     }
+
+    /// The same picture with the body at `body` instead of on its perch: the box moves with it at
+    /// its own size, its shadow and light leave the perch, and the trail fades.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a place on the overlay fits layout points"
+    )]
+    fn lifted(self, body: Body, geometry: DockGeometry) -> Self {
+        if !self.drawn() {
+            return self;
+        }
+        let [left, top, width, height] = self.frame;
+        let [x, y, unit, perch] = self.k;
+        let scale = f64::from(geometry.scale);
+        let home = [left + x, top + y];
+        let [across, down] = [0, 1].map(|i| {
+            let at = (body.floor[i] - f64::from(geometry.envelope[i])) / scale;
+            at as f32 - home[i]
+        });
+        let away = across.hypot(down);
+        let held = (body.width / scale) as f32 / BODY;
+        let trail = (1.0 - away / TRAIL_FADE).max(0.0);
+        Self {
+            frame: [left + across, top + down, width, height],
+            k: [x, y, held, (perch * unit - away) / held],
+            puffs: self
+                .puffs
+                .map(|[x, y, unit, alpha]| [x - across, y - down, unit, alpha * trail]),
+            ..self
+        }
+    }
+}
+
+/// How far, in points, Kumo leaves his perch before the trail is gone.
+const TRAIL_FADE: f32 = 24.0;
+
+/// Kumo as he rests on the open peek, which is what a press can take; none where the peek isn't
+/// open or has no room for him.
+pub(crate) fn pull_body(geometry: DockGeometry) -> Option<Body> {
+    if !geometry.peek_open() {
+        return None;
+    }
+    let open = (1.0, 0.0);
+    let place = DockPlacement::new(geometry, None, false)?.at(KumoTravel {
+        glass: open,
+        body: open,
+    });
+    let scale = f64::from(geometry.scale);
+    place.drawn().then(|| Body {
+        floor: [0, 1].map(|i| {
+            f64::from(geometry.envelope[i]) + f64::from(place.frame[i] + place.k[i]) * scale
+        }),
+        width: f64::from(place.k[2] * BODY) * scale,
+    })
 }
 
 /// The fixed shader box and perches for one dock placement. The body and puffs move inside it,
@@ -180,7 +237,11 @@ struct DockPlacement {
 }
 
 impl DockPlacement {
-    fn new(geometry: DockGeometry, width: Option<f32>) -> Option<Self> {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
+    fn new(geometry: DockGeometry, width: Option<f32>, rtl: bool) -> Option<Self> {
         let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
         let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
         let width = width.unwrap_or(square_width);
@@ -197,7 +258,11 @@ impl DockPlacement {
             square_left + square_width / 2.0,
             (top + SINK * peek_unit).max(HEAD * peek_unit),
         ];
-        let head = [px + 40.0_f32.min(pw * 0.5), py + 41.0_f32.min(ph)];
+        let lead = HEADER_FLOOR[0].min(pw * 0.5);
+        let head = [
+            px + if rtl { pw - lead } else { lead },
+            py + HEADER_FLOOR[1].min(ph),
+        ];
         let card_near = if bar[1] < top {
             [peek[0], peek[1] - 1.014 * peek_unit]
         } else if bar[1] > top + card_height {
@@ -285,6 +350,13 @@ impl DockPlacement {
             header,
         }
     }
+}
+
+/// How far Kumo reaches at his widest and lowest in an open panel, from the side the layout starts
+/// at and from the top.
+#[cfg(test)]
+pub(crate) fn header_reach() -> [f32; 2] {
+    std::array::from_fn(|i| HEADER_FLOOR[i] + SPREAD[i] * HEADER_UNIT)
 }
 
 fn trail(near: [f32; 2], bar: [f32; 2], travel: f32) -> [[f32; 4]; 3] {

@@ -36,6 +36,7 @@ use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
 use crate::platform::keys::Hold;
 use crate::platform::keys::tests::{Fake, STAMP, chord, deliver, told as native_events};
+use crate::platform::shell::chat::attach::Seen;
 
 const G1: GestureId = GestureId(1);
 /// The lease's lifetime, written out so a change shows here.
@@ -2961,6 +2962,33 @@ fn a_press_of_esc_takes_the_marks() {
     assert_eq!(presenter(&shell).marks_shown(), None);
 }
 
+/// The Esc that ends a pull takes the marks once, with no view mounted; a stale one takes none.
+/// Mutations: tell a pull's Esc as a plain one; let a stale stamp through.
+#[test]
+fn the_esc_that_ends_a_pull_takes_the_marks_and_a_stale_one_does_not() {
+    use pointer::PullInput::Escaped;
+
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    shell.pulls = pull::KumoPull::enabled();
+    let g = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Open),
+    );
+    shell.pulls.placed(g, now);
+    let press = Arc::new(7);
+    shell.native(
+        NativeEvent::GrabKumo(Arc::downgrade(&press), pull::Origin::Dock, [400, 60]),
+        now,
+    );
+    shell.native(NativeEvent::Pull(6, Escaped), now);
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    shell.native(NativeEvent::Pull(7, Escaped), now);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
 /// The drawing's armed deadline.
 fn watchdog(shell: &Shell) -> Option<Instant> {
     let Scenes::Drawn(drawings) = &shell.scenes else {
@@ -3312,7 +3340,11 @@ impl Typed {
         };
         self.at = Some(source);
         let words = words.into();
-        let press = chat::boxed::BoxInput::Press { source, words };
+        let press = chat::boxed::BoxInput::Press {
+            seen: Seen::default(),
+            source,
+            words,
+        };
         self.ask(chat::compose::Input::Box(press), now);
     }
 
@@ -3709,7 +3741,11 @@ fn a_ticked_box_press_that_would_stop_a_task_is_refused() {
     let (mut typed, source) = ticked_box(now);
     (typed.shell.chat.runs_mut()).apply_state(RunId(9), ThreadId(8), Phase::Thinking, None);
     let words = WORDS.into();
-    let press = chat::boxed::BoxInput::Press { source, words };
+    let press = chat::boxed::BoxInput::Press {
+        seen: Seen::default(),
+        source,
+        words,
+    };
     typed.ask(chat::compose::Input::Box(press), now);
     assert!(refused_with(&typed.told_box(now), Text::TypedScreenWorking));
     assert!(!typed.shell.asking(), "custody never asked");
@@ -3722,7 +3758,11 @@ fn a_ticked_box_press_custody_sends_goes_pictured() {
     let now = Instant::now();
     let (mut typed, source) = ticked_box(now);
     let words = WORDS.into();
-    let press = chat::boxed::BoxInput::Press { source, words };
+    let press = chat::boxed::BoxInput::Press {
+        seen: Seen::default(),
+        source,
+        words,
+    };
     typed.ask(chat::compose::Input::Box(press), now);
     assert_eq!(typed.turns(), [], "nothing goes before the cover");
     let lease = typed.covered(now);
@@ -3778,7 +3818,11 @@ fn a_ticked_press_from_a_box_that_left_sends_nothing() {
     typed.ask(chat::compose::Input::Box(leave), now);
     let words = WORDS.into();
     typed.ask(
-        chat::compose::Input::Box(BoxInput::Press { source, words }),
+        chat::compose::Input::Box(BoxInput::Press {
+            seen: Seen::default(),
+            source,
+            words,
+        }),
         now,
     );
     assert!(!typed.shell.covering(), "nothing is covered");
@@ -3794,7 +3838,11 @@ fn a_ticked_box_press_over_speech_keeps_its_check_while_it_drains() {
     let (mut typed, source) = ticked_box(now);
     speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
     let words = WORDS.into();
-    let press = chat::boxed::BoxInput::Press { source, words };
+    let press = chat::boxed::BoxInput::Press {
+        seen: Seen::default(),
+        source,
+        words,
+    };
     typed.ask(chat::compose::Input::Box(press), now);
     assert!(typed.checked(), "the check waits with the press");
     assert!(!typed.shell.covering(), "nothing is covered");
@@ -4020,13 +4068,17 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
 /// and at the limit it cuts and waits. Mutation: check the plain frame.
 #[test]
 fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
-    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 66;
+    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 132;
     for (len, cuts) in [(limit + 1, false), (limit, true)] {
         let now = Instant::now();
         let (mut typed, source) = ticked_box(now);
         speech_keeps_out(&typed.shell, TurnBlock::Speech, now);
         let words = "x".repeat(len);
-        let press = chat::boxed::BoxInput::Press { source, words };
+        let press = chat::boxed::BoxInput::Press {
+            seen: Seen::default(),
+            source,
+            words,
+        };
         typed.ask(chat::compose::Input::Box(press), now);
         let stops = (typed.shell.link.output())
             .speech_for_tests(|speech| std::mem::take(&mut speech.stops));
@@ -4057,7 +4109,11 @@ fn a_covered_pictured_send_holds_its_slot() {
         ..at
     };
     let words = "more".into();
-    let press = chat::compose::Input::Box(chat::boxed::BoxInput::Press { source, words });
+    let press = chat::compose::Input::Box(chat::boxed::BoxInput::Press {
+        seen: Seen::default(),
+        source,
+        words,
+    });
     let event = NativeEvent::Compose(typed.visit.clone(), press);
     typed
         .shell
@@ -4197,7 +4253,11 @@ fn a_ticked_press_after_esc_covers_again_once_restored() {
     assert!(typed.checked());
     let source = typed.at.expect("pressed");
     let words = WORDS.into();
-    let again = chat::boxed::BoxInput::Press { source, words };
+    let again = chat::boxed::BoxInput::Press {
+        seen: Seen::default(),
+        source,
+        words,
+    };
     typed.ask(chat::compose::Input::Box(again), now);
     assert!(typed.shell.covering(), "{:?}", typed.told_box(now));
 }
@@ -4222,7 +4282,11 @@ fn a_duplicate_stop_leaves_the_cover_pressed_again() {
     assert_eq!(typed.shell.capture.stand(), Stand::Idle);
     let source = typed.at.expect("pressed");
     let words = WORDS.into();
-    let again = chat::boxed::BoxInput::Press { source, words };
+    let again = chat::boxed::BoxInput::Press {
+        seen: Seen::default(),
+        source,
+        words,
+    };
     typed.ask(chat::compose::Input::Box(again), now);
     assert!(typed.shell.covering(), "the press covers again");
     let chat::compose::Input::Stop(second) = typed.shell.stop_for_tests() else {

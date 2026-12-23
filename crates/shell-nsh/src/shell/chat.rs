@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
-    PageEventKind, Phase, RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId,
-    ThreadRow, WorkingTask,
+    PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
+    TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -102,10 +102,12 @@ pub(crate) enum Input {
     /// Pick another model, on the card or on a message its model's data retention failed: open the
     /// box's picker.
     PickModel,
-    /// A message's Try again or Ask again, as its row offered it.
+    /// A message's Try again or Ask again, as its row offered it, under the line that asked
+    /// whether its words may go to this cloud model, if it showed one.
     Repeat(
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
+        Option<kumochi_protocol::message::ScreenRecipient>,
     ),
     /// Carry on, on Kumo's note that the user's turn stopped a task.
     CarryOn(EventId),
@@ -543,6 +545,21 @@ impl Chat {
             waiting,
             refused: refused.map(|text| strings.get(text)),
         }
+    }
+
+    /// What `event`'s repeat was last held back to ask: its line, and the model it names.
+    pub(crate) fn repeat_line(
+        &self,
+        event: EventId,
+        strings: &Strings,
+    ) -> Option<(String, ScreenRecipient)> {
+        let m = self.0.borrow();
+        let asked = (m.compose.repeat_line.as_ref()).filter(|asked| asked.event == event)?;
+        let line = match asked.how {
+            RepeatHow::TryAgain => Text::ChatTryAgainWrittenForLocal,
+            RepeatHow::AskAgain => Text::ChatAskAgainWrittenForLocal,
+        };
+        Some((strings.with_model(line, &asked.model), asked.to.clone()))
     }
 
     /// Test fixture: what `key`'s answer shows for `url`, as if the brain had answered.
@@ -1056,8 +1073,8 @@ impl Shell {
             self.chat.0.borrow_mut().retiring.waiting.extend(cancels);
             self.send_preview_cancels();
         }
-        if let Input::Repeat(event, how) = input {
-            self.repeat(visit, event, how);
+        if let Input::Repeat(event, how, under) = input {
+            self.repeat(visit, event, how, under.as_ref());
         } else if let Input::CarryOn(event) = input {
             self.carry_on_from_chat(&visit, event);
         } else if let Input::ShowDrawing(scene) = input {

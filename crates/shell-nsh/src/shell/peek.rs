@@ -12,11 +12,13 @@ use kumochi_shell_core::presence::wanted::{
     PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
 
+use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
 use super::{
     Next, Owed, Request, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent,
 };
 use crate::platform::erase::Page;
+use crate::ui::kumo::pull_body;
 
 /// The ask that shows the window at `landing`, inside the shortcut's lease when one is live.
 fn window_ask(
@@ -191,6 +193,15 @@ impl DockGeometry {
         shown.position = position;
         shown.preview = preview;
         Some(shown)
+    }
+
+    /// The shapes that take input. Kumo is one only where he can be pulled.
+    pub(crate) fn input_shapes(self) -> Shapes {
+        if PULL_ENABLED {
+            self.shapes.with_kumo_body(pull_body(self))
+        } else {
+            self.shapes
+        }
     }
 
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.

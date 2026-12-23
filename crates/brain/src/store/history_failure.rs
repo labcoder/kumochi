@@ -9,14 +9,15 @@ pub(super) const REPLACED_UNSENT: &str = "connection/replaced/not_sent";
 /// SQL for the recorded failure a page may show for the user event `e` of run `r`: a failed run's
 /// reason, and [`REPLACED_UNSENT`] while no later turn of the thread may have sent the message as
 /// history. A later turn recorded as not sent carried nothing, and a repeated message is left out
-/// of the history.
+/// of the history, as is one sent on to a cloud model that never got it, but for a local model.
 macro_rules! shown_reason {
     () => {
         "CASE WHEN r.state = 'failed' THEN r.reason
               WHEN r.state = 'interrupted' AND r.reason = 'connection/replaced/not_sent' AND (
                   EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
                   OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
-                                 AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'))
+                                 AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'
+                                 AND (r.sent_on IS NULL OR l.local_tag IS NOT NULL)))
               THEN r.reason END"
     };
 }

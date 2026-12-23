@@ -23,7 +23,7 @@ impl Attached {
         match submit {
             DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Attached(_),
+                screen: ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_),
                 ..
             } => Ok(Self {
                 turn,

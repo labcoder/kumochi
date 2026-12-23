@@ -810,7 +810,10 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
             Owed::Next(Next::Typing(ask) | Next::TypingPlaced(ask, _)) => format!("{ask:?}"),
             Owed::Next(
-                Next::DismissOffer(..) | Next::DismissAgain { .. } | Next::DismissEscape(_),
+                Next::DismissAvailable(_)
+                | Next::DismissOffer(..)
+                | Next::DismissAgain { .. }
+                | Next::DismissEscape(_),
             ) => "dismiss-picker".into(),
             Owed::Next(Next::Window(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Tray(ask)) => format!("{ask:?}"),
@@ -1201,6 +1204,115 @@ fn an_erase_restart_revokes_queued_peek_speech_without_asking_the_link_to_quit()
     );
     assert!(shell.closed().is_none());
     assert!(!link.is_quitting());
+}
+
+/// A placed shell whose peek is open and whose Kumo can be pulled.
+fn pullable(link: LinkHandle, now: Instant) -> Shell {
+    let mut shell = Shell::new(link);
+    shell.pulls = pull::KumoPull::enabled();
+    let (mut shell, _) = place(shell, now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+    shell.owed.clear();
+    shell
+}
+
+fn press_kumo(shell: &mut Shell, stamp: u64, origin: pull::Origin, now: Instant) -> Option<String> {
+    let press = Arc::new(stamp);
+    let at = [400, 60];
+    let asked = shell.native(
+        NativeEvent::GrabKumo(Arc::downgrade(&press), origin, at),
+        now,
+    );
+    assert!(asked.is_none());
+    owed(shell)
+        .into_iter()
+        .find(|owed| owed.starts_with("capture"))
+}
+
+const ON_AN_APP: pull::Origin = pull::Origin::App(kumochi_shell_core::presence::kumo::Body {
+    floor: [300.0, 200.0],
+    width: 32.0,
+});
+
+/// The switch refuses a live press on either perch, and takes no pixel of the peek for one.
+/// Mutations: gate only the shapes; gate only the pump.
+#[test]
+fn while_kumo_can_t_be_pulled_no_perch_starts_a_pull() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let open = peek_at(1.0).1;
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    for origin in [pull::Origin::Dock, ON_AN_APP] {
+        assert_eq!(press_kumo(&mut shell, 7, origin, now), None);
+        assert_eq!(shell.pulls.held(), None);
+    }
+    assert_eq!(open.input_shapes(), open.shapes);
+}
+
+/// One stamp owns the pull with no view mounted: only its own ending releases the dock, once.
+/// Mutations: end on any stamp; ask a view whether the ending took.
+#[test]
+fn only_the_press_that_holds_kumo_ends_his_pull_and_lets_the_dock_go() {
+    use pointer::PullInput::{Aborted, Escaped, Lost, Move, Up};
+
+    let now = Instant::now();
+    for ending in [Up([500, 300]), Lost, Escaped, Aborted] {
+        let mut shell = pullable(LinkHandle::detached(), now);
+        assert_eq!(
+            press_kumo(&mut shell, 7, pull::Origin::Dock, now).as_deref(),
+            Some("capture pull 7")
+        );
+        assert_eq!(press_kumo(&mut shell, 8, pull::Origin::Dock, now), None);
+        assert!(
+            shell.settings(Position::BottomRight, now).is_none(),
+            "deferred"
+        );
+        assert!(
+            shell
+                .native(NativeEvent::Pull(7, Move([500, 300])), now)
+                .is_none()
+        );
+        assert!(shell.native(NativeEvent::Pull(8, ending), now).is_none());
+        assert_eq!(shell.pulls.held(), Some(7), "another press's {ending:?}");
+        let moved = shell.native(NativeEvent::Pull(7, ending), now);
+        assert!(
+            moved.is_some(),
+            "{ending:?} lets the dock go where it was asked"
+        );
+        assert_eq!(shell.pulls.held(), None);
+        assert!(shell.native(NativeEvent::Pull(7, ending), now).is_none());
+    }
+}
+
+/// Mutation: hold the peek and the dock for a pull that began on an app.
+#[test]
+fn a_pull_from_another_app_leaves_the_dock_free() {
+    let now = Instant::now();
+    let mut shell = pullable(LinkHandle::detached(), now);
+    assert_eq!(
+        press_kumo(&mut shell, 7, ON_AN_APP, now).as_deref(),
+        Some("capture pull 7")
+    );
+    assert!(shell.settings(Position::BottomRight, now).is_some());
+}
+
+/// Between the quit's start and the pump hearing of it, the first step of a held pull drops it
+/// and places nothing. Mutations: forward a move before reading the quit; replay the placement.
+#[test]
+fn a_pull_s_next_step_after_quit_begins_drops_it_without_placing_the_dock() {
+    use pointer::PullInput::{Escaped, Lost, Move};
+
+    let now = Instant::now();
+    for step in [Move([500, 300]), Lost, Escaped] {
+        let mut shell = pullable(LinkHandle::detached(), now);
+        press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+        assert!(shell.settings(Position::BottomRight, now).is_none());
+        assert!(shell.link.begin_quit());
+        assert!(shell.native(NativeEvent::Pull(7, step), now).is_none());
+        let motion = kumochi_shell_core::presence::kumo::Motion::Full;
+        assert_eq!(shell.pulls.sample(now, motion), (None, false), "{step:?}");
+        assert_eq!(press_kumo(&mut shell, 9, pull::Origin::Dock, now), None);
+    }
 }
 
 #[test]
@@ -3582,6 +3694,7 @@ fn placed_recovery<'a>(
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         None::<NoDrawing>,

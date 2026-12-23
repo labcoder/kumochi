@@ -30,6 +30,23 @@ fn error(json: &str) -> StepError {
     }
 }
 #[test]
+fn diagram_titles_round_trip_without_adding_a_field_to_untitled_json() {
+    let old = br#"{"step":{"id":"s","put":[{"diagram":{"id":"d"}}]}}"#;
+    let untitled = parse_record(old).expect("old stored diagram");
+    let saved = serde_json::to_value(&untitled).expect("save diagram");
+    assert_eq!(saved["step"]["put"][0]["diagram"].get("title"), None);
+    round_trip(&untitled);
+    let titled = parse_draw_record(
+        br#"{"step":{"id":"s","put":[{"diagram":{"id":"d","title":"Kitchen"}}]}}"#,
+    )
+    .expect("draw a titled diagram");
+    let saved = serde_json::to_value(&titled).expect("save titled diagram");
+    assert_eq!(saved["step"]["put"][0]["diagram"]["title"], "Kitchen");
+    round_trip(&titled);
+    assert!(!format!("{titled:?}").contains("Kitchen"));
+}
+
+#[test]
 fn strict_records() {
     assert_eq!(
         error(r#"{"begin":{"v":2,"scene":"s","surface":"overlay","alt":""}}"#).code,
@@ -189,6 +206,28 @@ fn draw_defaults_reject_duplicate_outer_begins_instead_of_picking_the_last() {
             (ErrorCode::DuplicateKey, "")
         );
     }
+}
+
+#[test]
+fn draw_bends_keep_fractions_and_limit_bows_even_without_a_known_length() {
+    let input = br#"{"step":{"id":"links","put":[
+        {"line":{"id":"a","from":[0,0],"to":[400,0],"bend":0.3}},
+        {"line":{"id":"b","from":[0,0],"to":[400,0],"bend":2}},
+        {"line":{"id":"c","from":[0,0],"to":[400,0],"bend":3}},
+        {"arrow":{"id":"d","from":[0,0],"to":[8,0],"bend":30}},
+        {"arrow":{"id":"e","from":{"ref":"a"},"to":[8,0],"bend":-30}},
+        {"line":{"id":"f","from":[0,0],"to":[0,0],"bend":-30}}
+    ]}}"#;
+    let Record::Step(step) = parse_draw_record(input).expect("draw step") else {
+        panic!("step")
+    };
+    let bends = step.put.iter().map(|op| match op {
+        kumochi_scene::Op::Line(line) | kumochi_scene::Op::Arrow(line) => {
+            line.bend.expect("specified bend").get()
+        }
+        _ => panic!("connector"),
+    });
+    assert_eq!(bends.collect::<Vec<_>>(), [0.3, 1.0, 0.03, 1.0, -1.0, -1.0]);
 }
 
 #[test]

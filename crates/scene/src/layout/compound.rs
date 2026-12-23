@@ -4,19 +4,22 @@
 //! placed by its own transform. Boxed diagrams keep their explicit placement.
 
 use super::{
-    SurfaceGeometry,
+    PrepareError, SurfaceGeometry, diagram,
     primitives::text_origin,
     state::{LayoutState, Placed},
 };
 use crate::{
     Handle, Op, WireId,
     display::Prim,
-    geom::{Rect, Vec2},
+    geom::{Affine, Rect, Vec2},
     limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
     record::{Align, Direction},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Space between a cluster's contents and the rectangle its parent ranks.
 pub(super) const PAD: f32 = 16.0;
@@ -33,12 +36,16 @@ fn get(state: &LayoutState, handle: Handle) -> Option<&Placed> {
 
 /// Whether the parent diagram's ranking places this object.
 pub(super) fn is_cluster(state: &LayoutState, object: &Placed) -> bool {
-    matches!(&*object.source, Op::Diagram(diagram) if diagram.bounds.is_none())
-        && object
-            .item
-            .parent
-            .and_then(|parent| get(state, parent))
-            .is_some_and(|parent| matches!(&*parent.source, Op::Diagram(_)))
+    let Op::Diagram(diagram) = &*object.source else {
+        return false;
+    };
+    diagram.bounds.is_none()
+        && match object.item.parent {
+            Some(parent) => {
+                get(state, parent).is_some_and(|p| matches!(&*p.source, Op::Diagram(_)))
+            }
+            None => diagram.title.is_some(),
+        }
 }
 
 /// The nearest declared direction among diagram ancestors, else the surface default, and
@@ -126,9 +133,15 @@ pub(super) fn inside(state: &LayoutState, id: &WireId, group: Handle) -> bool {
     false
 }
 
-/// The rectangle a member occupies in its parent's space: a node's bounds, or a cluster's
-/// transformed contents with padding.
+/// The slot a member occupies in its parent's space. A node detached by Stop keeps its
+/// original local slot; its inherited transform isn't a placement in the new ranking.
 pub(super) fn member_rect(object: &Placed) -> Rect {
+    if let Op::Node(node) = &*object.source
+        && node.parent.is_some() == object.item.parent.is_some()
+        && object.item.transform != Affine::default()
+    {
+        return object.item.transform.bounds(object.item.bounds);
+    }
     if !matches!(&*object.source, Op::Diagram(_)) {
         return object.item.bounds;
     }
@@ -137,6 +150,145 @@ pub(super) fn member_rect(object: &Placed) -> Rect {
         origin: contents.origin - Vec2::new(PAD, PAD),
         size: contents.size + Vec2::new(2.0 * PAD, 2.0 * PAD),
     }
+}
+
+fn plain_root(state: &LayoutState, mut parent: Handle) -> Option<Handle> {
+    for _ in 0..MAX_OBJECT_DEPTH {
+        let group = get(state, parent)?;
+        let Op::Diagram(diagram) = &*group.source else {
+            return None;
+        };
+        if diagram.bounds.is_some() {
+            return None;
+        }
+        let Some(next) = group.item.parent else {
+            return (diagram.title.is_none() && diagram.parent.is_none()).then_some(parent);
+        };
+        parent = next;
+    }
+    None
+}
+
+fn clear_offset(
+    batch: Rect,
+    fixed: Rect,
+    parent: Option<Handle>,
+    surface: SurfaceGeometry,
+    canvas: Rect,
+) -> Vec2 {
+    let overlay = matches!(surface, SurfaceGeometry::Overlay { .. });
+    let gap = if overlay {
+        diagram::RANK_GAP
+    } else {
+        2.0 * PAD
+    };
+    let left = fixed.origin.x - gap - batch.size.x;
+    let right = fixed.max().x + gap;
+    if parent.is_some() && left >= canvas.origin.x {
+        Vec2::new(left - batch.origin.x, 0.0)
+    } else if overlay && right + batch.size.x <= canvas.max().x {
+        Vec2::new(right - batch.origin.x, 0.0)
+    } else {
+        Vec2::new(0.0, fixed.max().y + diagram::RANK_GAP - batch.origin.y)
+    }
+}
+
+/// Independent root layouts can share empty space, but not a node or a titled frame.
+/// Keep a new batch together and clear of the earlier picture before edges take their anchors.
+pub(super) fn separate_roots(
+    state: &mut LayoutState,
+    surface: SurfaceGeometry,
+) -> Result<bool, PrepareError> {
+    if !state
+        .objects
+        .values()
+        .any(|object| object.item.parent.is_none() && matches!(&*object.source, Op::Node(_)))
+    {
+        return Ok(false);
+    }
+    let mut loose = Vec::new();
+    let mut grouped = Vec::new();
+    let mut occupied = Vec::new();
+    for object in state.objects.values() {
+        let item = &object.item;
+        let node = matches!(&*object.source, Op::Node(_));
+        if !node && object.title.is_none() {
+            continue;
+        }
+        let rect = state.resting_transform(item.handle)?.bounds(item.bounds);
+        let mut member = item.handle;
+        let root = item.parent.and_then(|parent| plain_root(state, parent));
+        let fresh = if let Some(root) = root {
+            let mut owner = item.parent;
+            while let Some(parent) = owner.filter(|&parent| parent != root) {
+                member = parent;
+                owner = get(state, parent).and_then(|group| group.item.parent);
+            }
+            let fresh = member.revision() > state.revision;
+            grouped.push((root, fresh, rect));
+            fresh
+        } else if node && item.parent.is_none() {
+            let fresh = item.handle.revision() > state.revision;
+            loose.push((fresh, rect));
+            fresh
+        } else {
+            false
+        };
+        occupied.push((member, root, fresh, rect));
+    }
+    let mut batches = BTreeSet::new();
+    for (root, new_member, rect) in grouped {
+        for &(fresh, bounds) in &loose {
+            if !rect.intersects(bounds) {
+                continue;
+            }
+            if fresh {
+                batches.insert(None);
+            } else if new_member {
+                batches.insert(Some(root));
+            }
+        }
+    }
+    let mut moved = BTreeSet::new();
+    for parent in batches {
+        let bounds = |moving| {
+            occupied
+                .iter()
+                .filter(|&&(_, owner, fresh, _)| (fresh && owner == parent) == moving)
+                .map(|&(_, _, _, rect)| rect)
+                .reduce(Rect::union)
+        };
+        let (Some(batch), Some(fixed)) = (bounds(true), bounds(false)) else {
+            continue;
+        };
+        let delta = clear_offset(batch, fixed, parent, surface, state.canvas);
+        if !(batch.origin + delta).within_canvas() || !(batch.max() + delta).within_canvas() {
+            continue;
+        }
+        let offset = if let Some(root) = parent {
+            let Some(inverse) = state.resting_transform(root)?.inverse() else {
+                continue;
+            };
+            inverse.point(delta) - inverse.point(Vec2::default())
+        } else {
+            delta
+        };
+        for (handle, owner, fresh, rect) in &mut occupied {
+            if *fresh && *owner == parent {
+                rect.origin = rect.origin + delta;
+                if !moved.insert(*handle) {
+                    continue;
+                }
+                let object = state
+                    .objects
+                    .get_mut(&state.handles[handle])
+                    .expect("placed member");
+                object.item.transform =
+                    Affine::pose(1.0, 0.0, offset).compose(object.item.transform);
+            }
+        }
+    }
+    Ok(!moved.is_empty())
 }
 
 /// A titled cluster's rectangle around its children's `contents`, and its title's origin: a band

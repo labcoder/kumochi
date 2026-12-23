@@ -446,6 +446,21 @@ fn one_sided_viewports_and_oversized_resources_stay_code() {
 }
 
 #[test]
+fn a_checked_svg_has_its_own_sides_or_its_view_boxs_without_them() {
+    for (root, size) in [
+        (r#"width="280" height=" 560.5px""#, [280.0, 560.5]),
+        (r#"viewBox="-5,6 40 20""#, [40.0, 20.0]),
+        (
+            r#"width="80" height="90" viewBox="0 0 40 20""#,
+            [80.0, 90.0],
+        ),
+    ] {
+        let source = format!(r#"<svg xmlns="{SVG}" {root}/>"#);
+        assert_eq!(check(&source).map(|svg| svg.size()), Ok(size), "{root}");
+    }
+}
+
+#[test]
 fn masks_require_both_explicit_sides_within_the_limit() {
     let masked = |sides: &str| {
         format!(

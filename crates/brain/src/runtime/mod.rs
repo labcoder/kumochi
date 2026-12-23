@@ -503,7 +503,6 @@ impl Brain {
         let drawing_scenes = store.drawing_scenes();
         let mut coordinator = Coordinator::new(main_thread, last_thread, last_run, scenes);
         coordinator.tuning = config.run_tuning();
-        coordinator.local_default = config.local_intent();
         coordinator.configure_drawing(config.drawing_tuning());
         let recovery_clears = coordinator.restore_drawings(drawing_scenes);
         // The accounts go back with the error, so their owner can still close them.
@@ -1957,21 +1956,36 @@ impl Brain {
         Input::SendDeadline { lease }
     }
 
-    /// A run's first build takes the names and default model as they are now, so a rename
-    /// applies from the next run.
+    /// A run's first build takes the names as they are now, so a rename applies from the next run,
+    /// and the default model its turn was sent under; one sent before there was any takes today's.
     fn seed(&self, build: &mut BuildContext) {
         let origin = build.origin;
-        build.snapshot.get_or_insert_with(|| RunSnapshot {
-            // The build reads the run's choice and sets the tag its kind arrived with.
-            connection: ConnectionTag(0),
-            ..self.snapshot(origin)
+        let sent = self.coordinator.default_of(build.key.run);
+        build.snapshot.get_or_insert_with(|| {
+            let now = self.snapshot(origin);
+            RunSnapshot {
+                // The build reads the run's choice and sets the tag its kind arrived with.
+                connection: ConnectionTag(0),
+                choice: sent.and_then(|sent| sent.choice().cloned()).or(now.choice),
+                ..now
+            }
         });
     }
 
-    /// Seeds a build, or a job's read with the names and default model now and the compaction
-    /// threshold.
+    /// Seeds a turn's write with the default it was sent under, a build, or a job's read with the names and
+    /// default model now and the compaction threshold.
     fn seed_op(&self, op: &mut StoreOp) {
         match op {
+            StoreOp::BeginTurn {
+                run, local_default, ..
+            }
+            | StoreOp::BeginRepeat {
+                run, local_default, ..
+            } => {
+                if let Some(sent) = self.coordinator.default_of(*run) {
+                    local_default.clone_from(sent);
+                }
+            }
             StoreOp::BuildContext(build) => self.seed(build),
             StoreOp::ReadJob(read) => {
                 read.snapshot = Some(self.snapshot(read.origin));
@@ -2021,29 +2035,52 @@ impl Brain {
         }
     }
 
+    /// The default a run takes: the one the settings save, else [`Brain::implied_default`].
+    pub(super) fn default_choice(&self) -> crate::store::choice::StoredChoice {
+        use crate::store::choice::StoredChoice;
+        match self.implied_default() {
+            Some(model) => StoredChoice::Valid {
+                connection: ConnectionKind::LocalChat,
+                model: model.clone(),
+                effort: Some(kumochi_protocol::message::Effort::Low),
+            },
+            None => self.config.default_choice(),
+        }
+    }
+
+    /// The saved model on this computer, while the settings save no default and there's no
+    /// `ChatGPT` account to choose one.
+    pub(super) fn implied_default(&self) -> Option<&kumochi_protocol::message::ModelSlug> {
+        let stands_in = matches!(
+            self.config.default_choice(),
+            crate::store::choice::StoredChoice::Absent
+        ) && matches!(
+            self.account.view(),
+            kumochi_protocol::message::AccountView::SignedOut { .. }
+        );
+        self.local.slug.as_ref().filter(|_| stands_in)
+    }
+
+    /// The default model now. An invalid one runs nothing: with no choice, a run's model check
+    /// refuses it.
+    fn default_model(&self) -> Option<kumochi_protocol::message::ModelChoice> {
+        self.default_choice().default_model()
+    }
+
+    /// The default a turn sent now is sent under.
+    fn sent_default(&self) -> crate::config::DefaultIntent {
+        self.config.local_intent(self.default_choice())
+    }
+
     /// What a run's first build, or a job's read, takes: the names and default model now.
     fn snapshot(&self, origin: Origin) -> RunSnapshot {
         let view = self.config.view();
-        // An invalid default runs nothing: with no choice, a run's model check refuses it.
-        let choice = match self.config.default_choice() {
-            crate::store::choice::StoredChoice::Absent
-            | crate::store::choice::StoredChoice::Invalid => None,
-            crate::store::choice::StoredChoice::Valid {
-                connection,
-                model,
-                effort,
-            } => Some(kumochi_protocol::message::ModelChoice {
-                connection,
-                model,
-                effort: effort.unwrap_or(kumochi_protocol::message::Effort::Low),
-            }),
-        };
         RunSnapshot {
             origin,
             assistant: view.assistant_name.clone(),
             user: view.user_name.clone(),
             help_instructions: view.help_instructions.clone(),
-            choice,
+            choice: self.default_model(),
             // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
         }
@@ -2100,6 +2137,10 @@ impl Brain {
         effects: Vec<Effect>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Ended> {
+        if self.coordinator.wants_default() {
+            let now = self.sent_default();
+            self.coordinator.sent_under(&now);
+        }
         let shell = link.is_some();
         let mut full = false;
         let mut broken = None;
@@ -2617,7 +2658,9 @@ async fn read_data<const WATCH_FATAL: bool>(
             Ok(Some(
                 DataToBrain::TextSubmit { .. }
                 | DataToBrain::ReplaceTask { .. }
+                | DataToBrain::LocalText { .. }
                 | DataToBrain::Repeat { .. }
+                | DataToBrain::RepeatSentOn { .. }
                 | DataToBrain::AskAbout { .. }
                 | DataToBrain::ImageBegin { .. }
                 | DataToBrain::ImageChunk { .. }
@@ -2638,16 +2681,22 @@ async fn read_data<const WATCH_FATAL: bool>(
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Screen(release),
+                screen: screen @ (ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..)),
                 thread,
                 text,
             })) => {
                 uploads.lock().close(turn, tokio::time::Instant::now());
+                let (release, sent_on) = match screen {
+                    ScreenChoice::Screen(release) => (release, None),
+                    ScreenChoice::ScreenSentOn(release, to) => (release, Some(to)),
+                    _ => unreachable!("the arm takes only these"),
+                };
                 let typed = crate::coordinator::TypedTurn {
                     turn,
                     thread,
                     text,
                     release,
+                    sent_on,
                 };
                 if let Some(ended) = take(turns, Input::TypedScreen(typed)) {
                     return ended;
@@ -2655,10 +2704,14 @@ async fn read_data<const WATCH_FATAL: bool>(
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Attached(to),
+                screen: screen @ (ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_)),
                 thread,
                 text,
             })) => {
+                let sent_on = matches!(screen, ScreenChoice::AttachedSentOn(_));
+                let (ScreenChoice::Attached(to) | ScreenChoice::AttachedSentOn(to)) = screen else {
+                    unreachable!("the arm takes only these")
+                };
                 let image = uploads
                     .lock()
                     .submit(turn, to.connection, tokio::time::Instant::now());
@@ -2667,6 +2720,7 @@ async fn read_data<const WATCH_FATAL: bool>(
                     thread,
                     text,
                     to,
+                    sent_on,
                     image,
                 };
                 if let Some(ended) = take(turns, Input::Attached(attached)) {
@@ -2710,6 +2764,25 @@ async fn read_data<const WATCH_FATAL: bool>(
                     return ended;
                 }
             }
+            Ok(Some(DataToBrain::LocalText {
+                turn,
+                thread,
+                working,
+                sent_on,
+                text,
+            })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                let input = Input::LocalTurn {
+                    turn,
+                    thread,
+                    working,
+                    sent_on,
+                    text,
+                };
+                if let Some(ended) = take(turns, input) {
+                    return ended;
+                }
+            }
             Ok(Some(DataToBrain::ReplaceTask {
                 turn,
                 target,
@@ -2745,8 +2818,30 @@ async fn read_data<const WATCH_FATAL: bool>(
                         event,
                         how,
                         working,
+                        sent_on: None,
                     },
                 ) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::RepeatSentOn {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+                sent_on,
+            })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                let input = Input::Repeat {
+                    turn,
+                    thread,
+                    event,
+                    how,
+                    working,
+                    sent_on: Some(sent_on),
+                };
+                if let Some(ended) = take(turns, input) {
                     return ended;
                 }
             }

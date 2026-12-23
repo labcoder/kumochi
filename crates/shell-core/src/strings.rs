@@ -201,6 +201,8 @@ texts! {
     ChatDiagram => "chat-diagram",
     ChatShowCode => "chat-show-code",
     ChatShowPicture => "chat-show-picture",
+    ChatLarger => "chat-larger",
+    ChatSmaller => "chat-smaller",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
     ChatCopiedMark => "chat-copied-mark",
@@ -233,13 +235,18 @@ texts! {
     TurnUnsentRestore => "turn-unsent-restore",
     TurnUnsentHeld => "turn-unsent-held",
     TurnAlreadySent => "turn-already-sent",
+    TurnWrittenForLocal => "turn-written-for-local",
+    ChatTryAgainWrittenForLocal => "chat-try-again-written-for-local",
+    ChatAskAgainWrittenForLocal => "chat-ask-again-written-for-local",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
     TypedScreenFailed => "typed-screen-failed",
     TypedScreenWorking => "typed-screen-working",
     AttachNotReady => "attach-not-ready",
+    AttachPicking => "attach-picking",
     AttachChoose => "attach-choose",
+    AttachOther => "attach-other",
     AttachInTask => "attach-in-task",
     AttachWorking => "attach-working",
     AttachTooLarge => "attach-too-large",
@@ -299,6 +306,12 @@ texts! {
     DismissInstructions => "dismiss-instructions",
     DismissPoint => "dismiss-point",
     DismissCard => "dismiss-card",
+    DismissTitled => "dismiss-titled",
+    DismissLeft => "dismiss-left",
+    DismissMiddle => "dismiss-middle",
+    DismissRight => "dismiss-right",
+    DismissUpper => "dismiss-upper",
+    DismissLower => "dismiss-lower",
     DismissMark => "dismiss-mark",
     DismissCancel => "dismiss-cancel",
     DismissChecking => "dismiss-checking",
@@ -482,6 +495,7 @@ texts! {
     ModelChanged => "model-changed",
     ModelChangedDefault => "model-changed-default",
     ModelChangedLocal => "model-changed-local",
+    ChatTurnsLeftOut => "chat-turns-left-out",
     EffortLow => "effort-low",
     EffortMedium => "effort-medium",
     EffortHigh => "effort-high",
@@ -1404,18 +1418,37 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    pub fn dismiss_target(&self, text: Text, index: usize, position: Option<Text>) -> String {
-        let choice = self.with_words(text, &index.to_string());
-        let Some(position) = position else {
-            return choice;
-        };
+    /// Where a listed target is, then its `side` and its `number` where others read the same.
+    pub fn dismiss_place(
+        &self,
+        position: Option<Text>,
+        side: Option<Text>,
+        number: Option<usize>,
+    ) -> Option<String> {
+        let words = [position, side].into_iter().flatten();
+        let parts = words
+            .map(|text| self.get(text))
+            .chain(number.map(|number| number.to_string()));
+        let place = parts.reduce(|first, second| {
+            let mut args = FluentArgs::new();
+            args.set("first", first);
+            args.set("second", second);
+            self.format("dismiss-place-more", Some(&args))
+        })?;
+        let mut args = FluentArgs::new();
+        args.set("place", place);
+        Some(self.format("dismiss-place", Some(&args)))
+    }
+
+    /// A listed target's whole name, as a screen reader says it.
+    pub fn dismiss_target(&self, choice: &str, position: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("choice", choice);
-        args.set("position", self.get(position));
+        args.set("position", position);
         self.format("dismiss-choice-position", Some(&args))
     }
 
-    /// A screen-hold line that names the model the window goes to, as the picker shows it.
+    /// A line that names a model as the picker shows it.
     pub fn with_model(&self, text: Text, model: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("model", model);
@@ -1516,6 +1549,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalMoved => "error-local-moved",
         ErrorKey::LocalNotAnswering => "error-local-not-answering",
         ErrorKey::LocalModelGone => "error-local-model-gone",
+        ErrorKey::LocalUnsent => "error-local-unsent",
         ErrorKey::ImageUnreadable => "error-image-unreadable",
         ErrorKey::ImageBusy => "error-image-busy",
         ErrorKey::ImageModelChanged => "error-image-model-changed",
