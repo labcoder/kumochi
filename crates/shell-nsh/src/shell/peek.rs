@@ -204,6 +204,17 @@ impl DockGeometry {
         }
     }
 
+    /// Whether Kumo, pulled off this open peek, is still off it once `new` is confirmed: the same
+    /// opening in the same place.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "only the Windows dock pulls Kumo so far")
+    )]
+    pub(crate) fn keeps_pull(self, new: Self) -> bool {
+        let site = |g: Self| (g.peek_opening, g.position, g.area, g.scale.to_bits());
+        new.peek_open() && site(self) == site(new)
+    }
+
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
     pub(crate) fn peek_open(&self) -> bool {
         self.visibility == Some(Visibility::Open) && self.panel.is_none() && self.preview.is_none()
@@ -863,6 +874,25 @@ mod tests {
         assert_eq!(opening(open.confirmed_after(Some(closed))), Some(2));
         LAST_PEEK_OPENING.set(u64::MAX);
         assert_eq!(opening(open.confirmed_after(None)), None);
+    }
+
+    /// Mutations: compare the place alone; the opening alone.
+    #[test]
+    fn a_pull_goes_on_only_in_the_same_opening_at_the_same_place() {
+        let open = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 2560, 1392],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("a geometry");
+        let pulled = open.confirmed_after(None);
+        assert!(pulled.keeps_pull(open.confirmed_after(Some(pulled))));
+        assert!(!pulled.keeps_pull(open.confirmed_after(None)), "reopened");
+        let area = DockArea::from([0, 0, 2560, 1352]);
+        assert!(!pulled.keeps_pull(DockGeometry { area, ..pulled }));
+        let panel = Some(7);
+        assert!(!pulled.keeps_pull(DockGeometry { panel, ..pulled }));
     }
 
     #[test]
