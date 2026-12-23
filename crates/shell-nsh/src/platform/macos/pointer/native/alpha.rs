@@ -26,35 +26,53 @@ thread_local! {
 }
 
 impl Mask {
-    fn local(&self, [x, y, w, h]: [i32; 4]) -> NSRect {
-        let [left, top, ..] = self.bounds;
-        let points = |n| f64::from(n) / f64::from(self.dock.scale);
-        NSRect::new(
-            NSPoint::new(points(x - left), points(y - top)),
-            NSSize::new(points(w), points(h)),
-        )
+    fn local(&self, rect: [i32; 4]) -> NSRect {
+        local(self.bounds, self.dock.scale, rect)
+    }
+
+    fn rows(&self) -> impl Iterator<Item = NSRect> {
+        let [_, top, _, height] = self.bounds;
+        (top..top + height).flat_map(move |y| {
+            let spans = self.regions.spans(&self.dock, y);
+            spans.map(move |[left, right]| self.local([left, y, right - left, 1]))
+        })
     }
 }
 
+/// `rect` in the points of a panel over `bounds`, `scale` of whose pixels make one.
+pub(super) fn local(bounds: [i32; 4], scale: f32, [x, y, w, h]: [i32; 4]) -> NSRect {
+    let [left, top, ..] = bounds;
+    let points = |n| f64::from(n) / f64::from(scale);
+    NSRect::new(
+        NSPoint::new(points(x - left), points(y - top)),
+        NSSize::new(points(w), points(h)),
+    )
+}
+
 pub(super) fn draw(view: &NSView) {
+    fill(view, MASK.get().iter().flat_map(Mask::rows));
+}
+
+/// Clears `view` but for `rows`, which get the faintest shade that takes a press.
+pub(super) fn fill(view: &NSView, rows: impl Iterator<Item = NSRect>) {
     NSRectFillUsingOperation(view.bounds(), NSCompositingOperation::Clear);
-    let Some(mask) = MASK.get() else { return };
     let Some(context) = NSGraphicsContext::currentContext() else {
         return;
     };
     context.setShouldAntialias(false);
     NSColor::colorWithWhite_alpha(0.0, 1.0 / 255.0).setFill();
-    let [_, top, _, height] = mask.bounds;
-    for y in top..top + height {
-        for [left, right] in mask.regions.spans(&mask.dock, y) {
-            let row = mask.local([left, y, right - left, 1]);
-            NSRectFillUsingOperation(row, NSCompositingOperation::Copy);
-        }
+    for row in rows {
+        NSRectFillUsingOperation(row, NSCompositingOperation::Copy);
     }
 }
 
 fn display(panel: &NSPanel, view: &NSView, mask: Option<&Mask>) {
     MASK.set(mask.copied());
+    flush(panel, view);
+}
+
+/// Draws `view` again and has the system show it now.
+pub(super) fn flush(panel: &NSPanel, view: &NSView) {
     view.setNeedsDisplay(true);
     view.displayIfNeeded();
     panel.display();
