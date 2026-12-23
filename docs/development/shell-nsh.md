@@ -683,8 +683,8 @@ write the same value. The settings picker is its own `Picker`, kept beside the a
 opened it (`Shell::settings_picker`), and is dropped once that settings host is no longer
 admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
-its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
-moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
+its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
+hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
 two packaged files (the first two of `constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
 in the system's viewer. A press names a `Document`, never a path. The package puts those files
@@ -2667,10 +2667,12 @@ screen, which is always so while `TYPED_SCREEN` is off.
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
-  A redraw that lost the old drawing uses this same line and the peek's glance, only on
-  the connection and task that received the failure. When the presenter rejects saved stills
+  When a completed turn tried to draw but returned nothing new, this line and the peek's glance
+  say “No drawing came back.” even if an older drawing is still visible. Chat announces it once.
+  A redraw that lost the old drawing uses the same slot and takes precedence for that turn.
+  Both stay on the connection and conversation that received the notice. When the presenter rejects saved stills
   in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
-  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  typed, spoken, or repeated turn clears the turn's notice for its own conversation and
   the saved-drawing line in any conversation; a refused turn does not clear either. Higher
   priority refusals, questions and Stop or Retry controls still take their places. Ordinary
   reconnect, eviction, dismissal and erase do not report a drawing failure.

@@ -2829,7 +2829,10 @@ pub fn clear_of_bars(
     } else {
         (bar.top, bar.bottom)
     };
-    (Points(before), Points((viewport.0 - before - after).max(0.0)))
+    (
+        Points(before),
+        Points((viewport.0 - before - after).max(0.0)),
+    )
 }
 
 /// How far a scroll view must move along an axis so that the span

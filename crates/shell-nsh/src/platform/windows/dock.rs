@@ -742,6 +742,10 @@ impl crate::platform::Dock for super::Windows {
         binding::tell(event);
     }
 
+    fn natives() -> Option<Sender<NativeEvent>> {
+        binding::natives()
+    }
+
     fn offer(id: Option<u64>) -> Option<bool> {
         offer(id)
     }

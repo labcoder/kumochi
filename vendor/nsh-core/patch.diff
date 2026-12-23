@@ -6368,7 +6368,7 @@ index 3548b43..a67fbe1 100644
 +    dispose(Test, reader);
 +}
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 63aed7a..331672a 100644
+index 63aed7a..a2119a8 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -7002,7 +7002,7 @@ index 63aed7a..331672a 100644
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it. The key's own move,
      // as the backends with a key scroll of their own report it.
-@@ -2511,6 +2815,23 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
+@@ -2511,6 +2815,26 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
  /// Room kept around a view scrolled into view.
  const REVEAL_MARGIN: f32 = 16.0;
  
@@ -7020,13 +7020,16 @@ index 63aed7a..331672a 100644
 +    } else {
 +        (bar.top, bar.bottom)
 +    };
-+    (Points(before), Points((viewport.0 - before - after).max(0.0)))
++    (
++        Points(before),
++        Points((viewport.0 - before - after).max(0.0)),
++    )
 +}
 +
  /// How far a scroll view must move along an axis so that the span
  /// `[start, end)` (viewport coordinates) shows in `[0, viewport)`, with
  /// a margin; the start wins when the span does not fit.
-@@ -2560,21 +2881,33 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+@@ -2560,21 +2884,33 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
          return Points(0.0);
      }
      let (start, len) = (start.0, len.0);
@@ -7065,7 +7068,7 @@ index 63aed7a..331672a 100644
      Points(to - base)
  }
  
-@@ -2854,6 +3187,7 @@ mod tests {
+@@ -2854,6 +3190,7 @@ mod tests {
              to: y(100.0),
              start: 1.0,
              duration: 300.0,
@@ -7073,7 +7076,7 @@ index 63aed7a..331672a 100644
              momentum: false,
              end: true,
          };
-@@ -3279,6 +3613,7 @@ mod tests {
+@@ -3279,6 +3616,7 @@ mod tests {
          /// The key moves it was told of, in order.
          key_moves: std::cell::RefCell<Vec<KeyMove>>,
          events: std::cell::RefCell<Vec<EventKind>>,
@@ -7081,7 +7084,7 @@ index 63aed7a..331672a 100644
      }
  
      impl TestHost {
-@@ -3294,6 +3629,7 @@ mod tests {
+@@ -3294,6 +3632,7 @@ mod tests {
                  reports: Default::default(),
                  key_moves: Default::default(),
                  events: Default::default(),
@@ -7089,7 +7092,7 @@ index 63aed7a..331672a 100644
              }
          }
  
-@@ -3330,6 +3666,9 @@ mod tests {
+@@ -3330,6 +3669,9 @@ mod tests {
              self.key_moves.borrow_mut().push(key_move);
          }
          fn moved(&self, _: Point<Points>) {}
@@ -7099,7 +7102,7 @@ index 63aed7a..331672a 100644
          fn pulled(&self, _: Points) {}
          fn relayout(&self) {}
          fn redraw(&self) {
-@@ -3477,6 +3816,17 @@ mod tests {
+@@ -3477,6 +3819,17 @@ mod tests {
          assert!(host.state.borrow().goal() > y);
      }
  
@@ -7117,7 +7120,7 @@ index 63aed7a..331672a 100644
      #[test]
      fn the_thumb_stays_under_the_pointer_when_the_content_grows_mid_drag() {
          // A list measures the rows a thumb drag reaches taller than it
-@@ -3504,6 +3854,22 @@ mod tests {
+@@ -3504,6 +3857,22 @@ mod tests {
          thumb_end(&host);
      }
  
@@ -7140,7 +7143,7 @@ index 63aed7a..331672a 100644
      #[test]
      fn a_key_scroll_tells_the_host_every_key_move() {
          let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
-@@ -3668,6 +4034,7 @@ mod tests {
+@@ -3668,6 +4037,7 @@ mod tests {
                  to: Offset::new(0.0, 400.0),
                  start: 0.0,
                  duration: ANIMATION,
