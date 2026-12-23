@@ -4,7 +4,7 @@
 //! seat".
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use kumochi_shell_core::platform::host::{HostId, place_above};
 use kumochi_shell_core::platform::presence::{self, HoverBoundary, Proxy, WindowError};
@@ -15,6 +15,7 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_MOUSEFIRST, WM_MOUSELAST};
 
 use super::super::capture;
+use super::Pointer;
 use super::binding::{self, Kind};
 use crate::platform::shell::seat::Perched;
 
@@ -32,9 +33,12 @@ thread_local! {
     static SEAT: Cell<Option<Perched>> = const { Cell::new(None) };
     /// The pointer is over it, and its leaving will be told.
     static OVER: HoverBoundary = HoverBoundary::default();
+    /// The dock's pointer a message on it last went to, which holds a press that waits, and which a
+    /// dock turn doesn't hold up.
+    static PRESSED: RefCell<Weak<Pointer>> = const { RefCell::new(Weak::new()) };
 }
 
-/// Its window, while a press can land on it.
+/// Its window, while that is on the screen.
 pub(in crate::platform::windows) fn shown() -> Option<HWND> {
     let hwnd = HANDLE.with_borrow(|handle| {
         let handle = handle.as_ref().filter(|handle| !handle.destroyed.get())?;
@@ -43,42 +47,44 @@ pub(in crate::platform::windows) fn shown() -> Option<HWND> {
     presence::shown(hwnd).then_some(hwnd)
 }
 
-/// Takes it off the screen, with a press on it that no grant has answered; whether it's gone.
-pub(in crate::platform::windows) fn hide() -> bool {
+/// Takes it off the screen, with a press on it that no grant has answered, and leaves one that
+/// Windows won't hide no pixel to press. Whether no press can land on it.
+pub(in crate::platform::windows) fn retire() -> bool {
     SEAT.set(None);
-    if let Some((pointer, _)) = super::dock_pointer() {
+    let pressed = PRESSED.with_borrow_mut(std::mem::take).upgrade();
+    if let Some(pointer) = pressed {
         pointer.drop_handle();
     }
     if shown().is_none() {
         return true;
     }
-    HANDLE.with_borrow_mut(|handle| {
-        if let Some(handle) = handle {
-            handle.proxy.hide().ok();
-        }
-    });
     OVER.with(HoverBoundary::reset);
-    shown().is_none()
+    HANDLE.with_borrow_mut(|handle| {
+        handle.as_mut().is_none_or(|Handle { proxy, .. }| {
+            let hwnd = proxy.hwnd();
+            (proxy.hide().is_ok() && !presence::shown(hwnd))
+                || binding::bounds(hwnd).is_some_and(|frame| {
+                    let none = |_| [None; ROW_SPANS];
+                    proxy.replace_mask(frame, none).is_ok()
+                })
+        })
+    })
 }
 
 /// Puts it under his window as `grip` has him sit, or takes it away; whether his window is still
-/// directly above the host's.
+/// directly above the host's, and no press can land where he isn't.
 pub(super) fn grip(grip: Option<(HostId, Perched)>) -> bool {
     let Some((host, seat)) = grip.filter(|_| !capture::kumo_covered()) else {
-        // One that stays on screen takes presses for no seat, and passes none on.
-        hide();
-        return true;
+        return retire();
     };
-    let Some((kumo, _)) = binding::witnessed(Kind::Kumo) else {
-        hide();
-        return false;
-    };
-    let own = kumo.0.expose_provenance();
-    if put(own, host, seat).is_some() {
+    let own = binding::witnessed(Kind::Kumo)
+        .filter(|(kumo, _)| presence::shown(*kumo))
+        .map(|(kumo, _)| kumo.0.expose_provenance());
+    if own.and_then(|own| put(own, host, seat)).is_some() {
         SEAT.set(Some(seat));
         return true;
     }
-    hide() && place_above(&[own], host).is_ok()
+    retire() && own.is_some_and(|own| place_above(&[own], host).is_ok())
 }
 
 /// Moves it to him, orders the two and shows it: none unless all of that is so.
@@ -111,6 +117,7 @@ impl Handle {
                 return None;
             }
             if let Some((pointer, _)) = super::dock_pointer() {
+                PRESSED.set(Rc::downgrade(&pointer));
                 OVER.with(|over| pointer.handle(hwnd, message, (wparam, lparam), SEAT.get(), over));
             }
             // It passes nothing on: the app under it is not what was pressed.
@@ -143,7 +150,9 @@ impl Handle {
 mod tests {
     use kumochi_shell_core::presence::exclusion::machine::Slot;
     use kumochi_shell_core::presence::kumo::Body;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+    use windows::Win32::UI::Shell::SetWindowSubclass;
     use windows::Win32::UI::WindowsAndMessaging::{
         GW_HWNDPREV, GetWindow, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
     };
@@ -179,7 +188,8 @@ mod tests {
     /// when he goes; show it under a capture; keep it away once that is over.
     #[test]
     fn the_handle_is_right_under_his_window_only_while_he_can_be_taken() {
-        let (host, kumo) = (Window::top_level(), Window::top_level());
+        let _turn = super::super::tests::turn();
+        let (host, kumo) = (Window::top_level(), Window::shown());
         let _marker = kumo_under(kumo.0);
         let there = |x: f64| {
             let handle = shown().expect("shown");
@@ -211,10 +221,97 @@ mod tests {
         assert_eq!(capture::answer(Slot::Kumo, Op::Restore, held), Reply::Done);
         assert!(grip(Some((id(host.0), seat(340.0)))));
         there(340.0);
+        // Its class is one per process, like the dock's.
+        HANDLE.take();
+    }
+
+    /// Mutations: leave the handle up as his window is hidden, destroyed or no longer found, or a press
+    /// on it waiting; put it up under a hidden one; lift him by that press once another window has his
+    /// place.
+    #[test]
+    fn the_handle_and_a_press_on_it_go_with_his_window() {
+        use super::super::DOCK;
+        use super::super::pointer::tests::{open_proxy, uncaptured};
+        use crate::platform::shell::NativeEvent;
+        use crate::platform::shell::pointer::PullInput;
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_LBUTTONDOWN};
+
+        let _turn = super::super::tests::turn();
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let (dock, _) = open_proxy();
+        let (pointer, proxy) = (Rc::clone(&dock.pointer), dock.proxy.hwnd());
+        DOCK.set(Some(dock));
+        let host = Window::top_level();
+        let grip = || grip(Some((id(host.0), seat(300.0))));
+        let at = LPARAM(32 | (22 << 16));
+        for way in ["hidden", "destroyed", "not found"] {
+            let kumo = Window::shown();
+            let marker = kumo_under(kumo.0);
+            assert!(grip());
+            let handle = shown().expect("shown");
+            // SAFETY: a press on this thread's own live window, handled before the call returns.
+            unsafe { SendMessageW(handle, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at)) };
+            let Ok(NativeEvent::GrabKumo(press, ..)) = told.try_recv() else {
+                panic!("the handle asks");
+            };
+            let stamp = *press.upgrade().expect("still down");
+
+            // A dock turn holds the dock out of its place meanwhile.
+            let turned = DOCK.take();
+            match way {
+                "hidden" => {
+                    binding::hide_kumo();
+                    assert!(!grip(), "under a hidden window");
+                }
+                "destroyed" => drop(kumo),
+                _ => drop(marker),
+            }
+            DOCK.set(turned);
+            assert_eq!(shown(), None, "{way}");
+            let ended = told.try_recv();
+            assert!(matches!(ended, Ok(NativeEvent::Pull(id, PullInput::Aborted)) if id == stamp));
+            if way != "not found" {
+                continue;
+            }
+            let another = Window::shown();
+            let _marker = kumo_under(another.0);
+            assert!(grip());
+            pointer.grant_pull(proxy, stamp);
+            assert!(told.try_recv().is_err(), "it is over");
+            assert!(shown().is_some(), "and he sits still");
+            uncaptured(&pointer);
+        }
+        HANDLE.take();
+        drop(DOCK.take());
+    }
+
+    /// Keeps its window on the screen, as a system that refuses to hide it would.
+    extern "system" fn unhidden(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        use windows::Win32::UI::Shell::DefSubclassProc;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SWP_HIDEWINDOW, WINDOWPOS, WM_WINDOWPOSCHANGING,
+        };
+
+        if message == WM_WINDOWPOSCHANGING {
+            let address = lparam.0.cast_unsigned();
+            let place = std::ptr::with_exposed_provenance_mut::<WINDOWPOS>(address);
+            // SAFETY: Windows passes this message a WINDOWPOS the procedure may change.
+            unsafe { (*place).flags.0 &= !SWP_HIDEWINDOW.0 };
+        }
+        // SAFETY: forwarding the message as Windows gave it to this live subclass.
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
     }
 
     /// Mutations: take the whole box around him; let a press on him through; leave the handle's
-    /// pixels up once he can't be taken.
+    /// pixels up once he can't be taken, or where it won't hide; call one that won't hide hidden.
     #[test]
     fn a_press_on_his_body_is_the_handle_s_and_one_beside_it_is_the_app_s() {
         use windows::Win32::Foundation::POINT;
@@ -222,7 +319,7 @@ mod tests {
 
         super::super::tests::on_private_desktop(|| {
             let app = Window::pressable([200, 100, 200, 200]);
-            let kumo = Window::top_level();
+            let kumo = Window::shown();
             let _marker = kumo_under(kumo.0);
             let on_him = [(300, 183), (300, 190), (288, 195), (312, 195)];
             let beside = [(288, 183), (312, 183), (270, 190), (330, 190), (300, 175)];
@@ -235,6 +332,24 @@ mod tests {
             assert_eq!(pressed(), ([handle; 4], [app.0; 5]));
             assert!(grip(None));
             assert_eq!(pressed(), ([app.0; 4], [app.0; 5]), "once he is off it");
+
+            assert!(grip(Some((id(app.0), seat(300.0)))));
+            // SAFETY: a subclass on this thread's own window, which goes with it.
+            let stuck = unsafe { SetWindowSubclass(handle, Some(unhidden), 1, 0) };
+            assert!(stuck.as_bool());
+            assert_eq!(pressed().0, [handle; 4]);
+            assert!(retire());
+            assert_eq!(pressed(), ([app.0; 4], [app.0; 5]), "nothing to press");
+            assert_eq!(shown(), Some(handle));
+            let Reply::Read(held @ Some(_)) = capture::answer(Slot::Kumo, Op::Snapshot, None)
+            else {
+                panic!("his window's receipt");
+            };
+            let refused = capture::answer(Slot::Kumo, Op::Exclude, held);
+            assert_eq!(refused, Reply::Failed, "a capture may see it");
+            assert_eq!(capture::answer(Slot::Kumo, Op::Restore, held), Reply::Done);
+            assert!(grip(Some((id(app.0), seat(300.0)))));
+            assert_eq!(pressed(), ([handle; 4], [app.0; 5]), "and back");
             // The desktop closes only with no window left on it.
             HANDLE.take();
         });

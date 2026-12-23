@@ -323,8 +323,10 @@ fn follow(sheet: Sheet, scale: f32, off: Signal<Off>, adopted: Memo<bool>) -> Si
     let last = Cell::new(None);
     effect(move || {
         let Off { body, seat, .. } = off.get();
+        // At rest his body can still differ from the last pose's in the same whole pixels.
+        let still = seat.is_some_and(|seat| seat.body == body);
         let seat = seat.map(|seat| seat.revision);
-        let next = Some((sheet.frame(body), seat));
+        let next = Some((sheet.frame(body), seat, still));
         // Moved after this commit's views are mounted, the marker's pin among them.
         if adopted.get() && last.replace(next) != next {
             let pose = Pose {
@@ -336,7 +338,7 @@ fn follow(sheet: Sheet, scale: f32, off: Signal<Off>, adopted: Memo<bool>) -> Si
             };
             drop(run_on_main_thread(move || {
                 #[cfg(test)]
-                pose.told.try_send(tests::placed(sheet.frame(body))).ok();
+                pose.told.try_send(tests::placed(&pose)).ok();
                 seat::pose(pose);
             }));
         }

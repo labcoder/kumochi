@@ -23,7 +23,9 @@ use nsh_platform_windows::{ComponentContext, Components, NativeComponent, elemen
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SUBCLASSPROC, SetWindowSubclass,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_HWNDNEXT, GW_HWNDPREV,
     GetAncestor, GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic,
@@ -272,6 +274,27 @@ extern "system" fn panel_order(
     answer
 }
 
+/// Takes the handle on Kumo down with his own window, whoever hides or destroys that.
+extern "system" fn kumo_life(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: removes this window's own subclass during its final message.
+        let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(kumo_life), id) };
+    }
+    // SAFETY: forwards the unchanged window message along the subclass chain.
+    let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message == WM_NCDESTROY || message == WM_WINDOWPOSCHANGED && !presence::shown(hwnd) {
+        super::dock::handle::retire();
+    }
+    answer
+}
+
 extern "system" fn quit_life(
     hwnd: HWND,
     message: u32,
@@ -401,7 +424,9 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
         if place_above(&[own, handle.0.expose_provenance()], host).is_ok() {
             return true;
         }
-        super::dock::handle::hide();
+        if !super::dock::handle::retire() {
+            return false;
+        }
     }
     place_above(&[own], host).is_ok()
 }
@@ -790,10 +815,19 @@ impl NativeComponent for Marker {
             // The question may show before its marker is adopted; then it asks from here.
             activate_quit(ticket);
         }
-        if matches!(self.1, Kind::Panel) && owned(window, parent) {
-            // SAFETY: the panel marker names this thread's own top-level window, and the subclass
-            // stores no pointer.
-            let _ordered = unsafe { SetWindowSubclass(parent, Some(panel_order), 1, 0) };
+        let watch: SUBCLASSPROC = match self.1 {
+            Kind::Panel => Some(panel_order),
+            Kind::Kumo => Some(kumo_life),
+            _ => None,
+        };
+        if watch.is_some() && owned(window, parent) {
+            // SAFETY: the marker names this thread's own top-level window, and neither subclass
+            // stores a pointer.
+            let watched = unsafe { SetWindowSubclass(parent, watch, 1, 0) }.as_bool();
+            // The peek keeps a Kumo whose window's end nobody would hear.
+            if !watched && matches!(self.1, Kind::Kumo) {
+                return;
+            }
         }
         self::life(self.1).set(Some(Life {
             adopted: Some(parent),
@@ -856,6 +890,10 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
                     window: None,
                     ..life
                 }));
+                // His window may outlive its marker, but nothing finds it any more.
+                if matches!(kind, Kind::Kumo) {
+                    super::dock::handle::retire();
+                }
             }
         }
     }
@@ -931,6 +969,15 @@ pub(super) mod tests {
 
         pub(in crate::platform::windows) fn top_level() -> Self {
             Self::new(WS_POPUP, None)
+        }
+
+        pub(in crate::platform::windows) fn shown() -> Self {
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+
+            let window = Self::top_level();
+            // SAFETY: shows this thread's own zero-area fixture without activating it.
+            let _was_visible = unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
+            window
         }
 
         /// One shown over all of `frame`, for a press to land on.

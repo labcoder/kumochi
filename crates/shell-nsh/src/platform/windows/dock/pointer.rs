@@ -914,7 +914,7 @@ pub(super) mod native {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::DOCK_SURFACE;
     use kumochi_shell_core::presence::geometry::peek::{Click, Hit};
     use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
@@ -926,7 +926,7 @@ mod tests {
     use crate::platform::windows::keys::tests::plain_id;
     use crate::ui::kumo::pull_body;
 
-    fn uncaptured(pointer: &Pointer) {
+    pub(in crate::platform::windows::dock) fn uncaptured(pointer: &Pointer) {
         assert_eq!(native::owner(), HWND::default());
         assert_eq!(plain_id(&pointer.keys), None);
         assert_eq!(native::TIMER.get(), None);
@@ -944,7 +944,7 @@ mod tests {
         (stamp, press)
     }
 
-    fn open_proxy() -> (super::super::DockUi, DockGeometry) {
+    pub(in crate::platform::windows::dock) fn open_proxy() -> (super::super::DockUi, DockGeometry) {
         let mut g = DockGeometry::new(
             Position::TopCenter,
             [0, 0, 800, 600],
@@ -1841,6 +1841,7 @@ mod tests {
         use super::super::super::binding::tests::Window;
         use kumochi_shell_core::presence::kumo::Body;
 
+        let _turn = super::super::tests::turn();
         let (dock, _) = open_proxy();
         let (notices, told) = async_channel::unbounded();
         binding::watch(notices);

@@ -38,9 +38,9 @@ pub(crate) trait Hosts: Clone {
 
     fn hide(&self);
 
-    /// Lets a press take him as `grip` has him sit, above that host and under his window, or none.
-    /// Whether his window is still directly above its host: a grip that can't be had is no more than
-    /// that.
+    /// Lets a press take him as `grip` has him sit, above that host and under his window, or none, and
+    /// none by itself once his window is off the screen. Whether his window is still directly above its
+    /// host and no press lands where he isn't: a grip that can't be had is no more than that.
     fn grip(&self, grip: Option<(HostId, Perched)>) -> bool;
 }
 

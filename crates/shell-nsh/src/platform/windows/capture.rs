@@ -85,7 +85,7 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
     // once that is over.
     if (slot, op, current) == (Slot::Kumo, Op::Exclude, true) {
         KUMO.set(window.as_ref().map(|(_, witness)| Rc::clone(witness)));
-        if !handle::hide() {
+        if !handle::retire() || handle::shown().is_some() {
             return Reply::Failed;
         }
     }

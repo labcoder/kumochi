@@ -37,6 +37,8 @@ pub(in crate::platform::shell) struct System {
     pub(in crate::platform::shell) grip: Cell<Option<(HostId, Perched)>>,
     /// The next grip leaves his window under his host's.
     pub(in crate::platform::shell) buried: Cell<bool>,
+    /// The next grip to go stays.
+    pub(in crate::platform::shell) clings: Cell<bool>,
     /// The host starts to slide off screen as his window is next put above it.
     pub(in crate::platform::shell) slides: Cell<bool>,
 }
@@ -99,6 +101,9 @@ impl Hosts for Fake {
     }
 
     fn grip(&self, grip: Option<(HostId, Perched)>) -> bool {
+        if grip.is_none() && self.0.clings.take() {
+            return false;
+        }
         self.0.grip.set(grip);
         grip.is_none() || !self.0.buried.take()
     }

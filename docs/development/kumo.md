@@ -284,10 +284,11 @@ sequenceDiagram
   handle, takes the press (`platform/windows/dock/handle.rs`). It is as big as his body, has pixels
   only where his body is, so a press beside him reaches the app, and sits between his window and
   the host's. It is there only while he sits still where he can be seen (`Hosts::grip`). If it can't
-  be put there he keeps his seat, and the next change of the host tries again. The press asks for a
-  pull as one on the peek does, naming the seat's revision. Once granted, the dock's proxy holds
-  the pointer for the rest of the drag, and his first pose in the hand raises him above every window
-  before the puffs' sheet goes behind him.
+  be put there he keeps his seat, and the next change of the host tries again. It goes with his own
+  window, and one that Windows won't hide loses its pixels instead, so nothing he isn't on takes a
+  press. The press asks for a pull as one on the peek does, naming the seat's revision. Once
+  granted, the dock's proxy holds the pointer for the rest of the drag. The pull's first step takes
+  the handle away and raises him above every window, before the puffs' sheet goes behind him.
 - **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
   press gives it back where the host is by then, unless that window is gone or the dock is open. A
   release that lands nowhere ends it, and he goes home.
