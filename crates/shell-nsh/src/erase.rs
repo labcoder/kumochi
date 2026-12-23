@@ -30,6 +30,7 @@ use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
+use crate::ui::setting::{large_text, large_text_label_min};
 use crate::ui::text::{body, caption, heading, muted};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
@@ -360,6 +361,7 @@ fn choice(
                 .focus_visible(focus_ring)
                 .indicator_style(|s| {
                     s.size(px(18.0))
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .rounded(px(4.0))
@@ -372,7 +374,7 @@ fn choice(
                         .text_color(|| theme().primary_foreground),
                 )
                 .accessibility_described_by(move || Option::<ElementTarget>::from(described))
-                .child(body(label)),
+                .child(body(label).flex_shrink(1.0).min_w(px(0.0))),
         )
         .child(view().element_ref(&described).child(muted(help)))
 }
@@ -603,12 +605,18 @@ pub(super) fn erase_row(
         .flex_row()
         .items_center()
         .gap(px(12.0))
+        .style_when(large_text, |style| style.flex_wrap().gap_y(px(8.0)))
         .child(
-            view().flex_1().child(body(title)).child(
-                view()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .child(under),
-            ),
+            view()
+                .flex_1()
+                .basis(large_text_label_min)
+                .min_w(px(0.0))
+                .child(body(title))
+                .child(
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(under),
+                ),
         )
         .children(control)
 }

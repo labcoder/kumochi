@@ -693,8 +693,8 @@ impl Pages<'_> {
                    WHEN e.kind = 'model_changed' THEN CASE WHEN e.body IS NULL THEN NULL
                        WHEN octet_length(e.body) <= 160 THEN CAST(e.body AS BLOB) ELSE X'' END
                  END,
-                 r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
-                 CASE WHEN octet_length(r.reason) <= ?7 THEN {reason} END,
+                 r.screen, r.state = 'active', {failed}, e.created_ms,
+                 CASE WHEN octet_length(r.reason) <= ?7 THEN r.reason END,
                  (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id),
                  r.sent_on IS NOT NULL
                  FROM events e
@@ -703,7 +703,7 @@ impl Pages<'_> {
              WHERE e.thread = ?1 AND e.id BETWEEN ?2 AND ?6
              AND e.kind IN ({shown})
              ORDER BY e.id {order} LIMIT ?3",
-                reason = super::history_failure::shown_reason!(),
+                failed = super::history_failure::shown_failed!(),
             ))
             .map_err(|_| StoreError::Read)?;
         let rows = query
@@ -838,11 +838,11 @@ pub(super) fn user_facts(
 }
 
 fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    let failed = row.get::<_, Option<bool>>(8)? == Some(true);
     let reason = match row.get_ref(10)? {
         rusqlite::types::ValueRef::Text(reason) => Some(reason),
         _ => None,
     };
-    let failed = row.get::<_, Option<bool>>(8)? == Some(true) || reason.is_some();
     let (screen, failure) = user_facts(row.get_ref(6)?.as_str_or_null()?, row.get(7)?, reason);
     let repeated = row
         .get_ref(11)?

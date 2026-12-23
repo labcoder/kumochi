@@ -11,6 +11,10 @@ It retains a UTF-8 prefix up to the history page's text budget, marks further te
 and discards the private preview on pair or profile retirement. The compact presence
 preview still shows its bounded tail. Neither mode holds a second copy of the run history.
 
+`Runs::output_fenced` is the same test for accepting more preview text, offering Stop and
+ending a writing row locally. Stopping a named run advances the fence before sending Stop.
+Its two late endings release bookkeeping; they cannot reopen that run's output.
+
 ## Clearing Kumo’s chat
 
 The confirmation belongs to Settings → Privacy. After confirmation,

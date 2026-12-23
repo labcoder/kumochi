@@ -1921,6 +1921,16 @@ Tasks in columns (see Tasks in a wide window). NativeShell remembers the placeme
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area.
 
+Settings holds text up to 225% at every width of the dock and the window. Above 100%, the
+section list's scroll is as wide as its longest name, so a name never breaks inside a word; a
+row's control goes under its label once the label would get less than 160 points
+(`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
+than its place (`ui::button::growing`); the pictured choices take another line; and the model
+picker keeps inside the window, its rows growing and its two lists each scrolling. At 100% none
+of this changes a layout. `panel/large_text_tests.rs` mounts every section, the open picker and
+both of Privacy's questions at each size, and fails on text or a control that is shortened,
+overlaps, or is cut by anything around it.
+
 **After a relaunch.** A window left open comes back where the system brings an app's windows
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open
 (`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
@@ -1999,7 +2009,8 @@ off). The first two open Settings › Connections through the header's navigatio
 box's own picker, as the plan card's does, in Kumo's chat and in a task.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message a
 newer one replaced before it was sent (`Replaced`) and no recorded cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
-have shown; its delivery line still says Not sent. The cause never offers a resend. A message whose screenshot left
+have shown; its delivery line says Not sent. Not sent and Not delivered go, with their cause, once
+a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
@@ -2494,6 +2505,11 @@ sequenceDiagram
   exact pair and run. A local stop keeps its retry budget and cannot end the pair. The pump
   still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
   second speaker stop. A refused send still seals the pair.
+
+  The next pump settle also ends a writing answer whose run is fenced, in Chat or a task.
+  It keeps the partial text, lays it out as finished Markdown, shows Stopped and changes
+  the scrolled-up reader's button to Latest. Waiting for `Interrupted` would leave the
+  caret running: a fenced run's later states no longer publish an answer.
 
   The speaker can move on before the pump applies `RunEnd` or names the next run. Each settle
   keeps coverage for a stoppable run, a retiring adoption and cuts ahead of the control stream.
