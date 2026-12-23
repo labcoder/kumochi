@@ -904,6 +904,12 @@ impl Settings {
             .or(Some(saved))
     }
 
+    pub fn taskbar_saving(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.slot, Slot::Taskbar(_)))
+    }
+
     pub fn taskbar_save_notice(&self) -> Option<&UserError> {
         let refusal = self.taskbar_refusal.as_ref()?;
         (refusal.generation == Some(self.view_generation?)

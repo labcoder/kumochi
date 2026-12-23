@@ -2,7 +2,9 @@
 //! as Paper draws it. Items are named by their place in the list.
 
 use nsh_base::{SelectElement, SelectItem, SelectValue, select, theme};
-use nsh_core::element::{Accessible, ParentElement, Prop, SharedString, Styled, px, text, view};
+use nsh_core::element::{
+    Accessible, IntoReactive, ParentElement, Prop, SharedString, Styled, Text, px, text, view,
+};
 use nsh_core::geometry::relative;
 
 use super::control::{clear, pressable_view};
@@ -69,6 +71,14 @@ fn picker(
 ) -> SelectElement {
     let fit = matches!(width, ChoiceWidth::Fit);
     let placeholder = placeholder.into();
+    let none = placeholder;
+    // As big as its biggest title, so a pick never changes the room beside or under it.
+    let others = (!fit).then(|| {
+        let none = title(move || none.get().unwrap_or_default());
+        let all = titles.iter().cloned().map(title).chain([none]);
+        all.map(|title| title.invisible().accessibility_elements_hidden(true))
+            .collect::<Vec<_>>()
+    });
     let items: Vec<_> = titles
         .iter()
         .enumerate()
@@ -125,18 +135,22 @@ fn picker(
                     }
                 })
                 .child(
-                    text(move || {
-                        shown()
-                            .and_then(|place| titles.get(place).cloned())
-                            .or_else(|| placeholder.get())
-                            .unwrap_or_default()
-                    })
-                    .text_size(|| px(length(Size::TextBody, 14.0)))
-                    .line_height(|| px(length(Size::LeadingBody, 20.0)))
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .style_when(move || fit && first() != Some(0), Styled::truncate)
-                    .text_color(ink),
+                    view()
+                        .grid()
+                        .grid_cols(1)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .children(others.into_iter().flatten())
+                        .child(
+                            title(move || {
+                                shown()
+                                    .and_then(|place| titles.get(place).cloned())
+                                    .or_else(|| placeholder.get())
+                                    .unwrap_or_default()
+                            })
+                            .style_when(move || fit && first() != Some(0), Styled::truncate)
+                            .text_color(ink),
+                        ),
                 )
                 .child(
                     text("▾")
@@ -146,6 +160,16 @@ fn picker(
                         .text_color(|| theme().muted_foreground),
                 ),
         )
+}
+
+/// A title, laid over the others.
+fn title(content: impl IntoReactive<SharedString>) -> Text {
+    text(content)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .min_w(px(0.0))
+        .col_start(1)
+        .row_start(1)
 }
 
 #[cfg(test)]
@@ -209,6 +233,7 @@ mod tests {
             for label in ["First", "Second"] {
                 let ink = items
                     .iter()
+                    .rev()
                     .find_map(|item| match item {
                         MountItem::Text { text, .. } if text.text == label => {
                             Some(text.spans[0].style.color.0)

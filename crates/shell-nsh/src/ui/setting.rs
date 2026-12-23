@@ -1,16 +1,18 @@
 //! A Settings row as Paper lays them out: the label and what it says under it on the left, the
 //! control on the right, and a divider below.
 
+use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
-use nsh_core::Points;
 use nsh_core::element::{
-    Element, ElementRef, IntoElement, IntoReactive, ParentElement, SharedString, Styled, View,
-    element_ref, font_scale, px, view,
+    Accessible, Element, ElementRef, Interactive, IntoElement, IntoReactive, ParentElement,
+    SharedString, Styled, View, computed, dynamic, element_ref, font_scale, px, view,
 };
-use nsh_core::geometry::relative;
+use nsh_core::geometry::{Length, relative};
+use nsh_core::{LiveRegion, Points};
 
-use super::text::{body, heading};
+use super::text::{body, caption, heading, tooltip};
 use super::theme::Size;
+use crate::words::catalog;
 
 /// The narrowest a wrapping row's label column gets before its control takes the next line:
 /// below it the title and notes break into word fragments.
@@ -21,7 +23,7 @@ const COMPACT_LABEL_MIN: f32 = 128.0;
 /// control is made with the notes' ref, for screen readers to read them after its name.
 pub(crate) fn row<C: IntoElement>(
     label: impl IntoReactive<SharedString>,
-    notes: impl IntoElement,
+    notes: impl Into<Notes>,
     control: impl FnOnce(ElementRef) -> C,
 ) -> View {
     row_with_placement(label, notes, Placement::Beside, control)
@@ -31,7 +33,7 @@ pub(crate) fn row<C: IntoElement>(
 /// [`LABEL_MIN`], the control takes its own line under the label instead of squeezing it.
 pub(crate) fn wrapping_row<C: IntoElement>(
     label: impl IntoReactive<SharedString>,
-    notes: impl IntoElement,
+    notes: impl Into<Notes>,
     control: impl FnOnce(ElementRef) -> C,
 ) -> View {
     row_with_placement(label, notes, Placement::Wrapping, control)
@@ -61,9 +63,71 @@ pub(crate) fn field_height() -> Points {
     px(16.0 + 20.0 * font_scale().max(1.0))
 }
 
+/// What a row says under its label, and the longest text it keeps room for there.
+pub(crate) struct Notes {
+    shown: View,
+    room: Option<String>,
+}
+
+impl<E: IntoElement> From<E> for Notes {
+    fn from(notes: E) -> Self {
+        Self {
+            shown: view().child(notes),
+            room: None,
+        }
+    }
+}
+
+/// Notes as tall whatever the setting's save is doing. `status`, Saving… or why the choice wasn't
+/// kept, shows in place of `resting`, in the room `room` takes or else the usual refusals. A
+/// longer status shows as Settings not saved, whole in the tooltip and for screen readers.
+pub(crate) fn saving_notes(
+    resting: impl IntoElement,
+    status: impl Fn() -> Option<String> + 'static,
+    room: Option<String>,
+) -> Notes {
+    let room = room.unwrap_or_else(|| catalog().get(Text::SettingsUnavailable));
+    let most = room.chars().count();
+    let status = computed(status);
+    let long = computed(move || status.get().filter(|text| text.chars().count() > most));
+    let short = move || match long.get() {
+        Some(_) => catalog().get(Text::SettingsNotSaved),
+        None => status.get().unwrap_or_default(),
+    };
+    let resting = view()
+        .style_when(move || status.with(Option::is_some), Styled::invisible)
+        .child(resting);
+    // The text stays mounted, so the first status changes one a screen reader already knows.
+    let said = view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .overflow_hidden()
+        .h(move || {
+            if status.with(Option::is_some) {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(caption(short));
+    let whole = dynamic(move || {
+        long.get().map(|text| {
+            let whole = view().absolute().inset_0().accessible(true);
+            whole.label(text.clone()).tooltip(tooltip(text))
+        })
+    });
+    Notes {
+        shown: view().child(resting).child(said).child(whole),
+        room: Some(room),
+    }
+}
+
 pub(crate) fn row_with_placement<C: IntoElement>(
     label: impl IntoReactive<SharedString>,
-    notes: impl IntoElement,
+    notes: impl Into<Notes>,
     placement: Placement,
     control: impl FnOnce(ElementRef) -> C,
 ) -> View {
@@ -74,6 +138,26 @@ pub(crate) fn row_with_placement<C: IntoElement>(
     };
     let wrapping = move || label_min() > Points::ZERO;
     let described = element_ref();
+    let Notes { shown, room } = notes.into();
+    let notes = shown.element_ref(&described);
+    let named = view()
+        .flex_1()
+        .basis(label_min)
+        .min_w(px(0.0))
+        .max_w(relative(1.0))
+        .gap(px(2.0))
+        .child(body(label));
+    let named = match room {
+        Some(room) => {
+            let room = caption(room).accessibility_elements_hidden(true);
+            named
+                .grid()
+                .grid_cols(1)
+                .child(room.invisible().col_start(1).row_start(2))
+                .child(notes.col_start(1).row_start(2).min_w(px(0.0)))
+        }
+        None => named.child(notes),
+    };
     view()
         .flex_row()
         .items_center()
@@ -82,15 +166,7 @@ pub(crate) fn row_with_placement<C: IntoElement>(
         .border_b_1()
         .border_color(|| theme().border)
         .style_when(wrapping, |style| style.flex_wrap().gap_y(px(8.0)))
-        .child(
-            view()
-                .flex_1()
-                .basis(label_min)
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(body(label))
-                .child(view().element_ref(&described).child(notes)),
-        )
+        .child(named)
         .child(
             view()
                 .flex_shrink_0()

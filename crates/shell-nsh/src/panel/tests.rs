@@ -1039,6 +1039,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
 fn taskbar_display_fixture<const OFFLINE: bool>() -> TaskbarDisplay {
     TaskbarDisplay {
         choice: (!OFFLINE).then_some(kumochi_shell_core::settings::TaskbarChoice::Hidden),
+        saving: false,
         notice: OFFLINE.then_some(kumochi_shell_core::strings::Text::SettingsTaskbarUnavailable),
         save_notice: None,
     }
@@ -1089,6 +1090,7 @@ impl<
                     value: String::new(),
                     saving: true,
                     status: Some("Saving…".to_owned()),
+                    state: None,
                 },
                 quit_warning: Preference {
                     choice: if WARNING {
@@ -1583,7 +1585,9 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(&*text.text)
             }
             _ => None,
@@ -4511,6 +4515,7 @@ fn assert_bar_position(items: &[MountItem], trigger: NodeId, value: &str, notes:
                 _ => None,
             })
         })
+        .filter(|text| !text.is_empty())
         .collect();
     assert_eq!(
         described.as_slice(),
@@ -4597,7 +4602,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             );
         }),
     );
-    assert_bar_position(&items, trigger, "Top center", &[HELP]);
+    assert_bar_position(&items, trigger, "Top center", &[HELP, "Saving…"]);
 
     update(
         &mut core,
@@ -4607,7 +4612,12 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
             prefs.set_view(saved, Update::Answer);
         }),
     );
-    assert_bar_position(&items, trigger, CUSTOM, &[HELP, NEAREST, "Check settings"]);
+    assert_bar_position(
+        &items,
+        trigger,
+        CUSTOM,
+        &[HELP, NEAREST, "Couldn't save that setting. Try again."],
+    );
     assert!(
         GENERAL_PRESSES.take().is_empty(),
         "a refusal isn't a selection"
@@ -4618,7 +4628,6 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::Text;
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -4642,7 +4651,10 @@ fn a_refused_preset_save_restores_the_custom_projection() {
 
     let restored = GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
-    assert_eq!(restored.position_notice, Some(Text::DockError));
+    assert_eq!(
+        restored.position_save.error,
+        Some(ErrorKey::SettingsRefused.into())
+    );
     assert_eq!(restored.position, None);
 }
 
@@ -5035,7 +5047,9 @@ fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
     let described: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+            MountItem::Text { id, text, .. }
+                if !text.text.is_empty() && path_from_root(&items, *id).contains(&notes) =>
+            {
                 Some(text.text.as_str())
             }
             _ => None,

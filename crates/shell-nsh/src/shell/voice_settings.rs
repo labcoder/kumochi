@@ -47,11 +47,14 @@ impl fmt::Debug for Observation {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "four separate facts")]
 pub(crate) struct MicrophoneView {
     pub(crate) observed: Observation,
     pub(crate) revision: u64,
     pub(crate) selected: Option<MicrophoneId>,
     pub(crate) busy: bool,
+    /// The choice waits to be saved.
+    pub(crate) saving: bool,
     pub(crate) failed: bool,
     /// This system's capture can run a check; listing a microphone doesn't prove it.
     pub(crate) captures: bool,
@@ -415,6 +418,7 @@ impl Shell {
             revision: self.devices.revision,
             selected: self.prefs.view().and_then(|view| view.microphone.clone()),
             busy: self.microphone_busy(),
+            saving: self.prefs.microphone_saving(),
             failed: self.devices.failed || self.prefs.microphone_not_saved(),
             captures: self.devices.captures,
         }

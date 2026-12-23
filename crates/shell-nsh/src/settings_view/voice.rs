@@ -1,6 +1,6 @@
 //! The Voice rows shared by the standalone Settings window and the panel.
 
-use kumochi_protocol::message::{PartState, SttUnload, UserError};
+use kumochi_protocol::message::{ErrorKey, PartState, SttUnload, UserError};
 use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::settings::{
     STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
@@ -21,7 +21,9 @@ use super::{Mode, line};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::{dropdown, fitting_dropdown};
-use crate::ui::setting::{Placement, action_strip, large_text, row, row_with_placement, title};
+use crate::ui::setting::{
+    Placement, action_strip, large_text, row, row_with_placement, saving_notes, title,
+};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -165,6 +167,17 @@ impl VoiceDisplay {
         Self::with_models(bytes, PartState::NotInstalled)
     }
 
+    /// Every setting of the page with its save where `idle`'s is.
+    pub(crate) fn saves(&mut self, idle: Preference<SttUnload>) {
+        for choice in [&mut self.use_voice, &mut self.speak_answers] {
+            choice.pending = idle.pending;
+            choice.error.clone_from(&idle.error);
+        }
+        self.microphone.saving = idle.pending;
+        self.microphone.failed = idle.error.is_some();
+        self.idle = idle;
+    }
+
     fn with_models(bytes: [u64; 2], state: PartState) -> Self {
         use kumochi_protocol::message::MicrophoneId;
         use kumochi_protocol::voice::VoicePart;
@@ -221,6 +234,7 @@ impl VoiceDisplay {
                 revision: 1,
                 selected: None,
                 busy: false,
+                saving: false,
                 failed: false,
                 captures: true,
             },
@@ -464,11 +478,6 @@ fn microphone(
     let notes = view()
         .child(line(move || read()?.current().notice().map(local)))
         .child(line(move || {
-            read()?
-                .failed
-                .then(|| local(Text::VoiceMicrophoneActionFailed))
-        }))
-        .child(line(move || {
             let mic = read()?;
             if let (Some(selected), Observation::Available { devices, .. }) =
                 (mic.selected, mic.observed)
@@ -478,6 +487,13 @@ fn microphone(
             }
             None
         }));
+    let status = move || {
+        let mic = read()?;
+        let failed = mic.failed.then_some(Text::VoiceMicrophoneActionFailed);
+        let text = mic.saving.then_some(Text::SettingsSaving).or(failed);
+        text.map(local)
+    };
+    let notes = saving_notes(notes, status, None);
     let control = move |notes: ElementRef| {
         dynamic(move || match inventory.get() {
             Some((revision, Observation::Available { devices, .. })) => {
@@ -567,7 +583,7 @@ pub(super) fn toggle(
 ) -> impl IntoElement {
     row(
         label.clone(),
-        view().child(note).child(line(move || feedback(&read()))),
+        saving_notes(note, move || feedback(&read()), None),
         |notes| {
             switch(
                 label,
@@ -709,11 +725,10 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
         })
     };
     let label = local(Text::VoiceFreeMemory);
-    let notes = view()
-        .child(line(move || {
-            (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp))
-        }))
-        .child(line(move || feedback(&read())));
+    // The shorter refusal's room, so the label stays beside its picker at large text.
+    let room = catalog().error(&ErrorKey::SettingsRefused.into());
+    let help = line(move || (!read().read_only).then(|| local(Text::VoiceFreeMemoryHelp)));
+    let notes = saving_notes(help, move || feedback(&read()), Some(room));
     row_with_placement(label.clone(), notes, Placement::Beside, |notes| {
         dropdown(
             label,
@@ -788,6 +803,7 @@ mod tests {
                     revision: 1,
                     selected: Some(id("gone")),
                     busy: false,
+                    saving: false,
                     failed: false,
                     captures: true,
                 },
@@ -896,8 +912,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 MountItem::Text { id, text, .. }
-                    if std::iter::successors(Some(*id), |&id| parent(items, id))
-                        .any(|id| id == root) =>
+                    if !text.text.is_empty()
+                        && std::iter::successors(Some(*id), |&id| parent(items, id))
+                            .any(|id| id == root) =>
                 {
                     Some(&*text.text)
                 }
@@ -1289,7 +1306,6 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            use kumochi_protocol::message::ErrorKey;
             use kumochi_protocol::voice::VoicePart;
 
             let mut voice = VoiceDisplay::installed([670_478_772, 65_051_089]);
