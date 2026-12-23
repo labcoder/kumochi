@@ -574,7 +574,7 @@ const RING_SPACE: f32 = 4.0;
 /// editor reports neither), and Shift + Enter makes a new line.
 pub(crate) fn field(
     field: ElementRef,
-    state: BoxState,
+    state: &BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
     conversation: impl IntoElements,
     events: BoxEvents<
@@ -583,13 +583,14 @@ pub(crate) fn field(
         impl Fn() + 'static,
         impl Fn(compose::Input) + Clone + 'static,
     >,
-) -> impl IntoElement {
+) -> View {
     let BoxState {
         admitted,
         composer,
         editor,
+        seat: address,
         ..
-    } = state;
+    } = *state;
     let BoxEvents {
         changed,
         focused,
@@ -622,9 +623,9 @@ pub(crate) fn field(
     // the render that replaces it, so the box leaves first and the field is made again at the
     // next display frame: the keys queued until then are late words for the draft it left
     // (custody.md).
-    let keyed = nsh_core::element::signal(state.seat.get_untracked());
+    let keyed = nsh_core::element::signal(address.get_untracked());
     effect(move || {
-        let seat = state.seat.get();
+        let seat = address.get();
         untracked(|| {
             if seat == keyed.get() {
                 // Back before its field was made again, whose frame this run cancelled.
@@ -639,7 +640,7 @@ pub(crate) fn field(
             }
             editor.hold();
             drop(request_animation_frame(move |_| {
-                keyed.set(state.seat.get_untracked());
+                keyed.set(address.get_untracked());
                 editor.release();
                 if admitted.get_untracked() {
                     editor.follow(composer.with_untracked(|c| c.slot));
@@ -647,10 +648,6 @@ pub(crate) fn field(
             }));
         });
     });
-    let state = BoxState {
-        seat: computed(move || keyed.get()),
-        ..state
-    };
     cleanup(move || editor.unmount());
     view()
         .size_full()
@@ -681,10 +678,10 @@ pub(crate) fn field(
                         .outline_offset(px(2.0))
                         .outline_color(|| theme().primary)
                 })
-                .child(field_input(field, state, events))
-                .child(answers(state.editor, field, move || {
-                    if state.admitted.get_untracked() {
-                        (state.editor).press(state.composer.with_untracked(Composer::seen));
+                .child(field_input(field, state, keyed, events))
+                .child(answers(editor, field, move || {
+                    if admitted.get_untracked() {
+                        editor.press(composer.with_untracked(Composer::seen));
                     }
                 }))
                 .child(send_row(state, field, compose))
@@ -705,7 +702,8 @@ fn field_min() -> nsh_core::Points {
 /// left the old one. The new field takes the focus the old one had.
 fn field_input(
     field: ElementRef,
-    state: BoxState,
+    state: &BoxState,
+    seat: Signal<u64>,
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -717,10 +715,9 @@ fn field_input(
         editor,
         admitted,
         composer,
-        seat,
         hint,
         ..
-    } = state;
+    } = *state;
     let BoxEvents {
         changed,
         focused,
@@ -790,7 +787,7 @@ fn field_input(
 }
 
 fn notice_rows(
-    state: BoxState,
+    state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> (impl IntoElement, impl IntoElement) {
     let BoxState {
@@ -798,7 +795,7 @@ fn notice_rows(
         refusal,
         editor,
         ..
-    } = state;
+    } = *state;
     // "Press Send again" answers a press and says what to do next, so it stands over what became of
     // the words before it.
     let given_back = computed(move || {
@@ -895,7 +892,7 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
 /// the pressed button leaves as Kumo starts or stops. A faded-out end takes no press and stays out
 /// of a screen reader's way.
 fn send_row(
-    state: BoxState,
+    state: &BoxState,
     field: ElementRef,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
@@ -904,7 +901,7 @@ fn send_row(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
@@ -1029,7 +1026,7 @@ fn closing_on_edit(
 /// "Pricing notes is working. Sending this stops it." Not now takes the focus as the question
 /// opens, and the field takes it back as it closes; neither answer touches the words.
 fn question(
-    state: BoxState,
+    state: &BoxState,
     field: ElementRef,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> impl IntoElement {
@@ -1038,7 +1035,7 @@ fn question(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let asking = computed(move || composer.with(|c| c.asking.is_some()));
     let not_now = element_ref();
     let was = stored(false);
@@ -1083,7 +1080,7 @@ fn question(
 
 /// Why the box's slot holds an unsent item, and Restore, which puts it first in the field.
 fn held_row(
-    state: BoxState,
+    state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -1091,7 +1088,7 @@ fn held_row(
         admitted,
         composer,
         ..
-    } = state;
+    } = *state;
     let held = computed(move || composer.with(|c| c.held));
     let holds = move || held.with(Option::is_some);
     let live = said_once(composer, holds);
@@ -1417,7 +1414,7 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture("", signal(true)),
+                    &BoxState::fixture("", signal(true)),
                     || false,
                     (),
                     quiet(),
@@ -1502,7 +1499,7 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    BoxState::fixture("Ag", signal(true)),
+                    &BoxState::fixture("Ag", signal(true)),
                     || false,
                     (),
                     quiet(),
@@ -1746,7 +1743,7 @@ mod tests {
             };
             field(
                 element_ref(),
-                state,
+                &state,
                 || false,
                 (),
                 BoxEvents {
@@ -2116,7 +2113,7 @@ mod tests {
                 .child(button().accessibility_label("Elsewhere"))
                 .child(field(
                     element_ref(),
-                    state,
+                    &state,
                     || false,
                     (),
                     BoxEvents {
@@ -2251,7 +2248,7 @@ mod tests {
                 }))
                 .child(field(
                     element_ref(),
-                    state,
+                    &state,
                     || false,
                     (),
                     BoxEvents {
@@ -2486,7 +2483,7 @@ mod tests {
                     state.refusal.set(refusal);
                 }
             });
-            field(element_ref(), state, || false, text(HISTORY), quiet())
+            field(element_ref(), &state, || false, text(HISTORY), quiet())
         }
     }
 
@@ -2603,7 +2600,7 @@ mod tests {
                     editors.took_for_tests("spoken");
                 }
             });
-            field(element_ref(), state, || false, text(HISTORY), quiet())
+            field(element_ref(), &state, || false, text(HISTORY), quiet())
         }
     }
 
@@ -2819,7 +2816,7 @@ mod tests {
                         },
                     };
                     let state = BoxState::fixture("draft", signal(true));
-                    field(element_ref(), state, || false, (), events)
+                    field(element_ref(), &state, || false, (), events)
                 },
             ))
         }
@@ -2898,7 +2895,7 @@ mod tests {
                     ASKED.with_borrow_mut(|all| all.push(asked));
                 },
             };
-            field(element_ref(), state, || false, (), events)
+            field(element_ref(), &state, || false, (), events)
         }
     }
 
@@ -2978,7 +2975,7 @@ mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), state, || false, (), quiet())
+            field(element_ref(), &state, || false, (), quiet())
         }
     }
 
