@@ -47,7 +47,7 @@ pub(crate) struct Voice {
     /// Each part's delete in flight, in `VoicePart::ALL` order.
     deletes: [Option<Deleting>; VoicePart::COUNT],
     /// What the coordinator was last told about spoken replies.
-    spoken: bool,
+    spoken: Option<SpokenLanguage>,
     pub(super) deferred_talk_back: bool,
 }
 
@@ -391,7 +391,7 @@ impl Brain {
             fetcher,
             fetch: None,
             deletes: std::array::from_fn(|_| None),
-            spoken: false,
+            spoken: None,
             deferred_talk_back: false,
         });
         self.run(effects);
@@ -660,13 +660,14 @@ impl Brain {
                 SttUnload::Kept
             });
         }
-        let part = VoicePart::speaking(self.config.spoken_language());
-        let loaded = voice.installer.ready(part)
+        let language = self.config.view().spoken_language;
+        let loaded = voice.installer.ready(VoicePart::speaking(language))
             && self.config.view().talk_back
             && !voice.deferred_talk_back;
-        if loaded != voice.spoken {
-            voice.spoken = loaded;
-            self.offline(Input::SpokenReplies { loaded });
+        let language = loaded.then_some(language);
+        if language != voice.spoken {
+            voice.spoken = language;
+            self.offline(Input::SpokenReplies { language });
         }
     }
 
@@ -688,8 +689,8 @@ impl Brain {
     }
 
     /// The sample in the saved language, once the voice that speaks it is ready.
-    pub(super) fn preview_sentence(&self) -> Option<String> {
-        let language = self.config.spoken_language();
+    pub(super) fn preview_sentence(&self) -> Option<(String, SpokenLanguage)> {
+        let language = self.config.view().spoken_language;
         let part = VoicePart::speaking(language);
         if self.pump.is_none()
             || !self
@@ -705,7 +706,7 @@ impl Brain {
             SpokenLanguage::French => "voice-preview-french",
             SpokenLanguage::BrazilianPortuguese => "voice-preview-portuguese",
         };
-        crate::context::localized_line(line, None)
+        Some((crate::context::localized_line(line, None)?, language))
     }
 
     /// A connection's voice view, after the reports that came while no shell was connected, then

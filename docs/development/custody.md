@@ -88,15 +88,16 @@ What an edit showed stays shown: a later edit with no range never turns replaced
 words back to unknown. The box checks an edit's range against the two texts and ignores one
 that isn't the edit between them. An edit that puts the same words over a range counts as an
 edit. A composition's edits reach the draft as one, with the one range that covers them; that
-range is checked against the text before and after the composition, not each step. When one of
-a composition's edits gives no range the rest can't join it, so what each range showed until
-then is recorded at once, checked against its own two texts. A field reports a composition's
-range when it commits; a cancelled composition reports none. The box
+range is checked against the text before and after the composition, not each step. Where one of
+a composition's edits gives no range and the one beside it does, the two can't join, so the
+draft takes what came before as an edit of its own, there, and the rest is counted from it. A field reports a composition's
+range only where it can tell a commit from a cancel, which the Windows field can't. The box
 keeps a record for every source it sent from until a write lands, which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
 from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
-of the last edit that emptied the field, which a write doesn't end. Neither desktop's field
-says its ranges yet (OSC-1852), so every edit is unknown today.
+of the last edit that emptied the field, which a write doesn't end. The Windows field says
+its ranges (shell-nsh.md, "The NativeShell pin"); the Mac's doesn't yet (OSC-1852), so every
+edit there is unknown.
 
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
@@ -400,6 +401,9 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
   if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
   task or after an erase, so neither does the link.
+- **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
+  counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
+  if its words come home after.
 - **Setting one takes a waiting send back**, since it was pressed before the box showed the link. Removing
   one doesn't: the send goes on without it.
 - A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
@@ -598,9 +602,14 @@ this computer"), whatever becomes of the press under it; a press the brain then 
 The pump gives the brain's reason with `turned_down`, for the words its `heard` just brought home. An item
 turned down keeps the reason (`held_for`) until Restore brings both into the field. The
 item has one reason for all its words, so a lost hold's words that share it with a turned-down message are
-said under that message's reason; on their own there they begin no line. A
+said under that message's reason; on their own there they begin no line, unless their hold had a picture. A
 field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
 the first edit.
+
+A hold's picture never comes home, and the box says so wherever the hold's words are: `given_back_pictured`
+for the draft, `held_pictured` for the item, whose line says it until Restore, and then for the draft the
+words joined. There it is all that's said (`Back::Restored`), unless the brain turned the words down. Each slot has its own record, so a loss elsewhere changes nothing. The item counts its lost
+pictures, so a carry spends only those of the words it took.
 
 A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
 it was out stay held.

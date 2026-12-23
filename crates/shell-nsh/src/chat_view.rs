@@ -486,15 +486,8 @@ impl Conversation {
                     .events
                     .iter()
                     .find(|e| e.id == id)
-                    .map_or_default(|e| match &e.kind {
-                        PageEventKind::FellBack { why, from, model } => (
-                            self.strings
-                                .with(|s| fell_back_line(s, *why, *from, model))
-                                .into(),
-                            false,
-                        ),
-                        _ => Default::default(),
-                    }),
+                    .and_then(|e| self.strings.with(|s| fell_back_line(s, &e.kind)))
+                    .map_or_default(|line| (line.into(), false)),
                 RowKey::Event(id) | RowKey::Notice(_, Some(id)) => threads
                     .events
                     .iter()
@@ -563,7 +556,9 @@ struct List {
     cursor: Signal<Option<RowKey>>,
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
-    serial: Stored<u64>,
+    /// Counts what moves the reader, and the presses, page keys and wheel notches, with the diagram
+    /// whose button was pressed since the last of those and its rows.
+    serial: Stored<(u64, u64, Option<pictures::Pressed>)>,
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,
@@ -657,7 +652,7 @@ impl List {
                         && self.width.get_untracked() == width
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
-                        && self.serial.get() == stamp
+                        && self.serial.get().0 == stamp
                     {
                         let reading = conversation.reading.get_untracked();
                         match self
@@ -759,6 +754,7 @@ impl List {
                 list: self.element,
                 active: self.active,
             });
+            provide_context(self);
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
@@ -926,7 +922,7 @@ pub(crate) fn content(
         cursor: signal(None),
         active_message: signal(None),
         sizes: stored(HashMap::new()),
-        serial: stored(0),
+        serial: stored((0, 0, None)),
         send: stored(Rc::new(move |input| {
             if let Some((_, visit)) = scope.get_untracked() {
                 send(visit, input);

@@ -204,27 +204,53 @@ A placement change re-samples the kept pose but preserves its frame epoch, paint
 and pending-start timestamp. A drawing waiting for its first paint is already placed, and
 moving it does not advance or restart that entrance.
 
-A newer `others:"keep"` 2D drawing keeps its current box if its reserved card clears all
-older reserved cards at the full-stage scale. Otherwise the presenter tries the whole stage, then
+A newer `others:"keep"` 2D drawing already on screen keeps its current box while what it shows
+clears what the older ones show. Any other keeps the box it was given if its reserved card clears
+all older reserved cards at the full-stage scale. Otherwise the presenter tries the whole stage, then
 searches the bands around each of those cards, oldest first, in the same order as for the
 dock and panels (below, above, left, right). The first region that fits the full-stage
 card wins. The search carries double-precision stage and card endpoints through every
 split, even when a drawn card's origin and width can't encode the exact edge. Layout
 compares edges in drawing coordinates and rounds the installed card inward where needed.
 The view keeps the unrounded edges, reserved card and transform together.
+
+If no region clears the reserved cards, the search runs again with each written older drawing
+counted by the card round everything its steps so far will show, on screen or only prepared. A
+drawing is written once its first draw call has ended (`SceneEnd`), once a newer drawing of the
+same run has a step, or once it was stopped or reopened. A streamed call's `SceneEnd` comes only
+when its whole reply completes, so two drawings of one reply rely on the second rule. Until a
+drawing is written and those steps are prepared it counts by its reserved card, since its next
+step can fill it. A later edit doesn't make it unwritten. The first search counts prepared steps
+too, so an older drawing never grows into a newer one through a step that was already known.
+
+A kept drawing that isn't on screen yet, or that a stage change places afresh, also counts the
+older drawings of its own run that show no ink yet, because their entrance is delayed or their first step hasn't started. Its first ink waits
+while one of them has unprepared steps or is still replacing another drawing, for at most 250 ms
+after its own first step arrived, and not at all once that one is stopped, failed or gone.
+
+If that fails too, the new drawing goes to the bottom of the stage when only empty parts of its
+canvas would cover what the older ones show. Its canvas stays on the stage, and a drawing mostly
+fills its canvas from the top, so it usually grows away from them. If a later step does grow into
+one, it moves to a clear place, or stays when there is none.
+
+A kept drawing on screen doesn't move for a place that opens later. One that had to be put over
+an older drawing stays there too when that one finishes; a stage change or a recovery places it
+afresh.
+
 If none fits, the drawing is centered on the whole stage and can
 overlap older ones; its backing is then left out when it would draw over an older
 picture's own card, so a forced overlap never hides the older drawing. The presenter never
 shrinks the new drawing or moves an older one to make room. Recovery and stage changes place up to four drawings in scene order.
 An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
-if the set of cards selected to draw changes. A drawing with no ink yet, or a successor hidden
-by a replacement, reserves no space until it appears. An already selected card reserves
+if the set of cards selected to draw changes, and the drawing about to show for the first time,
+since an older one can have been written after it was placed. Another run's drawing with no ink yet, or a
+successor hidden by a replacement, reserves no space until it appears. An already selected card reserves
 space across an edit only if the newly installed view can supply ink at that time. Surviving
 drawings avoid older live and selected frozen cards in scene order. Only the incoming
 successor replaces its own frozen pictures instead of avoiding them. A drawing that had to overlap can
-use a newly freed band, while a card already clear keeps its box. A Stop cut uses the same
-fit check: it keeps the current band only if the rebuilt card still fits at full scale and
-clears the older cards. Screen marks do not reserve a band.
+use a newly freed band beside the reserved cards, while a card already clear keeps its box. A Stop cut uses the same
+check: it keeps the current band if the rebuilt card still fits at full scale and what it shows
+clears what the older ones show. Screen marks do not reserve a band.
 
 The stored layout version is **2**. Version-1 visible scenes are skipped and durably cleared
 by the existing recovery path after upgrading, rather than reinterpreted with new coordinates.

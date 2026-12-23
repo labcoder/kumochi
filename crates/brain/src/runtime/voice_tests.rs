@@ -13,7 +13,7 @@ use kumochi_protocol::constants::CONFIG_FILE;
 use kumochi_protocol::frame;
 use kumochi_protocol::message::{
     ControlToBrain, ControlToShell, DataToShell, ErrorKey, OutputGeneration, PartState, Phase,
-    SettingsOp, VoiceView,
+    SettingsOp, SpokenLanguage, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -189,6 +189,7 @@ async fn connected_key_down_reloads_input_without_a_turn_or_settings_work() {
             key: ErrorKey::VoiceUnavailable,
             installed: false,
         },
+        multilingual: None,
     };
     assert_eq!(
         brain.control_frame(
@@ -300,6 +301,7 @@ async fn offline_and_early_key_downs_are_dropped_not_replayed_on_reconnect() {
             key: ErrorKey::VoiceUnavailable,
             installed: false,
         },
+        multilingual: None,
     };
     assert_eq!(queued_control(&mut output), ControlToShell::Voice(idle));
     assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -395,7 +397,8 @@ async fn a_lost_reload_notification_keeps_the_started_load_without_retry() {
                 spoken_replies: PartState::Failed {
                     key: ErrorKey::VoiceUnavailable,
                     installed: false
-                }
+                },
+                multilingual: None,
             })
         );
         assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -586,6 +589,7 @@ fn voice(spoken_replies: PartState) -> ControlToShell {
     ControlToShell::Voice(VoiceView {
         speech_input: NO_SPEECH_INPUT,
         spoken_replies,
+        multilingual: None,
     })
 }
 
@@ -853,6 +857,7 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
             VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Loading,
+                multilingual: None,
             }
         );
         release.send(()).expect("the load waits");
@@ -861,6 +866,7 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
             Some(ControlToShell::Voice(VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             }))
         );
         assert!(spoke(&mut shell).await, "ready with talk-back on speaks");
@@ -876,10 +882,18 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
     assert_eq!(loads.load(Ordering::SeqCst), 1);
 }
 
-/// The English voice being ready doesn't promise speech for a reply in another language.
+/// The English voice being ready doesn't promise speech for a reply in another language, and the
+/// next reply follows a change of language.
 #[tokio::test]
 async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
-    for (language, speaks) in [("en", true), ("es", false), ("fr", false), ("pt-BR", false)] {
+    for (language, changed, speaks) in [
+        ("en", None, true),
+        ("es", None, false),
+        ("fr", None, false),
+        ("pt-BR", None, false),
+        ("en", Some(SpokenLanguage::French), false),
+        ("es", Some(SpokenLanguage::English), true),
+    ] {
         let scratch = Scratch::new("voice-language");
         let saved = format!(
             "installed = [\"spoken-replies\"]\ntalk_back = true\nspoken_language = \"{language}\""
@@ -894,7 +908,22 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
                 shell.control().await,
                 Some(ControlToShell::Voice(_))
             ));
-            assert_eq!(spoke(&mut shell).await, speaks, "{language}");
+            if let Some(changed) = changed {
+                shell
+                    .send(&ControlToBrain::Settings(SettingsOp::SetSpokenLanguage(
+                        changed,
+                    )))
+                    .await;
+                while !matches!(
+                    shell.next_control().await.expect("readable"),
+                    Some(ControlToShell::Settings { answer: true, .. })
+                ) {}
+            }
+            assert_eq!(
+                spoke(&mut shell).await,
+                speaks,
+                "{language}, then {changed:?}"
+            );
             drop(shell);
         };
         let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
@@ -905,6 +934,55 @@ async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
         assert_eq!(ended, Ended::Lost);
         brain.close().await;
     }
+}
+
+/// A reply keeps the language it started in: a change before its first words neither silences it
+/// nor moves it to a voice that isn't there.
+#[tokio::test]
+async fn a_language_changed_before_a_replys_first_words_waits_for_the_next_reply() {
+    let scratch = Scratch::new("voice-language-admitted");
+    seed_voice_settings(
+        &scratch,
+        "talk_back = true\ninstalled = [\"spoken-replies\"]",
+    );
+    let mut brain = test_support::brain(&scratch, "400 text Hello there.");
+    let (release, _) = attach_tts(&mut brain, None, held_fetch().0);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opening(&mut shell).await;
+        release.send(()).expect("the load waits");
+        assert!(matches!(
+            shell.control().await,
+            Some(ControlToShell::Voice(_))
+        ));
+        shell.submit("go").await;
+        shell.state().await;
+        let french = SettingsOp::SetSpokenLanguage(SpokenLanguage::French);
+        shell.send(&ControlToBrain::Settings(french)).await;
+        while !matches!(
+            shell.next_control().await.expect("readable"),
+            Some(ControlToShell::Settings { answer: true, .. })
+        ) {}
+        let mut samples = 0;
+        loop {
+            if let DataToShell::SpeechPcm(pcm) = shell.data().await {
+                samples += pcm.samples.len();
+                if pcm.last.is_some() {
+                    break;
+                }
+            }
+        }
+        assert_eq!(samples, 240, "the English voice says all of it");
+        drop(shell);
+    };
+    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("voice session completes in time");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
 }
 
 /// A loaded voice isn't spoken with until its install is recorded, and Play waits for the voice of
@@ -973,8 +1051,9 @@ async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
         .voice_event(Event::Report(part, LoadReport { ask, event }), None)
         .expect("reported");
     assert!(ready(&brain));
+    let line = "Hola, así sueno cuando hablo.".to_owned();
     let play = brain.preview_sentence();
-    assert_eq!(play.as_deref(), Some("Hola, así sueno cuando hablo."));
+    assert_eq!(play, Some((line, SpokenLanguage::Spanish)));
 }
 
 #[tokio::test]
@@ -1088,6 +1167,7 @@ async fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
                     key: ErrorKey::VoiceCorrupt,
                     installed: true,
                 },
+                multilingual: None,
             }
         );
         assert!(!spoke(&mut shell).await, "nothing loaded speaks");
@@ -1487,6 +1567,7 @@ async fn a_report_that_came_before_a_connection_is_in_its_opening_view() {
             VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             }
         );
         assert!(spoke(&mut shell).await, "the buffered load is applied");
@@ -1622,6 +1703,7 @@ async fn finishing_onboarding_without_voice_consent_does_not_fetch_even_after_re
                 VoiceView {
                     speech_input: PartState::NotInstalled,
                     spoken_replies: PartState::NotInstalled,
+                    multilingual: None,
                 }
             );
             if !onboarded {

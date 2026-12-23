@@ -221,8 +221,10 @@ pub enum Narration {
 pub struct VoiceView {
     /// Speech to text.
     pub speech_input: PartState,
-    /// Text to speech.
+    /// Text to speech in English.
     pub spoken_replies: PartState,
+    /// Text to speech in the other languages, or `None` where this brain can't offer it. Appended.
+    pub multilingual: Option<PartState>,
 }
 
 /// One voice part's state. Append only: the tags travel.

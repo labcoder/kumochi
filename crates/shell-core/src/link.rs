@@ -21,10 +21,10 @@ use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionOp, ConnectionsView, ControlToBrain,
     ControlToShell, DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView,
-    HoldStatus, Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase,
-    RunId, RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
-    TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
-    VoicePreviewState,
+    HoldStatus, Incarnation, IssueSession, LocalModelList, LocalServerView, LoopbackAddress,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelName, Narration, Phase, RunId, RunOrigin,
+    SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TaskCounts,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
@@ -164,6 +164,17 @@ pub enum LinkEvent {
         generation: u64,
         request: u32,
         result: Result<PreviewText, PreviewFailure>,
+    },
+    /// The model server saved on this computer and where it stands, or none.
+    LocalServer {
+        generation: u64,
+        saved: Option<LocalServerView>,
+    },
+    /// What the server at `address` lists, or why that wasn't read.
+    LocalModels {
+        generation: u64,
+        address: LoopbackAddress,
+        result: Result<LocalModelList, UserError>,
     },
     HistoryCleanupPending {
         generation: u64,
@@ -317,6 +328,12 @@ pub enum LinkEvent {
     TaskCounts {
         generation: u64,
         counts: TaskCounts,
+    },
+    /// The model on this computer now answers `run`, from connection `generation`'s control pipe.
+    MovedToLocal {
+        generation: u64,
+        run: RunId,
+        model: ModelName,
     },
     /// A run asked to move the typed input, from connection `generation`'s control pipe.
     Focus {
@@ -3958,6 +3975,18 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
+            Ok(Some(ControlToShell::MovedToLocal { run, model })) => {
+                if events
+                    .send_blocking(LinkEvent::MovedToLocal {
+                        generation,
+                        run,
+                        model,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             Ok(Some(ControlToShell::DrawingNotReturned { thread, run })) => {
                 if events
                     .send_blocking(LinkEvent::DrawingNotice {
@@ -4201,13 +4230,29 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            // This shell never begins a key check, so there is no attempt to answer, and Settings has
-            // no row for a local server yet.
+            Ok(Some(ControlToShell::LocalServer(saved))) => {
+                if events
+                    .send_blocking(LinkEvent::LocalServer { generation, saved })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::LocalModels { address, result })) => {
+                if events
+                    .send_blocking(LinkEvent::LocalModels {
+                        generation,
+                        address,
+                        result,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            // This shell never begins a key check, so there is no attempt to answer.
             Ok(Some(
-                ControlToShell::NoVisual { .. }
-                | ControlToShell::AnthropicKeyCheck { .. }
-                | ControlToShell::LocalServer(_)
-                | ControlToShell::LocalModels { .. },
+                ControlToShell::NoVisual { .. } | ControlToShell::AnthropicKeyCheck { .. },
             )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]
