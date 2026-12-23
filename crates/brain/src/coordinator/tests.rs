@@ -627,7 +627,7 @@ fn a_stop_before_the_turn_is_stored_ends_it_after_the_turn_and_the_engine_never_
             text: None,
             revealed: Some(Vec::new()),
             clear: None,
-            end: RunEnd::Interrupted(Interruption::Stop),
+            end: RunEnd::Interrupted(Interruption::StoppedUnsent),
         })]
     );
 }
@@ -1381,7 +1381,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
                 text: None,
                 revealed: Some(Vec::new()),
                 clear: None,
-                end: RunEnd::Interrupted(Interruption::Stop),
+                end: RunEnd::Interrupted(Interruption::StoppedUnsent),
             }),
             turn(c, "c", None),
         ]

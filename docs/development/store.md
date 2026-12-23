@@ -494,8 +494,8 @@ A new completion can briefly take the bar ahead of that saved ordering. Its read
 exact committed run and returns nothing if that run is no longer the latest awake Done.
 
 A page marks a user event as failed only if that event's own run is stored as failed, or was
-replaced before anything could carry it. A message recorded as not sent or not accepted loses that
-mark once a later turn may have carried it (below).
+stopped or replaced before anything could carry it. A message recorded as not sent or not accepted
+loses that mark once a later turn may have carried it (below).
 The existing run-end transaction can save a closed connection cause and delivery proof
 in `runs.reason` along with the last events, as `connection/{cause}/{delivery}`. It
 distinguishes a request that never left the app, an explicit rejection before any answer or
@@ -508,9 +508,10 @@ reads Not sent and offers Try again; a specific cause keeps its own code. An old
 decoder reads that reason as a generic failure that offers Ask again, as every such refusal read
 before.
 
-A run that a newer turn replaced before that grant stays `interrupted`, with the reason
-`connection/replaced/not_sent`. A run replaced after its grant keeps the reason `replaced` and makes
-no claim, as does an older build, which reads no reason of an interrupted run.
+A run that the user stopped, or a newer turn replaced, before that grant stays `interrupted`, with
+the reason `connection/stopped/not_sent` or `connection/replaced/not_sent`, and offers Try again. A
+run stopped or replaced after its grant keeps the reason `stop` or `replaced` and makes no claim. An
+older build reads a reason it doesn't know on an interrupted run as no claim too.
 
 The model's context sends a thread's earlier messages with its next turn, undelivered ones
 included. So, whatever the cause, a message whose reason ends in `not_sent` reads Not sent only
@@ -814,7 +815,7 @@ backups and the pagefile.
 - its run failed in a way that allows that repeat, judged from the failure its page shows (a
   NotSent contradicted by a sent picture is dropped first). `NotSent` allows `try_again`, and
   `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted`, a done
-  run, a stopped run and one replaced after its grant allow neither.
+  run and one stopped or replaced after its grant allow neither.
 
 The repeat's own user event is newer than the original, so the newest-turn rule also makes a
 repeat single-use; the `runs_repeats` unique index keeps that true in the file itself.

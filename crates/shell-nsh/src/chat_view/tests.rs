@@ -4075,6 +4075,22 @@ fn a_replaced_and_a_refused_message_both_read_not_sent_and_only_the_newest_tries
     assert_eq!(m.words(), expected);
 }
 
+/// A message stopped before it was sent says so with no cause, and tries again.
+#[test]
+fn a_message_stopped_before_it_was_sent_reads_not_sent_and_tries_again() {
+    let stopped = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::Stopped,
+            delivery: DeliveryProof::NotSent,
+        },
+        screen: None,
+    };
+    let m = stored(&[(stopped, MINE)]);
+    let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected);
+}
+
 #[test]
 fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
     use kumochi_protocol::message::RepeatHow;

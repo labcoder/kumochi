@@ -1,4 +1,4 @@
-//! A user turn that failed, or was replaced unsent, sent again as a new turn that names it
+//! A user turn that failed, or ended unsent, sent again as a new turn that names it
 //! (docs/development/store.md, "Repeats"): which recorded failures allow it, and the turn that
 //! repeats one.
 
@@ -75,7 +75,7 @@ pub(super) fn how(column: &str) -> Option<RepeatHow> {
 impl Store {
     /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
     /// transaction, for whom `claim` names. `event` must be the live thread's newest user turn and
-    /// its run failed, or was replaced unsent, in a way that [`offered`] `how`, and one its new
+    /// its run failed, or ended unsent, in a way that [`offered`] `how`, and one its new
     /// route may read: words said to a model on this computer go nowhere else, and ones sent on to
     /// a cloud model that never got them, or that fell back to a local one, go to a cloud model only
     /// when sent on to it by name again.
