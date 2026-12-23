@@ -237,6 +237,8 @@ pub(crate) enum NativeEvent {
     KumoOffer(u64, Option<perch::Offer>),
     /// Where he sits now, after his host moved; none once that seat is over.
     Perched(Option<seat::Perched>),
+    /// The name of the app he was dropped on as that seat began at this revision.
+    KumoApp(u64, kumochi_protocol::message::AppName),
     PeekClicked,
     Fullscreen(Primary),
     /// The process of the window now in front and when that was seen: once at the start, then as
@@ -432,6 +434,7 @@ impl fmt::Debug for NativeEvent {
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
             Self::Prepared(_) => "Prepared",
+            Self::KumoApp(..) => "KumoApp",
         })
     }
 }
@@ -734,6 +737,12 @@ pub(crate) enum TypingAsk {
         opening: u64,
         position: Position,
         tab: Tab,
+    },
+    /// Open on the New task box, inside the shortcut's lease when one is live.
+    NewTask {
+        opening: u64,
+        position: Position,
+        shortcut: Option<PairedLease>,
     },
     /// Hide, giving the foreground back first only for `restore`.
     Hide { opening: u64, restore: bool },
@@ -1607,6 +1616,10 @@ impl Shell {
             }
             NativeEvent::Perched(seat) => {
                 self.pulls.perched(seat, now);
+                None
+            }
+            NativeEvent::KumoApp(seat, app) => {
+                self.pulls.named(seat, app);
                 None
             }
             NativeEvent::PeekClicked => {
