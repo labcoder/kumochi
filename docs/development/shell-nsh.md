@@ -5214,6 +5214,12 @@ row IDs to the mapping instead of rebuilding their contents when the mapping cha
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
 
+Tab can reach a mounted cell beyond the virtual list's render window. When an earlier
+row grows or shrinks (for example, when Copy code shows or clears its confirmation),
+`nsh-core` updates the offscreen cell's position if it still shows the same item.
+Both desktop backends reveal the button from that frame. A stale frame would aim the
+scroll at its old position and could hide the focused cell as the window passes it.
+
 Finishing a reply replaces its own live controls. If one held focus, Chat asks
 `nsh-core` to return focus to the list with the cursor on the replacement message,
 without scrolling. `if_focus_unclaimed` runs at most once, when a batch starts with
