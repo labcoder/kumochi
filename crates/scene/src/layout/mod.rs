@@ -83,7 +83,6 @@ pub struct PrepareInput {
     theme: Arc<Theme>,
     paint_cap: Option<crate::display::PaintWork>,
     report_cuts: bool,
-    unplaced: Unplaced,
 }
 /// What happens to new things without a position that cover something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +128,6 @@ impl PrepareInput {
             theme,
             paint_cap: None,
             report_cuts: false,
-            unplaced: Unplaced::Move,
         })
     }
     /// Refuses the step with `OverPaintWork` once the scene's own paint work passes `cap`,
@@ -274,6 +272,19 @@ pub enum PrepareError {
     /// Semantic or measured geometry validation failed.
     #[error(transparent)]
     Layout(#[from] StepError),
+}
+impl PrepareError {
+    /// Whether moving new things can cause this, by its coordinates or the work it generates.
+    fn may_come_from_a_move(&self) -> bool {
+        match self {
+            Self::Layout(error) => matches!(
+                error.code,
+                crate::ErrorCode::OutOfRange | crate::ErrorCode::TransformOverflow
+            ),
+            Self::OverPaintWork | Self::OverResidency => true,
+            Self::Cancelled | Self::Stale | Self::TextMeasure | Self::OverLabelPage => false,
+        }
+    }
 }
 impl From<crate::ErrorCode> for PrepareError {
     fn from(code: crate::ErrorCode) -> Self {

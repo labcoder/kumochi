@@ -33,19 +33,20 @@ const PAINT_DRIFT: f32 = 1.0 + 1.0 / 65_536.0;
 /// Rejects cancellation, stale inputs, text shaping failures and unsafe generated work.
 /// # Panics
 /// Panics only if an opaque commit ticket violates admission's checked invariants.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a caller's input is spent once its step is prepared"
+)]
 pub fn prepare(
-    mut input: PrepareInput,
+    input: PrepareInput,
     measure: &mut dyn TextMeasure,
     cancel: &AtomicBool,
 ) -> Result<PreparedStep, PrepareError> {
-    match prepare_once(&input, measure, cancel) {
-        Err(error)
-            if input.unplaced == Unplaced::Move && !matches!(error, PrepareError::Cancelled) =>
-        {
-            input.unplaced = Unplaced::Leave;
-            prepare_once(&input, measure, cancel)
+    match prepare_once(&input, input.before.unplaced, measure, cancel) {
+        Err(error) if input.before.unplaced == Unplaced::Move && error.may_come_from_a_move() => {
+            prepare_once(&input, Unplaced::Leave, measure, cancel)
         }
-        built => built,
+        prepared => prepared,
     }
 }
 
@@ -55,6 +56,7 @@ pub fn prepare(
 )]
 fn prepare_once(
     input: &PrepareInput,
+    unplaced: Unplaced,
     measure: &mut dyn TextMeasure,
     cancel: &AtomicBool,
 ) -> Result<PreparedStep, PrepareError> {
@@ -65,7 +67,6 @@ fn prepare_once(
         ref theme,
         paint_cap,
         report_cuts,
-        unplaced,
     } = input;
     let viewport = surface.viewport(ticket.canvas_size)?;
     let mut build = Build {
@@ -383,22 +384,15 @@ fn prepare_once(
         let moved = compound::place_unplaced(&mut after, before, surface, &motions)?;
         if !moved.is_empty() {
             // A group's own arrows and marks were built against its boxes before they moved.
-            let mut stale = moved;
-            while let Some(id) = prebuilt
+            let stale: Vec<_> = prebuilt
                 .iter()
-                .find(|id| {
-                    object::reference_ids(&sources[*id].1)
-                        .iter()
-                        .filter_map(|id| sources.get(id))
-                        .any(|(target, _)| stale.contains(target))
-                })
+                .filter(|id| compound::follows(&after, &after.objects[*id], &moved))
                 .cloned()
-            {
-                let handle = sources[&id].0;
+                .collect();
+            for id in stale {
                 prebuilt.remove(&id);
                 after.objects.remove(&id);
-                after.handles.remove(&handle);
-                stale.insert(handle);
+                after.handles.remove(&sources[&id].0);
             }
             update_group_bounds(&mut after);
         }
@@ -724,9 +718,7 @@ pub fn recover(
     };
     match replay(header.clone(), Unplaced::Move) {
         // A drawing saved before new things were moved may only fit without the moves.
-        Err(error) if !matches!(error.error, PrepareError::Cancelled) => {
-            replay(header, Unplaced::Leave)
-        }
+        Err(error) if error.error.may_come_from_a_move() => replay(header, Unplaced::Leave),
         replayed => replayed,
     }
 }
@@ -761,17 +753,21 @@ fn replay(
             SceneEvent::Step { .. } => {}
         }
     }
+    let start = |scene: &SceneState| LayoutState {
+        unplaced,
+        ..LayoutState::new(scene)
+    };
     let mut layout = None;
     let scene = SceneState::replay_observe(
         header,
         log,
         |scene, event, committed| -> Result<(), RecoveryError> {
-            let before = layout.get_or_insert_with(|| LayoutState::new(scene));
+            let before = layout.get_or_insert_with(|| start(scene));
             match event {
                 SceneEvent::Step { revision, .. } if !skipped.contains(revision) => {
                     let result = (|| {
                         let committed = committed.ok_or_else(invariant)?;
-                        let mut input = PrepareInput::new(
+                        let input = PrepareInput::new(
                             committed.preparation,
                             before.clone(),
                             surface,
@@ -779,7 +775,6 @@ fn replay(
                         )
                         .map_err(|(error, _)| error)?
                         .with_paint_cap(paint_cap);
-                        input.unplaced = unplaced;
                         let prepared = prepare(input, measure, cancel)?;
                         prepared.validate(scene, before)?;
                         Ok::<_, PrepareError>(prepared.after)
@@ -800,7 +795,7 @@ fn replay(
             Ok(())
         },
     )?;
-    let layout = layout.unwrap_or_else(|| LayoutState::new(&scene));
+    let layout = layout.unwrap_or_else(|| start(&scene));
     Ok((scene, layout))
 }
 

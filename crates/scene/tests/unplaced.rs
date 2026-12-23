@@ -1,8 +1,11 @@
 //! Things the model gave no position are kept off everything else, and nothing drawn moves.
 use kumochi_scene::{
-    Admission, GlobalBudget, Record, SceneState, StopCut,
+    Admission, GlobalBudget, Preparation, Record, SceneState, StopCut,
+    display::{MeasureError, TextMeasure, TextStyle},
     geom::{Rect, Vec2},
-    layout::{LayoutState, SurfaceGeometry, recover},
+    layout::{
+        LayoutState, PrepareError, PrepareInput, SurfaceGeometry, prepare, recover, recover_all,
+    },
     parse_record,
     text::Bounded,
     theme::Theme,
@@ -26,6 +29,26 @@ fn scene(surface: SurfaceGeometry) -> SceneState {
         header.surface = kumochi_scene::record::Surface::Overlay;
     }
     SceneState::begin(header).expect("scene")
+}
+
+/// Accepts a step without preparing it.
+fn commit(
+    scene: &mut SceneState,
+    budget: &mut GlobalBudget,
+    name: &str,
+    put: &[Value],
+) -> Preparation {
+    let bytes = serde_json::to_vec(&json!({"step":{"id":name,"put":put}})).expect("step");
+    let Ok(Record::Step(step)) = parse_record(&bytes) else {
+        panic!("step fixture");
+    };
+    let Admission::New(candidate) = scene.admit(&step, budget).expect("admitted") else {
+        panic!("new step");
+    };
+    scene
+        .commit(candidate, budget)
+        .expect("committed")
+        .preparation
 }
 
 fn reopen(scene: &SceneState, surface: SurfaceGeometry) -> LayoutState {
@@ -374,19 +397,47 @@ fn a_saved_drawing_that_only_fits_unmoved_still_opens() {
     let mut scene = scene(INLINE);
     let mut budget = GlobalBudget::default();
     let still = json!({"anim":{"target":"n","track":"y","keys":[[0,0]]}});
-    for (name, put) in [("a", walled(&still)), ("b", vec![far("n")])] {
-        let bytes = serde_json::to_vec(&json!({"step":{"id":name,"put":put}})).expect("step");
-        let Ok(Record::Step(step)) = parse_record(&bytes) else {
-            panic!("step fixture");
-        };
-        let Admission::New(candidate) = scene.admit(&step, &budget).expect("admitted") else {
-            panic!("new step");
-        };
-        scene.commit(candidate, &mut budget).expect("committed");
-    }
-    let opened = reopen(&scene, INLINE);
+    commit(&mut scene, &mut budget, "a", &walled(&still));
+    commit(&mut scene, &mut budget, "b", &[far("n")]);
+    let theme = Arc::new(Theme::default());
+    let source = (scene.header(), scene.recovery_log());
+    let cancel = AtomicBool::new(false);
+    let (mut opened, mut budget) =
+        recover_all(&[source], INLINE, &theme, &mut Measure, &cancel, None);
+    let (mut scene, opened) = opened.remove(0).expect("reopened");
     let alone = draw(INLINE, &[vec![node("n", None)]]);
     assert_eq!(bounds(&opened, "n"), bounds(&alone[0], "n"));
+
+    let more = json!({"id":"c","put":thing("diagram", 1).0});
+    let live = prepared_on(&mut scene, &mut budget, &opened, more, INLINE).after;
+    assert_eq!(reopen(&scene, INLINE).items(), live.items());
+}
+
+#[test]
+fn a_step_whose_text_cannot_be_measured_is_not_drawn_unmoved() {
+    struct Once(bool);
+    impl TextMeasure for Once {
+        fn measure(
+            &mut self,
+            text: &str,
+            style: TextStyle,
+            width: Option<f32>,
+        ) -> Result<[f32; 2], MeasureError> {
+            if std::mem::replace(&mut self.0, true) {
+                Measure.measure(text, style, width)
+            } else {
+                Err(MeasureError)
+            }
+        }
+    }
+    let mut scene = scene(INLINE);
+    let before = LayoutState::new(&scene);
+    let mut budget = GlobalBudget::default();
+    let ticket = commit(&mut scene, &mut budget, "a", &[node("n", None)]);
+    let theme = Arc::new(Theme::default());
+    let input = PrepareInput::new(ticket, before, INLINE, theme).expect("consecutive");
+    let result = prepare(input, &mut Once(false), &AtomicBool::new(false));
+    assert!(matches!(result, Err(PrepareError::TextMeasure)));
 }
 
 #[test]
@@ -420,6 +471,52 @@ fn a_later_diagram_clears_the_frame_a_group_grew_to() {
             !bounds(&drawn[1], "g").intersects(bounds(&drawn[1], name)),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn a_later_diagram_clears_what_a_grown_group_already_held() {
+    let line = json!({"line":{"id":"l","in":"g","from":[520,30],"to":[820,30]}});
+    let group = vec![
+        json!({"diagram":{"id":"g","title":"Group"}}),
+        node("a", Some("g")),
+        line,
+    ];
+    let grow = vec![
+        node("b", Some("g")),
+        json!({"diagram":{"id":"d"}}),
+        node("n", Some("d")),
+        json!({"anim":{"target":"d","track":"x","keys":[[0,-56]]}}),
+        json!({"shape":{"id":"w","kind":"rect","box":[295,140,25,20]}}),
+    ];
+    let drawn = draw(OVERLAY, &[group, grow]);
+    assert!(!bounds(&drawn[1], "g").intersects(bounds(&drawn[1], "n")));
+}
+
+#[test]
+fn an_arrow_into_a_moved_inner_group_reaches_its_box() {
+    let group = json!({"diagram":{"id":"g","title":"Group"}});
+    let grow = vec![
+        json!({"diagram":{"id":"inner","in":"g","title":"Inner"}}),
+        node("b", Some("inner")),
+        json!({"edge":{"id":"ab","from":"a","to":"b"}}),
+    ];
+    let wall = json!({"shape":{"id":"w","kind":"rect","box":[600,110,120,60]}});
+    let free = draw(
+        OVERLAY,
+        &[vec![group.clone(), node("a", Some("g"))], grow.clone()],
+    );
+    let drawn = draw(OVERLAY, &[vec![group, node("a", Some("g")), wall], grow]);
+    let (a, b) = (bounds(&drawn[1], "a"), bounds(&drawn[1], "b"));
+    assert_ne!(b, bounds(&free[1], "b"), "the inner group moved");
+    let edge = bounds(&drawn[1], "ab");
+    assert!(edge.intersects(expanded(a)) && edge.intersects(expanded(b)));
+}
+
+fn expanded(rect: Rect) -> Rect {
+    Rect {
+        origin: rect.origin - Vec2::new(8.0, 8.0),
+        size: rect.size + Vec2::new(16.0, 16.0),
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
     limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
     record::Direction,
-    state::work::Motion,
+    state::{object, work::Motion},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -378,6 +378,14 @@ fn free_move(
         .map_or_else(Vec2::default, |(_, by)| by)
 }
 
+/// Whether `object` is inside something that `moved`, or drawn from it.
+pub(super) fn follows(state: &LayoutState, object: &Placed, moved: &BTreeSet<Handle>) -> bool {
+    object::reference_ids(&object.source)
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .any(|target| moved.contains(&target.item.handle) || follows(state, target, moved))
+}
+
 /// The frame a titled `group` gets when its new boxes, now at `whole`, move by an offset.
 fn growth(
     state: &LayoutState,
@@ -399,10 +407,7 @@ fn growth(
     let earlier = contents(state.objects.values().filter(|object| {
         object.item.parent == Some(group)
             && !new.contains(&object.item.handle)
-            && !matches!(
-                &*object.source,
-                Op::Edge(_) | Op::Line(_) | Op::Arrow(_) | Op::Callout(_) | Op::Highlight(_)
-            )
+            && !follows(state, object, &new)
     }));
     Ok(Box::new(move |by| {
         let moved = inverse.bounds(shifted(whole, by));

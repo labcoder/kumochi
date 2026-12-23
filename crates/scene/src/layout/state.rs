@@ -1,4 +1,4 @@
-use super::{PrepareError, heap, primitives};
+use super::{PrepareError, Unplaced, heap, primitives};
 use crate::{
     ErrorCode, Handle, Op, SceneState, WireId,
     deferred::Deferred,
@@ -165,6 +165,8 @@ pub struct LayoutState {
     pub(super) declared_canvas: bool,
     pub(super) surface: Surface,
     pub(super) builtin_overlay: bool,
+    /// What this drawing does with new things that cover something, for its later steps too.
+    pub(super) unplaced: Unplaced,
     pub(super) content: Option<Rect>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
@@ -210,6 +212,7 @@ impl LayoutState {
             declared_canvas: scene.header().size.is_some(),
             surface: scene.header().surface,
             builtin_overlay: false,
+            unplaced: Unplaced::Move,
             content: None,
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
@@ -601,6 +604,7 @@ impl LayoutState {
             declared_canvas: self.declared_canvas,
             surface: self.surface,
             builtin_overlay: self.builtin_overlay,
+            unplaced: self.unplaced,
             content: None,
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,
