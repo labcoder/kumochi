@@ -1607,8 +1607,9 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
 
 /// A key whose models were never listed when Kumochi started posts nothing, and the message is
 /// answered here. The line names a reason only when it's known: a reply nobody could use isn't
-/// Anthropic being unreachable or turning the key down. Mutations: never say why a list wasn't read;
-/// call an unconfirmed key unreachable, or every rejected one refused.
+/// Anthropic being unreachable, and a key this computer can't read or use wasn't turned down.
+/// Mutations: never say why a list wasn't read; call an unusable reply unreachable; call every
+/// rejected key refused; say nothing of an unreadable one.
 #[tokio::test]
 async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
     let reply = |status: &str, body: &str| {
@@ -1632,12 +1633,19 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
         (
             "workspace",
             Some(reply("400 Bad Request", workspace)),
-            "fell_back Unavailable",
+            "fell_back SignedOut",
         ),
+        ("unreadable", None, "fell_back SignedOut"),
     ] {
         let scratch = Scratch::new(&format!("local-words-unlisted-{name}"));
         drop(before_sending_on(&scratch));
         let store = seed_key(&scratch);
+        let unreadable = name == "unreadable";
+        if unreadable {
+            let mut names = store.names().into_iter();
+            let key = names.find(|name| name.contains("/gen/anthropic/"));
+            store.0.lock().expect("fake").denied_read = Some(key.expect("the saved key"));
+        }
         let peer = Scripted(Arc::new(Mutex::new(Script {
             responses: listing.into_iter().collect(),
             ..Script::default()
@@ -1667,7 +1675,7 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
         assert_eq!(read.expect("server").len(), 1, "{name}");
         assert_eq!(
             peer.0.lock().expect("peer").starts,
-            1,
+            usize::from(!unreadable),
             "{name}: the list only"
         );
         let chat = ["user", why, "assistant_text"];

@@ -639,6 +639,8 @@ async fn recovery_with_unavailable_catalog(status: Option<u16>) {
         ]
     );
     assert!(account.connections.read.is_none());
+    let unread = |account: &Accounts| account.connections.unread();
+    assert_eq!(unread(&account), Some(FallbackReason::SignedOut));
 
     store.0.lock().expect("fake").denied_read = None;
     account.connection_event(ConnectionEvent::Op(ConnectionOp::ReconcileAnthropicKey {
@@ -646,6 +648,7 @@ async fn recovery_with_unavailable_catalog(status: Option<u16>) {
     }));
     let loaded = next(&mut account).await;
     let local = account.handle(loaded);
+    assert_eq!(unread(&account), None, "a new check forgets the last one");
     timeout(Duration::from_secs(5), entered.notified())
         .await
         .expect("fake catalog entered");
@@ -659,6 +662,7 @@ async fn recovery_with_unavailable_catalog(status: Option<u16>) {
         tokio::time::resume();
     }
     assert_eq!(account.connections.view.anthropic, KeyView::Unconfirmed);
+    assert_eq!(unread(&account), Some(FallbackReason::Unavailable));
     assert_eq!(
         local,
         [

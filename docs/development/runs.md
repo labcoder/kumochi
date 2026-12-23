@@ -684,7 +684,8 @@ sequenceDiagram
 - **The line says only what's known.** `Unreachable` means no connection to the provider could be
   opened. The errors that read as offline also cover replies nobody could use, so a failed model
   list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
-  cause is certain.
+  cause is certain. A saved key that can't be read or used is `SignedOut`. One that changed, or whose
+  check never ran, gives no reason, so its message doesn't move.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.
