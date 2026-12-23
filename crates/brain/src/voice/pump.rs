@@ -106,6 +106,7 @@ impl Pump {
         text: String,
         available_gpu: Option<Arc<Resident>>,
     ) {
+        let available_gpu = available_gpu.filter(|gpu| gpu.usable());
         self.serve(run, available_gpu.as_ref());
         self.stop();
         let (out, events) = mpsc::channel(CHANNEL);
@@ -241,7 +242,7 @@ impl Pump {
         if self.run != Some(run) {
             self.stop();
             self.run = Some(run);
-            self.gpu = available_gpu.filter(|gpu| gpu.usable()).map(Arc::downgrade);
+            self.gpu = available_gpu.map(Arc::downgrade);
             self.credit = 0;
         }
     }
