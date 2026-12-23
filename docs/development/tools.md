@@ -216,7 +216,8 @@ A refusal can reveal that something is taking up room, not whose drawing it is o
 A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
 captured targets. Later compact calls of one round wait the same way, in the order sent and within
 the run's call limit. Each has its own result and may add to what the round's earlier calls drew;
-any other change to a drawing leaves it stale. Closing the waiting run or withdrawing its build
+any other change to a drawing leaves it stale. So does an earlier diagram of the round in a turn that
+carried a picture, which no compact call can add to. Closing the waiting run or withdrawing its build
 drops every unexpanded call.
 The offer and active parser do not accept `redraw`. Omission never removes anything. When asked
 to change an earlier drawing, the model must say it cannot and offer a new drawing instead.

@@ -196,7 +196,7 @@ impl Drawing {
 
     /// A call of `build` drew in `scene`: the round's waiting calls take it as it now is. A change
     /// from anything else never reaches their targets, so it leaves them stale.
-    pub(super) fn retarget(&mut self, build: Option<BuildKey>, scene: SceneId) {
+    pub(super) fn retarget(&mut self, build: BuildKey, scene: SceneId) {
         let Some(held) = self.live(scene).map(|at| &self.scenes[at]) else {
             return;
         };
@@ -211,7 +211,7 @@ impl Drawing {
                 targets,
                 ..
             } = job
-                && Some(*owner) == build
+                && *owner == build
             {
                 match targets.iter_mut().find(|target| target.scene == scene) {
                     Some(target) => *target = now,

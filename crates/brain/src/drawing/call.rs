@@ -1246,8 +1246,9 @@ impl Drawing {
             }
             call.scene = Bound::Held(scene);
             call.last = last.or(call.last);
-            let build = call.build;
-            self.retarget(build, scene);
+            if let Some(build) = call.build {
+                self.retarget(build, scene);
+            }
         }
     }
 
