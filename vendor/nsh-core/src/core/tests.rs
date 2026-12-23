@@ -21571,6 +21571,7 @@ mod components {
             .child(input().stamped_value(move || crate::StampedValue {
                 text: String::new(),
                 stamp: stamp.get(),
+                stage: None,
             }))
             .child(view().on_press(move |_: &()| stamp.update(|s| *s += 1)))
     }
@@ -21627,6 +21628,7 @@ mod components {
                             text,
                             count,
                             stamp,
+                            ..
                         } if *id == input => Some((text.clone(), *count, *stamp)),
                         _ => None,
                     })
@@ -21659,6 +21661,7 @@ mod components {
                     .stamped_value(|| crate::StampedValue {
                         text: String::new(),
                         stamp: 7,
+                        stage: None,
                     })
                     .on_stamped_change(|edit: &crate::StampedEdit| {
                         RESTAMPED.with_borrow_mut(|all| all.push(edit.clone()));
@@ -21756,6 +21759,7 @@ mod components {
         let value = crate::StampedValue {
             text: "SENTINEL-7".into(),
             stamp: 3,
+            stage: None,
         };
         let shown = format!("{:?}", Prop::StampedValue(value.clone()));
         assert_eq!(shown, "StampedValue(StampedValue { len: 10, stamp: 3 })");
@@ -21789,6 +21793,130 @@ mod components {
                 .any(|i| matches!(i, MountItem::InputValue { .. })),
             "no value"
         );
+    }
+
+    #[test]
+    fn a_join_keeps_the_caret_before_an_append_and_moves_selected_letters() {
+        let append = crate::InputSplice {
+            start: 5,
+            end: 5,
+            inserted: 2,
+        };
+        assert_eq!(append.selection((5, 5)), (5, 5));
+        assert_eq!(append.selection((3, 5)), (3, 5));
+        assert_eq!(append.selection((5, 8)), (7, 10));
+        assert_eq!(append.selection((8, 5)), (10, 7));
+        let replace = crate::InputSplice {
+            start: 1,
+            end: 3,
+            inserted: 1,
+        };
+        assert_eq!(replace.selection((3, 6)), (2, 5));
+    }
+
+    #[test]
+    fn a_stage_waiting_offscreen_reaches_the_first_native_view() {
+        let mut c = core();
+        add(
+            &mut c,
+            2,
+            Tag::Scroll,
+            ROOT_ID,
+            &[("height", StyleValue::Number(100.0))],
+        );
+        apply(&mut c, child_view(4, 2, 3040.0, &[]));
+        apply(&mut c, child_view(6, 4, 3000.0, &[]));
+        add(
+            &mut c,
+            8,
+            Tag::Input,
+            4,
+            &[("height", StyleValue::Number(40.0))],
+        );
+        assert!(!created_in(&c.commit().unwrap()).contains(&8));
+        let stage = crate::InputStage::new(None);
+        c.apply(Op::SetProp {
+            id: 8,
+            prop: Prop::StampedValue(crate::StampedValue {
+                stamp: 5,
+                text: "new".into(),
+                stage: Some(stage.clone()),
+            }),
+        })
+        .unwrap();
+        c.commit();
+        c.set_scroll_offset(2, point(Points::ZERO, Points(2940.0)), 0);
+        let batch = c.commit().unwrap();
+        assert!(created_in(&batch).contains(&8));
+        let values: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::InputValue {
+                    id: 8,
+                    text,
+                    count,
+                    stamp,
+                    stage,
+                } => Some((text.as_str(), *count, *stamp, stage.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values, [("new", 0, 5, Some(&stage))]);
+        assert!(values[0].3.unwrap().claim());
+        assert!(stage.cancel());
+    }
+
+    #[test]
+    fn a_stage_compares_against_the_edits_seen_when_requested() {
+        let mut c = core();
+        add(&mut c, 2, Tag::Input, ROOT_ID, &[]);
+        c.commit().unwrap();
+        c.input_changed(2, "a", 1);
+        let stage = crate::InputStage::new(None);
+        c.apply(Op::SetProp {
+            id: 2,
+            prop: Prop::StampedValue(crate::StampedValue {
+                stamp: 5,
+                text: "new".into(),
+                stage: Some(stage.clone()),
+            }),
+        })
+        .unwrap();
+        c.input_changed(2, "ab", 2);
+        let batch = c.commit().unwrap();
+        let values: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::InputValue {
+                    id: 2,
+                    count,
+                    stamp,
+                    stage,
+                    ..
+                } => Some((*count, *stamp, stage.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values, [(1, 5, Some(&stage))]);
+    }
+
+    #[test]
+    fn a_stage_can_be_shown_or_cancelled_only_once() {
+        let stage = crate::InputStage::new(None);
+        let mount = stage.clone();
+        assert!(!stage.cancel());
+        assert!(!mount.claim());
+        let stage = crate::InputStage::new(None);
+        assert!(stage.claim());
+        assert!(stage.cancel());
+        assert!(!stage.claim());
+        let refused = crate::InputStage::new(None);
+        assert!(refused.claim());
+        refused.failed();
+        assert!(!refused.cancel());
+        assert!(!refused.claim());
     }
 
     /// Measures its box when pressed (and a ref no element carries).
