@@ -262,18 +262,20 @@ impl super::Run {
         }
     }
 
-    fn take_round_calls(&mut self, explain_compact: bool) -> Vec<(CallId, ToolOutput)> {
-        let key = self.build.as_ref().map(super::admission::Build::key);
+    fn take_round_calls(
+        &mut self,
+        compact_build: Option<super::BuildKey>,
+    ) -> Vec<(CallId, ToolOutput)> {
         let mut worked = false;
         std::mem::take(&mut self.tools.open)
             .into_iter()
             .filter_map(|open| {
                 let mut output = open.output?;
-                if explain_compact
+                if let Some(key) = compact_build
                     && open.name == ToolName::Draw
                     && matches!(output, ToolOutput::Text(_))
                     && let Some(draw) = self.draw_calls.iter().find(|draw| {
-                        draw.build == key && draw.key.call.as_ref() == open.call.as_str()
+                        draw.build == Some(key) && draw.key.call.as_ref() == open.call.as_str()
                     })
                 {
                     if worked && draw.compact_busy {
@@ -423,7 +425,12 @@ impl Coordinator {
                             .ledger
                             .stopped(&current.model_caller(open.call.clone()).key()))
             });
-        let mut calls = current.take_round_calls(small_draw && !refused);
+        let compact_build = current
+            .build
+            .as_ref()
+            .filter(|_| small_draw && !refused)
+            .map(super::admission::Build::key);
+        let mut calls = current.take_round_calls(compact_build);
         let recipient = current.picture_recipient.as_ref();
         let picture_model = recipient.map(|to| to.model.clone());
         if connection.kind == ConnectionKind::AnthropicKey && picture_model.is_some() {

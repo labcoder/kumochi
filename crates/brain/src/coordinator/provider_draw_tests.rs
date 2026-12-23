@@ -2003,6 +2003,15 @@ fn offered_with(
     model: &str,
     tools: Option<crate::context::ToolSchema>,
 ) -> Coordinator {
+    offered_with_sources(kind, model, tools, &[T])
+}
+
+fn offered_with_sources(
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+    sources: &[ThreadId],
+) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -2040,7 +2049,7 @@ fn offered_with(
             _ => None,
         })
         .expect("build");
-    let Input::ContextBuilt(mut built) = super::built(key, vec![T]) else {
+    let Input::ContextBuilt(mut built) = super::built(key, sources.to_vec()) else {
         panic!("a build");
     };
     if let Some(tool) = tools {
@@ -5605,6 +5614,153 @@ fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() 
     assert_eq!(round.connection.kind, ConnectionKind::LocalChat);
     assert_eq!(round.items, [opaque]);
     assert_eq!(round.calls, [(id("call_0"), committed.output)]);
+}
+
+#[test]
+fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
+    use crate::drawing::{Input as DrawInput, Write};
+    use kumochi_protocol::message::{ConnectionKind, Deleted, SceneFailure};
+
+    let scratch = Scratch::new("withdraw-waiting-compact-call");
+    let mut store = store(&scratch);
+    let source = ThreadId(2);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("a compact offer");
+    let mut core = offered_with_sources(
+        ConnectionKind::LocalChat,
+        "local-model",
+        Some(tool.clone()),
+        &[T, source],
+    );
+    let old = super::super::engine_key(&core, R);
+    let earlier = core
+        .handle(Input::Drawing(DrawInput::Call {
+            thread: T,
+            run: R,
+            call: id("earlier"),
+            args: format!("{PREFIX}{END}").into_bytes(),
+        }))
+        .expect("an earlier drawing");
+    drain(&mut core, &mut store, earlier);
+    let [scene] = saved_scene_ids(&store)[..] else {
+        panic!("one saved drawing");
+    };
+    let cut = core
+        .handle(Input::Drawing(DrawInput::StepFailed {
+            run: R,
+            scene,
+            index: 0,
+            reason: SceneFailure::PaintWork,
+            cut: kumochi_scene::StopCut {
+                activated: 0,
+                revealed: kumochi_scene::text::Bounded::default(),
+            },
+        }))
+        .expect("pending cut");
+    assert!(matches!(pending(&cut), Some((_, Write::Cut { .. }))));
+
+    let args = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
+    start(&mut core, "reused");
+    ready(&mut core, "reused", args);
+    let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    assert!(pending(&effects).is_none());
+    assert!(core.drawing.pending_for(R));
+
+    let deleting = core
+        .handle(Input::Delete {
+            thread: source,
+            after_turns: 1,
+            resend: false,
+        })
+        .expect("withdraw the build's source");
+    assert!(deleting.contains(&Effect::CancelEngine { run: R }));
+    assert!(!core.drawing.pending_for(R));
+    let settled = write(&mut core, &mut store, &cut);
+    assert!(pending(&settled).is_none());
+    assert!(
+        !settled
+            .iter()
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::CommitCall(_))))
+    );
+    assert_eq!(saved_scene_ids(&store), []);
+    store
+        .clear_scenes(&[scene])
+        .expect("save the cleared scene");
+    core.handle(Input::ScenesCleared {
+        scenes: vec![scene],
+        ok: true,
+    })
+    .expect("acknowledge the saved clear");
+    assert!(core.drawing.settled());
+    let rebuilt = core
+        .handle(Input::Deleted {
+            thread: source,
+            outcome: Deleted::Hidden,
+            last_run: None,
+        })
+        .expect("replacement build");
+    let key = rebuilt
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+            _ => None,
+        })
+        .expect("new attempt");
+    assert_ne!(key, old);
+    let Input::ContextBuilt(mut built) = super::built(key, vec![T]) else {
+        panic!("a build");
+    };
+    built.result.as_mut().expect("built").request.tools = vec![tool];
+    core.handle(Input::ContextBuilt(built))
+        .expect("admit the new attempt");
+    start(&mut core, "reused");
+    ready(&mut core, "reused", args);
+    let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    assert!(
+        matches!(pending(&effects), Some((_, Write::Lookup { .. }))),
+        "reusing the withdrawn call id starts a new lookup: {effects:?}"
+    );
+}
+
+#[test]
+fn a_pictured_compact_round_keeps_only_compact_draw_arguments_in_history() {
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    core.screen_marks = crate::drawing::ScreenMarks::On;
+    core.current(R).unwrap().pictured = true;
+    let valid = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let unsafe_args = r#"{"alt":"Park","shapes":[{"kind":"circle","position":[834,211]}]}"#;
+    for (index, args) in [(0, valid), (1, unsafe_args)] {
+        let item = json!({
+            "id": format!("call_{index}"),
+            "type": "function",
+            "function": {"name": "draw", "arguments": args},
+        });
+        let item = crate::engines::Opaque::new(serde_json::to_vec(&item).unwrap()).unwrap();
+        assert_eq!(send(&mut core, TurnEvent::OutputItem { index, item }), []);
+    }
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let round = finished
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+            _ => None,
+        })
+        .expect("native items reached round storage");
+    let arguments: Vec<_> = round
+        .items
+        .iter()
+        .map(|item| {
+            let item: Value = serde_json::from_slice(item.bytes()).unwrap();
+            item["function"]["arguments"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(arguments, [valid, "{}"]);
 }
 
 #[test]

@@ -24,10 +24,18 @@ fn small_call_carriers_do_not_format_arguments() {
 fn local(run: u64, id: &str, targets: Vec<super::super::PrivateScene>, args: &str) -> Input {
     Input::SmallCall {
         thread: THREAD,
-        run: RunId(run),
+        build: build(run),
         call: CallId::new(id).expect("short fixture id"),
         targets,
         args: args.as_bytes().to_vec(),
+    }
+}
+
+fn build(run: u64) -> crate::coordinator::BuildKey {
+    crate::coordinator::BuildKey {
+        run: RunId(run),
+        round: 1,
+        attempt: run,
     }
 }
 
@@ -232,6 +240,128 @@ fn link_selection_uses_the_current_name_of_a_relabeled_box() {
 }
 
 #[test]
+fn a_compact_drawing_after_stop_waits_for_the_earlier_cut_to_be_saved() {
+    let (mut drawing, mut store, pending) = compact_behind_cut();
+    assert!(drawing.pending_for(RunId(2)));
+    let busy = drawing
+        .handle(local(2, "tea", drawing.small_targets(THREAD, LOCAL), TEA))
+        .expect("later call");
+    assert_eq!(busy.calls.len(), 1);
+    assert!(busy.calls[0].compact_busy());
+    drawing.hold_reply_text(build(2), "after the drawing");
+    let settled = store.settle(&mut drawing, pending);
+    assert_eq!(
+        trace(&settled),
+        [
+            "write cut 1@2:1",
+            "cut 1@2:1",
+            "lookup",
+            "write step 1",
+            "begin 2",
+            "step 2#0",
+            "end 2 true"
+        ]
+    );
+    assert_eq!(settled.calls[0].scene, Some(SceneId(2)));
+    assert_eq!(settled.calls[0].error, None);
+    let commit = settled.effects.iter().position(|effect| {
+        matches!(
+            effect,
+            Effect::Data(DataToShell::SceneStepCommit {
+                scene: SceneId(2),
+                ..
+            })
+        )
+    });
+    let text = settled.effects.iter().position(|effect| {
+        matches!(effect, Effect::DrawingReplyText { key, text, .. }
+            if *key == build(2) && text.as_str() == "after the drawing")
+    });
+    assert!(commit.unwrap() < text.unwrap());
+}
+
+#[test]
+fn closing_the_run_drops_its_waiting_compact_drawing() {
+    let (mut drawing, mut store, pending) = compact_behind_cut();
+    let cancelled = drawing
+        .handle(Input::RunClosed {
+            run: RunId(2),
+            loss: Loss::Drop,
+        })
+        .expect("close the waiting run");
+    assert_eq!(cancelled.calls[0].error, Some(CallError::Interrupted));
+    assert!(!drawing.pending_for(RunId(2)));
+    let settled = store.settle(&mut drawing, pending);
+    assert_eq!(trace(&settled), ["write cut 1@2:1", "cut 1@2:1"]);
+    assert_eq!(store.visible().len(), 1);
+}
+
+#[test]
+fn a_waiting_compact_call_does_not_retarget_after_a_drawing_leaves() {
+    let (mut drawing, mut store, mut pending) = compact_behind_cut();
+    let removed = drawing
+        .handle(Input::SceneFailed { scene: SceneId(1) })
+        .expect("the old scene left");
+    merge(&mut pending, removed);
+    let settled = store.settle(&mut drawing, pending);
+    assert_eq!(settled.calls.len(), 1);
+    assert_eq!(settled.calls[0].scene, None);
+    assert_eq!(
+        settled.calls[0].error,
+        Some(super::super::small::SmallError::StaleTarget.call_error())
+    );
+    assert!(store.visible().is_empty());
+}
+
+#[test]
+fn withdrawing_only_the_owning_build_drops_its_waiting_compact_drawing() {
+    let (mut drawing, mut store, pending) = compact_behind_cut();
+    let owning = build(2);
+    let other = crate::coordinator::BuildKey {
+        attempt: 3,
+        ..owning
+    };
+    assert_eq!(drawing.withdraw_small(other), None);
+    assert!(drawing.pending_for(RunId(2)));
+    assert_eq!(
+        drawing.withdraw_small(owning),
+        Some(CallId::new("rain").unwrap())
+    );
+    assert!(!drawing.pending_for(RunId(2)));
+    let settled = store.settle(&mut drawing, pending);
+    assert_eq!(trace(&settled), ["write cut 1@2:1", "cut 1@2:1"]);
+    assert_eq!(store.visible().len(), 1);
+}
+
+fn compact_behind_cut() -> (Drawing, Store, Output) {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    let staged = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo","stage":1},{"from":"Zoo","to":"Lake","stage":2}]}"#;
+    let original = store.run(&mut drawing, local(1, "park", Vec::new(), staged));
+    assert_eq!(original.calls[0].scene, Some(SceneId(1)));
+    let shown = ["small-1", "small-2", "small-3"]
+        .map(|id| handle(&drawing, 1, id))
+        .to_vec();
+    let pending = drawing.handle(stop(1, 1, cut(1, shown))).expect("Stop");
+    assert_eq!(trace(&pending), ["write cut 1@2:1"]);
+    assert!(drawing.cut_pending());
+
+    drawing.local_author(RunId(2), LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let next = drawing
+        .handle(local(2, "rain", targets, RAIN))
+        .expect("next drawing");
+    assert_eq!(trace(&next), Vec::<String>::new());
+    assert_eq!(
+        next.calls.len(),
+        0,
+        "the new drawing waits without refusing"
+    );
+    (drawing, store, pending)
+}
+
+#[test]
 fn a_local_creation_at_full_capacity_does_not_evict_another_servers_diagram() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();
@@ -254,6 +384,92 @@ fn a_local_creation_at_full_capacity_does_not_evict_another_servers_diagram() {
     let message = out.calls[0].tool_text();
     assert!(message.contains("Ask the user to close a drawing to make room."));
     assert!(!message.contains("call draw again"));
+    assert_eq!(store.visible(), before);
+    assert_eq!(store.cleared, []);
+}
+
+#[test]
+fn a_compact_call_cannot_select_another_threads_diagram_from_the_same_server() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let other = ThreadId(THREAD.0 + 1);
+    drawing.local_author(RunId(1), LOCAL);
+    let mut input = local(1, "park", Vec::new(), PARK);
+    let Input::SmallCall { thread, .. } = &mut input else {
+        unreachable!()
+    };
+    *thread = other;
+    assert_eq!(
+        store.run(&mut drawing, input).calls[0].scene,
+        Some(SceneId(1))
+    );
+    assert_eq!(drawing.small_targets(other, LOCAL).len(), 1);
+    assert_eq!(drawing.small_targets(THREAD, LOCAL), []);
+    let before = store.visible();
+    let targets = drawing.small_targets(other, LOCAL);
+    drawing.local_author(RunId(2), LOCAL);
+    let out = store.run(&mut drawing, local(2, "forged", targets, PARK));
+    assert_eq!(out.calls.len(), 1);
+    assert_eq!(out.calls[0].scene, None);
+    assert_eq!(
+        out.calls[0].error,
+        Some(super::super::small::SmallError::StaleTarget.call_error())
+    );
+    assert_eq!(store.visible(), before);
+}
+
+#[test]
+fn the_shared_object_limit_never_clears_hidden_drawings_for_a_compact_call() {
+    let mut scenes: Vec<StoredScene> = (1..=3).map(wide).collect();
+    scenes[2].log.truncate(1);
+    for scene in &mut scenes {
+        scene.public = false;
+        scene.cloud = false;
+    }
+    let (mut drawing, skipped) = Drawing::recover(scenes.clone());
+    assert_eq!(skipped, []);
+    assert_eq!(drawing.global.usage().objects, 1_500);
+    let mut store = Store {
+        scenes,
+        ..Store::default()
+    };
+    let before = store.visible();
+    drawing.local_author(RunId(1), LOCAL);
+    let out = store.run(&mut drawing, local(1, "park", Vec::new(), PARK));
+    assert_eq!(trace(&out), ["lookup"]);
+    assert!(matches!(
+        &out.calls[0].error,
+        Some(CallError::Step(step)) if step.code == ErrorCode::OverBudget(Budget::LiveObjects)
+    ));
+    assert_eq!(store.visible(), before);
+    assert_eq!(store.cleared, []);
+}
+
+#[test]
+fn the_paint_limit_never_clears_hidden_drawings_for_a_compact_call() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let links = |n| {
+        let links: Vec<_> = (0..n)
+            .map(|i| serde_json::json!({"from": format!("f{i}"), "to":format!("g{i}")}))
+            .collect();
+        serde_json::json!({"alt": "diagram", "links": links}).to_string()
+    };
+    for run in 1..=2 {
+        drawing.local_author(RunId(run), ConnectionTag(9));
+        let hidden = store.run(&mut drawing, local(run, "hidden", Vec::new(), &links(14)));
+        assert_eq!(hidden.calls[0].scene, Some(SceneId(run)));
+        assert_eq!(hidden.calls[0].error, None);
+        store.run(&mut drawing, closed(run));
+    }
+    let before = store.visible();
+    drawing.local_author(RunId(3), LOCAL);
+    let out = store.run(&mut drawing, local(3, "own", Vec::new(), &links(12)));
+    assert_eq!(trace(&out), ["lookup"]);
+    assert_eq!(
+        out.calls[0].error,
+        Some(CallError::TooMuchToPaint { cleared: false })
+    );
     assert_eq!(store.visible(), before);
     assert_eq!(store.cleared, []);
 }

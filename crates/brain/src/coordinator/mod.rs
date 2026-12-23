@@ -1792,11 +1792,11 @@ impl Coordinator {
             }
             input @ (Input::Delete { .. } | Input::Deleted { .. }) => {
                 self.deletion(&input, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::MainChatStored { key, outcome } => {
                 self.main_chat_stored(key, outcome, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::ThreadOp(op) => self.thread_op(op, &mut effects),
             Input::Engines(kind, now) => self.available(kind, now, &mut effects),

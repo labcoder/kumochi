@@ -201,6 +201,9 @@ New overlays require room without evicting another drawing. Shapes create a sepa
 At the four-drawing limit the tool asks the person to make room, not the model to retry. If a
 later compact call in the same round was busy, its round result says an earlier one worked only
 after that drawing was confirmed.
+A refusal can reveal that something is taking up room, not whose drawing it is or what it contains.
+A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
+captured targets. Closing the waiting run or withdrawing its build drops the unexpanded call.
 The offer and active parser do not accept `redraw`. Omission never removes anything, and the model
 is instructed to say it cannot remove existing objects. The dormant replacement planner is
 exercised in tests only. Native history pairs the original compact call with its own result.
