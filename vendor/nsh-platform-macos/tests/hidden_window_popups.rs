@@ -429,9 +429,10 @@ mod macos {
             .expect("the window");
         let (cover, _) = window(mtm);
         cover.setFrame_display(own.frame(), true);
+        cover.makeKeyAndOrderFront(None);
         cover.orderFrontRegardless();
-        dispatching(&app, "the window to be covered", || {
-            !own.occlusionState().contains(NSWindowOcclusionState::Visible)
+        dispatching(&app, "the window to be covered and not key", || {
+            !own.isKeyWindow() && !own.occlusionState().contains(NSWindowOcclusionState::Visible)
         });
         assert_eq!(shows(), Some(true), "a covered window shows");
         app.hide(None);

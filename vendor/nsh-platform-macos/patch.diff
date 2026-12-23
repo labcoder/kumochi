@@ -8747,10 +8747,10 @@ index f697bf7..2909781 100644
      matches!(
 diff --git a/tests/hidden_window_popups.rs b/tests/hidden_window_popups.rs
 new file mode 100644
-index 0000000..923f72e
+index 0000000..6d0b10b
 --- /dev/null
 +++ b/tests/hidden_window_popups.rs
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,495 @@
 +// Added for Kumochi: a window off the screen shows no overlay panel, and its panel holding the
 +// focus takes the keyboard when the window does; a covered window reports the app hiding (docs/development/shell-nsh.md).
 +//! Which windows show their overlays beyond them. An anchored overlay goes
@@ -9182,9 +9182,10 @@ index 0000000..923f72e
 +            .expect("the window");
 +        let (cover, _) = window(mtm);
 +        cover.setFrame_display(own.frame(), true);
++        cover.makeKeyAndOrderFront(None);
 +        cover.orderFrontRegardless();
-+        dispatching(&app, "the window to be covered", || {
-+            !own.occlusionState().contains(NSWindowOcclusionState::Visible)
++        dispatching(&app, "the window to be covered and not key", || {
++            !own.isKeyWindow() && !own.occlusionState().contains(NSWindowOcclusionState::Visible)
 +        });
 +        assert_eq!(shows(), Some(true), "a covered window shows");
 +        app.hide(None);
