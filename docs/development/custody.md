@@ -410,7 +410,9 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **One set after the words went is for the next new task.** Until a run is named, New still shows the
   draft they left. When that draft becomes the task, the link moves to a New draft of its own, ahead of any
   that waits. If those words come home after all, they come without the link they went with.
-- A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
+- A New draft that holds only a link isn't empty, so a draft that comes back waits behind it. Once New's
+  draft is empty and its box has left, the next one that waits shows (`Boxes::show_new`). An open box keeps
+  its draft, since custody hears of a field's edits only as it presses, answers or leaves.
 - **A sent link stays in memory** until its draft sends again, an erase or quitting, also once its task is
   deleted: one app name for each linked task, never logged or stored by the shell.
 
