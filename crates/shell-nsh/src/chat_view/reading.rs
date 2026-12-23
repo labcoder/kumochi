@@ -295,27 +295,6 @@ impl List {
         }
     }
 
-    /// A wheel over Latest, which lies over the list, moves the list as one beside it does.
-    // shortcut: it moves at once instead of gliding, and at either end the page around it stays;
-    // hand the native wheel on once the vendored backends can.
-    pub(super) fn wheel_over(self, event: &WheelEvent) {
-        let by = event.delta.points(px(16.0));
-        if event.modifiers.ctrl || event.modifiers.shift || by.y.0.abs() <= by.x.0.abs() {
-            return;
-        }
-        self.press(None);
-        let turned = self.bottom.get().turned;
-        turned.with(|turned| *turned += by.y);
-        self.at_viewport(HistoryEdge::Inside, move |_, position, _, _| {
-            let by = turned.replace(px(0.0));
-            if let Some(at) = position.filter(|_| by.0 != 0.0) {
-                self.keyboard_scroll(ScrollIntent::for_motion(by), move |list| {
-                    list.scroll_to_index(at.index, percentage(0.0), -at.offset - by, false);
-                });
-            }
-        });
-    }
-
     /// Looks at where the list has settled, moving nothing, and reports an edge in view that has
     /// more to load. A look is taken whenever the list or what it can load changes, and after a
     /// notch that moved nothing.

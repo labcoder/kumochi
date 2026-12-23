@@ -1378,24 +1378,6 @@ fn a_diagrams_button_behind_latest_takes_no_press_until_it_is_scrolled_clear() {
     assert!((below(&m, "Show picture") + strip + RING_REACH).abs() < 0.5);
 }
 
-/// Mutations: leave the wheel over Latest to the page around it; move by the last notch only.
-#[test]
-fn a_wheel_over_latest_moves_the_conversation_as_one_beside_it_does() {
-    SHORT.set(true);
-    let (mut m, _) = drawn_low("Show code");
-    let latest = m.button("Latest ↓").expect("Latest shows");
-    let slot = m.parents[&latest];
-    let from = m.top("Line 9 ");
-    let at = point(Points(10.0), Points(10.0));
-    for _ in 0..2 {
-        let by = WheelDelta::Lines(point(0.0, -1.0));
-        let notch = EventPayload::Wheel(WheelEvent::new(at, at, by, Modifiers::default()));
-        assert!(m.core.component_event(slot, EventKind::Wheel, &notch));
-    }
-    m.settle();
-    assert!((m.top("Line 9 ") - from - 32.0).abs() < 0.5);
-}
-
 #[test]
 fn a_reader_who_moves_on_is_left_there_when_the_larger_picture_lands() {
     let answer = [lines(0, 10), fenced(SVG), lines(10, 30)].join("\n\n");

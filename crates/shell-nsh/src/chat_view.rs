@@ -573,8 +573,6 @@ struct Bottom {
     over: Memo<Points>,
     /// Latest shows there, and rows end above it.
     cleared: Memo<bool>,
-    /// How far wheels over Latest still have to move the list.
-    turned: Stored<Points>,
 }
 
 impl Bottom {
@@ -604,7 +602,6 @@ impl Bottom {
             }),
             over,
             cleared: computed(move || room.clears_latest() && conversation.shows_latest()),
-            turned: stored(px(0.0)),
         }
     }
 }
@@ -1101,7 +1098,6 @@ fn latest(list: List, over: impl Fn() -> Points + 'static) -> impl IntoElement {
         })
         .justify_center()
         .pointer_events(nsh_core::PointerEvents::BoxNone)
-        .on_wheel(move |event: &nsh_core::WheelEvent| list.wheel_over(event))
         .child(when(
             move || list.bottom.get().cleared.get(),
             // Rows end above Latest, so what is behind it takes no press.
