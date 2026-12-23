@@ -2458,6 +2458,27 @@ next"
         }
     }
 
+    /// The file window belongs to the host it opened over, so the tray's toggle and the tray's
+    /// Settings leave that host until it closes, and work again then. Mutation: let them through.
+    #[test]
+    fn a_host_stays_while_its_file_window_is_open() {
+        let mut opened = attaching();
+        let moved = |opened: &mut Opened| {
+            let _ = (opened.shell).native(NativeEvent::TrayClicked, Instant::now());
+            let moved = opened
+                .shell
+                .owed
+                .iter()
+                .any(|owed| matches!(owed, Owed::Next(Next::Typing(_) | Next::Window(_))));
+            drop(opened.step());
+            moved
+        };
+        let id = choose(&mut opened).expect("a file window");
+        assert!(!moved(&mut opened));
+        assert_eq!(answered(&mut opened, id, FilePicked::Cancelled), None);
+        assert!(moved(&mut opened));
+    }
+
     /// The words can't go while the user is choosing their image: neither alone nor with the image
     /// before it, also when they were pressed first and wait for speech. Closing the window lets them
     /// go. Mutations: let a press go under an open window; keep the waiting send.
