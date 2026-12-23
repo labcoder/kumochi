@@ -70,7 +70,7 @@ pub(crate) fn read(id: HostId) -> Option<Reading> {
         Shown::Seen(caption) => Reading::Seen(HostFacts {
             id,
             caption,
-            label: app_name(window.owner),
+            label: label(window.owner),
         }),
         Shown::Covered => Reading::Covered,
     })
@@ -214,7 +214,7 @@ fn seen(window: &Listed, desktop: &Desktop, mtm: MainThreadMarker) -> Option<Hos
             thread: 0,
         },
         caption: facts(window.bounds, desktop, &visible(mtm))?,
-        label: app_name(window.owner),
+        label: label(window.owner),
     })
 }
 
@@ -234,12 +234,22 @@ fn visible(mtm: MainThreadMarker) -> Vec<[f64; 4]> {
         .collect()
 }
 
-/// The app's name as the system shows it; empty when it has none.
-fn app_name(process: i32) -> Label {
-    let name = NSRunningApplication::runningApplicationWithProcessIdentifier(process)
-        .and_then(|app| app.localizedName())
-        .map_or_default(|name| name.to_string());
+/// The app's name as the system shows it, if it has one.
+fn name_of(process: i32) -> Option<String> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process)?;
+    Some(app.localizedName()?.to_string())
+}
+
+/// That name for the drop label; empty when it has none.
+fn label(process: i32) -> Label {
+    let name = name_of(process).unwrap_or_default();
     Label::new(&name.encode_utf16().collect::<Vec<_>>())
+}
+
+/// The name of the app whose window is `id`, if the window is still that app's once it's read.
+pub(crate) fn app_name(id: HostId) -> Option<String> {
+    let name = name_of(i32::try_from(id.process).ok()?)?;
+    one(id).map(|_| name)
 }
 
 /// One look for a watch: window `id`'s entry, and the nearest window of ours in front of it
