@@ -16,7 +16,7 @@ use kumochi_shell_core::svg_draw::{
     Cancel, DrawError, Fit, MAX_PIXELS, Picture, SvgWorker, TIME, draw_in_worker, worker_exe,
 };
 use kumochi_shell_core::threads::chat::RowKey;
-use nsh_core::element::{ImageSrc, Owner, Signal, Stored, signal, spawn, stored};
+use nsh_core::element::{ImageSrc, Memo, Owner, Signal, Stored, signal, spawn, stored};
 
 use super::answer::diagram::Kind;
 use super::answer::picture::Spot;
@@ -88,7 +88,8 @@ pub(super) struct Written {
 /// A picture ready to show.
 #[derive(Clone, PartialEq)]
 pub(super) struct Shown {
-    pub(super) image: ImageSrc,
+    /// None once it gave up its room. Its plate then stands empty at the same size.
+    pub(super) image: Option<ImageSrc>,
     /// Its size in the display's pixels.
     pub(super) size: [u32; 2],
     /// The title the SVG gives itself.
@@ -102,7 +103,7 @@ impl Shown {
     fn new(picture: Picture, svg: CheckedSvg<'_>, ink: Ink) -> Self {
         let size @ [width, height] = picture.size();
         Self {
-            image: ImageSrc::rgba(width, height, picture.into_rgba()),
+            image: Some(ImageSrc::rgba(width, height, picture.into_rgba())),
             size,
             title: svg.title(),
             ink,
@@ -111,7 +112,7 @@ impl Shown {
     }
 }
 
-/// A drawn source in one form.
+/// A drawn source in one form, or the empty plate it left.
 struct Kept {
     source: Written,
     form: Form,
@@ -121,8 +122,13 @@ struct Kept {
     used: u64,
 }
 
+impl Kept {
+    fn is(&self, source: &Written, form: Form) -> bool {
+        self.form == form && self.source == *source
+    }
+}
+
 /// A mounted card, and the form it wants once it is laid out.
-#[derive(Clone)]
 struct Card {
     id: u64,
     source: Written,
@@ -170,7 +176,7 @@ impl Store {
     fn drawn(&self, source: &Written, form: Form) -> bool {
         self.kept
             .iter()
-            .any(|kept| kept.form == form && kept.source == *source)
+            .any(|kept| kept.is(source, form) && kept.shown.image.is_some())
     }
 
     fn given_up(&self, source: &Written) -> bool {
@@ -178,7 +184,8 @@ impl Store {
     }
 
     fn settled(&self, source: &Written, form: Form) -> bool {
-        self.given_up(source) || self.drawn(source, form)
+        let empty = |kept: &Kept| kept.source == *source && kept.shown.image.is_none();
+        self.drawn(source, form) || self.given_up(source) && !self.kept.iter().any(empty)
     }
 }
 
@@ -191,27 +198,40 @@ fn face(kept: &[Kept], source: &Written, form: Option<Form>) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
-/// Drops the pictures used longest ago that no card shows until one more fits.
-fn room(kept: &mut Vec<Kept>, cards: &[Card]) -> bool {
+/// Makes room for one more picture. The ones no card shows go first, unseen longest first. Then the
+/// ones whose every card is off screen, by the points each card is `away`, farthest first; a card
+/// not in it counts as on screen. Those leave an empty plate, so nothing around them moves.
+fn room(kept: &mut Vec<Kept>, cards: &[Card], away: &HashMap<u64, f32>) -> bool {
     loop {
-        let bytes: u32 = kept.iter().map(|kept| bytes_of(kept.shown.size)).sum();
-        if kept.len() < MOST && bytes + LARGEST <= MOST_BYTES {
+        let drawn = kept.iter().filter(|kept| kept.shown.image.is_some());
+        let sizes: Vec<_> = drawn.map(|kept| bytes_of(kept.shown.size)).collect();
+        if sizes.len() < MOST && sizes.iter().sum::<u32>() + LARGEST <= MOST_BYTES {
             return true;
         }
-        let faces: Vec<_> = cards
-            .iter()
-            .filter_map(|card| face(kept, &card.source, card.form))
-            .collect();
-        let oldest = kept
+        let mut nearest = vec![None; kept.len()];
+        for card in cards {
+            if let Some(at) = face(kept, &card.source, card.form) {
+                let away = away.get(&card.id).copied().unwrap_or(0.0);
+                nearest[at] = Some(nearest[at].map_or(away, |near: f32| near.min(away)));
+            }
+        }
+        let unseen = (0..kept.len())
+            .filter(|&at| nearest[at].is_none())
+            .min_by_key(|&at| kept[at].used);
+        if let Some(unseen) = unseen {
+            kept.swap_remove(unseen);
+            continue;
+        }
+        let farthest = nearest
             .iter()
             .enumerate()
-            .filter(|(at, _)| !faces.contains(at))
-            .min_by_key(|(_, kept)| kept.used)
-            .map(|(at, _)| at);
-        let Some(oldest) = oldest else {
+            .filter(|&(at, _)| kept[at].shown.image.is_some())
+            .filter_map(|(at, near)| near.filter(|near| *near > 0.0).map(|near| (at, near)))
+            .max_by(|(_, a), (_, b)| a.total_cmp(b));
+        let Some((farthest, _)) = farthest else {
             return false;
         };
-        kept.swap_remove(oldest);
+        kept[farthest].shown.image = None;
     }
 }
 
@@ -268,7 +288,8 @@ impl Pictures {
         })
     }
 
-    /// Whether asking for `source` at `form` can change nothing: it is drawn, or stays code.
+    /// Whether asking for `source` at `form` can change nothing: it is drawn, or is code and stays
+    /// it.
     pub(super) fn settled(self, source: &Written, form: Form) -> bool {
         self.changed().get();
         self.0.with(|store| store.settled(source, form))
@@ -312,7 +333,7 @@ impl Pictures {
         self.change();
     }
 
-    /// Counts a mounted card, so the picture it shows is among the last dropped, until
+    /// Counts a mounted card, so the picture it shows is among the last to go, until
     /// [`Self::release`] takes what this returns.
     pub(super) fn hold(self, source: &Written, form: Option<Form>, spot: Spot) -> u64 {
         self.0.with(|store| {
@@ -345,59 +366,89 @@ impl Pictures {
         }
     }
 
-    /// Makes room for one more picture, for a card on screen. The list keeps cards mounted past
-    /// both its edges, so when those hold all the room, the ones out of sight give theirs up, but
-    /// never the one with the focus.
-    pub(super) async fn make_room(self) {
+    /// How many conversations came before this one, for [`Self::want`].
+    pub(super) fn turns(self) -> u64 {
+        self.0.with(|store| store.turns)
+    }
+
+    /// Draws `source` at `form`, for a card at `spot` that was on screen in the conversation's
+    /// `turn`, unless a drawing is out or there is no room. The list keeps cards mounted past both
+    /// its edges, so when mounted cards hold all the room, those off screen give theirs up. Nothing
+    /// is queued: the card looks again at the next change. `large` is the diagram this makes
+    /// larger, which goes back to its usual size when that fails.
+    pub(super) async fn want(
+        self,
+        source: &Written,
+        form: Memo<Option<Form>>,
+        large: Memo<Option<Place>>,
+        spot: Spot,
+        turn: u64,
+    ) {
         let spots: Vec<_> = self.0.with(|store| {
-            if store.running.is_some() || room(&mut store.kept, &store.cards) {
+            if store.running.is_some() || room(&mut store.kept, &store.cards, &HashMap::new()) {
                 return Vec::new();
             }
             store.spots.iter().map(|(&id, &spot)| (id, spot)).collect()
         });
-        let looks: Vec<_> = spots
-            .into_iter()
-            .map(|(id, spot)| (id, spot, spot.look()))
-            .collect();
-        let mut hidden = HashSet::new();
-        for (id, spot, look) in looks {
-            if !look.await && !spot.has_focus() {
-                hidden.insert(id);
+        let mut away = HashMap::new();
+        if !spots.is_empty() {
+            let asking = spot.away();
+            let looks: Vec<_> = spots.iter().map(|(id, spot)| (*id, spot.away())).collect();
+            if asking.await >= 0.0 {
+                return;
+            }
+            for (id, look) in looks {
+                away.insert(id, look.await);
             }
         }
-        if hidden.is_empty() {
-            return;
-        }
-        let dropped = self.0.with(|store| {
-            let cards = store.cards.iter().filter(|card| !hidden.contains(&card.id));
-            let cards: Vec<_> = cards.cloned().collect();
-            let before = store.kept.len();
-            room(&mut store.kept, &cards);
-            store.kept.len() < before
-        });
-        if dropped {
-            self.change();
+        // Nothing is waited for from here on, so what was measured still holds.
+        if let Some(form) = form.get_untracked() {
+            self.draw(source, form, large.get_untracked(), &away, spot, turn);
         }
     }
 
-    /// Draws `source` at `form`, which a card on screen shows, unless a drawing is out or its
-    /// picture has no room. Nothing is queued: the card looks again at the next change. `large` is
-    /// the diagram this makes larger, which goes back to its usual size when that fails.
-    pub(super) fn want(self, source: &Written, form: Form, large: Option<Place>) {
-        let started = self.0.with(|store| {
-            if store.running.is_some() || store.settled(source, form) {
-                return None;
+    fn draw(
+        self,
+        source: &Written,
+        form: Form,
+        large: Option<Place>,
+        away: &HashMap<u64, f32>,
+        spot: Spot,
+        turn: u64,
+    ) {
+        let (started, emptied) = self.0.with(|store| {
+            if store.running.is_some() || store.turns != turn || store.settled(source, form) {
+                return (None, false);
             }
-            if !room(&mut store.kept, &store.cards) {
-                store.starved = true;
-                return None;
+            let counts = |store: &Store| {
+                let drawn = store.kept.iter().filter(|kept| kept.shown.image.is_some());
+                (store.kept.len(), drawn.count())
+            };
+            let before = counts(store);
+            let given_up = store.given_up(source);
+            if given_up || !room(&mut store.kept, &store.cards, away) {
+                store.starved |= !given_up;
+                // On screen with no picture to come, an empty plate is its code again, once the
+                // focus isn't on its buttons.
+                if !spot.has_focus() {
+                    store
+                        .kept
+                        .retain(|kept| kept.shown.image.is_some() || kept.source != *source);
+                }
+                return (None, counts(store) != before);
             }
-            let draw = store.draw.clone()?;
+            let emptied = counts(store) != before;
+            let Some(draw) = store.draw.clone() else {
+                return (None, emptied);
+            };
             let cancel = Cancel::new();
             store.running = Some(cancel.clone());
-            Some((draw, store.owner, store.turns, cancel))
+            (Some((draw, store.owner, cancel)), emptied)
         });
-        let Some((draw, owner, turn, cancel)) = started else {
+        if emptied {
+            self.change();
+        }
+        let Some((draw, owner, cancel)) = started else {
             return;
         };
         let (tell, told) = async_channel::bounded(1);
@@ -431,6 +482,7 @@ impl Pictures {
                 Drawn::Picture(shown) => {
                     store.busy = 0;
                     let now = store.tick();
+                    store.kept.retain(|kept| !kept.is(&source, form));
                     store.kept.push(Kept {
                         source,
                         form,

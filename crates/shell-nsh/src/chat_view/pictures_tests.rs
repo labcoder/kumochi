@@ -38,6 +38,8 @@ mod worker;
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
 const CHART: &str = "flowchart LR\nA --> B";
 const MAIN: ThreadId = ThreadId(1);
+/// Long enough for every card to look.
+const LOOKED: Duration = Duration::from_millis(200);
 
 fn fenced(source: &str) -> String {
     format!("```svg\n{source}\n```")
@@ -196,6 +198,16 @@ impl Mounted {
 
     fn settle(&mut self) {
         for _ in 0..60 {
+            if self.turn() {
+                return;
+            }
+        }
+        panic!("the conversation did not settle");
+    }
+
+    /// One turn of the engine, tasks before the commit. Returns whether nothing was left to do.
+    fn turn(&mut self) -> bool {
+        {
             self.woken.store(false, Ordering::Relaxed);
             self.core.run_component_tasks();
             let batch = self.core.commit();
@@ -206,7 +218,7 @@ impl Mounted {
                 && (self.held || !self.core.wants_frame())
                 && !self.woken.load(Ordering::Relaxed)
             {
-                return;
+                return true;
             }
             for item in batch.into_iter().flat_map(|batch| batch.items) {
                 match item {
@@ -268,14 +280,13 @@ impl Mounted {
                 self.core.run_frame(nsh_core::time::now());
             }
         }
-        panic!("the conversation did not settle");
+        false
     }
 
     /// Lets every card look at where it is.
     fn look(&mut self) {
         for _ in 0..3 {
-            self.clock
-                .advance_to(self.clock.now() + Duration::from_millis(200));
+            self.clock.advance_to(self.clock.now() + LOOKED);
             self.settle();
         }
     }
@@ -319,11 +330,18 @@ impl Mounted {
 
     fn scroll_to(&mut self, y: f32) {
         self.tell(|conversation, _| conversation.reading.set(Reading::Paused));
+        self.scrolled(y);
+        self.settle();
+    }
+
+    /// The list is reported at `y`, which the next turn hears of before its tasks run.
+    fn scrolled(&mut self, y: f32) {
         let list = self.list();
         let applied = self.applied.get(&list).copied().unwrap_or_default();
-        self.core
-            .set_scroll_offset(list, point(Points(0.0), Points(y)), applied);
-        self.settle();
+        let at = point(Points(0.0), Points(y));
+        self.core.set_scroll_offset(list, at, applied);
+        let moved = EventPayload::Scroll(at);
+        self.core.component_event(list, EventKind::Scroll, &moved);
     }
 
     fn list(&self) -> NodeId {
@@ -376,6 +394,15 @@ impl Mounted {
     /// Whether Tab stops at it, for the arrow keys to move.
     fn moves_by_keys(&self) -> bool {
         self.props[&self.larger()].focus_stop(false)
+    }
+
+    /// Where the text holding `words` starts, down the window.
+    fn top(&self, words: &str) -> f32 {
+        let mut text = self.text.iter();
+        let (&id, _) = text
+            .find(|(_, text)| text.contains(words))
+            .expect("the text shows");
+        self.core.measure(id).expect("it is laid out").page.y.0
     }
 
     /// Where the text holding `words` starts.
@@ -443,7 +470,7 @@ fn of(natural: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn
     let [width, height] = size;
     let rgba = vec![255; bytes_of(size).try_into().unwrap()];
     Drawn::Picture(Shown {
-        image: ImageSrc::rgba(width, height, rgba),
+        image: Some(ImageSrc::rgba(width, height, rgba)),
         size,
         title: title.map(str::to_owned),
         ink,
@@ -1059,6 +1086,126 @@ fn larger_draws_however_many_pictures_the_list_keeps_mounted() {
     assert!(m.images.values().any(|size| *size == [880, 60]));
 }
 
+/// One answer of two diagrams with `lines` of text between them. The first is drawn and takes so
+/// many bytes that the second only fits once it is gone.
+fn two_apart(lines: usize) -> Mounted {
+    let text: Vec<_> = (0..lines).map(|n| format!("Line {n} of it.")).collect();
+    let second = SVG.replace("40", "50");
+    let text = text.join("\n\n");
+    let mut m = Mounted::new(&[&format!("{}\n\n{text}\n\n{}", fenced(SVG), fenced(&second))]);
+    m.scroll_to(0.0);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    m.asks_nothing();
+    m
+}
+
+const WIDE: [u32; 2] = [65_000, 100];
+
+/// How far the list is scrolled when the first diagram and its buttons have just gone off its top.
+fn past_first(m: &Mounted) -> f32 {
+    let list = m.core.measure(m.list()).unwrap();
+    m.top("Line 0 ") - list.page.y.0
+}
+
+#[test]
+fn a_picture_that_gives_up_its_room_moves_nothing_being_read() {
+    let mut m = two_apart(6);
+    let past = past_first(&m);
+    m.scroll_to(past);
+    let before = m.top("Line 4 ");
+    let button = m.button("Show code").expect("the picture has its button");
+    let asked = m.next();
+    assert!(asked.source.contains("50"), "the second is on screen");
+    assert!(
+        m.images.values().eq(&[[1, 1]]),
+        "the first's plate is empty"
+    );
+    assert_eq!(m.top("Line 4 "), before);
+    assert_eq!(m.button("Show code"), Some(button), "with its button");
+    m.answer(asked, limited([440, 30]));
+    assert_eq!(m.top("Line 4 "), before);
+
+    m.scroll_to(0.0);
+    let asked = m.next();
+    assert!(
+        !asked.source.contains("50"),
+        "the first is drawn again once seen"
+    );
+    m.answer(asked, limited(WIDE));
+    assert!(m.images.values().any(|size| *size == WIDE));
+}
+
+/// The list can move between a measurement and the task that reads it.
+#[test]
+fn a_picture_scrolled_back_on_screen_as_room_is_made_keeps_its_place() {
+    let mut asks = 0;
+    for turns in 0..8 {
+        let mut m = two_apart(6);
+        let past = past_first(&m);
+        m.scroll_to(past);
+        m.clock.advance_to(m.clock.now() + LOOKED);
+        for _ in 0..turns {
+            m.turn();
+        }
+        let given = m.images.values().eq(&[[1, 1]]);
+        m.scrolled(past - 40.0);
+        m.turn();
+        assert_eq!(m.images.values().eq(&[[1, 1]]), given, "after {turns}");
+        asks += usize::from(given);
+    }
+    assert!((1..8).contains(&asks), "both before and after it gave way");
+}
+
+#[test]
+fn a_diagram_scrolled_away_as_room_is_made_is_not_drawn() {
+    let mut asks = 0;
+    for turns in 0..8 {
+        let mut m = two_apart(10);
+        let list = m.core.measure(m.list()).unwrap();
+        let bottom = list.page.y.0 + list.frame.size.height.0;
+        // The second's text is about to come on, and the first is well off the top.
+        let edge = m.top("0 0 50 20") - bottom;
+        assert!(edge - 40.0 > past_first(&m), "the first stays off");
+        m.scroll_to(edge);
+        m.clock.advance_to(m.clock.now() + LOOKED);
+        for _ in 0..turns {
+            m.turn();
+        }
+        let asked = m.asked.recv_timeout(Duration::from_millis(50)).is_ok();
+        m.scrolled(edge - 40.0);
+        m.settle();
+        let late = m.asked.recv_timeout(Duration::from_millis(50)).is_ok();
+        assert!(!late, "after {turns}");
+        asks += usize::from(asked);
+    }
+    assert!(
+        (1..8).contains(&asks),
+        "both before and after it was asked for"
+    );
+}
+
+/// With every picture on screen there is no room, and an empty plate would say nothing.
+#[test]
+fn an_empty_plate_with_no_room_on_screen_is_its_code_again() {
+    let mut m = two_apart(6);
+    let past = past_first(&m);
+    m.scroll_to(past);
+    let asked = m.next();
+    m.answer(asked, limited(WIDE));
+    m.core.set_viewport(Size::new(Points(480.0), Points(900.0)));
+    m.scroll_to(0.0);
+    let button = m.button("Show code").unwrap();
+    m.core.set_states(button, FOCUSED);
+    m.asks_nothing();
+    assert!(m.props.contains_key(&button), "the focus has its button");
+    assert!(m.images.values().any(|size| *size == [1, 1]));
+    m.core.set_states(button, 0);
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[WIDE]), "only the second");
+    assert!(m.says("0 0 40 20"), "the first is code");
+}
+
 #[test]
 fn a_picture_scrolled_away_with_the_focus_in_its_card_is_kept() {
     let (mut m, _) = twelve("");
@@ -1260,13 +1407,16 @@ fn room_drops_the_picture_unseen_longest_and_never_one_a_card_shows() {
     let mut store: Vec<_> = (0..MOST).map(|n| kept(n, boxed(1), [1, 1])).collect();
     // Card 0 was resized: it shows the old size until the new one is drawn.
     let mut cards = vec![on_card(0, boxed(2))];
-    assert!(room(&mut store, &cards));
+    assert!(room(&mut store, &cards, &HashMap::new()));
     assert_eq!(left(&store), ["0", "2", "3", "4", "5", "6", "7"]);
-    assert!(room(&mut store, &cards), "seven leave room for one");
+    assert!(
+        room(&mut store, &cards, &HashMap::new()),
+        "seven leave room for one"
+    );
     assert_eq!(store.len(), MOST - 1);
 
     store.push(kept(0, boxed(2), [1, 1]));
-    assert!(room(&mut store, &cards));
+    assert!(room(&mut store, &cards, &HashMap::new()));
     assert!(
         store
             .iter()
@@ -1276,7 +1426,10 @@ fn room_drops_the_picture_unseen_longest_and_never_one_a_card_shows() {
 
     store.push(kept(9, boxed(1), [1, 1]));
     cards.extend((2..10).map(|n| on_card(n, boxed(1))));
-    assert!(!room(&mut store, &cards), "every picture is on a card");
+    assert!(
+        !room(&mut store, &cards, &HashMap::new()),
+        "every picture is on a card"
+    );
     assert_eq!(store.len(), MOST);
 }
 
@@ -1286,9 +1439,9 @@ fn room_counts_bytes_with_the_largest_picture_still_to_come() {
     let spare = (MOST_BYTES - LARGEST) / 4;
     let cards = [on_card(0, boxed(1)), on_card(1, boxed(1))];
     let mut store = vec![kept(0, boxed(1), [spare, 1])];
-    assert!(room(&mut store, &cards), "exactly full");
+    assert!(room(&mut store, &cards, &HashMap::new()), "exactly full");
     store.push(kept(1, boxed(1), [1, 1]));
-    assert!(!room(&mut store, &cards), "one pixel over");
+    assert!(!room(&mut store, &cards, &HashMap::new()), "one pixel over");
 }
 
 #[test]
