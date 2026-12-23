@@ -1,5 +1,6 @@
 //! macOS candidates for shell-owned platform resources.
 
+pub(super) mod above;
 #[cfg_attr(
     not(feature = "key-paste-acceptance"),
     expect(

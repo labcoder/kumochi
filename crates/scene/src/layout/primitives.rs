@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     ErrorCode, Handle, Op, StepError, Text,
-    display::{Item, Prim, TextMeasure, TextStyle},
+    display::{Item, Paint, Prim, TextMeasure, TextStyle},
     geom::{Affine, Rect, Vec2},
     limits::MAX_LABEL_WIDTH,
     path,
@@ -39,6 +39,22 @@ pub(super) fn text_origin(ink: Rect, max_width: Option<f32>, align: Align) -> Ve
         Align::Right => spare,
     };
     ink.origin - Vec2::new(offset, 0.0)
+}
+
+pub(super) fn plate_bounds(ink: Rect) -> Rect {
+    Rect {
+        origin: ink.origin - Vec2::new(4.0, 2.0),
+        size: ink.size + Vec2::new(8.0, 4.0),
+    }
+}
+
+pub(super) fn label_plate(rect: Rect, fill: Paint) -> Prim {
+    Prim::Rect {
+        rect,
+        radius: 4.0,
+        fill: Some(fill),
+        border: None,
+    }
 }
 
 pub(super) struct Build<'a> {

@@ -9,9 +9,9 @@
 //! scale on the desktop: every pixel rectangle then lies inside its point rectangle at that
 //! scale, and those don't overlap. A display below the largest scale leaves a gap beside and
 //! below it, whose pixels belong to no display, like those past the desktop's edge.
-// shortcut: a distance across two displays at different scales means nothing, so a hold line's
-// last segment can turn as the pointer leaves a display; measure on one display's own scale if
-// anything ever draws across two.
+// shortcut: a distance across two displays at different scales means nothing. Only a hold's dead
+// zone is measured across two, when the hold starts off the line's display; measure on one
+// display's own scale if anything ever draws across two.
 
 use super::PhysicalRect;
 
