@@ -224,7 +224,8 @@ enum Verdict {
 }
 
 /// Checks a `draw` call's arguments as the screen surface will: the format's parser, the
-/// brain's stamp for a picture of `size`, and admission and authored style of each new step.
+/// brain's stamp for a picture of `size`, and admission of each step without the style Kumochi
+/// chooses.
 fn check(arguments: &str, size: [u32; 2]) -> Verdict {
     let Ok(value) = serde_json::from_str::<Value>(arguments) else {
         return Verdict::Malformed;
@@ -268,12 +269,10 @@ fn check_records(
                     Err(error) => return refused(error),
                 }
             }
-            (Ok(Record::Step(step)), Some(scene)) => {
+            (Ok(Record::Step(mut step)), Some(scene)) => {
+                screen::drop_authored_style(&mut step);
                 match scene.admit(&step, &budget) {
                     Ok(Admission::New(candidate)) => {
-                        if let Err(error) = screen::check_authored_style(&step) {
-                            return refused(error);
-                        }
                         if scene.commit(candidate, &mut budget).is_err() {
                             return Verdict::Malformed;
                         }

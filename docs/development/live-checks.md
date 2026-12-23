@@ -555,8 +555,7 @@ on no named thing prints `thing=none`. The summary gives the first-call count be
 `instructions=short-fixed effort=low`, since the product's longer instructions may lower it, and
 `found` over the 180 named things. Accepted means the call parses with
 `parse_screen_draw_record`, stamps with `screen::stamp` and every step admits in a `SceneState`.
-New steps also pass `screen::check_authored_style`: leave highlight `pad` and highlight or
-callout `opacity` omitted or null. Even `opacity: 0` is refused.
+As in the product, a written highlight `pad` and a highlight or callout `opacity` are ignored.
 The model's text, labels and boxes are never printed. xtask keeps the brain's lines that start
 with `marks-check`, `request=`, `mark=` and `summary`, then prints one line from the exit code,
 counting the request lines that carry a status:
@@ -590,11 +589,11 @@ only to its own ChatGPT connection, on the default model at low effort. It gener
 picture for each pair, using the marks layouts and painted pointer path, not a real screen. Each
 pair sends the old and the production screen lines in that order with the same question, picture,
 short identification instruction and production draw tool. The mark case checks the complete
-draw, stamps the picture geometry and applies the same admission and authored-style checks as
-`marks`. As in the product, the call may leave out `end` and text after its records is ignored.
-A validated draw gets one continuation with the stored form of the call and a synthetic
-tool result. To score on target, the draw must have one box highlight overlapping the first row
-by at least half (intersection over union). It does not draw on the desktop.
+draw, stamps the picture geometry and applies the same admission rules as `marks`. As in the
+product, the call may leave out `end` and text after its records is ignored. A validated draw gets
+one continuation with the stored form of the call and a synthetic tool result. To score on target,
+the draw must have one box highlight overlapping the first row by at least half (intersection over
+union). It does not draw on the desktop.
 
 The seven rows check the named target, the error text with and without a distracting pointer, the
 unrelated answer `108` as a standalone number, a whole-screen answer naming at least three labels,

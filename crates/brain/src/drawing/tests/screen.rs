@@ -132,112 +132,71 @@ fn a_screen_scene_is_stamped_with_the_picture_and_stored_without_its_boxes() {
     assert_eq!(boxes(shown), real);
 }
 
-#[test]
-fn screen_style_refuses_highlight_pad_before_replacing_marks() {
-    refuses_authored_style(
-        0,
-        "highlight",
-        "pad",
-        json!(12),
-        Delivery::CheckedReplacement,
-    );
+/// `marked`'s step with style written on both marks.
+fn styled(step: &str, label: &str, pad: f32, opacity: f32) -> String {
+    let mut step: Value = serde_json::from_str(&marked(step, label)).expect("step");
+    step["put"][0]["highlight"]["pad"] = json!(pad);
+    step["put"][0]["highlight"]["opacity"] = json!(opacity);
+    step["put"][1]["callout"]["opacity"] = json!(opacity);
+    step.to_string()
 }
 
 #[test]
-fn screen_style_refuses_highlight_opacity_before_replacing_marks() {
-    refuses_authored_style(
-        0,
-        "highlight",
-        "opacity",
-        json!(0),
-        Delivery::CheckedReplacement,
-    );
+fn a_new_screen_mark_is_drawn_and_kept_without_its_written_pad_or_opacity() {
+    let drawn = |second: String| {
+        let mut drawing = told(Ok(Geometry::FIXTURE));
+        let mut store = Store::default();
+        let begin = screen_begin("marks", "");
+        let args = envelope(&begin, &[marked("s1", "Open"), second.clone()]);
+        let records = crate::dispatch::validate_draw(&args)
+            .expect("preflight")
+            .records;
+        let checked = Input::CheckedCall {
+            thread: THREAD,
+            run: RunId(1),
+            call: CallId::new("a").expect("call id"),
+            records,
+        };
+        let out = store.run(&mut drawing, checked);
+        assert_eq!(out.calls[0].drawn, [wire("s1"), wire("s2")]);
+        assert!(out.calls[0].complete());
+
+        store.run(&mut drawing, record_of(1, "b", 0, &begin));
+        let streamed = second.replace("s2", "s3");
+        store.run(&mut drawing, record_of(1, "b", 1, &step(&streamed)));
+        let steps = [(1, 1), (2, 2)].map(|(held, stored)| {
+            let held = drawing.scenes[0].state.step(held).expect("the step");
+            (held.clone(), stored_step(&store, 0, stored))
+        });
+        let item = stored_item(draw_item(std::str::from_utf8(&args).expect("JSON")));
+        (steps, item)
+    };
+    let plain = drawn(marked("s2", "Other"));
+    for (pad, opacity) in [(12.0, 0.5), (0.0, 0.0), (-1.0, 1.5)] {
+        let written = drawn(styled("s2", "Other", pad, opacity));
+        assert_eq!(written, plain, "pad {pad}, opacity {opacity}");
+    }
 }
 
 #[test]
-fn screen_style_refuses_callout_opacity_in_a_streamed_continuation() {
-    refuses_authored_style(
-        1,
-        "callout",
-        "opacity",
-        json!(0),
-        Delivery::StreamedContinuation,
-    );
-}
-
-#[derive(Clone, Copy)]
-enum Delivery {
-    CheckedReplacement,
-    StreamedContinuation,
-}
-
-fn refuses_authored_style(index: usize, kind: &str, field: &str, value: Value, delivery: Delivery) {
+fn a_styled_screen_mark_is_still_refused_for_its_color() {
+    let begin = screen_begin("marks", "");
+    let mut colored: Value = serde_json::from_str(&styled("s1", "Open", 12.0, 0.5)).expect("step");
+    colored["put"][0]["highlight"]["color"] = json!("red");
     let mut drawing = told(Ok(Geometry::FIXTURE));
     let mut store = Store::default();
-    let first = screen_begin("marks", "");
-    let opened = store.run(
-        &mut drawing,
-        screen_call(1, "a", &first, &[marked("s1", "Open")]),
+    let args = envelope(&begin, &[colored.to_string()]);
+    let item = draw_item(std::str::from_utf8(&args).expect("JSON"));
+    let out = store.run(&mut drawing, call(1, "c", args));
+    let Some(CallError::Step(refusal)) = &out.calls[0].error else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(
+        (refusal.code, refusal.path.as_str()),
+        (ErrorCode::Unsupported, "put[0].color")
     );
-    assert_eq!(shown(&opened), 2);
-    let before = drawing.scenes[0].state.step(0).expect("first step").clone();
-    drawing.defer_preparation = true;
-
-    let mut bad: Value = serde_json::from_str(&marked("s2", "Other")).expect("step");
-    bad["put"][index][kind][field] = value;
-    let bad = bad.to_string();
-    let begin = match delivery {
-        Delivery::CheckedReplacement => screen_begin("new", ""),
-        Delivery::StreamedContinuation => first,
-    };
-    let args = envelope(&begin, std::slice::from_ref(&bad));
-    let out = match delivery {
-        Delivery::CheckedReplacement => {
-            let records = crate::dispatch::validate_draw(&args)
-                .expect("preflight")
-                .records;
-            store.run(
-                &mut drawing,
-                Input::CheckedCall {
-                    thread: THREAD,
-                    run: RunId(1),
-                    call: CallId::new("b").expect("call id"),
-                    records,
-                },
-            )
-        }
-        Delivery::StreamedContinuation => {
-            store.run(&mut drawing, record_of(1, "b", 0, &begin));
-            store.run(&mut drawing, record_of(1, "b", 1, &step(&bad)))
-        }
-    };
-    let [end] = out.calls.as_slice() else {
-        panic!("expected one draw result");
-    };
-    let Some(CallError::Step(refusal)) = &end.error else {
-        panic!("expected a field refusal at put[{index}].{field}");
-    };
-    assert_eq!(refusal.code, ErrorCode::Unsupported);
-    assert_eq!(refusal.path.as_str(), format!("put[{index}].{field}"));
-    assert_eq!(end.drawn.len(), 0);
-    assert!(!out.effects.iter().any(|effect| matches!(
-        effect,
-        Effect::PrepareDrawing(_)
-            | Effect::Store(StoreOp::Drawing {
-                write: Write::Step { .. },
-                ..
-            })
-            | Effect::RetireScenes { .. }
-    )));
     assert_eq!(shown(&out), 0);
-    assert_eq!(store.scenes.len(), 1);
-    assert_eq!(store.scenes[0].log.len(), 1);
-    assert_eq!(store.cleared, Vec::<SceneId>::new());
-    assert!(!drawing.scenes[0].gone);
-    assert_eq!(drawing.scenes[0].state.revision(), 1);
-    assert_eq!(drawing.scenes[0].state.step(0), Some(&before));
-    let native = draw_item(std::str::from_utf8(&args).expect("JSON"));
-    assert_eq!(arguments(&stored_item(native)), json!({"records": []}));
+    assert_eq!(arguments(&stored_item(item)), json!({"records": []}));
 }
 
 #[test]

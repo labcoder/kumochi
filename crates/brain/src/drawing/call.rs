@@ -13,7 +13,7 @@ use kumochi_scene::{
 };
 
 use kumochi_scene::record::Surface;
-use kumochi_scene::screen::without_boxes;
+use kumochi_scene::screen::{drop_authored_style, without_boxes};
 
 use super::io::{Target, Write};
 use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
@@ -810,10 +810,14 @@ impl Drawing {
     fn step(
         &mut self,
         at: usize,
-        step: Step,
+        mut step: Step,
         step_position: Option<u32>,
         out: &mut Output,
     ) -> Result<(), StepError> {
+        let screen = self.calls[at].picture.is_some();
+        if screen {
+            drop_authored_style(&mut step);
+        }
         let (run, thread) = (self.calls[at].run, self.calls[at].thread);
         let existing = match &self.calls[at].scene {
             Bound::Held(scene) => Some(*scene),
@@ -883,10 +887,6 @@ impl Drawing {
                 LAYOUT_VERSION,
             )
         };
-        let screen = self.calls[at].picture.is_some();
-        if screen {
-            kumochi_scene::screen::check_authored_style(&step)?;
-        }
         let step = Arc::new(step);
         let stored = if screen {
             Arc::new(without_boxes(&step))
