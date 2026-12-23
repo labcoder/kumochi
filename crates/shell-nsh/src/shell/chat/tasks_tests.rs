@@ -2422,7 +2422,7 @@ fn a_new_task_becomes_its_task_when_named_and_one_left_unnamed_returns_to_the_ov
 /// shows New again, holding the words as not sent. Mutation: home an unkept end as delivered.
 #[test]
 fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
-    use kumochi_shell_core::custody::{SlotKey, Why};
+    use kumochi_shell_core::custody::Why;
     let (mut shell, visit, _sent, _) = openable();
     let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
     typed_in_box(&mut shell, "plan the trip");
@@ -2439,7 +2439,18 @@ fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
     shell.chat_settle(Instant::now());
     shell.owed.clear();
     let off = Some(kumochi_protocol::message::ErrorKey::LocalOff.into());
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: false,
+    });
     let _ = shell.apply(state(Phase::Failed, off));
+    assert_eq!(new_again(&mut shell), Some(Why::NotSent));
+}
+
+/// The box shows New again: why it holds an unsent item.
+fn new_again(shell: &mut Shell) -> Option<kumochi_shell_core::custody::Why> {
+    use kumochi_shell_core::custody::SlotKey;
     shell.chat_settle(Instant::now());
     let shown = shell.owed.iter().rev().find_map(|owed| match owed {
         Owed::Next(Next::Composer(shown)) => Some((shown.slot, shown.held)),
@@ -2448,7 +2459,43 @@ fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
     let Some((Some((SlotKey::New(_), _)), held)) = shown else {
         panic!("the box shows New again: {shown:?}");
     };
-    assert_eq!(held, Some(Why::NotSent));
+    held
+}
+
+/// A new task whose first turn the brain never kept was never made, whatever the error: the box is
+/// New's again, not a task's nobody can open. Mutation: return New only for the known refusals.
+#[test]
+fn a_new_task_the_brain_never_kept_gives_its_words_back_to_new() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::custody::Why;
+    for error in [
+        None,
+        Some(ErrorKey::ModelUnavailable),
+        Some(ErrorKey::LocalMoved),
+    ] {
+        let (mut shell, visit, _sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+        typed_in_box(&mut shell, "plan the trip");
+        shell.chat_settle(Instant::now());
+        let state = |phase, error: Option<ErrorKey>| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(9),
+            thread: ThreadId(9),
+            phase,
+            error: error.map(Into::into),
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        let _ = shell.apply(state(Phase::Thinking, None));
+        shell.chat_settle(Instant::now());
+        shell.owed.clear();
+        let _ = shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(9),
+            kept: false,
+        });
+        let _ = shell.apply(state(Phase::Failed, error));
+        assert_eq!(new_again(&mut shell), Some(Why::NotSent), "{error:?}");
+    }
 }
 
 #[test]
@@ -3314,9 +3361,9 @@ fn a_reply_custody_keeps_lends_nothing() {
 }
 
 /// Esc, or the task's delete once the brain confirms it, ends a card's turn the brain hasn't
-/// named: the lend goes back to Kumo once, a late refusal brings nothing home, and the delete
-/// goes once. Mutation: keep a lend
-/// while its card's vetoed turn is owed.
+/// named: the lend goes back to Kumo once, and the delete goes once. A late refusal brings the
+/// words home after Esc, never after the delete. Mutation: keep a lend while its card's vetoed turn
+/// is owed.
 #[test]
 fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
     for delete in [false, true] {
@@ -3355,9 +3402,10 @@ fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
             thread: Some(ThreadId(3)),
             reason: None,
         });
+        let refused = (ThreadId(3), Submission::Refused(Text::TurnUnsentKept));
         assert_eq!(
             card_told(&mut shell, &visit, Does::Settle).0,
-            [],
+            Vec::from_iter((!delete).then_some(refused)),
             "delete {delete}"
         );
         assert!(!shell.chat.runs_mut().turn_owed(), "delete {delete}");

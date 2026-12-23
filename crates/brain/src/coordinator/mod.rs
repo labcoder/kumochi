@@ -1163,6 +1163,11 @@ impl Run {
         self.build.as_ref().is_some_and(admission::Build::admitted)
     }
 
+    /// The shell hears of it: it goes on, or ended with that shell there.
+    fn told(&self) -> bool {
+        (self.ending.as_ref()).is_none_or(|ending| ending.notify == Notify::Shell)
+    }
+
     fn outstanding(&self) -> bool {
         !self.turn_stored || self.acked < self.sent() || self.tools.writing()
     }
@@ -1877,6 +1882,11 @@ impl Coordinator {
         found.turn_stored = true;
         if let Some(hold) = &found.hold {
             effects.push(Effect::HoldStored(hold.key));
+        } else if found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: true,
+            }));
         }
         if found.ending.is_some() {
             self.settle(run, effects);
@@ -2393,6 +2403,7 @@ impl Coordinator {
     /// The oldest unanswered operation of `run` failed: the turn, a step, or the outcome.
     /// A run whose turn or write wasn't stored fails; `reason`, when the store refused the turn,
     /// goes with the failure an already ending run is told, so a stopped run's shell learns it too.
+    /// The shell is told first when it was the turn itself that wasn't kept.
     fn store_failed(
         &mut self,
         run: RunId,
@@ -2415,8 +2426,20 @@ impl Coordinator {
             }));
             return Ok(());
         }
-        if self.find(run)?.begin.is_some() {
+        let found = self.find(run)?;
+        if found.begin.is_some() {
             return Err(Stale);
+        }
+        // A run may have failed, and said so, before its turn's write did: the word and a failure go
+        // together, so it fails again.
+        let again = !found.turn_stored
+            && (found.ending.as_ref())
+                .is_some_and(|ending| matches!(ending.outcome, RunEnd::Failed(_)));
+        if !found.turn_stored && found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: false,
+            }));
         }
         if let Ok(current) = self.current(run) {
             if !current.outstanding() {
@@ -2444,14 +2467,13 @@ impl Coordinator {
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
             && !ending.quieting
-            && !ending.failed
-            && !matches!(ending.outcome, RunEnd::Failed(_));
+            && (again || !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)));
         if tell_end {
             effects.push(Effect::Control(ControlToShell::RunState {
                 run: id,
                 thread,
                 phase: Phase::Failed,
-                error: reason,
+                error: reason.or_else(|| ended.error.clone()),
                 origin: None,
             }));
         }

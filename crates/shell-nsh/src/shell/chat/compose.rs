@@ -14,7 +14,7 @@ use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{Runs, TaskReplacement};
+use kumochi_shell_core::runs::TaskReplacement;
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
@@ -586,8 +586,8 @@ impl Shell {
                 .open_session()
                 .is_some_and(|s| s.generation() == generation) =>
             {
-                let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
                 let mut m = self.chat.0.borrow_mut();
+                let heard = (m.runs).heard(generation, run, thread, phase, error.as_ref(), origin);
                 m.box_heard(heard, error.as_ref().map(UserError::key));
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);

@@ -433,6 +433,15 @@ async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
                 }
             }
         }
+        assert_eq!(
+            shell.kept,
+            [
+                (RunId(last + 2), false),
+                (RunId(last + 3), true),
+                (RunId(last + 4), true)
+            ],
+            "every turn's word, once"
+        );
         drop(shell);
     };
     let (ended, ()) = timeout(PATIENCE, async {

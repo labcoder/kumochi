@@ -1412,6 +1412,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
 | `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
+| `TurnKept` | Control, brain to shell | `run`, and whether the store `kept` its turn. Appended as control tag 51. |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
 ```mermaid
@@ -1438,6 +1439,12 @@ sequenceDiagram
   in flight, twice the shell's four slots [guess], because deletes outlive the connection that
   sent them and a restarted shell can't know about them. A ninth is answered `NotHidden` at once
   with no store operation; the accepted ones stay.
+- **Kept turns.** A turn is named before the store has it. `TurnKept { run, kept: true }` says a typed
+  turn is stored; `HoldStored` says it of a spoken one. When the write fails, or the store refuses it,
+  `kept: false` goes just before that run's `Failed`, whatever its error, typed or spoken, stopped or
+  replaced meanwhile or not. A run that had already failed fails again after it. The error can't say
+  it: a kept turn whose answer fails may carry the same one, or none. A run ended with no shell to tell
+  gets neither. The tap records it.
 - **Refused turns.** Until the answer, a turn naming the thread gets `TurnRefused` before it
   gets a run id. After `Hidden` or `Removed`, so does any of the first `after_turns` turns this
   connection reads, since the shell sent them before the delete. A blank turn is refused the

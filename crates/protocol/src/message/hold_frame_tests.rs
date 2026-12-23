@@ -404,6 +404,18 @@ fn fixture_engine_appends_a_fieldless_control_tag() {
 }
 
 #[test]
+fn a_kept_or_unkept_turn_appends_a_control_tag() {
+    for (kept, tag) in [(false, 0), (true, 1)] {
+        let message = ControlToShell::TurnKept {
+            run: super::RunId(5),
+            kept,
+        };
+        assert_eq!(postcard::to_allocvec(&message).unwrap(), [51, 5, tag]);
+        round_trip(&message, Pipe::Control, 3);
+    }
+}
+
+#[test]
 fn screen_hold_states_append_a_redacted_control_tag() {
     let model =
         super::ModelName::new(&"\u{1F600}".repeat(super::MAX_MODEL_NAME_CHARS)).expect("valid");

@@ -3051,6 +3051,7 @@ impl Shell {
             | LinkEvent::TaskAttention { .. }
             | LinkEvent::TaskCounts { .. }
             | LinkEvent::TurnRefused { .. }
+            | LinkEvent::TurnKept { .. }
             | LinkEvent::TextReady { .. }
             // Focus and drawing notices wait for this shell's drawing (N-4).
             | LinkEvent::Focus { .. }

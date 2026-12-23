@@ -18,7 +18,9 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
-use kumochi_shell_core::runs::{Choice, Claimed, Refused, RunTail, Target, TaskReplacement};
+use kumochi_shell_core::runs::{
+    Choice, Claimed, Refused, RunTail, Target, TaskReplacement, Unkept,
+};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
@@ -407,12 +409,35 @@ impl super::Chat {
             Target::Task(thread) => SlotKey::Task(thread),
             Target::New => return,
         };
+        self.0.borrow_mut().spoken_home(slot, words, to, says);
+    }
+
+    /// The brain refused a hold or never kept its turn: its words come home as a lost hold's do,
+    /// with the brain's reason if it gave one. A hold `aimed` at New goes back there once its run's
+    /// thread rolled back.
+    pub(in crate::platform::shell) fn hold_unkept(
+        &self,
+        unkept: Unkept,
+        aimed: Option<ThreadId>,
+        words: Content,
+        to: &Reader,
+        says: Text,
+    ) {
         let mut m = self.0.borrow_mut();
-        m.compose.boxes.lost = Some((slot, says));
-        if let Some(fill) = m.compose.boxes.custody.spoken_home(slot, words, to) {
-            m.tell(BoxTold::Fill(fill));
+        let made = (unkept.thread)
+            .filter(|t| aimed.is_some() || m.compose.boxes.custody.has(SlotKey::Task(*t)));
+        let slot = match made.map(|thread| m.runs.addressed(thread)) {
+            Some(Target::Kumo) => SlotKey::Kumo,
+            Some(Target::Task(thread)) => SlotKey::Task(thread),
+            Some(Target::New) | None => {
+                let boxes = &mut m.compose.boxes;
+                *(boxes.new).get_or_insert_with(|| boxes.custody.new_draft())
+            }
+        };
+        m.spoken_home(slot, words, to, says);
+        if unkept.reason.is_some() {
+            m.compose.boxes.custody.turned_down(slot, unkept.reason);
         }
-        m.refresh();
     }
 
     /// Custody follows the box before a hold is admitted for it.
@@ -448,6 +473,15 @@ impl super::Chat {
 }
 
 impl Model {
+    /// A hold's words come home to `slot`, whose box says what the peek `says` of them.
+    fn spoken_home(&mut self, slot: SlotKey, words: Content, to: &Reader, says: Text) {
+        self.compose.boxes.lost = Some((slot, says));
+        if let Some(fill) = self.compose.boxes.custody.spoken_home(slot, words, to) {
+            self.tell(BoxTold::Fill(fill));
+        }
+        self.refresh();
+    }
+
     /// Where box presses go now. Opening New shows its one draft until a run names it.
     /// The Tasks overview shows, with no box for a hold to go to.
     fn overview_shown(&self) -> bool {

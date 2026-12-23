@@ -484,6 +484,8 @@ struct Shell<S> {
     scenes: Option<Vec<SceneDescriptor>>,
     /// Every `Settings` read, in order.
     views: Vec<SettingsView>,
+    /// Each run whose turn it was told the brain kept or not, in order.
+    kept: Vec<(RunId, bool)>,
     /// Control frames other than pings that arrived while it waited on data, for the next
     /// control read.
     held: VecDeque<ControlToShell>,
@@ -501,6 +503,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
             thread: None,
             scenes: None,
             views: Vec::new(),
+            kept: Vec::new(),
             held: VecDeque::new(),
         }
     }
@@ -576,7 +579,8 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
         self.control_out.write_all(&frame).await.expect("sent");
     }
 
-    /// The next control frame for tests unrelated to the global cleanup indicator.
+    /// The next control frame for tests unrelated to the global cleanup indicator. The store's word
+    /// on a turn goes to `kept`.
     async fn next_control(&mut self) -> Result<Option<ControlToShell>, frame::FrameError> {
         loop {
             match self.next_wire_control().await? {
@@ -585,6 +589,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                     | ControlToShell::TaskAttention { .. }
                     | ControlToShell::TaskCounts(_),
                 ) => {}
+                Some(ControlToShell::TurnKept { run, kept }) => self.kept.push((run, kept)),
                 other => return Ok(other),
             }
         }

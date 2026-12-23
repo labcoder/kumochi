@@ -54,12 +54,17 @@ fn started(
     test_support::brain(scratch, "")
 }
 
-/// Types one turn to `thread` and reads what the shell is told of it, then closes.
-async fn refused(brain: Brain, thread: Option<ThreadId>) -> Option<ErrorKey> {
+/// Types one turn to `thread` that fails, then closes: why it failed, and whether the shell was told
+/// before that that it was never kept.
+async fn refused(brain: Brain, thread: Option<ThreadId>) -> (Option<ErrorKey>, bool) {
     Box::pin(refused_text(brain, thread, "words")).await
 }
 
-async fn refused_text(mut brain: Brain, thread: Option<ThreadId>, text: &str) -> Option<ErrorKey> {
+async fn refused_text(
+    mut brain: Brain,
+    thread: Option<ThreadId>,
+    text: &str,
+) -> (Option<ErrorKey>, bool) {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
@@ -80,8 +85,9 @@ async fn refused_text(mut brain: Brain, thread: Option<ThreadId>, text: &str) ->
             }
         };
         assert_eq!((run, phase), (RunId(1), Phase::Failed));
+        let unkept = shell.kept == [(RunId(1), false)];
         drop(shell);
-        error.map(|error| error.key())
+        (error.map(|error| error.key()), unkept)
     };
     let (ended, told) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
@@ -114,7 +120,7 @@ async fn a_server_that_read_the_turn_and_answered_no_stream_is_not_said_to_be_un
     });
     assert_eq!(
         Box::pin(refused(brain, Some(TASK))).await,
-        Some(ErrorKey::LocalUnreadable)
+        (Some(ErrorKey::LocalUnreadable), false)
     );
     let request = timeout(PATIENCE, reading)
         .await
@@ -369,7 +375,7 @@ async fn a_message_longer_than_the_context_is_refused_unsent() {
     let (brain, asked) = on_ollama(&scratch, 4_096).await;
     assert_eq!(
         Box::pin(refused_text(brain, Some(TASK), &"x".repeat(9_216))).await,
-        Some(ErrorKey::LocalTooLong)
+        (Some(ErrorKey::LocalTooLong), false)
     );
     assert_eq!(turns(&asked), Vec::<String>::new());
 }
@@ -478,7 +484,7 @@ async fn a_second_round_that_no_longer_fits_ends_the_turn_and_keeps_its_text() {
         listener
     });
     let told = Box::pin(refused(brain, Some(TASK))).await;
-    assert_eq!(told, Some(ErrorKey::LocalIncomplete));
+    assert_eq!(told, (Some(ErrorKey::LocalIncomplete), false));
     let listener = timeout(PATIENCE, serving)
         .await
         .expect("served")
@@ -527,7 +533,7 @@ async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() 
     .expect("the check answered");
     assert_eq!(
         Box::pin(refused(brain, Some(TASK))).await,
-        Some(ErrorKey::LocalNotAnswering)
+        (Some(ErrorKey::LocalNotAnswering), true)
     );
     kept_nothing(&scratch);
 }
@@ -559,7 +565,11 @@ async fn an_unused_choice_never_reaches_the_model_that_replaced_it() {
             brain.coordinator.availability_of(ConnectionKind::LocalChat),
             Availability::Ready(_)
         ));
-        assert_eq!(Box::pin(refused(brain, thread)).await, Some(told), "{name}");
+        assert_eq!(
+            Box::pin(refused(brain, thread)).await,
+            (Some(told), true),
+            "{name}"
+        );
         kept_nothing(&scratch);
         assert!(
             timeout(QUIET, listener.accept()).await.is_err(),

@@ -361,7 +361,7 @@ fn a_cut_at_each_stage_before_the_grant_leaves_the_ask_nothing_to_send() {
                 let effects = core
                     .handle(Input::TurnStored { run: ASKED })
                     .expect("current");
-                let Some(Effect::Store(StoreOp::BuildContext(build))) = effects.first() else {
+                let Some(Effect::Store(StoreOp::BuildContext(build))) = effects.last() else {
                     panic!("a build starts: {effects:?}");
                 };
                 attempt = build.key.attempt;

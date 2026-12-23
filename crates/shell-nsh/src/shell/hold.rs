@@ -35,7 +35,7 @@ use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps, Tic
 use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{
-    Collection, FailureReason, FailureStage, Offer, Source, Stamp, State,
+    Collection, FailureReason, FailureStage, Offer, Recovery, Source, Stamp, State,
 };
 
 use crate::drawing::{Freeze, ReleaseTarget};
@@ -497,6 +497,7 @@ impl Shell {
         let steps = self
             .owner(|mut owner, cx| owner.status(cx, generation, gesture, status, || speech, now));
         self.apply_hold(steps, now);
+        self.hold_unkept(now);
     }
 
     /// A run state the runs applied, followed into the hold.
@@ -515,6 +516,7 @@ impl Shell {
         let steps = self.owner(|mut owner, mut cx| owner.run(&mut cx, run, thread, phase, applied));
         let now = Instant::now();
         self.apply_hold(steps, now);
+        self.hold_unkept(now);
         self.spoken_settle(Some((run, phase)), now);
         // A cancelled input can be named while an unrelated scene is waiting behind it.
         let session = (self.session.clone()).filter(|s| s.generation() == generation);
@@ -628,11 +630,35 @@ impl Shell {
         self.apply_hold(steps, Instant::now());
     }
 
+    /// The words of a hold the brain refused, or whose turn it never kept, go home to the
+    /// conversation it was for, once the failure and the words, from two pipes, are both here.
+    fn hold_unkept(&mut self, now: Instant) {
+        let Some(Recovery {
+            target: (aimed, _),
+            picture,
+            words: Some(words),
+            unkept: Some(unkept),
+            ..
+        }) = self.owner(|mut owner, cx| owner.unkept(&cx))
+        else {
+            return;
+        };
+        let to = Reader::of(&self.chat.runs(), &self.prefs);
+        let says = if picture {
+            Text::HoldLostRestoredPictured
+        } else {
+            Text::HoldLostRestored
+        };
+        self.chat.hold_unkept(unkept, aimed, words, &to, says);
+        self.hold_failed(says, now);
+    }
+
     /// An accepted hold's words, kept for a lost brain until the brain says it stored the turn.
     pub(super) fn hold_data(&mut self, generation: u64, message: &DataToShell) {
         match message {
             DataToShell::HoldWords { gesture, words } => {
                 self.hold.state.words(generation, *gesture, words.clone());
+                self.hold_unkept(Instant::now());
             }
             DataToShell::HoldStored { gesture } => self.hold.state.stored(generation, *gesture),
             _ => {}
