@@ -247,7 +247,7 @@ The view clears to zero alpha, then paints shell-core's physical `Shapes::row_sp
 without antialiasing. That's the band at rest, the corridor and rounded card when the peek is
 open, and the band alone once a panel grew from the peek. Only the pill's rectangle reaches
 beyond the work area. The wider band or corridor stops at the menu bar and any side Dock.
-Kumo's illustration adds no hit pixels. A short press released in the gap
+Kumo's illustration adds no hit pixels while he can't be pulled ([the pull](kumo.md#the-pull)). A short press released in the gap
 below the mark reports the leave skipped during the press, starting the usual hover grace.
 The input panel keeps the full open extent even at rest: on a resize, AppKit can report a new
 frame before the next click uses it. Only the window rounds out to whole points, not the hit
