@@ -497,8 +497,14 @@ enum Viewport {
 #[derive(Default)]
 struct ListViewport {
     measured: Option<(u64, Viewport)>,
-    paged: Option<(u64, Mapping)>,
+    page_attempt: Option<PageAttempt>,
     edge_wake: Option<u64>,
+}
+
+struct PageAttempt {
+    visit: u64,
+    mapping: Mapping,
+    receipt: Option<async_channel::Receiver<bool>>,
 }
 
 #[derive(Clone, Copy)]

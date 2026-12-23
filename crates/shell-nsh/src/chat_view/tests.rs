@@ -689,7 +689,7 @@ impl Mounted {
             .try_recv()
             .expect("list reported its measured reading position");
         let mut edge_at_anchor = expected;
-        if let Input::Scrolled(_, Reading::Paused, edge) = input {
+        if let Input::Scrolled(_, Reading::Paused, edge, ..) = input {
             assert_eq!(
                 edge, expected,
                 "an unmarked cell still reports the reader's edge"
@@ -701,7 +701,7 @@ impl Mounted {
                 .expect("remeasured the unmarked cell");
             edge_at_anchor = HistoryEdge::Inside;
         }
-        let Input::Scrolled(_, Reading::At(at), edge) = input else {
+        let Input::Scrolled(_, Reading::At(at), edge, ..) = input else {
             panic!("expected an anchored scroll");
         };
         assert_eq!(
@@ -721,7 +721,7 @@ impl Mounted {
             .inputs
             .try_recv()
             .expect("a stale sample pauses before any fresh measurement");
-        let Input::Scrolled(mapping, reading, edge) = input else {
+        let Input::Scrolled(mapping, reading, edge, ..) = input else {
             panic!("a stale sample must report paused reader intent");
         };
         let current = self.chat.read(|_, rows, _| rows.mapping());
@@ -2171,7 +2171,7 @@ fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resum
     m.settle();
     assert!(matches!(
         m.inputs.try_recv().expect("the shorter view requests one page"),
-        Input::Scrolled(_, Reading::At(saved), HistoryEdge::Older) if saved == at
+        Input::Scrolled(_, Reading::At(saved), HistoryEdge::Older, ..) if saved == at
     ));
     assert!(m.inputs.is_empty(), "the clamp preserves reader intent");
     m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
@@ -2298,7 +2298,7 @@ fn stream(m: &mut Mounted, delta: &str) {
 
 /// The one input a reader's arrival at the end sends, applied.
 fn arrived(m: &mut Mounted) {
-    let Ok(input @ Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)) =
+    let Ok(input @ Input::Scrolled(_, Reading::Following, HistoryEdge::Newer, ..)) =
         m.inputs.try_recv()
     else {
         panic!("arriving at the end follows it");
@@ -2884,7 +2884,10 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
         "recovery did not resume following"
     );
     while let Ok(input) = m.inputs.try_recv() {
-        assert!(!matches!(input, Input::Scrolled(_, Reading::Following, _)));
+        assert!(!matches!(
+            input,
+            Input::Scrolled(_, Reading::Following, _, ..)
+        ));
         m.chat.fixture_input(&input);
     }
     check_unmarked_gestures_in_stored_answer(&mut m);
@@ -2976,7 +2979,7 @@ fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fal
             .try_recv()
             .expect("each movement paused the reader");
         assert!(
-            matches!(input, Input::Scrolled(map, Reading::Paused, HistoryEdge::Inside) if map == mapping)
+            matches!(input, Input::Scrolled(map, Reading::Paused, HistoryEdge::Inside, ..) if map == mapping)
         );
         m.chat.fixture_input(&input);
     }
@@ -3028,7 +3031,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
         assert!(
             matches!(
                 input,
-                Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)
+                Input::Scrolled(_, Reading::Following, HistoryEdge::Newer, ..)
             ),
             "PageDown at the true end cannot pause the reader"
         );
@@ -3070,7 +3073,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
             m.key("PageDown");
             let mut edge_reading = None;
             while let Ok(input) = m.inputs.try_recv() {
-                let Input::Scrolled(_, reading, edge) = input else {
+                let Input::Scrolled(_, reading, edge, ..) = input else {
                     panic!("PageDown walked history, not Latest");
                 };
                 if edge == HistoryEdge::Newer {
@@ -3275,6 +3278,47 @@ fn clamped_wheel_after_refresh<const PUBLISH_PENDING: bool>() {
 }
 
 #[test]
+fn a_page_refused_after_it_was_queued_does_not_spend_the_passive_slot() {
+    let mut m = Mounted::new(1);
+    m.move_to(0.0);
+    m.settle();
+    let proposed = m
+        .inputs
+        .try_recv()
+        .expect("the measured edge proposes a page");
+    assert!(
+        matches!(proposed, Input::Scrolled(_, _, HistoryEdge::Older, ..)),
+        "the proposal is for older history"
+    );
+
+    let mut pending = 0;
+    m.chat.fixture_update(|threads, _| {
+        threads.events_changed(MAIN);
+        pending = request(threads, &older(None));
+    });
+    m.chat.fixture_input(&proposed);
+    m.chat.fixture_update(|threads, _| {
+        assert!(
+            threads.requests().is_empty(),
+            "a refresh that starts before the queued proposal owns the read"
+        );
+        receive_history(threads, pending, 201..=250, Some(201));
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert_eq!(
+        m.physical_sample().offset.y,
+        px(0.0),
+        "the refresh left the viewport on the same clamp"
+    );
+
+    m.wheel_at_clamp();
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(201)));
+    });
+}
+
+#[test]
 fn restoring_a_saved_position_that_now_fits_loads_at_most_one_extra_page() {
     let mut m = Mounted::new(1);
     m.scroll(80.0);
@@ -3310,7 +3354,7 @@ fn restoring_a_saved_position_that_now_fits_loads_at_most_one_extra_page() {
         m.inputs
             .try_recv()
             .expect("PageDown at the newest end reports following"),
-        Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)
+        Input::Scrolled(_, Reading::Following, HistoryEdge::Newer, ..)
     ));
     assert!(
         m.inputs.is_empty(),
@@ -3457,7 +3501,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
         .expect("Older works without a stored message anchor");
     assert!(matches!(
         input,
-        Input::Scrolled(_, Reading::Paused, HistoryEdge::Older)
+        Input::Scrolled(_, Reading::Paused, HistoryEdge::Older, ..)
     ));
     m.chat.fixture_input(&input);
     m.chat
@@ -3469,7 +3513,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
             .inputs
             .try_recv()
             .expect("anchored receipt on the page with a message");
-        let Input::Scrolled(mapping, reading, edge) = input else {
+        let Input::Scrolled(mapping, reading, edge, ..) = input else {
             panic!("expected the fitting page's reading position");
         };
         assert_eq!(

@@ -4951,8 +4951,10 @@ a layout clamp. A visit can request one page passively; new reader movement or a
 on a subsequent mapping can continue, as can explicit history navigation. A page reply by
 itself never re-arms the request, so opening or restoring a short view cannot cascade.
 An edge notification held up by an in-flight read can be checked again when that read
-finishes or on the next wheel action; it does not count as a page. Page Down at the true
-newest end resumes following even when the whole page also fits at the older edge.
+finishes or on the next wheel action. The shell acknowledges paging only when the model
+admits the queued request; rejection or a discarded request doesn't spend the passive
+allowance. Page Down at the true newest end resumes following even when the whole page
+also fits at the older edge.
 The ordinary coalesced `on_scroll` is unchanged.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.

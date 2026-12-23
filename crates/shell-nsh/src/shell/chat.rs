@@ -96,7 +96,12 @@ impl Eq for Visit {}
 pub(crate) enum Input {
     Enter,
     Leave,
-    Scrolled(Mapping, Reading, HistoryEdge),
+    Scrolled(
+        Mapping,
+        Reading,
+        HistoryEdge,
+        Option<async_channel::Sender<bool>>,
+    ),
     Latest,
     Retry,
     /// Pick another model, on the card or on a message its model's data retention failed: open the
@@ -796,11 +801,14 @@ impl Chat {
             }
             Input::Enter => m.visit = Some(visit),
             _ if m.visit.as_ref() != Some(&visit) => return,
-            Input::Scrolled(mapping, reading, edge) => {
+            Input::Scrolled(mapping, reading, edge, receipt) => {
                 m.project();
-                if *mapping != m.member().1.mapping()
-                    || !m.conversation().chat_scrolled(*reading, *edge)
-                {
+                let admitted = *mapping == m.member().1.mapping()
+                    && m.conversation().chat_scrolled(*reading, *edge);
+                if let Some(receipt) = receipt {
+                    drop(receipt.try_send(admitted));
+                }
+                if !admitted {
                     return;
                 }
             }
