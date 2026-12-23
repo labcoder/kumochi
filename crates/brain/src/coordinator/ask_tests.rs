@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToShell, Deleted, MAX_PENDING_DELETES, Phase, RunId, SceneId, ThreadId, WorkingTask,
+    ControlToShell, DataToShell, Deleted, MAX_PENDING_DELETES, Phase, RunId, SceneId, ThreadId,
+    WorkingTask,
 };
 use kumochi_scene::Handle;
 
@@ -300,11 +301,16 @@ fn stale_asks_retire_fences_so_deletes_past_the_shells_limit_never_break() {
         core.handle(delete(thread, read + 1)).expect("accepted");
         assert_eq!(
             core.handle(answer(thread, Deleted::Removed)),
-            Ok(vec![Effect::Control(ControlToShell::ThreadDeleted {
-                thread,
-                outcome: Deleted::Removed,
-                last_run: None,
-            })])
+            Ok(vec![
+                Effect::Control(ControlToShell::ThreadDeleted {
+                    thread,
+                    outcome: Deleted::Removed,
+                    last_run: None,
+                }),
+                Effect::Data(DataToShell::EventsChanged {
+                    thread: ThreadId(1),
+                }),
+            ])
         );
         assert_eq!(core.handle(ask(scene, handle(2))), Ok(refused()));
         assert_eq!(core.fenced.len(), 0);

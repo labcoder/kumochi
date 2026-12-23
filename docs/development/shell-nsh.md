@@ -2398,7 +2398,9 @@ flowchart LR
 
 #### Issue cards
 
-A saved issue's event is a `Row::Issue(draft)`. Each history member's `pump_requests` reads the
+A saved issue's event is a `Row::Issue(draft)`. While its run goes on, a card or note stored after
+some of the live answer waits for the saved one, since the live answer can't be split to place it.
+Each history member's `pump_requests` reads the
 cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
 `IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
 too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the

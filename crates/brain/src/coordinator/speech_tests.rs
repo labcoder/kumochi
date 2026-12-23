@@ -1271,11 +1271,16 @@ fn a_deleted_runs_late_reports_store_no_heard_point() {
             resend: false,
         })
         .expect("asked");
-        let mut expected = vec![Effect::Control(ControlToShell::ThreadDeleted {
-            thread: T,
-            outcome: kumochi_protocol::message::Deleted::Removed,
-            last_run: Some(R),
-        })];
+        let mut expected = vec![
+            Effect::Control(ControlToShell::ThreadDeleted {
+                thread: T,
+                outcome: kumochi_protocol::message::Deleted::Removed,
+                last_run: Some(R),
+            }),
+            Effect::Data(DataToShell::EventsChanged {
+                thread: kumochi_protocol::message::ThreadId(1),
+            }),
+        ];
         if !lost {
             expected.push(run_end(R));
         }

@@ -530,10 +530,14 @@ fn project(
         })
         .flatten();
     let mut days = HashSet::new();
+    let mut in_preview = false;
     for group in threads.history_groups() {
         let event = &group[0];
         if preview.is_some_and(|answer| previewed(event, answer.run)) {
             // The live preview stands for it until it hands over.
+            in_preview = true;
+        } else if in_preview && !is_mine(&event.kind) {
+            // Its place is inside or after the live preview, so it waits for the same handover.
         } else if is_work(&event.kind) {
             if !fold_work(&mut rows, group, threads) {
                 let day = day_at(event.created_ms);

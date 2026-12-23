@@ -2236,6 +2236,117 @@ fn an_issue_event_projects_its_own_draft() {
     );
 }
 
+/// A draft is told of while its run goes on, and its card is stored among text and work the live
+/// answer still stands for as one piece. The card waits for the saved answer, so it never shows above
+/// words that came before it, and the open chat ends as a reopened one. Mutation: show it at once.
+#[test]
+fn a_card_drafted_after_live_text_waits_for_the_saved_answer() {
+    let drafted = |call| Work::CallStarted {
+        call,
+        tool: Tool::DraftIssue,
+    };
+    let mut said = vec![
+        Ok("First."),
+        Err(search(0)),
+        Err(ended(0, CallOutcome::Done)),
+        Err(drafted(0)),
+        Err(ended(0, CallOutcome::Done)),
+    ];
+    let shown = turn(said.clone());
+    let run = shown.run;
+    let preview = |answer, shown| RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer,
+        }),
+        clearing: None,
+        shown: Some(shown),
+    };
+    let facts = |_| MineFacts::default();
+    let of = |id| RowKey::Event(EventId(id));
+    let call = |id, tool| {
+        let done = PageEventKind::ToolCall {
+            call: 0,
+            tool,
+            outcome: CallOutcome::Done,
+        };
+        of_run(run, id, done)
+    };
+    let mut card = event(6, 5);
+    card.kind = PageEventKind::Issue { draft: DraftId(9) };
+    let mut stored = vec![
+        call(7, Tool::DraftIssue),
+        card,
+        call(3, Tool::SearchHistory),
+        drawing_text(run, 2, "First."),
+        event(1, 1),
+    ];
+
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(1..=1), None);
+    chat.update(&threads, preview(Answer::Writing, &shown), day, facts);
+    let live = [
+        RowKey::Day(Day(1)),
+        of(1),
+        RowKey::Answer(run),
+        RowKey::Work(run, 0),
+    ];
+    assert_eq!(keys(&chat), live);
+
+    threads.events_changed(MAIN);
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored.clone(), None);
+    chat.update(&threads, preview(Answer::Writing, &shown), day, facts);
+    assert_eq!(keys(&chat), live, "the card waits");
+    assert!(matches!(
+        threads.requests()[..],
+        [DataToBrain::IssueCardsRequest { .. }]
+    ));
+
+    said.push(Ok("Drafted."));
+    let shown = turn(said);
+    chat.update(&threads, preview(Answer::Done, &shown), day, facts);
+    assert_eq!(keys(&chat)[..4], live);
+    assert_eq!(keys(&chat)[4..], [RowKey::AnswerAfter(run, 0)]);
+
+    stored.insert(0, drawing_text(run, 8, "Drafted."));
+    threads.settled(MAIN, run);
+    threads.run_state(MAIN);
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored.clone(), None);
+    let handoff = chat
+        .update(&threads, preview(Answer::Done, &shown), day, facts)
+        .expect("the saved answer takes over");
+    assert_eq!(
+        *handoff.keys,
+        [
+            (RowKey::AnswerAfter(run, 0), of(8)),
+            (RowKey::Answer(run), of(2)),
+        ]
+    );
+    let saved = [
+        RowKey::Day(Day(1)),
+        of(1),
+        of(2),
+        of(3),
+        RowKey::Notice(Notice::Issue, Some(EventId(6))),
+        of(7),
+        of(8),
+    ];
+    assert_eq!(keys(&chat), saved);
+
+    let mut threads = open();
+    let mut reopened = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored, None);
+    update(&mut reopened, &threads);
+    assert_eq!(keys(&reopened), saved);
+}
+
 #[test]
 fn an_answers_rows_above_are_its_own_text_and_unknown_while_older_ones_may_be() {
     let said = |id, run: Option<u64>, kind| PageEvent {

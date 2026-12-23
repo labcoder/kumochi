@@ -123,6 +123,11 @@ fn told(thread: ThreadId, outcome: Deleted, last_run: Option<RunId>) -> Effect {
     })
 }
 
+/// Kumo's chat now says a task was deleted.
+fn noted() -> Effect {
+    Effect::Data(DataToShell::EventsChanged { thread: MAIN })
+}
+
 fn turn(thread: Option<ThreadId>) -> Input {
     Input::Turn {
         turn: 1,
@@ -187,10 +192,35 @@ fn a_delete_ends_the_threads_run_and_its_turns_get_no_run_until_answered() {
     // The outcome isn't answered yet, so run 10 still names the thread.
     assert_eq!(
         core.handle(answer(T, Deleted::Removed, None)),
-        Ok(vec![told(T, Deleted::Removed, Some(R))])
+        Ok(vec![told(T, Deleted::Removed, Some(R)), noted()])
     );
     assert_eq!(core.handle(Input::RunStored { run: R }), Err(Stale));
     assert_eq!(next_run(&mut core), RunId(11), "a refusal takes no id");
+}
+
+/// Deleting a task leaves a note in Kumo's chat, so an open chat reads its page again once the task
+/// is hidden, whether or not a run of that chat goes on.
+#[test]
+fn a_deleted_tasks_note_reaches_an_open_main_chat() {
+    for (busy, outcome, tells) in [
+        (false, Deleted::Removed, true),
+        (false, Deleted::Hidden, true),
+        (false, Deleted::NotHidden, false),
+        (true, Deleted::Removed, true),
+    ] {
+        let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+        if busy {
+            core.handle(turn(Some(MAIN))).unwrap();
+        }
+        core.handle(delete(T, 1)).unwrap();
+        let mut expected = vec![told(T, outcome, None)];
+        expected.extend(tells.then(noted));
+        assert_eq!(
+            core.handle(answer(T, outcome, None)),
+            Ok(expected),
+            "{busy} {outcome:?}"
+        );
+    }
 }
 
 #[test]
@@ -275,7 +305,7 @@ fn the_fence_refuses_exactly_the_submits_sent_before_the_delete() {
         let stored = Some(RunId(7));
         assert_eq!(
             core.handle(answer(U, outcome, stored)),
-            Ok(vec![told(U, outcome, stored)])
+            Ok(vec![told(U, outcome, stored), noted()])
         );
         assert_eq!(core.handle(turn(Some(U))), Ok(refused(Some(U))));
         assert_eq!(next_run(&mut core), RunId(11), "{outcome:?}");
@@ -339,7 +369,7 @@ fn a_watermark_belongs_to_the_connection_that_sent_it() {
     // Answered before the new connection's resend: no fence, and the resend is consumed.
     assert_eq!(
         core.handle(answer(T, Deleted::Removed, None)),
-        Ok(vec![told(T, Deleted::Removed, None)])
+        Ok(vec![told(T, Deleted::Removed, None), noted()])
     );
     assert_eq!(core.fenced.len(), 0);
     assert_eq!(core.handle(resend(T)), Ok(Vec::new()));
@@ -419,6 +449,7 @@ fn more_fences_than_the_shell_holds_or_an_overflowing_count_break_the_connection
         Ok(vec![
             Effect::Broken("more deletes fenced than the shell holds"),
             told(ThreadId(6), Deleted::Removed, None),
+            noted(),
         ])
     );
     let mut core = fresh();
@@ -451,6 +482,7 @@ fn the_answer_retires_the_threads_scenes_and_tells_the_data_pipe() {
         core.handle(answer(T, Deleted::Hidden, Some(RunId(1)))),
         Ok(vec![
             told(T, Deleted::Hidden, Some(RunId(1))),
+            noted(),
             Effect::RevokeScenes {
                 scenes: removed.clone()
             },
@@ -849,6 +881,6 @@ fn screen_turns_retire_the_delete_fences_they_pass() {
     core.handle(delete(ThreadId(6), 2)).expect("accepted");
     assert_eq!(
         core.handle(answer(ThreadId(6), Deleted::Removed, None)),
-        Ok(vec![told(ThreadId(6), Deleted::Removed, None)])
+        Ok(vec![told(ThreadId(6), Deleted::Removed, None), noted()])
     );
 }

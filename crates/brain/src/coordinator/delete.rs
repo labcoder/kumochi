@@ -668,6 +668,10 @@ impl Coordinator {
             outcome,
             last_run,
         }));
+        // Kumo's chat now says a task was deleted.
+        effects.push(Effect::Data(DataToShell::EventsChanged {
+            thread: self.main_thread,
+        }));
         Self::revoke_thread_scenes(removed, effects);
         self.ending.retain(|run| {
             if run.thread != thread {
