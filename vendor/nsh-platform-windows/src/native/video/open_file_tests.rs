@@ -20,18 +20,18 @@ use windows::{
     Win32::{
         Foundation::{ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0},
         Media::MediaFoundation::{
-            IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_EVENT_ERROR,
-            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
+            IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_E_DRM_UNSUPPORTED,
+            MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
+            MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
         },
         Storage::FileSystem::FILE_FLAG_OVERLAPPED,
         System::{
             Com::{COINIT_MULTITHREADED, CoInitializeEx, STATFLAG_NONAME, STREAM_SEEK},
             IO::{CancelIoEx, DeviceIoControl, OVERLAPPED},
-            LibraryLoader::GetModuleHandleW,
             Threading::{CreateEventW, INFINITE, WaitForSingleObject},
         },
     },
-    core::{AsImpl, HSTRING},
+    core::AsImpl,
 };
 
 use super::*;
@@ -144,6 +144,7 @@ impl IMFMediaEngineNotify_Impl for Report_Impl {
 #[derive(Debug, PartialEq)]
 enum Outcome {
     ShowedAFrame,
+    PlaysASound,
     /// With the engine's error and what lies behind it.
     Failed(u16, HRESULT),
     Nothing,
@@ -166,6 +167,13 @@ fn play(source: Option<&Source>, load: impl FnOnce(&IMFMediaEngine)) -> Outcome 
         match events.recv_timeout(left) {
             Ok(event) if event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY.0 => {
                 break Outcome::ShowedAFrame;
+            }
+            // SAFETY: as above.
+            Ok(event)
+                if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0
+                    && !unsafe { engine.HasVideo() }.as_bool() =>
+            {
+                break Outcome::PlaysASound;
             }
             Ok(event) if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 => {
                 // SAFETY: as above.
@@ -202,24 +210,6 @@ fn play_file(file: &VideoFile) -> (Outcome, bool) {
     // SAFETY: `Source::new` made the reader from this type.
     let reader = unsafe { AsImpl::<Mp4Reader>::as_impl(&source.reader) };
     (outcome, reader.open.load(Ordering::SeqCst))
-}
-
-/// Which of Windows' readers for other formats this process has loaded so far.
-fn other_readers() -> Vec<&'static str> {
-    [
-        "mfasfsrcsnk.dll",
-        "mfds.dll",
-        "mfmkvsrcsnk.dll",
-        "mfmpeg2srcsnk.dll",
-        "mfnetsrc.dll",
-        "mfsrcsnk.dll",
-    ]
-    .into_iter()
-    .filter(|name| {
-        // SAFETY: a terminated name that lives until the call returns.
-        unsafe { GetModuleHandleW(&HSTRING::from(*name)) }.is_ok()
-    })
-    .collect()
 }
 
 /// A server on this machine that counts who connects and answers nobody.
@@ -481,48 +471,38 @@ fn an_open_file_plays_after_its_name_is_gone() {
 }
 
 #[test]
-#[ignore = "needs Media Foundation, which Windows Server and N editions lack, and a process of its own: cargo test -p nsh-platform-windows --lib -- --ignored --exact --nocapture native::video::open_file::tests::only_the_mp4_reader_gets_a_file"]
+#[ignore = "needs Media Foundation, which Windows Server and N editions lack: cargo test -p nsh-platform-windows --lib -- --ignored --test-threads 1 open_file"]
 fn only_the_mp4_reader_gets_a_file() {
     let (address, calls) = server();
-    let outcome = play_file(&Scratch::new(CLIP).open());
-    let usual = other_readers();
-    println!("the clip: {outcome:?}, other readers loaded: {usual:?}");
-    assert_eq!(outcome, (Outcome::ShowedAFrame, true));
-
     let broadcast = format!("[Address]\r\nNSC Format Version=3.0\r\nUnicast URL={address}\r\n");
-    let behind = |body: &[u8]| Scratch::new(&[&boxed(b"ftyp", &[b"isom", &[0; 4]]), body].concat());
-    let files = [
+    let behind = |body: &[u8]| {
+        let head = boxed(b"ftyp", &[b"isom", &[0; 4]]);
+        Scratch::new(&[&head, body].concat()).open()
+    };
+    // Frames of silence, which the reader for MP3s finds behind any head.
+    let frame = [&[0xFF, 0xFB, 0x90, 0][..], &[0; 413]].concat();
+    let sound = behind(&frame.repeat(40));
+
+    let bytes = bytes(started(), &sound, Arc::new(AtomicBool::new(true))).unwrap();
+    let left_alone = play(None, |engine| give(engine, &bytes).unwrap());
+    println!("control, a sound and the engine left alone: {left_alone:?}");
+    assert_eq!(left_alone, Outcome::PlaysASound);
+
+    // The engine still tries its other readers, and the stream refuses them.
+    let refused = (Outcome::Failed(4, STG_E_ACCESSDENIED), false);
+    for (what, file) in [
+        ("a sound", sound),
         ("noise", behind(&[0x5A; 4096])),
         (
             "captions",
             behind(b"<SAMI><BODY><SYNC Start=0><P>x</P></SYNC></BODY></SAMI>"),
         ),
-        (
-            "a sound",
-            behind(
-                b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xAC\0\0\x88\x58\x01\0\x02\0\x10\0data\x04\0\0\0\0\0\0\0",
-            ),
-        ),
         ("a broadcast's address", behind(broadcast.as_bytes())),
-    ];
-    for (what, file) in &files {
-        let (outcome, taken) = play_file(&file.open());
-        let readers = other_readers();
-        println!("{what}: {outcome:?}, taken: {taken}, other readers loaded: {readers:?}");
-        assert!(matches!(outcome, Outcome::Failed(..)) && !taken, "{what}");
-        assert_eq!(readers, usual, "{what}");
+    ] {
+        let outcome = play_file(&file);
+        println!("{what}: {outcome:?}");
+        assert_eq!(outcome, refused, "{what}");
     }
-
-    // The same file and the engine left alone: the other readers get it, and are seen.
-    let open = Arc::new(AtomicBool::new(true));
-    let source = Source {
-        bytes: bytes(started(), &files[0].1.open(), open).unwrap(),
-        ..Source::new(started(), &files[0].1.open()).unwrap()
-    };
-    let outcome = play(None, |engine| source.load(engine).unwrap());
-    let readers = other_readers();
-    println!("control, the engine left alone: {outcome:?}, other readers loaded: {readers:?}");
-    assert_ne!(readers, usual);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
@@ -567,17 +547,33 @@ fn no_mp4_makes_windows_open_another_file_or_address() {
         assert_eq!(visits(), before, "{what}");
     }
 
+    // The MP4 reader refuses the first five, and the stream refuses the readers after it. It takes
+    // the encrypted clip, which Windows says it can't unlock.
+    let refused = STG_E_ACCESSDENIED;
     let mut followed = Vec::new();
-    for (what, bytes) in [
-        ("pictures at an address", elsewhere(&address)),
-        ("pictures in another file, by URL", elsewhere(&url)),
-        ("pictures in another file, by path", elsewhere(path)),
+    for (what, bytes, cause) in [
+        ("pictures at an address", elsewhere(&address), refused),
+        ("pictures in another file, by URL", elsewhere(&url), refused),
+        (
+            "pictures in another file, by path",
+            elsewhere(path),
+            refused,
+        ),
         (
             "a reference movie to an address",
             reference_movie(&address, false),
+            refused,
         ),
-        ("a reference movie to a file", reference_movie(&url, false)),
-        ("a license at an address", licensed(&address, true)),
+        (
+            "a reference movie to a file",
+            reference_movie(&url, false),
+            refused,
+        ),
+        (
+            "a license at an address",
+            licensed(&address, true),
+            MF_E_DRM_UNSUPPORTED,
+        ),
     ] {
         let file = Scratch::new(&bytes);
         let watch = Watch::new(&other.0);
@@ -590,6 +586,8 @@ fn no_mp4_makes_windows_open_another_file_or_address() {
         if outcome == Outcome::ShowedAFrame || visits != 0 || opened {
             followed.push(what);
         }
+        let expected = (Outcome::Failed(4, cause), cause == MF_E_DRM_UNSUPPORTED);
+        assert_eq!((outcome, taken), expected, "{what}");
     }
     assert_eq!(followed, [""; 0], "Windows left the file");
 }

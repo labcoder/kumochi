@@ -51,4 +51,4 @@ jobs:
           cp -R "${fonts[0]}" examples/gallery/
           cargo test -p nsh-platform-windows --locked --lib -- --ignored --nocapture --test-threads 1 \
             native::video::open_file 2>&1 | tee "$RUNNER_TEMP/video.log"
-          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/video.log"
+          grep -q '^test result: ok\. 3 passed; 0 failed' "$RUNNER_TEMP/video.log"

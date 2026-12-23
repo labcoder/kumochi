@@ -53,10 +53,14 @@ impl Source {
     /// Has `engine`, made with this source's reader, load the file. The name is no address, so a
     /// relative one in the file has nothing to resolve against.
     pub(super) fn load(&self, engine: &IMFMediaEngine) -> Result<()> {
-        let engine = engine.cast::<IMFMediaEngineEx>()?;
-        // SAFETY: a call on a live engine with a live stream, which it takes a reference to.
-        unsafe { engine.SetSourceFromByteStream(&self.bytes, &BSTR::from("video.mp4")) }
+        give(engine, &self.bytes)
     }
+}
+
+fn give(engine: &IMFMediaEngine, bytes: &IMFByteStream) -> Result<()> {
+    let engine = engine.cast::<IMFMediaEngineEx>()?;
+    // SAFETY: a call on a live engine with a live stream, which it takes a reference to.
+    unsafe { engine.SetSourceFromByteStream(bytes, &BSTR::from("video.mp4")) }
 }
 
 /// `file` as Media Foundation reads one, typed as an MP4, while it is `open`.
@@ -74,10 +78,9 @@ fn bytes(mf: Mf, file: &VideoFile, open: Arc<AtomicBool>) -> Result<IMFByteStrea
     Ok(bytes)
 }
 
-/// Reads the file with the reader registered for MP4s. Left alone, the engine offers a file that
-/// reader refuses to every other one on the machine, and some of those fetch what a file names. So
-/// the stream gives its bytes only from here until the MP4 reader refuses them, whatever the
-/// engine tries next.
+/// Reads the file with the reader registered for MP4s. The engine offers a file that reader refuses
+/// to every other one on the machine, and some of those fetch what a file names. So the stream
+/// gives its bytes only from here until the MP4 reader refuses them, and the others get none.
 #[implement(IMFMediaEngineExtension)]
 struct Mp4Reader {
     resolver: IMFSourceResolver,
