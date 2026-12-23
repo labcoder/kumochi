@@ -21,6 +21,7 @@ use crate::ui::motion::{KumoTravel, between};
 use crate::ui::theme::{Backdrop, Look, Size};
 
 mod away;
+pub(crate) use away::Sheet;
 #[cfg(all(test, windows))]
 mod mounted_tests;
 mod puffs;
@@ -216,13 +217,24 @@ const TRAIL_FADE: f32 = 24.0;
 /// Kumo as he rests on the open peek, which is what a press can take; none where the peek isn't
 /// open or has no room for him.
 pub(crate) fn pull_body(geometry: DockGeometry) -> Option<Body> {
-    if !geometry.peek_open() {
-        return None;
-    }
-    let open = (1.0, 0.0);
+    body_at(geometry.peek_open().then_some(geometry)?, 1.0)
+}
+
+/// Kumo as he goes into the bar of a closed dock; none while the panel or a preview shows.
+pub(crate) fn bar_body(geometry: DockGeometry) -> Option<Body> {
+    let closed = geometry.visibility.is_some()
+        && !geometry.peek_open()
+        && geometry.panel.is_none()
+        && geometry.preview.is_none();
+    body_at(closed.then_some(geometry)?, 0.0)
+}
+
+/// Kumo `travel` of the way from the bar to the peek.
+fn body_at(geometry: DockGeometry, travel: f32) -> Option<Body> {
+    let step = (travel, 0.0);
     let place = DockPlacement::new(geometry, None, false)?.at(KumoTravel {
-        glass: open,
-        body: open,
+        glass: step,
+        body: step,
     });
     let scale = f64::from(geometry.scale);
     place.drawn().then(|| Body {

@@ -168,6 +168,15 @@ pub(crate) fn on_peek(
         }
         Some(placement.get()?.at(reveal.kumo_travel()))
     });
+    // He outlives the peek he left, so what draws him does too.
+    let away = signal(false);
+    let told: Rc<dyn Fn(bool)> = Rc::new(move |is| {
+        if away.get_untracked() != is {
+            away.set(is);
+        }
+    });
+    pulls.watch_away(&told);
+    cleanup(move || drop(told));
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
     let program = move || {
@@ -216,7 +225,7 @@ pub(crate) fn on_peek(
         )
         .into_element(),
         when(
-            move || place.with(Option::is_some),
+            move || place.with(Option::is_some) || away.get(),
             move || {
                 mounted(
                     facts,
@@ -255,7 +264,10 @@ fn mounted(
     let compiles = program.is_some();
     let plain_only = signal(false);
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
-    let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
+    let lifted = signal(None::<Off>);
+    let fits = computed(move || {
+        lifted.with(Option::is_some) || place.with(|place| place.is_some_and(Place::drawn))
+    });
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
     let read = move || {
         let mut input = Input::new(
@@ -269,7 +281,6 @@ fn mounted(
         }
         input
     };
-    let lifted = signal(None);
     let (words, mood) = staged(
         read,
         start,
