@@ -1211,6 +1211,99 @@ fn a_ready_gpu_voice_that_gives_way_fails_without_a_reload() {
     assert!(!installer.ready(gpu));
 }
 
+/// The GPU voice installed and asked to load at start, and that ask.
+fn gpu_loading() -> (Installer, u64) {
+    let (installer, startup) = Installer::start(
+        [
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Installed,
+            Durable::Absent,
+        ],
+        [Ok(false), Ok(false), Ok(true), Ok(false)],
+        [true; VoicePart::COUNT],
+        &[],
+        true,
+    );
+    let [Effect::Load { ask, .. }] = startup[..] else {
+        panic!("one load: {startup:?}");
+    };
+    (installer, ask)
+}
+
+fn asked(effects: &[Effect]) -> u64 {
+    let [
+        Effect::Load {
+            part: VoicePart::SpokenRepliesGpu,
+            ask,
+        },
+    ] = effects[..]
+    else {
+        panic!("one GPU load: {effects:?}");
+    };
+    ask
+}
+
+#[test]
+fn a_gpu_voice_the_card_has_no_room_for_is_asked_for_again() {
+    let gpu = VoicePart::SpokenRepliesGpu;
+    let (mut installer, mut ask) = gpu_loading();
+    assert_eq!(installer.reload_gpu(), [], "a load is under way");
+    for _ in 0..3 {
+        assert_eq!(installer.reported(gpu, report(ask, LoadEvent::NoRoom)), []);
+        assert!(!installer.ready(gpu));
+        ask = asked(&installer.reload_gpu());
+    }
+    installer.reported(gpu, report(ask, LoadEvent::Loaded));
+    assert!(installer.ready(gpu));
+    assert_eq!(installer.reload_gpu(), [], "it's loaded");
+
+    assert_eq!(installer.reported(gpu, report(ask, LoadEvent::NoRoom)), []);
+    assert!(!installer.ready(gpu), "a quiet voice gave way");
+    asked(&installer.reload_gpu());
+}
+
+/// A reload that had no room is given back, but no other refusal earns one.
+#[test]
+fn a_refused_reload_leaves_the_one_reload_unused() {
+    let gpu = VoicePart::SpokenRepliesGpu;
+    let (mut installer, ask) = gpu_loading();
+    installer.reported(gpu, report(ask, LoadEvent::Loaded));
+    let ask = asked(&installer.reported(gpu, report(ask, LoadEvent::Lost)));
+    installer.reported(gpu, report(ask, LoadEvent::NoRoom));
+
+    let ask = asked(&installer.reload_gpu());
+    installer.reported(gpu, report(ask, LoadEvent::Loaded));
+    let ask = asked(&installer.reported(gpu, report(ask, LoadEvent::Lost)));
+    installer.reported(gpu, report(ask, LoadEvent::Loaded));
+    installer.reported(gpu, report(ask, LoadEvent::NoRoom));
+    let ask = asked(&installer.reload_gpu());
+    installer.reported(gpu, report(ask, LoadEvent::NoRoom));
+    let ask = asked(&installer.reload_gpu());
+    installer.reported(gpu, report(ask, LoadEvent::Loaded));
+    assert_eq!(installer.reported(gpu, report(ask, LoadEvent::Lost)), []);
+    assert_eq!(installer.reload_gpu(), [], "off after a second loss");
+}
+
+#[test]
+fn a_fresh_gpu_install_is_kept_when_the_card_has_no_room() {
+    let gpu = VoicePart::SpokenRepliesGpu;
+    let mut installer = fresh();
+    assert_eq!(installer.install(gpu), [fetch(gpu, 5)]);
+    assert_eq!(installer.fetched(gpu, 5, Ok(())), [load(gpu, 5)]);
+    assert_eq!(
+        installer.reported(gpu, report(5, LoadEvent::NoRoom)),
+        [Effect::Activate {
+            part: gpu,
+            token: 5
+        }]
+    );
+    assert_eq!(installer.reload_gpu(), [], "not on record yet");
+    assert_eq!(installer.activated(gpu, 5, Ok(())), []);
+    assert!(!installer.ready(gpu));
+    asked(&installer.reload_gpu());
+}
+
 #[test]
 fn cancel_sends_every_install_back_to_where_it_was() {
     let mut installer = fresh();

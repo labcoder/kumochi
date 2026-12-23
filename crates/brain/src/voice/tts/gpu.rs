@@ -98,9 +98,7 @@ pub(super) fn frames<'a>(
                     );
                 }
                 Ok(Spoken::Done(end)) => {
-                    if speech.low_memory() {
-                        voice.give_way_when_idle();
-                    }
+                    voice.give_way_when_idle(speech);
                     match end {
                         End::Spoken if !silent => active = None,
                         End::Capped => return Some(Err(TtsError::TooLong)),

@@ -18,8 +18,10 @@ pub(crate) mod tts;
 pub(crate) enum LoadEvent {
     /// Loaded and warmed up, and still the newest ask when it finished.
     Loaded,
-    /// The load failed, or a loaded GPU voice gave way to low memory.
+    /// The load failed, or a loaded GPU voice gave way at its own memory budget.
     Failed,
+    /// The graphics card had no room: the load never started, or a loaded voice gave way.
+    NoRoom,
     /// It finished after a newer ask or its unload, so it was freed unused.
     Discarded,
     /// Its model is freed, or the owner never had it.

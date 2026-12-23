@@ -1056,6 +1056,80 @@ async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
     assert_eq!(play, Some((line, SpokenLanguage::Spanish)));
 }
 
+/// A reply asks once, at its first sentence, even if that load is refused before it ends.
+#[tokio::test]
+async fn each_reply_asks_again_for_a_gpu_voice_the_card_had_no_room_for() {
+    use crate::coordinator::Effect as Said;
+    use crate::voice::gpu::Gpu;
+    use crate::voice::gpu::tests::{Command, resident};
+    use crate::voice::installer::{Durable, Installer};
+    use kumochi_protocol::message::{Content, RunId, SegmentId};
+
+    let part = VoicePart::SpokenRepliesGpu;
+    let scratch = Scratch::new("voice-gpu-no-room");
+    seed_voice_settings(&scratch, "talk_back = true");
+    let mut brain = test_support::brain(&scratch, "");
+    let tts = TtsHandle::spawn_with(
+        tokio::runtime::Handle::current(),
+        Reports::new().0,
+        |_: &Path| Ok(Silence),
+    )
+    .expect("the owner thread starts");
+    let rig = crate::supervise::fixture::start();
+    let (commands, mut asked) = mpsc::unbounded_channel();
+    let voice = resident(&rig, &commands);
+    brain.attach_voice(
+        PathBuf::new(),
+        &[],
+        (None, Some(tts), Some(Gpu::fixture(commands, voice)), None),
+        std::array::from_fn(|_| Reports::new().1),
+        held_fetch().0,
+    );
+    let (absent, installed) = (Durable::Absent, Durable::Installed);
+    let (started, effects) = Installer::start(
+        [absent, absent, installed, absent],
+        [Ok(true); VoicePart::COUNT],
+        [false, true, true, false],
+        &[],
+        false,
+    );
+    brain
+        .voice_op(
+            |current| {
+                *current = started;
+                effects
+            },
+            None,
+        )
+        .expect("the GPU voice loads");
+    let Ok(Command::Load(_, mut ask)) = asked.try_recv() else {
+        panic!("the start asks for one load");
+    };
+    for (run, segment) in [(1, 0), (1, 1), (2, 0), (2, 1)] {
+        let event = LoadEvent::NoRoom;
+        let refused = Event::Report(part, LoadReport { ask, event });
+        brain.voice_event(refused, None).expect("reported");
+        brain.speech(Said::Speak {
+            run: RunId(run),
+            segment: SegmentId(segment),
+            rate: 24_000,
+            text: Content::from("Hello.".to_owned()),
+            language: SpokenLanguage::English,
+        });
+        let next = match asked.try_recv() {
+            Ok(Command::Load(_, next)) => Some(next),
+            _ => None,
+        };
+        assert_eq!(
+            next.is_some(),
+            segment == 0,
+            "run {run}, sentence {segment}"
+        );
+        ask = next.unwrap_or(ask);
+    }
+    rig.actor.abort();
+}
+
 #[tokio::test]
 async fn ready_spoken_replies_speak_only_once_talk_back_is_on() {
     let scratch = Scratch::new("voice-talk-back");

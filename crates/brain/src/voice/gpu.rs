@@ -7,16 +7,18 @@ use kumochi_protocol::message::SpokenLanguage;
 use tokio::sync::watch;
 
 use super::LoadEvent;
-use super::resident::{Owner, Worker};
+use super::resident::{Owner, Worker, free};
 use crate::platform::Job;
 use crate::supervise::Generation;
-use crate::voice_gpu::{GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech};
+use crate::voice_gpu::{
+    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech, memory,
+};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-/// How long the voice stays loaded after a Speak that ended short of GPU memory, so the rest of its
-/// answer can still be spoken [guess].
+/// How long the voice stays quiet after a Speak before it may give way to a full card, so the rest of
+/// its answer can still be spoken [guess].
 // shortcut: a longer pause inside an answer ends its speech; have the coordinator report a reply's
 // end if that happens in practice.
 const GIVE_WAY_AFTER: Duration = Duration::from_secs(10);
@@ -61,24 +63,41 @@ impl Resident {
         self.voice.speak_prepared(seq, language, text)
     }
 
-    /// Unloads the voice, with no automatic reload, unless another Speak starts first. That
-    /// Speak's own end decides again.
-    pub(crate) fn give_way_when_idle(self: &Arc<Self>) {
-        let next = self.admission().next;
+    /// Unloads the voice if the card is short of memory once it has been quiet, unless another Speak
+    /// starts first. That Speak's own end decides again. If the card can't be read, what `ended` says
+    /// of the worker's own budget decides.
+    pub(crate) fn give_way_when_idle(self: &Arc<Self>, ended: &Speech) {
+        let at_budget = ended.low_memory();
+        if self.card.is_none() && !at_budget {
+            return;
+        }
+        let (next, card) = (self.admission().next, self.card);
         let resident = Arc::downgrade(self);
         drop(tokio::spawn(async move {
             tokio::time::sleep(GIVE_WAY_AFTER).await;
+            if !resident.upgrade().is_some_and(|voice| voice.quiet(next)) {
+                return;
+            }
+            let event = match free(card).await {
+                Some(free) if memory::short(free) => LoadEvent::NoRoom,
+                None if at_budget => LoadEvent::Failed,
+                _ => return,
+            };
             if let Some(resident) = resident.upgrade() {
-                resident.give_way(next);
+                resident.give_way(next, event);
             }
         }));
     }
 
-    /// Unloads the voice if the Speak numbered `next` hasn't started.
-    fn give_way(&self, next: u64) {
+    fn quiet(&self, next: u64) -> bool {
+        self.admission().next == next
+    }
+
+    /// Unloads the voice as `event` if the Speak numbered `next` hasn't started.
+    fn give_way(&self, next: u64, event: LoadEvent) {
         let admission = self.admission();
         if admission.next == next {
-            self.end(admission, LoadEvent::Failed);
+            self.end(admission, event);
         }
     }
 }

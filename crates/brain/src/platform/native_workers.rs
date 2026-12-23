@@ -126,8 +126,14 @@ fn start_voice(
     let (tts_reports, tts_heard) = Reports::new();
     let windows_x64 = cfg!(all(windows, target_arch = "x86_64"));
     let (supertonic_reports, supertonic_heard) = Reports::new();
-    let supertonic = (SUPERTONIC_ENABLED && windows_x64)
-        .then(|| Supertonic::start(exe.to_path_buf(), Arc::clone(jobs), supertonic_reports));
+    let supertonic = (SUPERTONIC_ENABLED && windows_x64).then(|| {
+        Supertonic::start(
+            exe.to_path_buf(),
+            Arc::clone(jobs),
+            supertonic_reports,
+            None,
+        )
+    });
     let tts = TtsHandle::spawn(runtime, tts_reports)
         .inspect_err(|error| {
             tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");
@@ -140,8 +146,14 @@ fn start_voice(
     }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
     let (gpu_reports, gpu_heard) = Reports::new();
-    let gpu = (GPU_VOICE_ENABLED && windows_x64)
-        .then(|| voice::gpu::Gpu::start(exe.to_path_buf(), Arc::clone(jobs), gpu_reports));
+    let gpu = (GPU_VOICE_ENABLED && windows_x64).then(|| {
+        voice::gpu::Gpu::start(
+            exe.to_path_buf(),
+            Arc::clone(jobs),
+            gpu_reports,
+            Some(crate::platform::free_card_memory),
+        )
+    });
     brain.attach_voice(
         models,
         stuck,

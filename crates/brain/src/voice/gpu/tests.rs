@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use kumochi_protocol::message::{
@@ -14,9 +15,12 @@ use crate::coordinator::{Effect, speaking};
 use crate::platform::voice_wire::{SpeakFailure, VoiceReply, VoiceRequest};
 use crate::runtime::tts_input;
 use crate::supervise::fixture;
+#[cfg(windows)]
+use crate::voice::LoadReport;
 use crate::voice::Reports;
 use crate::voice::pump::Pump;
-use crate::voice::resident::{Command, retire, track_loss};
+pub(crate) use crate::voice::resident::Command;
+use crate::voice::resident::{Card, retire, track_loss};
 use crate::voice::tts::{Engine, OPENING, TtsError, TtsEvent, TtsHandle};
 use crate::voice_gpu::{End, supervisor::GpuVoice};
 
@@ -32,6 +36,82 @@ impl Engine for Cpu {
     }
 }
 
+/// A worker that starts and then can't load, so a test sees whether a load got as far as one.
+#[cfg(windows)]
+struct Started;
+
+#[cfg(windows)]
+impl Worker for Started {
+    const NAME: &'static str = "started";
+
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    fn load(
+        &self,
+        _: PathBuf,
+    ) -> impl Future<Output = Result<(u32, Generation), LoadEvent>> + Send {
+        std::future::ready(Err(LoadEvent::Discarded))
+    }
+
+    fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        watch::channel(None).1
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_load_starts_a_worker_only_if_the_card_has_room() {
+    const NEED: u64 = (2 << 30) + (256 << 20);
+    let full: Card = || Some(NEED - 1);
+    let room: Card = || Some(NEED);
+    let unread: Card = || None;
+    for (card, event) in [
+        (Some(full), LoadEvent::NoRoom),
+        (Some(room), LoadEvent::Discarded),
+        (Some(unread), LoadEvent::Discarded),
+        (None, LoadEvent::Discarded),
+    ] {
+        let (reports, mut heard) = Reports::new();
+        let jobs = Arc::new(Job::new().expect("a job"));
+        let owner = Owner::<Started>::start(PathBuf::new(), jobs, reports, card);
+        owner.load(PathBuf::new(), 7);
+        let report = timeout(WAIT, heard.recv()).await.expect("an answer");
+        assert_eq!(report, Some(LoadReport { ask: 7, event }));
+    }
+}
+
+/// Nothing waits for a reading that hangs: there's no voice yet, so replies take the CPU, and the
+/// load goes on in the end as if the card couldn't be read.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_card_that_never_answers_holds_up_only_its_load() {
+    static RELEASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let held = RELEASE.lock().await;
+    let hangs: Card = || {
+        drop(RELEASE.blocking_lock());
+        Some(0)
+    };
+    let (reports, mut heard) = Reports::new();
+    let jobs = Arc::new(Job::new().expect("a job"));
+    let owner = Owner::<Started>::start(PathBuf::new(), jobs, reports, Some(hangs));
+    owner.load(PathBuf::new(), 7);
+    assert!(owner.voice().ready().is_none());
+    assert!(
+        timeout(Duration::from_millis(50), heard.recv())
+            .await
+            .is_err()
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::time::resume();
+    let event = LoadEvent::Discarded;
+    let report = timeout(WAIT, heard.recv()).await.expect("an answer");
+    assert_eq!(report, Some(LoadReport { ask: 7, event }));
+    drop(held);
+}
+
 #[test]
 fn pressure_refusals_are_not_automatic_retries() {
     for error in [
@@ -43,9 +123,18 @@ fn pressure_refusals_are_not_automatic_retries() {
     }
 }
 
-fn resident(
+/// A loaded voice on a card that can't be read.
+pub(crate) fn resident(
     rig: &fixture::Rig<GpuVoice>,
     commands: &mpsc::UnboundedSender<Command>,
+) -> Arc<Resident> {
+    resident_on(rig, commands, None)
+}
+
+fn resident_on(
+    rig: &fixture::Rig<GpuVoice>,
+    commands: &mpsc::UnboundedSender<Command>,
+    card: Option<Card>,
 ) -> Arc<Resident> {
     let voice = GpuVoiceHandle::fixture(rig);
     Arc::new(Resident {
@@ -55,6 +144,7 @@ fn resident(
         voice,
         loaded: Generation(0),
         admission: Mutex::default(),
+        card,
         commands: commands.downgrade(),
     })
 }
@@ -587,17 +677,33 @@ async fn a_gpu_voice_that_falls_behind_is_never_heard() {
     }
 }
 
-/// Each case is the memory reading at the end of each Speak, and whether the voice then unloads.
+/// Each case is the whole card's free memory, whether the worker was at its own budget at the end of
+/// each Speak, and how the voice then unloads. The worker's word counts only if the card can't be
+/// read.
 #[tokio::test]
 async fn a_voice_short_of_memory_unloads_once_its_reply_goes_quiet() {
-    for (readings, unloads) in [
-        (&[true][..], true),
-        (&[false][..], false),
-        (&[true, false][..], false),
+    const FLOOR: u64 = 256 << 20;
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let short: Card = || {
+        READS.fetch_add(1, Ordering::Relaxed);
+        Some(FLOOR - 1)
+    };
+    let enough: Card = || Some(FLOOR);
+    let unread: Card = || None;
+    for (card, readings, unloads) in [
+        (Some(short), &[false][..], Some(LoadEvent::NoRoom)),
+        (Some(short), &[false, false][..], Some(LoadEvent::NoRoom)),
+        (Some(enough), &[false][..], None),
+        (Some(enough), &[true][..], None),
+        (Some(unread), &[true][..], Some(LoadEvent::Failed)),
+        (Some(unread), &[false][..], None),
+        (None, &[true][..], Some(LoadEvent::Failed)),
+        (None, &[false][..], None),
+        (None, &[true, false][..], None),
     ] {
         let mut rig = fixture::start::<GpuVoice>();
         let (commands, mut events) = mpsc::unbounded_channel();
-        let ready = resident(&rig, &commands);
+        let ready = resident_on(&rig, &commands, card);
         let mut pump = pump().await;
         let run = RunId(1);
         for (segment, &low_memory) in (0..).zip(readings) {
@@ -635,15 +741,15 @@ async fn a_voice_short_of_memory_unloads_once_its_reply_goes_quiet() {
         tokio::time::pause();
         let told = timeout(2 * GIVE_WAY_AFTER, events.recv()).await;
         tokio::time::resume();
-        assert_eq!(
-            matches!(told, Ok(Some(Command::Stop(11, LoadEvent::Failed)))),
-            unloads,
-            "{readings:?}"
-        );
-        assert_eq!(told.is_err(), !unloads, "{readings:?}");
-        assert_eq!(ready.usable(), !unloads, "{readings:?}");
+        let told = told.ok().flatten().map(|command| match command {
+            Command::Stop(11, event) => event,
+            _ => panic!("only its own voice is stopped"),
+        });
+        assert_eq!(told, unloads, "{readings:?}");
+        assert_eq!(ready.usable(), unloads.is_none(), "{readings:?}");
         rig.actor.abort();
     }
+    assert_eq!(READS.load(Ordering::Relaxed), 2, "one read a quiet voice");
 }
 
 /// Only the first PCM is timed tightly: a later gap is waited out, and a failure after it ends the
@@ -819,16 +925,16 @@ async fn a_speak_and_an_unload_never_both_win() {
     let speech = ready
         .speak(English, "First.".to_owned())
         .expect("the Speak wins");
-    ready.give_way(0);
+    ready.give_way(0, LoadEvent::NoRoom);
     assert!(ready.usable(), "the Speak that won keeps its voice");
     assert!(events.try_recv().is_err());
     let (_, request) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
     assert!(matches!(request, VoiceRequest::Speak { seq: 0, .. }));
 
-    ready.give_way(1);
+    ready.give_way(1, LoadEvent::NoRoom);
     assert!(matches!(
         events.try_recv(),
-        Ok(Command::Stop(11, LoadEvent::Failed))
+        Ok(Command::Stop(11, LoadEvent::NoRoom))
     ));
     assert_eq!(
         ready.speak(English, "Second.".to_owned()).err(),

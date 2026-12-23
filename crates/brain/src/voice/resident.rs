@@ -6,12 +6,32 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
 use crate::supervise::Generation;
+use crate::voice_gpu::memory;
+
+/// How long a load or an unload waits for the card's memory to be read, before it counts as
+/// unreadable [guess].
+const READ_LIMIT: Duration = Duration::from_secs(5);
+
+/// Reads the bytes free on the graphics card, whichever program uses the rest, or `None` if they
+/// can't be read. It blocks.
+pub(crate) type Card = fn() -> Option<u64>;
+
+pub(super) async fn free(card: Option<Card>) -> Option<u64> {
+    let reading = tokio::task::spawn_blocking(card?);
+    let read = tokio::time::timeout(READ_LIMIT, reading).await;
+    let free = read.ok().and_then(Result::ok).flatten();
+    if free.is_none() {
+        tracing::warn!("the graphics card's free memory couldn't be read");
+    }
+    free
+}
 
 /// The worker behind a voice.
 pub(crate) trait Worker: Send + Sync + Sized + 'static {
@@ -51,6 +71,7 @@ pub(crate) struct Resident<W> {
     pub(super) loaded: Generation,
     pub(super) ended: watch::Receiver<Option<Generation>>,
     pub(super) admission: Mutex<Admission>,
+    pub(super) card: Option<Card>,
     pub(super) commands: mpsc::WeakUnboundedSender<Command>,
 }
 
@@ -118,7 +139,14 @@ impl<W: Worker> Owner<W> {
         Self { commands, ready }
     }
 
-    pub(crate) fn start(exe: PathBuf, jobs: Arc<Job>, reports: Reports) -> Self {
+    /// Starts the owner with nothing loaded. With a `card`, a load that has no room there is
+    /// refused before a worker starts.
+    pub(crate) fn start(
+        exe: PathBuf,
+        jobs: Arc<Job>,
+        reports: Reports,
+        card: Option<Card>,
+    ) -> Self {
         let (commands, receive) = mpsc::unbounded_channel();
         let (ready, _) = watch::channel(None);
         drop(tokio::spawn(run(
@@ -128,6 +156,7 @@ impl<W: Worker> Owner<W> {
             receive,
             commands.downgrade(),
             ready.clone(),
+            card,
         )));
         Self { commands, ready }
     }
@@ -193,6 +222,7 @@ async fn run<W: Worker>(
     mut receive: mpsc::UnboundedReceiver<Command>,
     commands: mpsc::WeakUnboundedSender<Command>,
     ready: watch::Sender<Option<Arc<Resident<W>>>>,
+    card: Option<Card>,
 ) {
     let mut current = None;
     let mut unconfirmed = false;
@@ -212,6 +242,10 @@ async fn run<W: Worker>(
                 }
                 if unconfirmed {
                     reports.send(ask, LoadEvent::Unavailable);
+                    continue;
+                }
+                if free(card).await.is_some_and(|free| !memory::admits(free)) {
+                    reports.send(ask, LoadEvent::NoRoom);
                     continue;
                 }
                 let Ok(limit) = Job::limited(1).map(Arc::new) else {
@@ -241,6 +275,7 @@ async fn run<W: Worker>(
                             voice,
                             loaded,
                             admission: Mutex::default(),
+                            card,
                             commands: commands.clone(),
                         });
                         track_loss(&resident);
