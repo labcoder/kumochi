@@ -357,6 +357,12 @@ fn malformed_silent_line_hints_fail_open() {
     pacing.text(2, now);
     pacing.segment(SegmentId(0), 2, now);
     pacing.text(6, now);
+    let mut overlaps_segment = pacing.clone();
+    overlaps_segment.unsegmented(0..6, "é猫a");
+    assert_eq!(
+        (overlaps_segment.paced(), overlaps_segment.revealed()),
+        (false, 6)
+    );
     pacing.unsegmented(2..6, "é猫a");
     assert!(pacing.paced());
     let mut duplicate = pacing.clone();
@@ -382,6 +388,19 @@ fn malformed_silent_line_hints_fail_open() {
         copy.unsegmented(bad, "é猫a");
         assert_eq!((copy.paced(), copy.revealed()), (false, 6), "{why}");
     }
+}
+
+#[test]
+fn the_segment_cap_opens_the_received_text() {
+    use kumochi_protocol::message::MAX_SEGMENTS_PER_RUN;
+
+    let now = Instant::now();
+    let mut pacing = spoken(now);
+    pacing.segment(SegmentId(MAX_SEGMENTS_PER_RUN - 1), 10, now);
+    assert!(pacing.paced());
+    pacing.text(11, now);
+    pacing.segment(SegmentId(MAX_SEGMENTS_PER_RUN), 11, now);
+    assert_eq!((pacing.paced(), pacing.revealed()), (false, 11));
 }
 
 #[test]
@@ -706,6 +725,19 @@ mod ingress {
         }
         runs.frontier(level(Some(0), None), Instant::now());
         assert_eq!(shown(&runs), "Caf");
+        runs.apply_data(
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(1),
+                text_end: 5,
+            },
+            1,
+        );
+        runs.frontier(level_with(Some(1), Some(0), &[0]), Instant::now());
+        let shown = runs.shown().expect("the reply is shown");
+        assert!(shown.pacing.paced());
+        assert_eq!(shown.part(0).0, "Café");
+        assert_eq!(shown.unspoken(0).next(), Some(0..3));
     }
 
     #[test]
