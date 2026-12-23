@@ -1164,6 +1164,28 @@ fn up_and_down() -> KeyCapture {
     }))
 }
 
+fn offline_row(
+    show: impl Fn() -> bool + Copy + 'static,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+) -> impl IntoElement {
+    let offline = catalog().get(Text::MessageOffline);
+    view()
+        .flex_shrink_0()
+        .mx(inset)
+        .overflow_hidden()
+        .h(move || if show() { Length::Auto } else { px(0.0).into() })
+        .child(
+            crate::ui::text::body(move || {
+                if show() {
+                    offline.clone()
+                } else {
+                    String::new()
+                }
+            })
+            .accessibility_live_region(|| LiveRegion::Polite),
+        )
+}
+
 fn notice_rows(
     state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
@@ -1208,29 +1230,8 @@ fn notice_rows(
     effect(move || room.refused.set(refused.get()));
     let show_offline = move || shown.get() == Some(not_connected);
     let strings = catalog();
-    let offline = strings.get(Text::MessageOffline);
     (
-        view()
-            .flex_shrink_0()
-            .mx(inset)
-            .overflow_hidden()
-            .h(move || {
-                if show_offline() {
-                    Length::Auto
-                } else {
-                    px(0.0).into()
-                }
-            })
-            .child(
-                crate::ui::text::body(move || {
-                    if show_offline() {
-                        offline.clone()
-                    } else {
-                        String::new()
-                    }
-                })
-                .accessibility_live_region(|| LiveRegion::Polite),
-            ),
+        offline_row(show_offline, inset),
         text(move || {
             reminder.get().unwrap_or_else(|| {
                 (shown.get())

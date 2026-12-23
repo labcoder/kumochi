@@ -2571,7 +2571,7 @@ fn redock_steps(
                     Some(kumochi_shell_core::strings::Text::RenameEmpty),
                 ),
                 Redock::RefuseSend => {
-                    state.fixture_refuses(kumochi_shell_core::strings::Text::AttachChoose)
+                    state.fixture_refuses(kumochi_shell_core::strings::Text::AttachChoose);
                 }
                 Redock::ShowRecovery => {
                     chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);

@@ -942,6 +942,7 @@ pub(crate) fn content(
             .then(|| conversation.page.with(|p| p.card))
             .flatten()
     });
+    let raised = move || LIST_BOTTOM + f32::from(shares_footer()) * FLOATING_HEIGHT;
     let history = view()
         .flex_grow(1.0)
         .flex_shrink_0()
@@ -954,16 +955,7 @@ pub(crate) fn content(
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),
-            move || {
-                latest(list, move || {
-                    LIST_BOTTOM
-                        + if shares_footer() {
-                            FLOATING_HEIGHT
-                        } else {
-                            0.0
-                        }
-                })
-            },
+            move || latest(list, raised),
         ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
