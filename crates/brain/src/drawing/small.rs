@@ -13,8 +13,8 @@ use crate::dispatch::{DrawRecords, MAX_ARGS, validate_draw};
 
 const MAX_ITEMS: usize = 32;
 
-/// A local drawing refusal without argument or scene content.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+/// A local drawing refusal. Clash names are only formatted for the drawing model.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SmallError {
     #[error("Invalid drawing fields.")]
     Invalid,
@@ -36,8 +36,8 @@ pub enum SmallError {
     AmbiguousBox,
     #[error("More than one arrow has those endpoints.")]
     AmbiguousLink,
-    #[error("More than one diagram can take these links.")]
-    AmbiguousTarget,
+    #[error("These box names do not identify one diagram.")]
+    AmbiguousTarget(Vec<Text>),
     #[error("The diagram changed while this request was running.")]
     StaleTarget,
     #[error("Drawing is not ready.")]
@@ -48,11 +48,26 @@ pub enum SmallError {
     Record(#[from] CallError),
 }
 
+impl std::fmt::Debug for SmallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
 impl SmallError {
     pub(super) fn call_error(self) -> CallError {
         match self {
             Self::Record(error) => error,
             error => CallError::Small(Box::new(error)),
+        }
+    }
+
+    pub(super) fn tool_text(&self) -> String {
+        if let Self::AmbiguousTarget(names) = self {
+            let names = serde_json::to_string(names).expect("box names are JSON strings");
+            format!("These box names do not identify one diagram: {names}.")
+        } else {
+            self.to_string()
         }
     }
 }
@@ -375,15 +390,20 @@ pub(super) fn expand(
     new_name: &WireId,
     current: Option<&SceneState>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, Ok(current), Offer::Redraw)
+    expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw)
 }
 
 pub(super) fn create_or_add(
     raw: &[u8],
     new_name: &WireId,
-    current: Result<Option<&SceneState>, SmallError>,
+    current: Result<Vec<&SceneState>, SmallError>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, current, Offer::CreateAdd)
+    expand_inner(
+        raw,
+        new_name,
+        |links| diagram_for(&current?, links),
+        Offer::CreateAdd,
+    )
 }
 
 pub(super) fn screen_safe(raw: &[u8]) -> bool {
@@ -407,10 +427,10 @@ fn arguments(raw: &[u8], offer: Offer) -> Result<Args, SmallError> {
     Ok(args)
 }
 
-fn expand_inner(
+fn expand_inner<'a>(
     raw: &[u8],
     new_name: &WireId,
-    current: Result<Option<&SceneState>, SmallError>,
+    target: impl FnOnce(&[Link]) -> Result<Option<&'a SceneState>, SmallError>,
     offer: Offer,
 ) -> Result<Expansion, SmallError> {
     let Args {
@@ -432,13 +452,9 @@ fn expand_inner(
             if shapes.is_some() {
                 notes.push("Used links and skipped the shapes.");
             }
-            let (graph, begin, replace) = link_target(
-                new_name,
-                current?,
-                &alt,
-                redraw.then_some(&*links),
-                &mut ids,
-            )?;
+            let chosen = target(&links)?;
+            let (graph, begin, replace) =
+                link_target(new_name, chosen, &alt, redraw.then_some(&*links), &mut ids)?;
             (link_stages(graph, &links, &mut ids)?, begin, replace)
         }
         (None, Some(shapes)) if !redraw => (
@@ -483,6 +499,61 @@ fn expand_inner(
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
     json!({"v":1,"scene":name,"surface":"overlay","alt":alt,"others":others})
+}
+
+fn diagram_for<'a>(
+    diagrams: &[&'a SceneState],
+    links: &[Link],
+) -> Result<Option<&'a SceneState>, SmallError> {
+    let names: Vec<_> = diagrams.iter().map(|diagram| box_names(diagram)).collect();
+    let known: BTreeMap<_, _> = links
+        .iter()
+        .flat_map(|link| std::iter::once(&link.from).chain(link.to.as_ref()))
+        .map(|name| (name.as_str(), name))
+        .filter(|(name, _)| names.iter().any(|boxes| boxes.contains(name)))
+        .collect();
+
+    if known.is_empty() {
+        return if let [only] = diagrams
+            && matches!(links, [link] if link.to.is_none())
+        {
+            Ok(Some(only))
+        } else {
+            Ok(None)
+        };
+    }
+    let mut matches = diagrams
+        .iter()
+        .zip(&names)
+        .filter(|(_, boxes)| known.keys().all(|name| boxes.contains(name)));
+    match (matches.next(), matches.next()) {
+        (Some((&diagram, _)), None) => Ok(Some(diagram)),
+        _ => Err(SmallError::AmbiguousTarget(
+            known.into_values().cloned().collect(),
+        )),
+    }
+}
+
+fn box_names(scene: &SceneState) -> BTreeSet<&str> {
+    let mut boxes = BTreeMap::new();
+    for event in scene.recovery_log() {
+        if let SceneEvent::Step { revision, step } = event
+            && scene.step(revision - 1).is_some()
+        {
+            boxes.extend(step.put.iter().filter_map(|op| match op {
+                Op::Node(node) if node.parent.is_none() && scene.handle(&node.id).is_some() => {
+                    Some((&node.id, node.label.as_str()))
+                }
+                _ => None,
+            }));
+            for change in &*step.set {
+                if let (Some(name), Some(label)) = (boxes.get_mut(&change.target), &change.label) {
+                    *name = label.as_str();
+                }
+            }
+        }
+    }
+    boxes.into_values().collect()
 }
 
 fn link_target<'a>(

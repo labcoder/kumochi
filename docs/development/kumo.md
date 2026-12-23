@@ -205,12 +205,16 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
   window outlives a peek that closes, and he then flies into the bar. The label for the window under
   him hangs below his floor in the same window.
-- **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
-  the peek, or his window or the puffs' sheet is still open (`KumoPull::away`), and refuses a pull while a capture may
-  still take a frame or its windows aren't restored.
-- shortcut: he and his label keep the size in pixels that the dock's display gave them, he can't be
-  picked up from another app's window yet, and captures are refused for as long as he sits
-  there. All three are settled before the switch goes on.
+- **Captures.** Sitting on another app's window he is left out of a capture: `Slot::Kumo` covers his
+  window, hidden or shown, and a capture that can't find or cover it is refused. Windows drops a
+  window's exclusion as it hides, so one hidden under a capture stays hidden until that is over
+  (`stand_kumo`), and then stands where he belongs by then (`seat::uncovered`). The pump also
+  refuses one while he is in the hand, settling or flying home, while the puffs' sheet is open, and
+  while his window is open with nobody seated or he sits with none (`KumoPull::blocks_capture`). It
+  refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
+  window opens under one.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, and he can't
+  be picked up from another app's window yet. Both are settled before the switch goes on.
 
 ## The label
 

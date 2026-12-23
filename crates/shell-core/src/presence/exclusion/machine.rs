@@ -23,7 +23,7 @@ pub(super) const LIFETIME: Duration = Duration::from_secs(3);
 /// The four calls answer at once and aren't timed; a surface opened after the grant has no bound but
 /// the lease's lifetime.
 pub(super) const BOUND: Duration = Duration::from_millis(250);
-const SLOTS: [Slot; 8] = [
+const SLOTS: [Slot; 9] = [
     Slot::Dock,
     Slot::Proxy,
     Slot::Status,
@@ -32,6 +32,7 @@ const SLOTS: [Slot; 8] = [
     Slot::Settings,
     Slot::Drawing,
     Slot::Onboarding,
+    Slot::Kumo,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub enum Slot {
     Settings,
     Drawing,
     Onboarding,
+    /// Kumo's own window, off his dock.
+    Kumo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +157,7 @@ pub struct ExclusionLease<R> {
     deadline: Instant,
     stage: Stage,
     serial: u64,
-    slots: [Bound<R>; 8],
+    slots: [Bound<R>; 9],
 }
 
 impl<R> ExclusionLease<R> {

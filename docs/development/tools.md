@@ -140,8 +140,14 @@ flowchart TD
 `draw { records }` offers the scene v1 2D contract, with a 16 KiB complete-argument ceiling.
 The provider description comes from `crates/brain/prompts/draw.md`. It tells the model to call
 `draw` in the same answer when the user asks for a drawing, diagram, chart, graph or overlay,
-to mark the screen only when asked or when the answer can't be followed without it, and to
-describe only the direction and positions its records set: an overlay diagram flows right
+and without being asked when seeing it makes the answer clearer than hearing it, though steps
+the user carries out themselves stay in words unless they ask for a drawing. It marks the
+screen when asked, and unasked when finding something is part of the answer, never when the
+user can already see it and only needs it named, read, checked, explained or rewritten. Asked
+what is wrong, it checks the picture first, then names the cause, marks each piece of evidence
+in its own step and ends with the exact fix. Whether to answer, mark or draw is decided in the
+model's own reply from this text; nothing in the brain routes it. The description also tells
+the model to describe only the direction and positions its records set: an overlay diagram flows right
 unless `dir` is down, a nested diagram takes its nearest declared `dir`, and a Mermaid
 flowchart flows down unless its header says LR, RL or BT. Nodes put in a step without their
 edges share one rank, so they stack across the flow and stay there when a later step joins
@@ -191,10 +197,20 @@ are ignored; when both lists contain items, links win and the result says so. Ad
 already in the diagram writes nothing. A text shape merges only with one identical shape label
 at the same position.
 
-Links use the unique eligible same-thread overlay from the same local server, if any. Admission
-checks the target set and revisions captured by the build. Ambiguous or stale targets are refused.
+Links with no matching box names start a new drawing. A lone new box joins the only eligible
+diagram when there is one. Exact matches to live box names must all fit a single same-thread
+diagram from the same local server. If the names span diagrams or leave a tie, the tool explains
+which matched names need clarification. Admission still checks the target set and revisions
+captured by the build; stale targets are refused.
 New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
 New overlays require room without evicting another drawing. Shapes create a separate overlay.
+Compact writes do not release an earlier cloud redraw's original before its successor paints.
+At the four-drawing limit the tool asks the person to make room, not the model to retry. If a
+later compact call in the same round was busy, its round result says an earlier one worked only
+after that drawing was confirmed.
+A refusal can reveal that something is taking up room, not whose drawing it is or what it contains.
+A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
+captured targets. Closing the waiting run or withdrawing its build drops the unexpanded call.
 The offer and active parser do not accept `redraw`. Omission never removes anything, and the model
 is instructed to say it cannot remove existing objects. The dormant replacement planner is
 exercised in tests only. Native history pairs the original compact call with its own result.

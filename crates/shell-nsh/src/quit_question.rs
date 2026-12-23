@@ -8,7 +8,7 @@ use async_channel::Sender;
 use kumochi_shell_core::strings::Text;
 use nsh_base::{checkbox, theme};
 use nsh_core::JsonValue;
-use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
+use nsh_core::desktop::{WindowAttributes, WindowKind, WindowLevel, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
     ComponentBuilder, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect,
@@ -34,7 +34,8 @@ enum Status {
     Closing,
 }
 
-/// The question's frame: fixed in size, its close press and Escape answered as Cancel.
+/// The question's frame: fixed in size, its close press and Escape answered as Cancel, and at the
+/// dock's level, so the open dock doesn't cover it.
 pub(super) fn attributes() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
     attributes.title = Some(catalog().with_app(Text::QuitQuestion));
@@ -42,6 +43,7 @@ pub(super) fn attributes() -> WindowAttributes {
     attributes.minimizable = Some(false);
     attributes.close_on_press = Some(false);
     attributes.close_on_escape = Some(false);
+    attributes.level = Some(WindowLevel::AboveDock);
     attributes
 }
 

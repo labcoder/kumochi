@@ -29,7 +29,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native"] }
 # NativeShell v0.9.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
 # The Windows shader renderer opts into recovery paired with the carried wgpu-core.
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["dx12-shader-recovery"] }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["dx12-shader-recovery", "video"] }
 # The macOS backend, for shell-nsh's tests only until the Mac app is wired; its remote-loading code
 # has no features to turn off, so nothing may grant the UI a network host (shell-nsh.md).
 nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["shader"] }

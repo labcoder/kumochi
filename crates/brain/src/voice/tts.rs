@@ -52,6 +52,9 @@ pub(crate) enum TtsError {
     NonFinite,
     #[error("the speech is longer than 30 seconds")]
     TooLong,
+    /// The reply's GPU voice failed after some of the reply was heard. No other voice may finish it.
+    #[error("the reply's GPU voice failed")]
+    GpuVoice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,8 +380,11 @@ impl Owner {
         if self.moved(mine) {
             return;
         }
-        if speak.text.is_empty() || speak.text.len() > MAX_SAY_BYTES || speak.text.contains('\0') {
-            self.deliver(&speak.out, mine, failed(speak.segment, TtsError::Text));
+        let failure = if speak.text.is_empty()
+            || speak.text.len() > MAX_SAY_BYTES
+            || speak.text.contains('\0')
+        {
+            Some(TtsError::Text)
         } else if let Some(voice) = &speak.gpu {
             let text = crate::voice_gpu::text::english(&speak.text);
             let runtime = self.runtime.clone();
@@ -390,23 +396,30 @@ impl Owner {
                 runtime.clone(),
                 self.generation.clone(),
             );
-            self.synthesize(speak, (voice.rate, 1.0), stream);
+            let failure = self.synthesize(speak, (voice.rate, 1.0), stream);
+            if failure.is_some() {
+                voice.lost();
+            }
+            failure
         } else {
             match engine.stream(&speak.text) {
                 Ok(stream) => self.synthesize(speak, engine.format(), stream),
-                Err(error) => {
-                    self.deliver(&speak.out, mine, failed(speak.segment, error));
-                }
+                Err(error) => Some(error),
             }
+        };
+        if let Some(error) = failure {
+            self.deliver(&speak.out, mine, failed(speak.segment, error));
         }
     }
 
+    /// Speaks `stream` and says how it failed, which the caller delivers. A Speak that was stopped
+    /// didn't fail.
     fn synthesize(
         &mut self,
         speak: &Speak,
         (source_rate, gain): (u32, f32),
         mut stream: impl Iterator<Item = Result<Vec<f32>, TtsError>>,
-    ) {
+    ) -> Option<TtsError> {
         let Speak {
             segment,
             generation: mine,
@@ -420,11 +433,11 @@ impl Owner {
         let (mut total, mut audio) = (0usize, Vec::new());
         loop {
             if self.moved(mine) || out.is_closed() {
-                return;
+                return None;
             }
             let frame = stream.next();
-            if self.moved(mine) {
-                return;
+            if self.moved(mine) || out.is_closed() {
+                return None;
             }
             audio.clear();
             let ended = match frame {
@@ -436,14 +449,8 @@ impl Owner {
                     resampler.push(&frame, &mut audio);
                     false
                 }
-                Some(Ok(_)) => {
-                    self.deliver(out, mine, failed(segment, TtsError::NonFinite));
-                    return;
-                }
-                Some(Err(error)) => {
-                    self.deliver(out, mine, failed(segment, error));
-                    return;
-                }
+                Some(Ok(_)) => return Some(TtsError::NonFinite),
+                Some(Err(error)) => return Some(error),
             };
             total += audio.len();
             let pcm = to_pcm(&audio, gain);
@@ -452,14 +459,13 @@ impl Owner {
                 None => Some(TtsError::NonFinite),
                 Some(_) => None,
             };
-            if let Some(error) = failure {
-                self.deliver(out, mine, failed(segment, error));
-                return;
+            if failure.is_some() {
+                return failure;
             }
             if let Some(samples) = pcm.filter(|samples| !samples.is_empty())
                 && !self.deliver(out, mine, TtsEvent::Pcm { segment, samples })
             {
-                return;
+                return None;
             }
             if ended {
                 break;
@@ -469,6 +475,7 @@ impl Owner {
             let total = u32::try_from(total).unwrap_or(u32::MAX);
             self.deliver(out, mine, TtsEvent::Done { segment, total });
         }
+        None
     }
 
     /// Sends without ever blocking on a full channel: it waits for room or for the generation to

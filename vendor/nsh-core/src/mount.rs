@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; a video's open file (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use nsh_macros::PropEnum;
@@ -156,6 +156,8 @@ pub enum AudioSession {
 pub struct VideoProps {
     /// The video's URL (or `asset:/` URI).
     pub source: Option<Arc<str>>,
+    /// The open file it plays; `source` is `None` beside it.
+    pub file: Option<crate::VideoFile>,
     /// An image (URL or `asset:/` URI) shown while the video loads, until
     /// its first frame is ready.
     pub poster: Option<Arc<str>>,
@@ -183,6 +185,7 @@ impl Default for VideoProps {
     fn default() -> Self {
         Self {
             source: None,
+            file: None,
             poster: None,
             audio_session: AudioSession::default(),
             paused: false,
