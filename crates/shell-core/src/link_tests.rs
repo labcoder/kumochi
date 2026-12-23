@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
 };
 
 use super::fixture::*;
-use super::{Attendance, Link, LinkEvent, LinkHandle, Session, Shared, start};
+use super::{Attendance, Link, LinkEvent, LinkHandle, SendDenied, Session, Shared, start};
 use crate::platform::connect_test::{
     LinkError, connect_with, handshake_pair, read_shell_tuning, welcome,
 };
