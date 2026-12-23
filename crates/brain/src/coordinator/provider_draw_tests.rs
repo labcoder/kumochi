@@ -5617,6 +5617,37 @@ fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() 
 }
 
 #[test]
+fn a_compact_call_on_the_last_round_fails_before_writing_a_drawing() {
+    use crate::store::{Failure, RunEnd};
+
+    let scratch = Scratch::new("compact-draw-final-round");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    core.tuning.rounds = 1;
+    start(&mut core, "park");
+    ready(
+        &mut core,
+        "park",
+        r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+    );
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let effects = drain(&mut core, &mut store, finished);
+    assert_eq!(saved_scene_ids(&store), []);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Store(StoreOp::EndRun {
+            run: R,
+            end: RunEnd::Failed(Failure::Budget),
+            ..
+        })
+    )));
+}
+
+#[test]
 fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
     use crate::drawing::{Input as DrawInput, Write};
     use kumochi_protocol::message::{ConnectionKind, Deleted, SceneFailure};
