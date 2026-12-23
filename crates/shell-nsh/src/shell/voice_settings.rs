@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToBrain, MicrophoneId, RunId, VoicePreviewAction, VoicePreviewState,
+    ControlToBrain, MicrophoneId, RunId, UserError, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::MicOwner;
@@ -55,6 +55,8 @@ pub(crate) struct MicrophoneView {
     pub(crate) busy: bool,
     /// The choice waits to be saved.
     pub(crate) saving: bool,
+    /// Why the brain refused the choice.
+    pub(crate) refused: Option<UserError>,
     pub(crate) failed: bool,
     /// This system's capture can run a check; listing a microphone doesn't prove it.
     pub(crate) captures: bool,
@@ -424,7 +426,8 @@ impl Shell {
             selected: self.prefs.view().and_then(|view| view.microphone.clone()),
             busy: self.microphone_busy(),
             saving: self.prefs.microphone_saving(),
-            failed: self.devices.failed || self.prefs.microphone_not_saved(),
+            refused: self.prefs.microphone_error().cloned(),
+            failed: self.devices.failed,
             captures: self.devices.captures,
         }
     }

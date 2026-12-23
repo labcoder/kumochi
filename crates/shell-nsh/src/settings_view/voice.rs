@@ -104,7 +104,7 @@ pub(crate) struct VoiceDisplay {
     link_notice: Option<Text>,
     use_voice: Preference<bool>,
     hearing_you: Model,
-    microphone: MicrophoneView,
+    pub(crate) microphone: MicrophoneView,
     speak_answers: Preference<bool>,
     speak_restart_needed: bool,
     talking_back: Model,
@@ -235,6 +235,7 @@ impl VoiceDisplay {
                 selected: None,
                 busy: false,
                 saving: false,
+                refused: None,
                 failed: false,
                 captures: true,
             },
@@ -498,9 +499,15 @@ fn microphone(
     });
     let status = move || {
         let mic = read()?;
-        let failed = (mic.failed && mic.chooses()).then_some(Text::VoiceMicrophoneActionFailed);
-        let text = mic.saving.then_some(Text::SettingsSaving).or(failed);
-        text.map(local)
+        if mic.saving {
+            return Some(local(Text::SettingsSaving));
+        }
+        if !mic.chooses() {
+            return None;
+        }
+        let refused = mic.refused.map(|error| catalog().error(&error));
+        let failed = || mic.failed.then(|| local(Text::VoiceMicrophoneActionFailed));
+        refused.or_else(failed)
     };
     let notes = saving_notes(notes, status, []);
     let control = move |notes: ElementRef| {
@@ -524,6 +531,7 @@ fn microphone(
                         });
                     },
                 )
+                .flex_grow(1.0)
                 .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
                 .into_element()
             }
@@ -811,6 +819,7 @@ mod tests {
                     selected: Some(id("gone")),
                     busy: false,
                     saving: false,
+                    refused: None,
                     failed: false,
                     captures: true,
                 },

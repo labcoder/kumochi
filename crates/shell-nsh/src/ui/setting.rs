@@ -51,6 +51,7 @@ pub(crate) enum Placement {
     /// Beside the label, or under it where larger text leaves the label too little room.
     Beside,
     Wrapping,
+    /// Beside a narrower label, sharing the room left with it.
     Compact,
 }
 
@@ -117,6 +118,7 @@ pub(crate) fn saving_notes(
     });
     let resting = view()
         .style_when(move || status.with(Option::is_some), Styled::invisible)
+        .accessibility_elements_hidden(move || status.with(Option::is_some))
         .child(resting);
     // The text stays mounted, so the first status changes one a screen reader already knows. A
     // reason too long to show is still what it says.
@@ -197,6 +199,8 @@ pub(crate) fn row_with_placement<C: IntoElement>(
         .child(
             view()
                 .flex_shrink_0()
+                .flex_grow(f32::from(matches!(placement, Placement::Compact)))
+                .justify_end()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))

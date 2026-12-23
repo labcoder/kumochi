@@ -44,6 +44,8 @@ pub(crate) struct GeneralDisplay {
     pub(crate) quit_action: QuitAction,
     pub(crate) login: LoginDisplay,
     pub(crate) taskbar: Option<TaskbarDisplay>,
+    /// Why the brain refused Kumo's frame rate.
+    pub(crate) rate_error: Option<UserError>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -189,6 +191,7 @@ impl GeneralDisplay {
                 ..Preference::default()
             },
             taskbar: None,
+            rate_error: prefs.kumo_rate_error().cloned(),
         }
     }
 
@@ -575,14 +578,15 @@ fn taskbar(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> im
     let label = strings.get(Text::SettingsShowInTaskbar);
     let display = computed(move || screen.with(|s| s.general.taskbar.clone()));
     let choice = move || screen.with(|s| s.general.taskbar.as_ref().and_then(|state| state.choice));
-    // What the taskbar itself did isn't a save's answer, so alone it takes the help's line.
-    let saves = |state: &TaskbarDisplay| state.saving || state.save_notice.is_some();
-    let said = move |saved: bool| {
-        let state = display.get().filter(|state| saves(state) == saved);
-        state.and_then(|state| state.message(&catalog()))
+    // What the taskbar itself did isn't a save's answer, so it takes the help's line, and keeps it
+    // until the next save shows.
+    let native = move || display.get()?.notice.map(|text| catalog().get(text));
+    let notes = standing(strings.get(Text::SettingsTaskbarHelp), native);
+    let status = move || {
+        let saves = |state: &TaskbarDisplay| state.saving || state.save_notice.is_some();
+        display.get().filter(saves)?.message(&catalog())
     };
-    let notes = standing(strings.get(Text::SettingsTaskbarHelp), move || said(false));
-    let notes = saving_notes(notes, move || said(true), []);
+    let notes = saving_notes(notes, status, []);
     row(label.clone(), notes, move |notes| {
         switch(
             label,

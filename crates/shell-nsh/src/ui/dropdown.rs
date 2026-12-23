@@ -34,8 +34,9 @@ pub(crate) fn dropdown(
     )
 }
 
-/// A dropdown that gives way to its row. The first title is the app's own words and wraps; the rest
-/// are names from outside, such as a device's, kept to one line and whole in the list.
+/// A dropdown that is as big as its first title, or as its row makes it, whatever is picked. That
+/// title is the app's own words and shows whole; the rest are names from outside, such as a
+/// device's, cut short on one line and whole in the list.
 pub(crate) fn fitting_dropdown(
     label: String,
     titles: Vec<String>,
@@ -73,13 +74,14 @@ fn picker(
     let fit = matches!(width, ChoiceWidth::Fit);
     let placeholder = placeholder.into();
     let none = placeholder;
-    // As big as its biggest title, so a pick never changes the room beside or under it.
-    let others = (!fit).then(|| {
-        let none = title(move || none.get().unwrap_or_default());
-        let all = titles.iter().cloned().map(title).chain([none]);
-        all.map(|title| title.invisible().accessibility_elements_hidden(true))
-            .collect::<Vec<_>>()
-    });
+    // As big as its biggest title, or its first where any can come, so a pick never changes the
+    // room beside or under it.
+    let none = title(move || none.get().unwrap_or_default());
+    let sizing = if fit { 1 } else { titles.len() };
+    let all = titles.iter().take(sizing).cloned().map(title).chain([none]);
+    let others: Vec<_> = all
+        .map(|title| title.invisible().accessibility_elements_hidden(true))
+        .collect();
     let items: Vec<_> = titles
         .iter()
         .enumerate()
@@ -140,9 +142,10 @@ fn picker(
                         .grid()
                         .grid_cols(1)
                         .items_center()
+                        .flex_grow(1.0)
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
-                        .children(others.into_iter().flatten())
+                        .children(others)
                         .child(
                             title(move || {
                                 shown()
@@ -150,6 +153,10 @@ fn picker(
                                     .or_else(|| placeholder.get())
                                     .unwrap_or_default()
                             })
+                            .style_when(
+                                move || fit,
+                                |title| title.absolute().left(px(0.0)).right(px(0.0)),
+                            )
                             .style_when(move || fit && first() != Some(0), Styled::truncate)
                             .text_color(ink),
                         ),

@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
     DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
-    HistoryFailure, HistoryFailureCause, KeyView, PageEvent, PageEventKind, PageOf, Permille,
-    SettingsView, SttUnload, ThreadId,
+    HistoryFailure, HistoryFailureCause, KeyView, MicrophoneId, PageEvent, PageEventKind, PageOf,
+    Permille, SettingsView, SttUnload, ThreadId, UserError,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::custody::{Custody, SlotKey};
@@ -20,7 +20,9 @@ use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
 };
 use kumochi_shell_core::runs::EraseStatus;
-use kumochi_shell_core::settings::{Field, Settings as Prefs, TaskbarChoice, Update};
+use kumochi_shell_core::settings::{
+    Field, MicrophoneAccess, MicrophoneDevice, Settings as Prefs, TaskbarChoice, Update,
+};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{Group, List, Pending};
 use nsh_core::element::AnyElement;
@@ -52,6 +54,7 @@ use crate::platform::tasks_view::{self, TasksState};
 
 use crate::platform::shell::tests::settings_at;
 use crate::platform::shell::tray::{Ask, QuitAction, Ticket};
+use crate::platform::shell::voice_settings::Observation;
 use crate::platform::{DockGeometry, LoginState, TextEngine};
 use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
@@ -1473,6 +1476,17 @@ impl Saving {
         texts.map(|(.., text)| text).collect()
     }
 
+    /// What screen readers hear of the control named `label` after its name.
+    fn description(&self, label: &str) -> Option<String> {
+        let mut props = self.page.items.iter().rev().filter_map(|item| match item {
+            MountItem::ViewProps { props, .. } => Some(&props.accessibility),
+            _ => None,
+        });
+        let control = props.find(|a| a.label.as_deref() == Some(label) && a.described_by.is_some());
+        let control = control.unwrap_or_else(|| panic!("no {label:?}"));
+        control.description.as_deref().map(str::to_owned)
+    }
+
     /// Notes a page that doesn't say `words`, which for a save it does only once 200 ms are over.
     fn says(&mut self, words: &str) {
         if words == SAVING {
@@ -1498,6 +1512,7 @@ impl Saving {
 
 const REFUSED: &str = "Not saved. Try again.";
 const SAVING: &str = "Saving…";
+const LONG_DEVICE: &str = "Microphone (2- Logitech StreamCam Pro Studio)";
 
 /// Types, saves and refuses each text field of General.
 fn fields_save(page: &mut Saving) {
@@ -1571,6 +1586,30 @@ fn bar_moves(page: &mut Saving) {
     page.show_prefs();
 }
 
+/// Picks each microphone there is: a short name, one too long for the row, and the system's own.
+fn microphone_moves(page: &mut Saving) {
+    for (place, words) in [
+        (Some(0), "USB"),
+        (Some(1), LONG_DEVICE),
+        (None, "System default"),
+    ] {
+        page.show(move |s| {
+            let mic = &mut Arc::make_mut(s.voice.as_mut().expect("offered")).microphone;
+            let name = |id: &str, name: &str| MicrophoneDevice {
+                id: MicrophoneId::new(id).expect("a valid id"),
+                name: name.to_owned(),
+            };
+            let devices = [name("usb", "USB"), name("long", LONG_DEVICE)];
+            mic.selected = place.map(|place: usize| devices[place].id.clone());
+            mic.observed = Observation::Available {
+                devices: Arc::new(devices),
+                access: MicrophoneAccess::Allowed,
+            };
+        });
+        page.says(words);
+    }
+}
+
 /// A save answered within 200 ms never shows, neither over the help nor over an earlier refusal,
 /// which goes only with the answer. A refusal shows at once.
 #[test]
@@ -1603,6 +1642,65 @@ fn a_quick_save_changes_no_words() {
     assert_eq!(page.words(), refused, "the next save's first moments");
     page.show(warning(false, false));
     assert_eq!(page.words(), rest, "the help is back");
+}
+
+/// What screen readers hear of a control after its name is what its row shows, without the help the
+/// status stands in for, and a refusal is the setting's own reason, whole.
+#[test]
+fn a_control_is_described_by_its_status_alone() {
+    let error = || Some(UserError::from(ErrorKey::ConfigUnreadable));
+    let whole = catalog().error(&error().expect("a reason"));
+    let mut page = Saving::open(Section::General, 520.0, 1.0);
+    let warning = catalog().get(Text::SettingsWorkingQuitWarning);
+    let help = catalog().get(Text::SettingsWorkingQuitWarningHelp);
+    assert_eq!(page.description(&warning), Some(help.clone()));
+    page.show(|s| Arc::make_mut(&mut s.general).quit_warning.pending = true);
+    page.says(SAVING);
+    assert_eq!(page.description(&warning).as_deref(), Some(SAVING));
+    page.show(move |s| {
+        let general = Arc::make_mut(&mut s.general);
+        (general.quit_warning.pending, general.quit_warning.error) = (false, error());
+        general.rate_error = error();
+    });
+    assert_eq!(page.description(&warning), Some(whole.clone()));
+    let rate = catalog().get(Text::AppearanceKumoRate);
+    assert_eq!(page.description(&rate), Some(whole.clone()));
+    page.show(|s| Arc::make_mut(&mut s.general).quit_warning.error = None);
+    assert_eq!(page.description(&warning), Some(help));
+
+    let mut page = Saving::open(Section::Voice, 520.0, 1.0);
+    page.show(move |s| {
+        let voice = Arc::make_mut(s.voice.as_mut().expect("offered"));
+        voice.microphone.refused = error();
+    });
+    let microphone = catalog().get(Text::VoiceMicrophone);
+    assert_eq!(page.description(&microphone), Some(whole));
+}
+
+/// What the taskbar last did stays said until the next save shows, so its row doesn't change
+/// height for a save's first moments.
+#[test]
+fn a_taskbar_notice_stays_until_a_save_shows() {
+    const NOTICE: &str = "Couldn't confirm the taskbar change.";
+    for (width, scale) in [(426.0, 2.25), (520.0, 2.25), (520.0, 1.0)] {
+        let taskbar = |change: fn(&mut TaskbarDisplay)| {
+            move |s: &mut Screen| {
+                let general = Arc::make_mut(&mut s.general);
+                change(general.taskbar.as_mut().expect("offered"));
+            }
+        };
+        let mut page = Saving::open(Section::General, width, scale);
+        page.show(taskbar(|t| t.notice = Some(Text::TaskbarUnconfirmed)));
+        page.says(NOTICE);
+        page.faults.clear();
+        page.rest = page.places();
+        page.show(taskbar(|t| t.saving = true));
+        page.says(NOTICE);
+        page.says(SAVING);
+        page.show(taskbar(|t| t.saving = false));
+        page.says(NOTICE);
+        assert_eq!(page.faults, [""; 0]);
+    }
 }
 
 /// A refusal shows in a few words, with the reason whole for screen readers.
@@ -1784,6 +1882,7 @@ fn no_row_moves_while_a_setting_saves_or_is_refused() {
             let saving = page.words().iter().filter(|text| *text == SAVING).count();
             assert_eq!(saving, if pending { 4 } else { 0 }, "every row of Voice");
         }
+        microphone_moves(&mut page);
         found.append(&mut page.faults);
     }
     assert!(

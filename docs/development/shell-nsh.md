@@ -645,12 +645,14 @@ Settings is drawn as Paper lays it out, from five more:
   column at 100% so the system default still fits beside it at the narrowest width.
   A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
   save does. Saving… or "Not saved. Try again." shows in place of the help, in room the row always
-  keeps for that one line. The reason is in the tooltip, and is what screen readers hear. A row
+  keeps for that one line. The reason is in the tooltip, and is what screen readers hear: the help
+  is hidden from them too while a status stands in for it. The reason is that setting's own, kept
+  whatever another setting's save does until one of its own succeeds. A row
   names the texts it keeps more room for, and those show whole: a name's length limit, say, whose
   answer isn't to try again. What the system itself says of a setting (Startup apps holding Kumochi
   off, a taskbar that wouldn't change) isn't a save's answer, so it takes the help's line. Saving…
-  waits 200 ms, so a quick save changes nothing on screen, and an
-  earlier refusal stays until then or the answer. A refusal shows at once. The help comes back
+  waits 200 ms, so a quick save changes nothing on screen: what the line said, an earlier refusal
+  too, stays until then or the answer. A refusal shows at once. The help comes back
   when the setting's own state drops the refusal: once a save of it succeeds, or once a name or
   the help box is edited or put back with Esc.
   `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
@@ -660,8 +662,8 @@ Settings is drawn as Paper lays it out, from five more:
   always as big as its biggest title, so a pick never moves what is beside or under it.
   It lays out every title to know that, so it is for the app's own short, fixed lists. A list that
   can grow or carries names from outside uses `fitting_dropdown`.
-  The microphone and the GitHub repository use `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
-  than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
+  The microphone and the GitHub repository use `fitting_dropdown`: its closed trigger is as big as
+  its first title or as its row makes it, whatever is picked, and ellipsizes a longer choice; the list and the accessible value keep the full choice. With none chosen,
   the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
   the microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice

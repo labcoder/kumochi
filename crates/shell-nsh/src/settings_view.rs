@@ -527,10 +527,17 @@ fn frame_rate(
     let label = strings.get(Text::AppearanceKumoRate);
     let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
     let status = move || {
-        let refused = screen.with(|screen| screen.appearance_error.kumo_rate);
-        let refused = refused.then_some(Text::AppearanceNotSaved);
-        let text = saving().then_some(Text::SettingsSaving).or(refused);
-        text.map(|text| catalog().get(text))
+        let strings = catalog();
+        if saving() {
+            return Some(strings.get(Text::SettingsSaving));
+        }
+        screen.with(|screen| {
+            let unsent = screen.appearance_error.kumo_rate;
+            let refused = screen.general.rate_error.as_ref();
+            refused
+                .map(|error| strings.error(error))
+                .or_else(|| unsent.then(|| strings.get(Text::AppearanceNotSaved)))
+        })
     };
     let help = caption(strings.get(Text::AppearanceKumoRateHelp));
     let notes = setting::saving_notes(help, status, []);
