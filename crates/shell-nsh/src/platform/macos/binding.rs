@@ -143,15 +143,19 @@ fn kumo(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     apart(window, [host.as_ref(), dock.as_ref()])
 }
 
-/// Moves Kumo's own window to `frame`.
-pub(super) fn place_kumo(frame: [i32; 4], scale: f32) {
+/// Moves Kumo's own window to `frame`, and says whether it is there now.
+pub(super) fn place_kumo(frame: [i32; 4], scale: f32) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
-        return;
+        return false;
     };
     let frame = dock::primary(mtm).and_then(|primary| dock::frame(frame, scale, primary));
-    if let (Some(window), Some(frame)) = (kumo(mtm), frame) {
-        window.setFrame_display(frame, false);
-    }
+    let (Some(window), Some(frame)) = (kumo(mtm), frame) else {
+        return false;
+    };
+    window.setFrame_display(frame, false);
+    // AppKit rounds a window's corner to a whole point.
+    let at = window.frame().origin;
+    (at.x - frame.origin.x).abs() < 1.0 && (at.y - frame.origin.y).abs() < 1.0
 }
 
 /// Shows Kumo's own window directly above `host`'s, or on the dock's level above every window;

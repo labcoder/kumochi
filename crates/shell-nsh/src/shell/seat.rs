@@ -26,16 +26,18 @@ pub(crate) struct Perched {
 }
 
 /// A pose the view shows, for his window to follow.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Pose {
     pub(crate) sheet: Sheet,
     pub(crate) scale: f32,
     pub(crate) body: Body,
     /// The seat's revision it was worked out from; none in the hand or on the way home.
     pub(crate) seat: Option<u64>,
+    /// Hears whether the window got there.
+    pub(crate) told: async_channel::Sender<bool>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Ask {
     Step(u64, PullInput),
     /// The held button's own check, with the pointer still.
@@ -183,7 +185,8 @@ impl<H: Hosts> Desk<H> {
         if seat.is_none() && std::mem::take(&mut self.down) {
             self.hosts.stand(None);
         }
-        self.hosts.place(pose.sheet.frame(pose.body), pose.scale);
+        let there = self.hosts.place(pose.sheet.frame(pose.body), pose.scale);
+        pose.told.try_send(there).ok();
     }
 }
 
@@ -211,8 +214,8 @@ impl Hosts for System {
         host::watch_host(id, w, heard).ok()
     }
 
-    fn place(&self, frame: [i32; 4], scale: f32) {
-        Os::place_kumo(frame, scale);
+    fn place(&self, frame: [i32; 4], scale: f32) -> bool {
+        Os::place_kumo(frame, scale)
     }
 
     fn stand(&self, host: Option<HostId>) -> bool {

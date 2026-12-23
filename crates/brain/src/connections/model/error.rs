@@ -82,13 +82,17 @@ impl Param {
     }
 }
 
-/// Whether the refusal answered a completed upload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a refusal's transport saw of it, from the least evidence to the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RejectionOrigin {
     /// A response before upload completed, or an error inside an event stream.
     Unproven,
-    /// A final HTTP rejection read after the request was flushed.
+    /// A final HTTP rejection read after the request was flushed. Its status says what went wrong,
+    /// but its head began before the flush, or its body was cut or isn't the provider's error, so
+    /// it doesn't prove that no answer began.
     AfterUpload,
+    /// The provider's whole error object, in a response that began after the request was flushed.
+    Whole,
 }
 
 /// A provider's refusal: its status, and its code and parameter when this build knows them.
@@ -104,6 +108,14 @@ pub struct ProviderError {
     pub origin: RejectionOrigin,
 }
 
+impl RejectionOrigin {
+    /// This, for a refusal whose body wasn't the provider's whole error.
+    #[must_use]
+    pub(in crate::connections) fn cut(self) -> Self {
+        self.min(Self::AfterUpload)
+    }
+}
+
 impl ProviderError {
     /// An error response: its status, and a body the caller has already bounded. A body that
     /// isn't a Responses error object, such as direct admission's `{"detail": …}`, has no code.
@@ -112,6 +124,16 @@ impl ProviderError {
         let body = serde_json::from_slice::<Value>(body).ok();
         let error = body.as_ref().map_or(&Value::Null, |body| &body["error"]);
         Self::from_object(status, error)
+    }
+
+    /// Whether `body` is a whole `{"error": …}` or direct admission's `{"detail": …}`, and holds
+    /// nothing else, such as a response or an event. What the error itself holds beside its
+    /// message is the provider's to add to.
+    pub(super) fn is_whole(body: &[u8]) -> bool {
+        serde_json::from_slice::<Value>(body).is_ok_and(|body| {
+            (body["error"]["message"].is_string() || body["detail"].is_string())
+                && body.as_object().is_some_and(|fields| fields.len() == 1)
+        })
     }
 
     /// A refusal inside the event stream: an `error` event, or a failed response's `error`.
@@ -170,6 +192,9 @@ pub enum Failure {
     /// The live-check request budget is spent; nothing was sent.
     #[error("the request budget is spent")]
     Spent,
+    /// No connection opened in time, or it failed before a write was attempted; nothing was sent.
+    #[error("the model host couldn't be reached")]
+    Unreachable,
     /// The connection failed or stalled. Once a byte was written the request may have arrived,
     /// so it's never sent again on its own.
     #[error("the model connection failed")]
@@ -196,9 +221,11 @@ impl Failure {
     pub fn user_error(self) -> UserError {
         let (key, action) = match self {
             Self::Provider(error) => error.recovery(),
-            Self::Incomplete | Self::Truncated | Self::Rebuild | Self::Transport => {
-                (ErrorKey::AccountOffline, Some(Action::Retry))
-            }
+            Self::Incomplete
+            | Self::Truncated
+            | Self::Rebuild
+            | Self::Unreachable
+            | Self::Transport => (ErrorKey::AccountOffline, Some(Action::Retry)),
             Self::Protocol => (ErrorKey::ResponseUnreadable, Some(Action::Retry)),
             Self::Withheld => (ErrorKey::ScreenPictureStopped, None),
             Self::Spent => (ErrorKey::LiveBudgetSpent, None),

@@ -72,8 +72,9 @@ impl Hosts for Fake {
         Some(Watched(Rc::clone(&self.0)))
     }
 
-    fn place(&self, frame: [i32; 4], _: f32) {
+    fn place(&self, frame: [i32; 4], _: f32) -> bool {
         self.0.own.borrow_mut().push(Own::Place(frame));
+        true
     }
 
     fn stand(&self, host: Option<HostId>) -> bool {
