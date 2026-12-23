@@ -2447,7 +2447,7 @@ fn task_detail_recovery_shares_the_short_viewport_at_large_text() {
 
 #[test]
 fn back_to_short_chat_reveals_its_focused_composer() {
-    assert_focused_redock(None, OpeningPath::Back(Tab::Chat), short_chat(1.0));
+    assert_focused_redock(None, OpeningPath::Back(Tab::Chat), &short_chat(1.0));
 }
 
 #[test]
@@ -2456,7 +2456,7 @@ fn back_to_short_task_detail_reveals_its_focused_composer() {
     assert_focused_redock(
         Some("Focus check task"),
         OpeningPath::Back(Tab::Tasks),
-        Environment {
+        &Environment {
             font_scale: 2.25,
             ..shown_at(Os::Windows, size(px(width), px(height)), 1.0)
         },
@@ -2465,12 +2465,12 @@ fn back_to_short_task_detail_reveals_its_focused_composer() {
 
 #[test]
 fn reopening_short_chat_reveals_its_focused_composer() {
-    assert_focused_redock(None, OpeningPath::Reopen, short_chat(2.25));
+    assert_focused_redock(None, OpeningPath::Reopen, &short_chat(2.25));
 }
 
 #[test]
 fn first_open_of_short_chat_reveals_its_focused_composer() {
-    assert_focused_redock(None, OpeningPath::First, short_chat(1.0));
+    assert_focused_redock(None, OpeningPath::First, &short_chat(1.0));
 }
 
 fn short_chat(font_scale: f32) -> Environment {
@@ -2538,9 +2538,9 @@ enum OpeningPath {
 fn assert_focused_redock(
     task: Option<&'static str>,
     opening: OpeningPath,
-    environment: Environment,
+    environment: &Environment,
 ) {
-    let (mut core, mut items) = mount_recovery_panel::<false, true>(&environment, task);
+    let (mut core, mut items) = mount_recovery_panel::<false, true>(environment, task);
     let redock = REDOCK.take().expect("mounted dock");
     let label = task.map_or_else(|| "Message Kumo".into(), |title| format!("Message {title}"));
     let input = labelled(&items, &label);
