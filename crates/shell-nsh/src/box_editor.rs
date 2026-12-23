@@ -62,6 +62,8 @@ enum DockKeys {
 pub(crate) struct BoxEditor {
     pub(crate) draft: Signal<String>,
     pub(crate) phase: Signal<Phase>,
+    /// The draft was edited since the write that set it.
+    pub(crate) edited: Signal<bool>,
     /// How many writes set the draft, from 1: the stamp that sends each one to its field, which
     /// reports with each edit the stamp it showed then (custody.md, "The write handshake").
     written: Signal<u64>,
@@ -340,8 +342,8 @@ impl BoxEditor {
                 signal(None),
             )
         });
-        let (dock_keys, first_dock_stamp) =
-            owner.run(|| (signal(DockKeys::Unrestricted), stored(0)));
+        let (dock_keys, first_dock_stamp, edited) =
+            owner.run(|| (signal(DockKeys::Unrestricted), stored(0), signal(false)));
         let (requested, delivery) = owner.run(|| (signal(1), stored(Delivery::default())));
         let (
             draft,
@@ -367,6 +369,7 @@ impl BoxEditor {
         Self {
             draft,
             phase,
+            edited,
             written,
             requested,
             delivery,
@@ -644,6 +647,7 @@ impl BoxEditor {
             self.reminder.set(None);
             self.shows_left.set(false);
             self.at.replace(Some(source));
+            self.edited.set(source.edits > 0);
             self.phase.set(Phase::Writes);
         }
         self.post(BoxInput::Answered {
@@ -789,6 +793,7 @@ impl BoxEditor {
             self.reminder.set(None);
             self.post(BoxInput::Emptied { source: at });
         }
+        self.edited.set(true);
         self.draft.set(text.to_owned());
         true
     }

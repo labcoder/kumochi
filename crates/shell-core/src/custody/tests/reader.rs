@@ -168,7 +168,9 @@ fn local_words_wait_while_their_reader_isnt_known() {
 }
 
 /// Every way home keeps whose the words were: the field, a draft with no field, the item Restore
-/// brings back, a lost pair, and the server's own failure whatever the shell took the model for.
+/// brings back, a lost pair, a lost hold's words by each of those, and the server's own failure
+/// whatever the shell took the model for. Mutation: bring a fill's words home as anyone's where
+/// it's declined, or where the field leaves before it answers.
 #[test]
 fn every_way_home_remembers() {
     type Way = fn(&mut Custody) -> Source;
@@ -207,6 +209,25 @@ fn every_way_home_remembers() {
         assert_eq!(fill.if_at, Some(field));
         apply(c, &fill)
     };
+    let spoken_waits: Way = |c| {
+        let typing = typed(boxed(c, 1, SlotKey::Kumo), 1);
+        let fill = c.spoken_home(SlotKey::Kumo, "said".into(), &Reader::Local);
+        let fill = fill.expect("a fill");
+        assert_eq!(c.answered(fill.id, Answer::Declined(typing)), None);
+        assert!(!c.was_local(SlotKey::Kumo), "the draft is the person's own");
+        let write = c.restore(typing, "mine").expect("restores");
+        assert_eq!(write.words, "said\n\nmine");
+        apply(c, &write)
+    };
+    let spoken_left: Way = |c| {
+        let field = boxed(c, 1, SlotKey::Kumo);
+        let fill = c.spoken_home(SlotKey::Kumo, "said".into(), &Reader::Local);
+        assert!(fill.is_some(), "a fill");
+        assert_eq!(c.leave(field, Content::default()), None);
+        let (source, words) = mount(c, 2, PANEL, Field::Box, SlotKey::Kumo);
+        assert_eq!(words, "said");
+        source
+    };
     let unmounted: Way = |c| {
         let write = |c: &mut Custody| {
             sent_to(c, &Reader::Local);
@@ -223,6 +244,8 @@ fn every_way_home_remembers() {
         ("lost", lost),
         ("unproven", unproven),
         ("spoken", spoken),
+        ("spoken, behind Restore", spoken_waits),
+        ("spoken, field left", spoken_left),
         ("unmounted", unmounted),
     ] {
         let mut c = Custody::default();

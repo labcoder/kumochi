@@ -534,6 +534,12 @@ brings it home, with who the hold was for. Custody can't see a field's text, so 
   what parks; an empty field leaving at its source parks the spoken words;
 - otherwise they join the item.
 
+`given_back(slot)` says whether the slot's draft is such words, untouched as far as custody has heard: the
+draft still stands at the generation they landed at, with no edits counted. It outlives a leave and a
+takeover. An edit, any other draft and a send end it, and words that joined the item never begin it. A
+field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
+the first edit.
+
 A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
 it was out stay held.
 

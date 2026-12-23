@@ -248,12 +248,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{Candidates, Event, READ_INTERVAL, Sample, decide, land};
-    use crate::platform::host::{HostChange, HostFacts, HostId, Label, PhysicalRect, WatchGen};
+    use crate::platform::host::{
+        HostChange, HostFacts, HostId, Label, PhysicalRect, Reading, WatchGen,
+    };
     use crate::presence::kumo::Body;
     use crate::presence::perch::target_fixtures::{
         HOST, OTHER, drag, facts, host, placement_above, watch,
     };
-    use crate::presence::perch::{Answer, Placement, Reading, Seat, WindowTarget};
+    use crate::presence::perch::{Answer, Placement, Seat, WindowTarget};
 
     /// The perch on `host(HOST, 0)` at `EXTENTS`: centred above the caption, with the card on
     /// the left, since on the right it would cover the caption buttons.

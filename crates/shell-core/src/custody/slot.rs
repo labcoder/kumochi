@@ -123,6 +123,16 @@ struct Out {
     local: bool,
 }
 
+impl Out {
+    /// Its words, still whose they were.
+    fn home(self) -> Draft {
+        Draft {
+            words: self.words,
+            local: self.local,
+        }
+    }
+}
+
 /// A permit out for this slot: no other send may start until Link takes or refuses it.
 #[derive(Clone)]
 struct Reserved {
@@ -164,6 +174,9 @@ pub(super) struct Slot {
     /// The last writer's source, generation and local mark. An erase by the new writer
     /// does not change whose words the old field still holds.
     last_leave: Option<(Source, Gen, bool)>,
+    /// The generation a lost brain's spoken words became the draft at: an edited or replaced draft
+    /// stands at another one or counts edits.
+    given_back: Option<Gen>,
     /// The draft, parked or in the field, holds words that were for the model on this computer.
     /// Edits keep it so; an emptied field ends it.
     pub(super) local: bool,
@@ -214,6 +227,7 @@ impl Slot {
             reserved: None,
             sent_in_field: None,
             last_leave: None,
+            given_back: None,
             local: false,
             reminded: None,
         }
@@ -279,6 +293,11 @@ impl Slot {
             .map(|item| item.why)
     }
 
+    /// The draft is a lost brain's spoken words, unsent and untouched as far as custody has heard.
+    pub(super) fn given_back(&self) -> bool {
+        self.given_back == Some(self.generation) && self.seen == 0
+    }
+
     /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
     pub(super) fn idle(&self) -> bool {
         // An editor waits only behind a writer, so no writer means none waits.
@@ -342,10 +361,11 @@ impl Slot {
                             out.prior,
                         ));
                     }
+                    Purpose::Fill => self.given_back = Some(self.generation),
                     // What was sent left the field, so whose it was went with it.
                     Purpose::Clear => self.unmark_local(),
                     Purpose::Resync if out.words.is_empty() => self.unmark_local(),
-                    Purpose::Take | Purpose::Resync | Purpose::Late | Purpose::Fill => {}
+                    Purpose::Take | Purpose::Resync | Purpose::Late => {}
                 }
             }
             Answer::Applied(source) | Answer::Declined(source) | Answer::Conflict(source) => {
@@ -422,11 +442,7 @@ impl Slot {
                     && source.basis != out.generation
                     && !(source == out.cond && words.is_empty()) =>
             {
-                let draft = Draft {
-                    words: out.words,
-                    local: out.local,
-                };
-                self.keep(Why::NotSent, draft);
+                self.keep(Why::NotSent, out.home());
                 own = true;
                 words
             }
@@ -441,6 +457,9 @@ impl Slot {
                 }
                 if out.purpose == Purpose::Carry {
                     self.spent_carry(&out.carried);
+                }
+                if out.purpose == Purpose::Fill {
+                    self.given_back = Some(out.generation);
                 }
                 if out.local {
                     self.mark_local();
@@ -467,6 +486,7 @@ impl Slot {
                         if reserved.source == Some(source) && reserved.kind != Kind::Canned =>
                     {
                         left = Some(words);
+                        self.given_back = None;
                         sent = false;
                         Content::default()
                     }
@@ -674,6 +694,7 @@ impl Slot {
         let Some(source) = reserved.source.filter(|_| reserved.kind != Kind::Canned) else {
             return (None, self.generation);
         };
+        self.given_back = None;
         self.unmark_local();
         // Until the field is emptied it still holds what was sent.
         self.local = reserved.local;
@@ -843,6 +864,7 @@ impl Slot {
                 }
                 self.parked = draft.words;
                 self.adopt(generation);
+                self.given_back = Some(generation);
                 None
             }
             None => {
