@@ -237,8 +237,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         },
         c,
     ));
-    let written = matches!(row, Row::Mine(Mine { written: true, .. }));
-    if let Some(body) = body.filter(|_| written) {
+    if let (Some(body), Row::Mine(Mine { written: true, .. })) = (body, row) {
         let named = move || body.with(|(words, _)| ClipPath::in_message(words));
         content = content.children(super::clip::under(list, key, named));
     }

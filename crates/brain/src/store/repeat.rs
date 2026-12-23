@@ -100,7 +100,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(((text, written), readable)) = repeatable(&tx, thread, event, how, claim)? else {
+        let Some((text, written, readable)) = repeatable(&tx, thread, event, how, claim)? else {
             return Ok(Begun::Unrepeatable);
         };
         if let Some(local) = claim.local() {
@@ -141,7 +141,7 @@ fn repeatable(
     event: i64,
     how: RepeatHow,
     claim: Claim<'_>,
-) -> Result<Option<((String, bool), Readable)>, StoreError> {
+) -> Result<Option<(String, bool, Readable)>, StoreError> {
     let tag = (claim.local()).and_then(|local| super::threads::local_tag(local.tag));
     let row = conn
         .query_row(
@@ -171,8 +171,11 @@ fn repeatable(
                     (false, true) => Readable::IfAsked,
                     (false, false) => Readable::No,
                 };
-                Ok((failed && offered(failure) == Some(how))
-                    .then_some(((row.get(0)?, row.get(7)?), readable)))
+                Ok((failed && offered(failure) == Some(how)).then_some((
+                    row.get(0)?,
+                    row.get(7)?,
+                    readable,
+                )))
             },
         )
         .optional()?;

@@ -2788,6 +2788,10 @@ fn page_keys_move_the_list_by_its_own_viewport_inside_a_tall_message() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gesture from the live answer to its stored row"
+)]
 fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_place_on_close() {
     let mut m = Mounted::new(0);
     let run = RunId(7);
