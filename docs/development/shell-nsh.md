@@ -683,8 +683,8 @@ write the same value. The settings picker is its own `Picker`, kept beside the a
 opened it (`Shell::settings_picker`), and is dropped once that settings host is no longer
 admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
-its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
-moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
+its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
+hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
 two packaged files (the first two of `constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
 in the system's viewer. A press names a `Document`, never a path. The package puts those files
@@ -5271,6 +5271,12 @@ The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the view
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
+
+Tab can reach a mounted cell beyond the virtual list's render window. When an earlier
+row grows or shrinks (for example, when Copy code shows or clears its confirmation),
+`nsh-core` updates the offscreen cell's position if it still shows the same item.
+Both desktop backends reveal the button from that frame. A stale frame would aim the
+scroll at its old position and could hide the focused cell as the window passes it.
 
 Finishing a reply replaces its own live controls. If one held focus, Chat asks
 `nsh-core` to return focus to the list with the cursor on the replacement message,
