@@ -1,4 +1,4 @@
-// Modified for Kumochi: a file request's worker answers when its thread can't start (docs/development/shell-nsh.md).
+// Modified for Kumochi: a file request's worker answers when its thread can't start; a dialog for one window (docs/development/shell-nsh.md).
 //! Local paths ([`nsh_core::file_dialog`]): the shell's file dialogs
 //! (`IFileOpenDialog`, with `FOS_PICKFOLDERS` for folders, and
 //! `IFileSaveDialog`) owned by the surface's window, opening a file in its
@@ -15,12 +15,12 @@ use std::{
 
 use nsh_core::{
     EventKind, EventPayload, ROOT_ID,
-    file_dialog::{FileFilter, FileRequest, OpenDialog, SaveDialog},
+    file_dialog::{FileFilter, FileRequest, OpenDialog, PickBackend, PickTicket, SaveDialog},
     picker::{FilePickRequest, read_picked_files},
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, HWND},
+        Foundation::{E_FAIL, ERROR_CANCELLED, HWND},
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
             CoTaskMemFree, CoUninitialize,
@@ -28,13 +28,14 @@ use windows::{
         UI::{
             Shell::{
                 Common::COMDLG_FILTERSPEC, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
-                FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileOperation,
-                FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation, IFileSaveDialog,
-                ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName,
-                SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
+                FOF_SILENT, FOFX_RECYCLEONDELETE, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT,
+                FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
+                FileOperation, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation,
+                IFileSaveDialog, ILCreateFromPathW, ILFree, IShellItem,
+                SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH,
+                ShellExecuteW,
             },
-            WindowsAndMessaging::SW_SHOWNORMAL,
+            WindowsAndMessaging::{GetWindowThreadProcessId, SW_SHOWNORMAL},
         },
     },
     core::{HRESULT, HSTRING, PCWSTR, w},
@@ -42,8 +43,104 @@ use windows::{
 
 use crate::surface::Surface;
 
+/// How an engine hears that an owned dialog is done (Modified for Kumochi).
+pub(crate) fn backend(control: nsh_engine::EngineControl) -> PickBackend {
+    std::sync::Arc::new(move |done| {
+        control.dispatch_event(ROOT_ID, EventKind::FileRequest, done);
+    })
+}
+
+/// Shows `ticket`'s dialog over the window that asked, on a thread of its own, and answers through
+/// the ticket alone. The dialog is modal and nothing outside closes it: a choice revoked meanwhile
+/// is dropped as it returns. Whatever stops the thread from starting drops the ticket, which
+/// refuses it (Modified for Kumochi).
+fn pick_owned(surface: &Rc<Surface>, ticket: PickTicket) {
+    let Some(backend) = surface.pick_backend.borrow().clone() else {
+        return;
+    };
+    let Some(window) = crate::app_window::hwnd_of(surface, ticket.owner()) else {
+        return;
+    };
+    let owner = Owner::of(window);
+    let spawned = std::thread::Builder::new()
+        .name("nsh-owned-picker".into())
+        .spawn(move || {
+            let Some(running) = ticket.start(&backend, || {}) else {
+                return;
+            };
+            let picked = with_com(|| pick_path(&owner, &ticket));
+            if let Err(code) = &picked {
+                log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
+            }
+            running.finish(picked.map_err(|_| String::new()));
+        });
+    if spawned.is_err() {
+        log::warn!("cannot start the file dialog's thread");
+    }
+}
+
+/// The window an owned dialog shows over, by the thread that made it: Windows gives a closed
+/// window's handle out again (Modified for Kumochi).
+struct Owner {
+    window: isize,
+    thread: u32,
+}
+
+impl Owner {
+    fn of(window: HWND) -> Self {
+        Self {
+            window: window.0 as isize,
+            // SAFETY: a plain query of a window of this thread.
+            thread: unsafe { GetWindowThreadProcessId(window, None) },
+        }
+    }
+
+    /// The window, while it is still that thread's.
+    fn hwnd(&self) -> Option<HWND> {
+        let window = HWND(self.window as *mut _);
+        // SAFETY: a plain query; a handle no window has answers 0.
+        let thread = unsafe { GetWindowThreadProcessId(window, None) };
+        (thread != 0 && thread == self.thread).then_some(window)
+    }
+}
+
+/// The file picked in `ticket`'s dialog over `owner`; none when it was cancelled, `owner` is gone or
+/// the choice was revoked before the dialog showed, as closing its window does. It adds nothing to
+/// the system's recent files (Modified for Kumochi).
+fn pick_path(owner: &Owner, ticket: &PickTicket) -> windows::core::Result<Option<PathBuf>> {
+    let request = ticket.dialog();
+    // SAFETY: COM calls on a dialog this thread owns until it returns.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(
+            dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_DONTADDTORECENT,
+        )?;
+        configure(
+            &dialog,
+            request.title.as_deref(),
+            request.button_label.as_deref(),
+            request.directory.as_ref(),
+            &request.filters,
+        )?;
+        let Some(owner) = owner.hwnd().filter(|_| !ticket.control().revoked()) else {
+            return Ok(None);
+        };
+        if !show(&dialog, owner)? {
+            return Ok(None);
+        }
+        // A name that isn't text is a failed choice, not a cancelled one.
+        item_path(&dialog.GetResult()?)?
+            .map(Some)
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))
+    }
+}
+
 /// Carries out request `id`.
 pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
+    if let FileRequest::OwnedOpen(ticket) = request {
+        return pick_owned(surface, ticket.clone());
+    }
     let mut control = None;
     surface.control(|c| control = Some(c.clone()));
     let Some(control) = control else { return };
@@ -54,7 +151,7 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     let spawned = std::thread::Builder::new()
         .name("nsh-paths".into())
         .spawn(move || {
-            let answer = with_com(|| answer(id, HWND(owner as *mut _), &request))
+            let answer = with_com(|| Ok(answer(id, HWND(owner as *mut _), &request)))
                 .unwrap_or_else(|e| EventPayload::file_failed(id, e.message()));
             control.dispatch_event(ROOT_ID, EventKind::FileRequest, answer);
         });
@@ -73,16 +170,25 @@ fn answer_unstarted<T>(spawned: std::io::Result<T>, id: u32, answer: impl FnOnce
     }
 }
 
-/// Runs `f` in a single-threaded COM apartment of this thread.
-pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> windows::core::Result<T> {
-    // SAFETY: COM is initialized for this thread and uninitialized after
-    // `f`, which released every interface it made.
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let result = f();
-        CoUninitialize();
-        Ok(result)
+/// Runs `f` in a single-threaded COM apartment of this thread. A failure leaves as its code alone:
+/// an `Error` can hold a COM object, which must go before the apartment does (Modified for Kumochi).
+pub(crate) fn with_com<T>(f: impl FnOnce() -> windows::core::Result<T>) -> Result<T, HRESULT> {
+    /// Uninitializes even when `f` panics (Modified for Kumochi).
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: pairs with the initialization below, once `f` released every interface it
+            // made.
+            unsafe { CoUninitialize() }
+        }
     }
+    // SAFETY: initializes COM for this thread; the guard undoes it.
+    let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if started.is_err() {
+        return Err(started);
+    }
+    let _apartment = Apartment;
+    f().map_err(|e| e.code())
 }
 
 fn answer(id: u32, owner: HWND, request: &FileRequest) -> EventPayload {
@@ -211,9 +317,8 @@ pub(crate) fn pick_files(surface: &Rc<Surface>, id: u32, request: &FilePickReque
         .name("nsh-picker".into())
         .spawn(move || {
             let paths = with_com(|| pick_paths(HWND(owner as *mut _), &request.dialog()))
-                .and_then(|paths| paths)
-                .unwrap_or_else(|e| {
-                    log::warn!("the file dialog failed: {e}");
+                .unwrap_or_else(|code| {
+                    log::warn!("the file dialog failed: HRESULT {:#010x}", code.0);
                     Vec::new()
                 });
             let files = read_picked_files(&paths, &request);
@@ -349,6 +454,54 @@ fn trash(path: &Path) -> windows::core::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+    };
+
+    /// A dialog's owner is its window only while the thread that made it still has it (Modified
+    /// for Kumochi). Mutation: give the handle back unchecked.
+    #[test]
+    fn an_owned_dialogs_window_counts_only_while_it_lives_on_its_thread() {
+        // SAFETY: makes a hidden popup window on this thread, destroyed below.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a window");
+        let owner = Owner::of(window);
+        assert_eq!(owner.hwnd(), Some(window));
+        let another = Owner {
+            thread: owner.thread + 1,
+            ..owner
+        };
+        assert_eq!(another.hwnd(), None, "the handle is another thread's now");
+        // SAFETY: the window made above.
+        unsafe { DestroyWindow(window) }.expect("destroyed");
+        assert_eq!(owner.hwnd(), None);
+        assert_eq!(Owner::of(window).hwnd(), None, "no thread is no match");
+    }
+
+    /// A failure's text and COM object stay in the apartment; its code comes out (Modified for
+    /// Kumochi).
+    #[test]
+    fn a_failure_leaves_the_apartment_as_its_code_alone() {
+        let failed: Result<(), HRESULT> =
+            with_com(|| Err(windows::core::Error::new(E_FAIL, "a file name")));
+        assert_eq!(failed, Err(E_FAIL));
+        assert_eq!(with_com(|| Ok(7)), Ok(7));
+    }
 
     /// A request whose thread can't start is answered failed at once, so
     /// whoever awaits it doesn't wait for good; one that started isn't

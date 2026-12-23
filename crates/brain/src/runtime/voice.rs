@@ -27,7 +27,7 @@ use crate::voice::installer::Durable;
 use crate::voice::installer::{self, Effect, Folder, Installer, RemoveAnswer};
 use crate::voice::pump::Pump;
 use crate::voice::stt::SttHandle;
-use crate::voice::supertonic::Supertonic;
+use crate::voice::supertonic::{self, Supertonic};
 use crate::voice::tts::TtsHandle;
 
 #[cfg(all(test, windows))]
@@ -134,6 +134,15 @@ impl Voice {
         self.gpu
             .as_ref()
             .filter(|_| self.installer.ready(VoicePart::SpokenRepliesGpu))?
+            .voice()
+            .ready()
+    }
+
+    /// The voice for what Phonon can't speak, once its install is recorded, not only loaded.
+    pub(super) fn supertonic_ready(&self) -> Option<Arc<supertonic::Resident>> {
+        self.supertonic
+            .as_ref()
+            .filter(|_| self.installer.ready(VoicePart::SpokenRepliesMultilingual))?
             .voice()
             .ready()
     }
@@ -678,7 +687,8 @@ impl Brain {
         self.apply(effects, Some(link))
     }
 
-    fn preview_sentence(&self) -> Option<String> {
+    /// The sample in the saved language, once the voice that speaks it is ready.
+    pub(super) fn preview_sentence(&self) -> Option<String> {
         let language = self.config.view().spoken_language;
         let part = VoicePart::speaking(language);
         if self.pump.is_none()

@@ -311,22 +311,36 @@ impl<K: Kind> Handle<K> {
         body: K::Request,
         until: Instant,
     ) -> Result<(K::Reply, Generation), WorkerLost> {
+        self.submit(body, until).await
+    }
+
+    /// As [`request`](Self::request), but submitted before this returns, for a caller that decides
+    /// under a lock it can't hold while it waits.
+    pub(crate) fn submit(
+        &self,
+        body: K::Request,
+        until: Instant,
+    ) -> impl std::future::Future<Output = Result<(K::Reply, Generation), WorkerLost>> + '_ {
         let lost = || failure(&self.notices.fatal);
-        if lost() == WorkerLost::ExitUnconfirmed {
-            return Err(WorkerLost::ExitUnconfirmed);
-        }
         let (answer, reply) = oneshot::channel();
-        self.commands
-            .try_send(Command {
-                body,
-                until,
-                answer: Destination::Single(answer),
-            })
-            .map_err(|_| lost())?;
-        tokio::time::timeout_at(until, reply)
-            .await
-            .map_err(|_| lost())?
-            .unwrap_or_else(|_| Err(lost()))
+        let submitted = if lost() == WorkerLost::ExitUnconfirmed {
+            Err(WorkerLost::ExitUnconfirmed)
+        } else {
+            self.commands
+                .try_send(Command {
+                    body,
+                    until,
+                    answer: Destination::Single(answer),
+                })
+                .map_err(|_| lost())
+        };
+        async move {
+            submitted?;
+            tokio::time::timeout_at(until, reply)
+                .await
+                .map_err(|_| lost())?
+                .unwrap_or_else(|_| Err(lost()))
+        }
     }
 
     /// Tracks actual dispatch after the reply deadline too. Only the supervisor's definitive

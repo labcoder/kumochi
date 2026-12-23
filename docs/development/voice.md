@@ -275,6 +275,9 @@ job has ended.
   clause where there is one. Each piece is made whole, so that's the wait for the first sound.
 - **Cancel** lets go of the piece being made at once, but the worker finishes it: the next Speak
   waits for that, up to one piece.
+- **Which voice.** Each Speak carries the voice, taken only once its install is recorded, as the GPU
+  voice's is. A voice retired after that is sent nothing more, and words it was already making are
+  dropped. Play speaks its sample in the saved language, with that language's voice.
 - **A failure** to speak some words fails their segment. A lost worker, or one that answers without
   a voice, retires the voice, and the installer reloads it once. No other voice takes over.
 - **Reinstalling** waits for the old worker's exit, since it holds its model files.

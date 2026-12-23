@@ -15,8 +15,8 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, ErrorKey, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunId, RunOrigin, ScreenHolds, ScreenOff,
-    SettingsOp, SettingsView, ThreadId,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunId, RunOrigin, SettingsOp, SettingsView,
+    ThreadId,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -2739,8 +2739,13 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|session| session.generation() == generation) =>
             {
-                self.chat.runs_mut().set_screen_holds(state.clone());
-                if matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                let turned_off = {
+                    let mut runs = self.chat.runs_mut();
+                    let before = runs.holds_turned_off();
+                    runs.set_screen_holds(state.clone());
+                    !before && runs.holds_turned_off()
+                };
+                if turned_off {
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -2757,13 +2762,13 @@ impl Shell {
                 .is_some_and(|session| session.open() && session.generation() == generation) =>
             {
                 let target = self.chat.screen_request_target(&self.prefs);
-                let accepted = self.chat.runs_mut().screen_answered(
-                    generation,
-                    target,
-                    state.clone(),
-                    Instant::now(),
-                );
-                if accepted && matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                let turned_off = {
+                    let mut runs = self.chat.runs_mut();
+                    let before = runs.holds_turned_off();
+                    runs.screen_answered(generation, target, state.clone(), Instant::now());
+                    !before && runs.holds_turned_off()
+                };
+                if turned_off {
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -3131,6 +3136,7 @@ impl Shell {
             | LinkEvent::TaskAttention { .. }
             | LinkEvent::TaskCounts { .. }
             | LinkEvent::TurnRefused { .. }
+            | LinkEvent::TurnKept { .. }
             | LinkEvent::TextReady { .. }
             // None of the shipped NativeShell flows asks the brain to move input.
             | LinkEvent::Focus { .. }

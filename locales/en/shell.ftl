@@ -130,6 +130,8 @@ chat-sending = Sending…
 chat-asked-again-below = Asked again below
 chat-try-again-written-for-local = You wrote this for the model on this computer. Press Try again to send it to { $model }.
 chat-ask-again-written-for-local = You wrote this for the model on this computer. Press Ask again to send it to { $model }.
+chat-try-again-fell-back = I moved this one to the model on this computer. Press Try again to send it to { $model }.
+chat-ask-again-fell-back = I moved this one to the model on this computer. Press Ask again to send it to { $model }.
 chat-repeat-busy = Couldn't send this again. Try again in a moment.
 chat-repeat-superseded = A newer message went first.
 chat-repeat-refused = This one can't be sent again.
@@ -253,7 +255,35 @@ attach-failed = The image couldn't be attached. Try again, or choose another.
 attach-removed-changed = Image removed: a model or account changed. Choose it again to send it.
 attach-removed-reconnected = Image removed: the background process disconnected. Choose it again to send it.
 attach-removed-came-back = The image isn't attached any more. Choose it again to send it.
+# The picture button, by what it does or why it's off.
+attach-open = Attach an image…
+attach-replace = Attach a different image…
+attach-off-offline = Attach an image, unavailable while the background process isn't connected
+attach-off-model-unknown = Attach an image, unavailable until this chat's model is known
+attach-off-no-model = Attach an image, unavailable until this chat has a model
+attach-off-text-only = Attach an image, unavailable because images can't be sent to { $model }
+attach-off-preparing = Attach an image, unavailable while an image is being prepared
+attach-off-picking = Attach an image, unavailable while a file window is open
+attach-off-screen = Attach an image, unavailable while this message includes your screen
+# The system's file window: its title and the name of its file types.
+attach-window-title = Choose an image
+attach-window-types = Images
+attach-preparing = Preparing the image…
+attach-remove = Remove the image
+attach-stop = Stop preparing the image
+attach-choose-again = Choose an image…
+attach-continue = Continue without it
+attach-hint = Write a message to go with the image
+# What a screen reader hears of the attached image.
+attach-ready = Image attached: { $file }. It goes to { $model } with your next typed message.
+attach-ready-unsure = Image attached: { $file }. It goes with your next typed message.
 message-send = Send
+message-send-asking = Send, unavailable until you answer the question above
+message-send-picking = Send, unavailable while you choose an image
+message-send-preparing = Send, unavailable until the image is ready
+message-send-choose = Send, unavailable until you choose an image or continue without it
+message-send-model-unknown = Send, unavailable until this chat's model is known
+message-send-no-words = Send, unavailable until you write a message to go with the image
 message-send-offline = Send, unavailable while the background process isn't connected
 message-stop = Stop
 message-offline = Not connected to the background process. Your message stays here.
@@ -430,6 +460,8 @@ tasks-all = All tasks
 tasks-next = Next: { $task } ›
 # Beside the open task's name and Rename; it asks first.
 tasks-delete = Delete…
+# Under an open task's state: the app it was started from.
+tasks-linked = Linked to { $app }
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # In a wide window: a card's cue that it opens its task, the sidebar's way back, and a count
@@ -566,6 +598,14 @@ model-changed-default = Now on the default model
 model-changed-local = Now on a model on this computer
 chat-older-left-out = Your older messages don't fit in this model's memory any more, so it answers without them.
 chat-turns-left-out = This model can't see your earlier messages with the model on this computer. They stay here.
+chat-fell-back = { $why } I moved this one to { $model } on this computer.
+fell-back-sign-in-unusable = I couldn't use my ChatGPT sign-in.
+fell-back-no-anthropic-key = I don't have an Anthropic key I can use.
+fell-back-plan-unavailable = I can't use this ChatGPT plan right now.
+fell-back-unreachable = I couldn't reach { $provider }.
+fell-back-outage = { $provider } didn't take this message.
+fell-back-not-working = { $provider } isn't working right now.
+fell-back-unavailable = { $provider } wasn't available.
 effort-low = Low
 effort-medium = Medium
 effort-high = High
@@ -1115,6 +1155,7 @@ error-not-repeatable = That message can't be sent again.
 # Anthropic
 
 anthropic-title = Anthropic API key
+anthropic-provider = Anthropic
 anthropic-inline-intro = Use a workspace-scoped key from the Anthropic Console.
 anthropic-verify-first = Only verified keys are saved.
 anthropic-placeholder = Type or paste a key

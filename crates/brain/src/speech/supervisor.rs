@@ -204,39 +204,41 @@ impl SpeechHandle {
         )
     }
 
-    /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked before anything is
-    /// sent. Dropping this doesn't stop a synthesis that began; the next request waits for it.
+    /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked, and the request
+    /// submitted, before this returns. Dropping the future doesn't stop a synthesis that began; the
+    /// next request waits for it.
     ///
     /// # Errors
     /// Returns `WorkerLost`, `ExitUnconfirmed`, `NotLoaded`, or the native failure, which is
     /// `Input` for text that's empty, too long or holds a NUL.
-    pub async fn speak(
+    pub fn speak(
         &self,
         text: String,
         language: SpokenLanguage,
-    ) -> Result<(u32, Vec<i16>), SpeechError> {
-        check_text(&text)?;
+    ) -> impl Future<Output = Result<(u32, Vec<i16>), SpeechError>> + '_ {
         let until = Instant::now() + self.deadlines.speak;
-        match self
-            .send(SpeechRequest::Speak { text, language }, until)
-            .await?
-            .0
-        {
-            SpeechReply::Spoken { rate, pcm } => {
-                let (samples, odd) = pcm.as_chunks::<2>();
-                check_speech(rate, samples.len())?;
-                if !odd.is_empty() {
-                    return Err(SpeechError::Native(NativeError::Synthesis));
+        let submitted = check_text(&text).map(|()| {
+            self.inner
+                .submit(SpeechRequest::Speak { text, language }, until)
+        });
+        async move {
+            match submitted?.await.map_err(SpeechError::from)?.0 {
+                SpeechReply::Spoken { rate, pcm } => {
+                    let (samples, odd) = pcm.as_chunks::<2>();
+                    check_speech(rate, samples.len())?;
+                    if !odd.is_empty() {
+                        return Err(SpeechError::Native(NativeError::Synthesis));
+                    }
+                    Ok((
+                        rate,
+                        samples
+                            .iter()
+                            .map(|sample| i16::from_le_bytes(*sample))
+                            .collect(),
+                    ))
                 }
-                Ok((
-                    rate,
-                    samples
-                        .iter()
-                        .map(|sample| i16::from_le_bytes(*sample))
-                        .collect(),
-                ))
+                other => Err(refusal(&other)),
             }
-            other => Err(refusal(&other)),
         }
     }
 

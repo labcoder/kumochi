@@ -21,9 +21,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 
-use super::gpu::Resident;
-use super::supertonic::SupertonicVoice;
-use super::{LoadEvent, Reports};
+use super::{LoadEvent, Reports, gpu as gpu_voice, supertonic as cpu_voice};
 use kumochi_audio::Resampler;
 use kumochi_protocol::message::{MAX_SEGMENT_SECONDS, SpokenLanguage};
 
@@ -92,7 +90,9 @@ pub(crate) struct Speak {
     pub text: String,
     pub language: SpokenLanguage,
     pub out: mpsc::Sender<TtsEvent>,
-    pub gpu: Option<Arc<Resident>>,
+    pub gpu: Option<Arc<gpu_voice::Resident>>,
+    /// The voice for what Phonon can't speak, or `None` while it isn't ready.
+    pub supertonic: Option<Arc<cpu_voice::Resident>>,
 }
 
 impl Speak {
@@ -152,29 +152,14 @@ pub(crate) struct TtsHandle {
 }
 
 impl TtsHandle {
-    /// `supertonic` speaks what Phonon can't, whenever it's loaded.
-    pub(crate) fn spawn(
-        runtime: Handle,
-        reports: Reports,
-        supertonic: Option<SupertonicVoice>,
-    ) -> io::Result<Self> {
+    pub(crate) fn spawn(runtime: Handle, reports: Reports) -> io::Result<Self> {
         crate::platform::require_mode(crate::platform::Mode::Detached)?;
-        Self::spawn_voices(runtime, reports, supertonic, phonon::Phonon::load)
+        Self::spawn_with(runtime, reports, phonon::Phonon::load)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn spawn_with<E: Engine>(
         runtime: Handle,
         reports: Reports,
-        load: impl FnMut(&Path) -> Result<E, TtsError> + Send + 'static,
-    ) -> io::Result<Self> {
-        Self::spawn_voices(runtime, reports, None, load)
-    }
-
-    pub(crate) fn spawn_voices<E: Engine>(
-        runtime: Handle,
-        reports: Reports,
-        supertonic: Option<SupertonicVoice>,
         load: impl FnMut(&Path) -> Result<E, TtsError> + Send + 'static,
     ) -> io::Result<Self> {
         let control = Arc::new(Control {
@@ -192,7 +177,6 @@ impl TtsHandle {
             generation: watcher,
             runtime,
             reports: reports.clone(),
-            supertonic,
         };
         std::thread::Builder::new()
             .name("voice-tts".into())
@@ -288,7 +272,6 @@ struct Owner {
     generation: watch::Receiver<u32>,
     runtime: Handle,
     reports: Reports,
-    supertonic: Option<SupertonicVoice>,
 }
 
 impl Owner {
@@ -423,11 +406,11 @@ impl Owner {
             }
             failure
         } else if speak.language != SpokenLanguage::English {
-            match self.supertonic.as_ref().and_then(SupertonicVoice::ready) {
+            match &speak.supertonic {
                 Some(voice) => {
                     let text = crate::voice_gpu::text::spelled(speak.language, &speak.text);
                     let (runtime, generation) = (self.runtime.clone(), self.generation.clone());
-                    let stream = supertonic::frames(&voice, &text, speak, runtime, generation);
+                    let stream = supertonic::frames(voice, &text, speak, runtime, generation);
                     self.synthesize(speak, (voice.rate, 1.0), stream)
                 }
                 None => Some(TtsError::Language),

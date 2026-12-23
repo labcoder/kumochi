@@ -155,6 +155,7 @@ fn attention_follows_committed_run_boundaries_and_disappears_at_delete() {
         StoreOp::BeginTurn {
             thread,
             title: None,
+            app: None,
             run: working,
             text: "again".into(),
             screen: None,

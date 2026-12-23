@@ -38,7 +38,7 @@ pub(crate) struct Owner<W> {
     ready: watch::Sender<Option<Arc<Resident<W>>>>,
 }
 
-pub(super) enum Command {
+pub(crate) enum Command {
     Load(PathBuf, u64),
     Stop(u64, LoadEvent),
 }
@@ -108,6 +108,16 @@ pub(super) fn track_loss<W: Worker>(resident: &Arc<Resident<W>>) {
 }
 
 impl<W: Worker> Owner<W> {
+    /// An owner showing `voice`, whose commands the test reads.
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        commands: mpsc::UnboundedSender<Command>,
+        voice: Arc<Resident<W>>,
+    ) -> Self {
+        let ready = watch::channel(Some(voice)).0;
+        Self { commands, ready }
+    }
+
     pub(crate) fn start(exe: PathBuf, jobs: Arc<Job>, reports: Reports) -> Self {
         let (commands, receive) = mpsc::unbounded_channel();
         let (ready, _) = watch::channel(None);
@@ -149,11 +159,6 @@ impl<W: Worker> Shown<W> {
             .as_ref()
             .filter(|voice| voice.usable())
             .cloned()
-    }
-
-    #[cfg(test)]
-    pub(super) fn fixture(voice: Option<Arc<Resident<W>>>) -> Self {
-        Self(watch::channel(voice).1)
     }
 }
 

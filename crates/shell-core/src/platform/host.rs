@@ -207,23 +207,23 @@ pub fn watch_host(
     }
 }
 
-/// Puts our own window `own` (its handle on Windows, its window number on the Mac) directly
-/// above host `id` in the stacking order, so whatever covers the host covers it too. It never
-/// activates or focuses a window, and does nothing when ours is already there; on the Mac
-/// that is while ours is in front of the host, whatever the system keeps between the two. Our
-/// window must be an ordinary one, not floating above the others. The system doesn't keep it
-/// there when the host comes forward: the watch tells a [`HostChange::Moved`] then, and this is
-/// called again.
+/// Puts our own windows `own`, front to back (handles on Windows, window numbers on the Mac),
+/// directly above host `id` in the stacking order and each other, so whatever covers the host
+/// covers them too. It never activates or focuses a window, and does nothing when ours are
+/// already there; on the Mac that is while they are in front of the host in this order, whatever
+/// the system keeps between them. Ours must be ordinary windows, not floating above the others.
+/// The system doesn't keep them there when the host comes forward: the watch tells a
+/// [`HostChange::Moved`] then, and this is called again.
 ///
 /// # Errors
-/// [`AboveError`] when our window or the host isn't found, and then ours stays where it was;
-/// and when the order can't be confirmed after ordering, when ours may have moved.
-pub fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
+/// [`AboveError`] when one of ours or the host isn't found, or `own` is empty, and then all stay
+/// where they were; and when the order can't be confirmed after ordering, when any may have moved.
+pub fn place_above(own: &[usize], id: HostId) -> Result<(), AboveError> {
     #[cfg(any(windows, target_os = "macos"))]
     return above::place_above(own, id);
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _: (usize, HostId) = (own, id);
+        let _: (&[usize], HostId) = (own, id);
         Err(AboveError)
     }
 }

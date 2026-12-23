@@ -1259,12 +1259,18 @@ selection revision, whether the hold asked for a picture, and the words once a m
 - The hold owner's `end` discards its pending gesture's copy before any cancel goes to the brain;
   `cancel_voice` discards recovery as part of ordinary cancellation, so
   Esc, a cancel, a typed submit, a target change, deleting the thread, quitting and the brain's
-  Empty, Cancelled and failures (Busy and ChoiceChanged included) all drop it. `escape` also
+  Empty and Cancelled all drop it. `escape` also
   drops it when no hold is pending, for an Esc during the answer. A newer accepted hold
   replaces it. Late words for a dropped slot have nothing to fill.
 - A held run's `Failed` or `Interrupted` drops it too, matched by the hold's gesture or by the
-  run its Thinking named, so a run that wasn't stored never gives its words back, even after
-  Answering ended the microphone hold. Another run's failure leaves a newer hold's slot alone.
+  run its Thinking named, even after Answering ended the microphone hold. Another run's failure
+  leaves a newer hold's slot alone.
+- The exceptions are a hold the brain refuses (`HoldStatus::Failed`: Busy or ChoiceChanged can follow
+  its words) and a run whose turn it never kept (`TurnKept` with `kept` false, `Applied::unkept`): the words exist
+  only here. NativeShell brings them home once the failure and the words, which come on two pipes,
+  are both here (`Owner::unkept`), to the conversation the hold was for, New included. A Stop or an
+  Esc before the failure still drops them. The peek says "Not sent. Your words are in the box."; a
+  loss after either adds nothing.
 - The shared voice owner does not recover words covered by a privacy request that may have
   committed before the link ended. A refused request does not block recovery.
 - Its lifetime is bounded by events, not time: a receipt that never comes keeps the one
@@ -1390,16 +1396,18 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
   once the screens settle. Only macOS 26.5 is measured. `HostId` is the window's number and
   its process, with no thread.
-- `place_above(own, id)` puts a window of ours directly above the host in the stacking order,
-  so the system itself hides it when another window covers the host, and shows it over the
-  host otherwise. `own` is the window's handle on Windows and its number on the Mac. It never
-  activates or focuses a window, and does nothing when ours is already there. Neither system
+- `place_above(own, id)` puts windows of ours directly above the host in the stacking order,
+  so the system itself hides them when another window covers the host, and shows them over the
+  host otherwise. `own` lists them front to back, by handle on Windows and by number on the Mac,
+  and they keep that order: a second call for a second window would only swap the two. It never
+  activates or focuses a window, and does nothing when ours are already there. Neither system
   keeps ours there when the host comes forward: the watch tells a `Moved`, and the owner of our
   window calls `place_above` again after its `read`. Our window must be an ordinary one while
   it's placed. On the Mac a floating window's level wins and it shows over every window
   (measured), so that is refused.
 - On Windows `place_above` is one `SetWindowPos` behind the window just above the host
-  (`platform/windows/above.rs`). Our window ends in the host's band: when the window just
+  (`platform/windows/above.rs`), then one for each further window of ours, right behind the one
+  before it. Our window ends in the host's band: when the window just
   above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
   ordinary windows rather than behind that one, where it would become always-on-top and show
   over everything. Most often the window just above a host is a hidden input window its own
@@ -1426,7 +1434,7 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
   a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
   in front of the host, whatever stands between the two, and never fights for the place
-  directly above. A host that isn't on screen is refused, so a caller that last read it on
+  directly above. Of several, each has to be the nearest of ours in front of the next. A host that isn't on screen is refused, so a caller that last read it on
   screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
   when all our windows are brought forward at once, covers the host and not ours until the
   host is next raised.

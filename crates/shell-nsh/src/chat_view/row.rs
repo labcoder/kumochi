@@ -1,7 +1,6 @@
 //! A mounted conversation row. Only the text and the message cursor change in place.
 
 use std::cell::{OnceCell, RefCell};
-use std::f32::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,12 +16,11 @@ use kumochi_shell_core::threads::HistoryEdge;
 use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
 use nsh_base::text_view::Document;
 use nsh_base::theme;
-use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
     ElementRef, FontWeight, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement,
-    SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, color, computed, effect,
-    element_ref, px, relative, signal, text, view, when,
+    SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, computed, effect, element_ref,
+    px, relative, signal, text, view, when,
 };
 use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
@@ -32,6 +30,7 @@ use super::{Conversation, Input, IssueRow, List};
 use crate::platform::shortcut::heard_chord;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
+use crate::ui::glyph;
 use crate::ui::text::{body, tooltip};
 use crate::ui::theme::{Size, Tone, length};
 use crate::words::with_catalog;
@@ -101,7 +100,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Notice(Notice::OlderLeftOut, _), _) => {
             centered(caption(strings.get(Text::ChatOlderLeftOut)))
         }
-        (RowKey::Notice(Notice::ModelChanged, _), _) => {
+        (RowKey::Notice(Notice::ModelChanged | Notice::FellBack, _), _) => {
             let body = words(c, key);
             centered(caption(move || body.with(|(line, _)| line.clone())))
         }
@@ -797,7 +796,9 @@ fn actions(
     let copy = copy(strings, body, None, current);
     let (note, glyph): (Text, fn() -> Painter) = match screen {
         Some(HeldScreen::Attached | HeldScreen::Screen) => (Text::ChatScreenSent, monitor),
-        Some(HeldScreen::Image) => (Text::ImageHistory, picture),
+        Some(HeldScreen::Image) => (Text::ImageHistory, || {
+            glyph::picture(theme().muted_foreground)
+        }),
         Some(HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent) | None => {
             return copy;
         }
@@ -810,17 +811,9 @@ fn actions(
         .child(picture_mark(strings.with_app(note), glyph, current))
 }
 
-fn mark_pen() -> Painter {
-    Painter::new()
-        .stroke_style(color(theme().muted_foreground))
-        .line_width(1.2)
-        .line_cap(LineCap::Round)
-        .line_join(LineJoin::Round)
-}
-
 /// A screenshot's mark: a monitor on its stand.
 fn monitor() -> Painter {
-    mark_pen()
+    glyph::pen(theme().muted_foreground)
         .begin_path()
         .round_rect(
             bounds(point(px(1.5), px(2.0)), size(px(11.0), px(7.5))),
@@ -832,27 +825,6 @@ fn monitor() -> Painter {
         .line_to(7.0, 12.0)
         .move_to(4.5, 12.0)
         .line_to(9.5, 12.0)
-        .stroke()
-}
-
-/// An attached image's mark: a framed sun over hills.
-fn picture() -> Painter {
-    mark_pen()
-        .begin_path()
-        .round_rect(
-            bounds(point(px(1.5), px(2.5)), size(px(11.0), px(9.0))),
-            px(1.5),
-        )
-        .stroke()
-        .begin_path()
-        .arc(4.7, 5.4, 0.9, 0.0, TAU)
-        .stroke()
-        .begin_path()
-        .move_to(2.0, 10.0)
-        .line_to(5.7, 7.4)
-        .line_to(7.8, 9.0)
-        .line_to(9.8, 7.5)
-        .line_to(12.0, 9.4)
         .stroke()
 }
 

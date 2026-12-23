@@ -154,7 +154,18 @@ impl Brain {
     /// Show-screen as display admission reads it: off from the moment an Off is taken until it
     /// fails, so neither a slow save nor a queued On lets a fresh hold capture early.
     pub(super) fn show_screen_enabled(&self) -> bool {
-        self.config.view().show_screen && !self.turning_off(&SettingsOp::SetShowScreen(false))
+        self.config.view().show_screen && !self.screen_turning_off()
+    }
+
+    /// Whether show-screen is off for certain, so typed messages alone may be offered the screen:
+    /// its Off is saved, and none is still out, whose commit would withdraw their pictures.
+    pub(super) fn show_screen_settled_off(&self) -> bool {
+        self.config.show_screen_saved_off() && !self.screen_turning_off()
+    }
+
+    /// Whether an Off of show-screen is taken and its save not settled.
+    fn screen_turning_off(&self) -> bool {
+        self.turning_off(&SettingsOp::SetShowScreen(false))
     }
 
     pub(super) fn changing_model(&self) -> bool {
@@ -519,11 +530,11 @@ impl Brain {
         github: Option<&GitHubWrite>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> bool {
-        let show_screen = self.config.view().show_screen;
         self.config.unconfirmed(pending);
         self.voice_policy();
         tracing::warn!("a settings change may not be saved; refusing changes until restart");
-        if show_screen && self.show_screen_off(link.as_deref_mut()).is_err() {
+        // With the switch already off, typed messages may still have been offered the screen.
+        if self.show_screen_off(link.as_deref_mut()).is_err() {
             return false;
         }
         // Only a change this link sent gets the view as its answer; any other link still shows

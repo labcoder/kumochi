@@ -1194,7 +1194,7 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
             &brain.coordinator,
             Some((choice.connection, &choice.model)),
             brain.holds.can_capture_display(),
-            brain.show_screen_enabled(),
+            crate::runtime::screen_gate::Consent::new(brain.show_screen_enabled(), false),
         )
     };
     assert_eq!(gate(&blind), ScreenHolds::Off(ScreenOff::ModelCantSee));

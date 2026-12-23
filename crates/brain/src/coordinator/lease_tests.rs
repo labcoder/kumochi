@@ -7,7 +7,7 @@ use kumochi_protocol::message::{
     ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase, RunId, ThreadId,
 };
 
-use super::{R, T, build_context, built, ends_failed, fresh, start_engine};
+use super::{R, T, build_context, built, ends_failed, fresh, kept, start_engine};
 use crate::coordinator::{
     BuildKey, ClearMainKey, Coordinator, Effect, Input, LeaseId, MAX_HOLD, MainChatStored,
     SEND_DEADLINE, SendKey, Stale, StoreOp,
@@ -98,7 +98,7 @@ fn sending(sources: &[ThreadId]) -> Coordinator {
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
-        vec![build_context(R, T, 1)]
+        vec![kept(R), build_context(R, T, 1)]
     );
     assert_eq!(
         core.handle(built(R, 1, sources)).expect("current"),
@@ -127,7 +127,7 @@ fn replace(core: &mut Coordinator) {
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R2 }).expect("current"),
-        vec![build_context(R2, T, 2)]
+        vec![kept(R2), build_context(R2, T, 2)]
     );
 }
 
