@@ -205,6 +205,42 @@ impl LocalModelId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// What to show for it: the id, or only the file's name when the id is a path, cut to fit a
+    /// [`ModelName`].
+    ///
+    /// # Panics
+    /// Never: a checked id's part is one line and not all spaces.
+    #[must_use]
+    pub fn shown(&self) -> ModelName {
+        let name = self.own_name().trim();
+        let cut: String = name.chars().take(MAX_MODEL_NAME_CHARS).collect();
+        ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
+    }
+
+    /// The whole id, or the whole of the file's name when the id is a path.
+    #[must_use]
+    pub fn own_name(&self) -> &str {
+        let id = self.as_str();
+        id.rsplit(['/', '\\'])
+            .find(|part| self.is_path() && !part.trim().is_empty())
+            .unwrap_or(id)
+    }
+
+    /// Whether the id names a file by its path, whose folders can hold the user's name: rooted,
+    /// relative, on a drive, or a model file's own. An Ollama name's slashes separate its registry and
+    /// namespace, and its list gives every name a tag, so none reads as one.
+    fn is_path(&self) -> bool {
+        let id = self.as_str();
+        let drive = id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && id.as_bytes().get(1) == Some(&b':');
+        id.starts_with(['/', '~'])
+            || id.starts_with("./")
+            || id.starts_with("../")
+            || id.contains('\\')
+            || drive
+            || id.to_ascii_lowercase().ends_with(".gguf")
+    }
 }
 
 impl TryFrom<String> for LocalModelId {

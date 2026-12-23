@@ -100,6 +100,8 @@ pub(crate) mod panel;
 pub(crate) mod popout;
 #[path = "../quit_question.rs"]
 pub(crate) mod quit_question;
+#[path = "../screen_view.rs"]
+pub(crate) mod screen_view;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(

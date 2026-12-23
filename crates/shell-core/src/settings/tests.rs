@@ -8,7 +8,7 @@ use super::{
     UserName,
 };
 
-fn view(assistant: &str, user: Option<&str>) -> SettingsView {
+pub(super) fn view(assistant: &str, user: Option<&str>) -> SettingsView {
     SettingsView {
         assistant_name: AssistantName::new(assistant).expect("valid assistant name"),
         user_name: user.map(|name| UserName::new(name).expect("valid user name")),

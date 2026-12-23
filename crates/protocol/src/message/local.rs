@@ -196,6 +196,41 @@ mod tests {
         }
     }
 
+    /// The picker shows a model's id, but only the file's name of one that is a path, so no folder shows;
+    /// an Ollama name keeps its registry and namespace.
+    #[test]
+    fn a_model_shows_as_its_id_or_its_files_name() {
+        let long = "é".repeat(200);
+        for (model, shown) in [
+            ("local-model", "local-model"),
+            ("openbmb/minicpm5-2b:q4_K_M", "openbmb/minicpm5-2b:q4_K_M"),
+            (r"C:\Users\Zoë\models\Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+            ("D:/models/Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
+            ("/home/zoe/models/a b.gguf", "a b.gguf"),
+            ("~/models/a.gguf", "a.gguf"),
+            ("/models/dir/", "dir"),
+            ("./models/zoe/m.gguf", "m.gguf"),
+            ("../zoe/m", "m"),
+            (r".\zoe\m.gguf", "m.gguf"),
+            (r"C:zoe\m.gguf", "m.gguf"),
+            ("C:zoe/m", "m"),
+            (r"zoe\m", "m"),
+            ("models/zoe/m.GGUF", "m.GGUF"),
+            ("hf.co/zoe/m-GGUF:Q4_K_M", "hf.co/zoe/m-GGUF:Q4_K_M"),
+            ("zoe/m", "zoe/m"),
+            ("q:4b", "q:4b"),
+            ("///", "///"),
+            (" spaced ", "spaced"),
+            (&long, &long[..160]),
+        ] {
+            assert_eq!(
+                LocalModelId::new(model).expect("an id").shown().as_str(),
+                shown,
+                "{model:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_local_server_messages_are_appended_and_print_no_model() {
         let server = LocalServer {

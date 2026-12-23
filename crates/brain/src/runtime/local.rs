@@ -12,8 +12,7 @@ use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::local_tier::{LocalTier, Memory};
 use kumochi_protocol::message::{
     ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalModelList, LocalModelRow,
-    LocalServerState, LocalServerView, LoopbackAddress, MAX_MODEL_NAME_CHARS, ModelInfo, ModelName,
-    ModelSlug, UserError,
+    LocalServerState, LocalServerView, LoopbackAddress, ModelInfo, ModelSlug, UserError,
 };
 use tokio::task::JoinHandle;
 
@@ -86,44 +85,14 @@ impl LocalServer {
 fn listing(slug: ModelSlug, model: &LocalModelId) -> ModelInfo {
     ModelInfo {
         slug,
-        display_name: shown(model),
+        display_name: model.shown(),
         supported_efforts: None,
     }
 }
 
-/// What the picker and Settings show for `model`: its id, or only the file's name when the id is a
-/// path, cut to fit a [`ModelName`].
-fn shown(model: &LocalModelId) -> ModelName {
-    let name = own_name(model).trim();
-    let cut: String = name.chars().take(MAX_MODEL_NAME_CHARS).collect();
-    ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
-}
-
-/// All of `model`'s id, or of the file's name when the id is a path.
-fn own_name(model: &LocalModelId) -> &str {
-    let id = model.as_str();
-    id.rsplit(['/', '\\'])
-        .find(|part| is_path(id) && !part.trim().is_empty())
-        .unwrap_or(id)
-}
-
 /// The suggested model `model` is, by its whole name: a longer one can be shown as the same.
 fn suggested(model: &LocalModelId) -> Option<LocalTier> {
-    LocalTier::named(own_name(model))
-}
-
-/// Whether `id` names a file by its path, whose folders can hold the user's name: rooted, relative,
-/// on a drive, or a model file's own. An Ollama name's slashes separate its registry and namespace,
-/// and its list gives every name a tag, so none reads as one.
-fn is_path(id: &str) -> bool {
-    let drive = id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && id.as_bytes().get(1) == Some(&b':');
-    id.starts_with(['/', '~'])
-        || id.starts_with("./")
-        || id.starts_with("../")
-        || id.contains('\\')
-        || drive
-        || id.to_ascii_lowercase().ends_with(".gguf")
+    LocalTier::named(model.own_name())
 }
 
 /// The server its saved settings name, at an endpoint that may be opened.
@@ -256,7 +225,7 @@ impl Brain {
             let result = offers.map_err(Failure::user_error).map(|offers| {
                 let rows = offers.into_iter().map(|offered| LocalModelRow {
                     tier: suggested(&offered.model),
-                    name: shown(&offered.model),
+                    name: offered.model.shown(),
                     model: offered.model,
                     text_only: offered.text_only,
                     remote: offered.remote,
