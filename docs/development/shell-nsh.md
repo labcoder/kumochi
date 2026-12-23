@@ -3046,8 +3046,10 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   with the part's `on_focus_in` and `on_focus_out`, which the core fires on Windows for views and
   fields, since the platform reports a focused view's focus and clears it when the view is
   removed. It reads that as the condition turns false, before the commit that removes the part
-  (the part's own focus-out comes after), and moves the focus a frame later. A focus anywhere
-  else, such as Search or the message box, never moves. The reply's part belongs to the
+  (the part's own focus-out comes after), and moves the focus a frame later. The part's owner,
+  not its visibility effect, owns that pending handoff: a remount doesn't cancel it, and a
+  visibility pulse that leaves the same part mounted doesn't move focus. Focus already elsewhere
+  when the part goes, such as Search or the message box, never moves. The reply's part belongs to the
   overview, not its card: a page that drops the card drops the card's watch with it, so the
   overview watches the one open reply, and `TasksState::show` closes a reply whose card left
   Needs you, so it doesn't reopen and take the focus if the card comes back.
@@ -3499,7 +3501,8 @@ when the brain's `ScreenHolds` says the setting is off.
 
 The docked typing panel's **Dismiss one…** opens a focused picker. The shell publishes availability
 only when it changes, from the drawing owner's repaint sample and receipt and the same eligible
-targets the picker lists. With no target or no working connection, drawing host or stage, the button is not
+targets the picker lists. A failed display read is retried on the next changed sample, not on an
+idle pump turn. With no target or no working connection, drawing host or stage, the button is not
 mounted. In a tall panel its place between the header and the conversation keeps the same height
 without it, so the conversation and composer do not move. The header stays where the overlay
 draws Kumo; Settings and the task list keep their whole height.
@@ -3522,8 +3525,9 @@ closes the picker without a selection. The instructions stand beside Kumo, in a 
 header or taller: the overlay draws him at the side the layout starts at, at one size, whatever
 the text size. Esc cancels and returns focus to the opener, or to the
 selected tab if the opener went while the picker was open. An availability change does not close
-an open picker. If the opener itself had focus when it went, focus moves to the selected tab;
-otherwise focus stays where it is. Leaving or reopening the panel cancels without pulling focus back.
+an open picker. If the opener itself had focus when it went, focus returns to its replacement if
+one has mounted, or moves to the selected tab. Otherwise focus stays where it is.
+Leaving or reopening the panel cancels without pulling focus back.
 
 A visible hold trail blocks the picker while it is sampling or waiting on the capture, but
 the picker can list drawings again as soon as the trail starts fading.
@@ -4699,6 +4703,17 @@ JS and sensitive inputs carry stamp 0. A sensitive input refuses it like `value`
 both types prints only the length and stamp. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
+
+For a conditional composer write, `StampedValue::stage` opts into `Input::on_input_write`.
+If the input is offscreen and has no native view yet, its first mount carries the pending
+stage and the edit count from when the write was requested.
+The field either shows that exact stamp or rejects it; a value received during composition
+is rejected after the final edit and composition end. The view can cancel a stage up to the
+native claim, even when a mount or its result is in transit. Only the composer decides whether
+to try again (custody.md, "The write handshake"). A late join includes an `InputSplice` in
+UTF-16 units. Both native editors map the live selection through it as part of the same edit,
+not in a later selection command. A join is one undoable edit; an ordinary replacement still
+resets history so Undo cannot reach another draft. Unstaged fields do not request results.
 
 The Windows and macOS backends' patches submit a field only on a fresh Return. Upstream submits on a
 held key's repeats too, so one long press sent twice, or pressed a button that hands the focus to a
