@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use kumochi_protocol::message::{ConnectionKind, ErrorKey, ModelSlug, RunId, ThreadId, UserError};
 
 use super::inline::Inline;
-use super::{Coordinator, Effect, SendKey, Stale, StoreOp};
+use super::{Coordinator, Effect, SendKey, Served, Stale, StoreOp};
 use crate::context::{Built, ConnectionTag, Origin, PictureRecipient, Route, RunSnapshot};
 use crate::engines::anthropic::live::Motion;
 use crate::engines::{CallId, DRAW, RunRequest, ToolName};
@@ -522,16 +522,16 @@ impl Coordinator {
     pub(super) fn local_sized(
         &mut self,
         key: BuildKey,
-        size: Result<Option<u32>, UserError>,
+        served: Result<Served, UserError>,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         let current = self.current(key.run)?;
         if current.build.as_ref().is_none_or(|build| build.key != key) {
             return Err(Stale);
         }
-        match size {
-            Ok(size) => {
-                current.arrived.sized(size);
+        match served {
+            Ok(served) => {
+                current.arrived.serve(served);
                 self.build(key.run, key.round, effects);
                 Ok(())
             }

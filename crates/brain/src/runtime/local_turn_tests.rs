@@ -25,6 +25,8 @@ use crate::test_support::{self, Scratch};
 /// How long a test waits to be sure something didn't happen.
 const QUIET: std::time::Duration = std::time::Duration::from_millis(200);
 const TASK: ThreadId = ThreadId(2);
+/// A round that ends in a call to draw.
+const CALL: &str = include_str!("../../fixtures/local/synthetic-whole-tool-call.sse");
 
 fn id(model: &str) -> LocalModelId {
     LocalModelId::new(model).expect("id")
@@ -59,7 +61,18 @@ async fn refused(brain: Brain, thread: Option<ThreadId>) -> Option<ErrorKey> {
     Box::pin(refused_text(brain, thread, "words")).await
 }
 
-async fn refused_text(mut brain: Brain, thread: Option<ThreadId>, text: &str) -> Option<ErrorKey> {
+async fn refused_text(brain: Brain, thread: Option<ThreadId>, text: &str) -> Option<ErrorKey> {
+    let (phase, told) = Box::pin(ended(brain, thread, text)).await;
+    assert_eq!(phase, Phase::Failed);
+    told
+}
+
+/// How the shell hears one turn typed to `thread` end.
+async fn ended(
+    mut brain: Brain,
+    thread: Option<ThreadId>,
+    text: &str,
+) -> (Phase, Option<ErrorKey>) {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
@@ -79,9 +92,9 @@ async fn refused_text(mut brain: Brain, thread: Option<ThreadId>, text: &str) ->
                 break told;
             }
         };
-        assert_eq!((run, phase), (RunId(1), Phase::Failed));
+        assert_eq!(run, RunId(1));
         drop(shell);
-        error.map(|error| error.key())
+        (phase, error.map(|error| error.key()))
     };
     let (ended, told) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
@@ -184,15 +197,19 @@ async fn stopping_a_model_that_is_still_loading_lets_an_erase_go_ahead() {
 struct Ollama {
     /// What `/v1/models` and `/api/tags` say of its one model.
     entries: [Mutex<String>; 2],
+    /// The next turn is answered with a call, and what `/api/tags` says from then on.
+    calls: Mutex<Option<String>>,
     asked: Mutex<Vec<String>>,
 }
 
 /// Runs an [`Ollama`] whose model `m` is `entries`. It says in `/api/ps` that `m` is loaded with
-/// `loaded` tokens once an empty chat has loaded it, and answers every turn with the same text.
+/// `loaded` tokens once an empty chat has loaded it, and answers every turn with the same text. As
+/// Ollama does, it answers 404 to `m:local` once `m` is a remote model, but still answers `m`.
 fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama> {
     const TEXT: &str = include_str!("../../fixtures/local/synthetic-llama-server-text.sse");
     let server = Arc::new(Ollama {
         entries: entries.map(|entry| Mutex::new(entry.to_owned())),
+        calls: Mutex::default(),
         asked: Mutex::default(),
     });
     let kept = Arc::clone(&server);
@@ -207,6 +224,8 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 .entries
                 .each_ref()
                 .map(|entry| entry.lock().expect("kept").clone());
+            let gone = request.contains(r#""model":"m:local""#) && tagged.contains("remote_");
+            let status = if gone { "404 Not Found" } else { "200 OK" };
             let (kind, body) = if request.starts_with("GET /v1/models ") {
                 ("application/json", format!(r#"{{"data":[{listed}]}}"#))
             } else if request.starts_with("GET /api/tags ") {
@@ -217,12 +236,15 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
             } else if request.starts_with("POST /api/chat ") {
                 ("application/json", r#"{"done":true}"#.to_owned())
+            } else if let Some(after) = kept.calls.lock().expect("kept").take() {
+                *kept.entries[1].lock().expect("kept") = after;
+                ("text/event-stream", CALL.to_owned())
             } else {
                 ("text/event-stream", TEXT.to_owned())
             };
             kept.asked.lock().expect("kept").push(request);
             let head =
-                format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n");
+                format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n");
             stream
                 .write_all(&[head, body].concat().into_bytes())
                 .await
@@ -323,7 +345,7 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
             .expect("a load")
             .split_once("\r\n\r\n")
             .expect("a body");
-        assert_eq!(load, r#"{"messages":[],"model":"m"}"#);
+        assert_eq!(load, r#"{"messages":[],"model":"m:local"}"#);
         let order = order.iter().map(|request| request.lines().next());
         assert_eq!(
             order.collect::<Option<Vec<_>>>().expect("requests"),
@@ -342,6 +364,7 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         for turn in turns(&asked) {
             let (_, body) = turn.split_once("\r\n\r\n").expect("a body");
             let body: serde_json::Value = serde_json::from_str(body).expect("json");
+            assert_eq!(body["model"], "m:local");
             let told = body["messages"][0]["content"].as_str().expect("text");
             assert_eq!(
                 (
@@ -464,6 +487,37 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
     brain.close().await;
 }
 
+/// A name that comes to stand for a model on Ollama's servers between two rounds of a turn: the second
+/// round asks for the model by the name Ollama refuses then, the turn fails, and nothing is asked for by
+/// the name Ollama would pass on. A model that stays local gets its second round and answers.
+#[tokio::test]
+async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
+    const REMOTE: &str = r#"{"model":"m","remote_host":"https://ollama.com:443"}"#;
+    for (name, after, expected) in [
+        ("local", r#"{"model":"m"}"#, (Phase::Done, None)),
+        (
+            "remote",
+            REMOTE,
+            (Phase::Failed, Some(ErrorKey::LocalRefused)),
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("local-turn-rounds-{name}"));
+        let (mut brain, server) = on_ollama(&scratch, 32_768).await;
+        // The test brain's own stand-in would draw the call without an answer to follow up on.
+        brain.fixture = None;
+        *server.calls.lock().expect("kept") = Some(after.to_owned());
+        let found = Box::pin(ended(brain, Some(TASK), "draw")).await;
+        assert_eq!(found, expected, "{name}");
+        let asked = server.asked.lock().expect("kept").clone();
+        let posts = asked.iter().filter(|request| request.starts_with("POST "));
+        let posts: Vec<_> = posts.collect();
+        assert_eq!(posts.len(), 3, "the load and two rounds");
+        for post in posts {
+            assert!(post.contains(r#""model":"m:local""#), "{post}");
+        }
+    }
+}
+
 /// A turn waiting to hear its server's context size has one question out, which ends with the turn or
 /// with the server: its connection closes, nothing of the turn is sent, and a removed server's turn
 /// fails as moved.
@@ -542,7 +596,6 @@ async fn a_question_about_the_context_size_ends_with_its_turn_and_its_server() {
 /// with nothing more sent, and the text it already showed stays in the chat.
 #[tokio::test]
 async fn a_second_round_that_no_longer_fits_ends_the_turn_and_keeps_its_text() {
-    const CALL: &str = include_str!("../../fixtures/local/synthetic-whole-tool-call.sse");
     let scratch = Scratch::new("local-turn-second-round");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();

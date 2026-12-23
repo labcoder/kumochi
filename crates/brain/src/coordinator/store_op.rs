@@ -313,8 +313,28 @@ pub struct LocalArrival {
     /// The turn's screen was taken for this server's model, which takes pictures, so a turn for
     /// it may keep it.
     pub(crate) screen: bool,
-    /// Its model's context size; none until the run has asked the server.
-    pub(crate) window: Option<crate::context::window::Window>,
+    /// What it said of the model; none until the run has asked it.
+    pub(crate) served: Option<Served>,
+}
+
+/// What a local server said of its model before a run sent it anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Served {
+    /// The name every request of the run asks for the model by.
+    pub(crate) name: kumochi_protocol::message::LocalModelId,
+    /// The model's context size.
+    pub(crate) window: crate::context::window::Window,
+}
+
+#[cfg(test)]
+impl Served {
+    /// A server that isn't Ollama, with room for everything.
+    pub(crate) fn plain(model: &str) -> Self {
+        Self {
+            name: kumochi_protocol::message::LocalModelId::new(model).expect("id"),
+            window: crate::context::window::Window::of(Some(32_768)),
+        }
+    }
 }
 
 /// A store operation: a bounded side read, or a write in one transaction.

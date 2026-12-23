@@ -20,7 +20,7 @@ use crate::connections::local::{Failure, Named, named};
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 use crate::context::window::Window;
-use crate::coordinator::{Availability, BuildKey, Input, LocalArrival, Ready};
+use crate::coordinator::{Availability, BuildKey, Input, LocalArrival, Ready, Served};
 use crate::engines::local::LocalEngine;
 use crate::engines::{self, Cancel, Engine, RunRequest};
 
@@ -55,7 +55,7 @@ impl LocalServer {
             endpoint: self.endpoint,
             model: self.model.clone(),
             screen: false,
-            window: None,
+            served: None,
         }
     }
 
@@ -190,12 +190,13 @@ impl Brain {
             .as_ref()
             .zip(local)
             .filter(|(server, local)| server.matches(local))
+            .and_then(|(server, local)| Some((server, local.served.as_ref()?)))
         {
-            Some((server, local)) => Box::new(LocalEngine::new(
+            Some((server, served)) => Box::new(LocalEngine::new(
                 server.endpoint,
                 server.name().slug,
-                server.model.clone(),
-                local.window.unwrap_or(Window::of(None)).answer(),
+                served.name.clone(),
+                served.window.answer(),
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -392,14 +393,18 @@ impl Brain {
         let asked = server.map(|server| (server.endpoint, server.fence.clone(), server.context));
         let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
         Cancel::spawn(None, async move {
-            let size = match asked {
+            let served = match asked {
                 Some((endpoint, fence, listed)) => {
                     catalog::sized(endpoint, &fence, &Budget::default(), &model, listed).await
                 }
                 None => Err(Failure::Retired),
             };
-            let size = size.map_err(Failure::user_error);
-            inputs.send(Input::LocalSized { key, size }).ok();
+            let served = served.map(|(name, size)| Served {
+                name,
+                window: Window::of(size),
+            });
+            let served = served.map_err(Failure::user_error);
+            inputs.send(Input::LocalSized { key, served }).ok();
         })
     }
 
@@ -457,7 +462,10 @@ impl Brain {
             .ready();
         self.report_local(Availability::Ready(ready), None)?;
         let arrival = self.local.server.as_ref().map(|server| LocalArrival {
-            window: Some(Window::of(server.context)),
+            served: Some(Served {
+                name: server.model.clone(),
+                window: Window::of(server.context),
+            }),
             ..server.arrival()
         });
         self.coordinator.set_local_arrival(arrival);

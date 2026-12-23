@@ -2,8 +2,9 @@
 //! only to learn whether the saved model is listed, whether the list says it reads text alone and
 //! how large its context is. Before each run also Ollama's `GET /api/tags`, which says whether a model
 //! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, and
-//! the empty `POST /api/chat` that loads one. No credential or word of the user's is sent, and no id,
-//! byte or status text is logged or kept. See docs/development/engines.md, "The local server's check".
+//! the empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer. No
+//! credential or word of the user's is sent, and no id, byte or status text is logged or kept.
+//! See docs/development/engines.md, "The local server's check".
 
 use std::fmt;
 use std::future::poll_fn;
@@ -65,48 +66,49 @@ pub(crate) async fn lists(
     )
 }
 
-/// The context size the server at `endpoint` runs `model` with, asked before a run sends it anything,
-/// once the server is known not to pass it on to Ollama's servers: the one its list gave, `listed`, or
-/// what Ollama's `/api/ps` says of the loaded model, once an empty chat has loaded one that wasn't.
-/// The turn would load it anyway, with the same options, so with the same size. `None` when no size is
-/// given. All of it, the load included, has as long as a server has to start the turn itself,
-/// [`FIRST_OUTPUT`].
+/// The name a run asks the server at `endpoint` for `model` by, and the context size it runs it with,
+/// asked before the run sends it anything.
+///
+/// Ollama can be told to pass a model on to its own servers at any time, so there the name is one it
+/// refuses to pass on, [`local_only`]; any other server gets the model's id. The size is the one its
+/// list gave, `listed`, or what Ollama's `/api/ps` says of the loaded model, once an empty chat has
+/// loaded one that wasn't. The turn would load it anyway, with the same options, so with the same size.
+/// `None` when no size is given. All of it, the load included, has as long as a server has to start the
+/// turn itself, [`FIRST_OUTPUT`].
 ///
 /// `/api/tags` goes first and every time: a name loaded here can since have been given to a remote
 /// model, and `/api/ps` still lists it then.
 ///
 /// # Errors
-/// [`Failure::Remote`] for a model that runs on Ollama's servers. On a server that answers `/api/ps`,
-/// [`Failure::Unlisted`] for one `/api/tags` doesn't list and [`Failure::Protocol`] when that can't be
-/// read. Otherwise as [`lists`], when the server wasn't reached, didn't finish an answer, or refused
-/// to load the model.
+/// [`Failure::Remote`] for a model that runs on Ollama's servers. On a server that answers either path,
+/// so is taken for Ollama, [`Failure::Unlisted`] for one `/api/tags` doesn't list and
+/// [`Failure::Protocol`] when that can't be read. Otherwise as [`lists`], when the server wasn't
+/// reached, didn't finish an answer, or refused to load the model.
 pub(crate) async fn sized(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     model: &LocalModelId,
     listed: Option<u32>,
-) -> Result<Option<u32>, Failure> {
+) -> Result<(LocalModelId, Option<u32>), Failure> {
     let by = Instant::now() + FIRST_OUTPUT;
     let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
     let remote = known(tags)?.map(|tags| tags.remote(model));
     if remote == Some(Some(true)) {
         return Err(Failure::Remote);
     }
-    let Some(mut size) = known(loaded(endpoint, fence, budget, by, model).await)? else {
-        return Ok(listed);
-    };
+    let running = known(loaded(endpoint, fence, budget, by, model).await)?;
     match remote {
+        None if running.is_none() => return Ok((model.clone(), listed)),
         None => return Err(Failure::Protocol),
         Some(None) => return Err(Failure::Unlisted),
         Some(_) if cloud_named(model) => return Err(Failure::Remote),
         Some(_) => {}
     }
-    if listed.is_some() {
-        return Ok(listed);
-    }
-    if size.is_none() {
-        let empty = serde_json::json!({ "model": model.as_str(), "messages": [] }).to_string();
+    let name = local_only(model)?;
+    let mut size = listed.or(running.flatten());
+    if size.is_none() && running.is_some() {
+        let empty = serde_json::json!({ "model": name.as_str(), "messages": [] }).to_string();
         let load = Ask::Post("/api/chat", empty);
         match asked::<IgnoredAny>(endpoint, fence, budget, by, load).await {
             Ok(_) | Err(Failure::Protocol) => {}
@@ -114,7 +116,14 @@ pub(crate) async fn sized(
         }
         size = known(loaded(endpoint, fence, budget, by, model).await)?.flatten();
     }
-    Ok(size.filter(|&size| size > 0))
+    Ok((name, size.filter(|&size| size > 0)))
+}
+
+/// The name Ollama runs `model` by only on this computer: it looks the model up again for each request,
+/// and answers 404 to this name when the model has become a remote one. Ollama before 0.18 refuses any
+/// such name as invalid.
+fn local_only(model: &LocalModelId) -> Result<LocalModelId, Failure> {
+    LocalModelId::new(&format!("{}:local", model.as_str())).map_err(|_| Failure::Request)
 }
 
 /// The answer of a server that knows the path it was asked for; `None` from one that doesn't, which

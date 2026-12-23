@@ -77,7 +77,7 @@ pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
-pub use store_op::{Audience, LocalArrival, ReplyText, StoreOp, SummaryText};
+pub use store_op::{Audience, LocalArrival, ReplyText, Served, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
 pub use typed::{Picked, TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
@@ -316,8 +316,8 @@ pub enum Input {
     LocalSized {
         /// The build that waits for it.
         key: BuildKey,
-        /// The size, none from a server that doesn't say, or why the server didn't answer.
-        size: Result<Option<u32>, UserError>,
+        /// What it said, or why the run can't go on.
+        served: Result<Served, UserError>,
     },
     /// The transport is about to send this build's or job's body and waits for `Grant` or
     /// `Rebuild`.
@@ -1597,7 +1597,7 @@ impl Coordinator {
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
-            Input::LocalSized { key, size } => self.local_sized(key, size, &mut effects)?,
+            Input::LocalSized { key, served } => self.local_sized(key, served, &mut effects)?,
             Input::SendReady { key, hold } => {
                 self.request_send(key, hold, None, &mut effects);
             }

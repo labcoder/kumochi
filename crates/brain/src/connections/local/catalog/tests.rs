@@ -302,6 +302,16 @@ async fn asked_for(
     listed: Option<u32>,
     answers: Vec<Vec<u8>>,
 ) -> (Result<Option<u32>, Failure>, Vec<String>) {
+    let (found, asked) = named_for(model, listed, answers).await;
+    (found.map(|(_, size)| size), asked)
+}
+
+/// As [`asked_for`], with the name the server is to be asked for the model by.
+async fn named_for(
+    model: &str,
+    listed: Option<u32>,
+    answers: Vec<Vec<u8>>,
+) -> (Result<(String, Option<u32>), Failure>, Vec<String>) {
     let (listener, endpoint) = listener().await;
     let server = tokio::spawn(async move {
         let mut asked = Vec::new();
@@ -318,6 +328,7 @@ async fn asked_for(
     let (fence, budget) = (Fence::default(), Budget::default());
     let found = sized(endpoint, &fence, &budget, &id(model), listed).await;
     let asked = timeout(BOUND, server).await.expect("served");
+    let found = found.map(|(name, size)| (name.as_str().to_owned(), size));
     (found, asked.expect("server"))
 }
 
@@ -399,6 +410,67 @@ async fn a_model_on_ollamas_servers_is_refused_with_nothing_posted() {
     }
 }
 
+/// A server that answers either of Ollama's paths is asked for the model by a name Ollama runs only on
+/// this computer, sized or not; any other is asked by the model's own id. One that lists its models but
+/// doesn't answer `/api/ps` is still Ollama: what it doesn't list, or passes on by name, is refused.
+#[tokio::test]
+async fn ollama_is_asked_for_a_model_as_a_local_one() {
+    let ps = || ok(r#"{"models":[{"model":"m:8b","context_length":7}]}"#);
+    let unread = || ok("{}");
+    for (model, listed, answers, expected) in [
+        (
+            "m:8b",
+            None,
+            [tags("m:8b", ""), ps()],
+            Ok(("m:8b:local", Some(7))),
+        ),
+        (
+            "m:8b",
+            Some(9),
+            [tags("m:8b", ""), ps()],
+            Ok(("m:8b:local", Some(9))),
+        ),
+        (
+            "m:8b",
+            None,
+            [tags("m:8b", ""), unread()],
+            Ok(("m:8b:local", None)),
+        ),
+        (
+            "m:8b",
+            Some(9),
+            [tags("m:8b", ""), status(404)],
+            Ok(("m:8b:local", Some(9))),
+        ),
+        (
+            "m:8b",
+            Some(9),
+            [status(404), status(404)],
+            Ok(("m:8b", Some(9))),
+        ),
+        ("m:8b", None, [unread(), unread()], Ok(("m:8b", None))),
+        (
+            "m:8b",
+            Some(9),
+            [tags("x:8b", ""), status(404)],
+            Err(Failure::Unlisted),
+        ),
+        (
+            "m:cloud",
+            Some(9),
+            [tags("m:cloud", ""), unread()],
+            Err(Failure::Remote),
+        ),
+    ] {
+        let (found, _) = named_for(model, listed, answers.to_vec()).await;
+        let expected = expected.map(|(name, size): (&str, _)| (name.to_owned(), size));
+        assert_eq!(found, expected, "{model} {listed:?}");
+    }
+    let long = "m".repeat(MAX_LOCAL_MODEL_BYTES);
+    let (found, _) = named_for(&long, Some(9), vec![tags(&long, ""), unread()]).await;
+    assert_eq!(found, Err(Failure::Request));
+}
+
 /// On a server that answers `/api/ps`, a model is loaded or used only once `/api/tags` has listed it.
 /// Empty remote fields say it runs here, and so does a name with `cloud` anywhere but in its tag.
 #[tokio::test]
@@ -461,7 +533,7 @@ async fn a_model_that_isnt_loaded_is_loaded_and_then_sized() {
         assert_eq!(found, expected);
         assert_eq!(starts(&asked), whole[..3 + usize::from(after.is_some())]);
         let (_, body) = asked[2].split_once("\r\n\r\n").expect("a body");
-        assert_eq!(body, r#"{"messages":[],"model":"m"}"#);
+        assert_eq!(body, r#"{"messages":[],"model":"m:local"}"#);
     }
 }
 

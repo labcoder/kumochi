@@ -742,7 +742,7 @@ fn arrival(
         endpoint,
         model: model.clone(),
         screen: false,
-        window: Some(crate::context::window::Window::of(Some(32_768))),
+        served: Some(crate::coordinator::Served::plain(model.as_str())),
     }
 }
 
