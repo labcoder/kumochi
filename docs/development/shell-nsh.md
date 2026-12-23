@@ -643,12 +643,27 @@ Settings is drawn as Paper lays it out, from five more:
   line under the label instead of fragmenting its title and notes. The Voice preview and idle
   rows use that same rule only above 100% text. The microphone keeps a more compact label
   column at 100% so the system default still fits beside it at the narrowest width.
+  A row that saves makes its notes with `ui::setting::saving_notes`, so no row moves whatever a
+  save does. Saving… or "Not saved. Try again." shows in place of the help, in room the row always
+  keeps for that one line. The reason is in the tooltip, and is what screen readers hear: the help
+  is hidden from them too while a status stands in for it. The reason is that setting's own, kept
+  whatever another setting's save does until one of its own succeeds. A row
+  names the texts it keeps more room for, and those show whole: a name's length limit, say, whose
+  answer isn't to try again. What the system itself says of a setting (Startup apps holding Kumochi
+  off, a taskbar that wouldn't change) isn't a save's answer, so it takes the help's line. Saving…
+  waits 200 ms, so a quick save changes nothing on screen: what the line said, an earlier refusal
+  too, stays until then or the answer. A refusal shows at once. The help comes back
+  when the setting's own state drops the refusal: once a save of it succeeds, or once a name or
+  the help box is edited or put back with Esc.
   `ui::setting::title` is a section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
-- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger.
-  The microphone uses `fitting_dropdown`: its closed trigger ellipsizes the visible choice rather
-  than moving its arrow; the list and the accessible value keep the full choice. With none chosen,
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger,
+  always as big as its biggest title, so a pick never moves what is beside or under it.
+  It lays out every title to know that, so it is for the app's own short, fixed lists. A list that
+  can grow or carries names from outside uses `fitting_dropdown`.
+  The microphone and the GitHub repository use `fitting_dropdown`: its closed trigger is as big as
+  its first title or as its row makes it, whatever is picked, and ellipsizes a longer choice; the list and the accessible value keep the full choice. With none chosen,
   the trigger shows the caller's placeholder, muted, and screen readers hear it as the value:
   the microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::card` for one of a few side by side (Theme, Backdrop): a card picturing the choice
@@ -743,7 +758,7 @@ its own switch lives.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
-notes. A voice model's row is one line, what it does, its
+notes. The name and help fields say Unsaved or Saved under their label at rest. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -905,7 +920,8 @@ chord, a saved custom one or the default (`Binding::named`), and only while the 
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
 Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
-mood, since Kumo's own chat thinks with the same face.
+mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
+computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
 The root owns three values:
 
@@ -2377,7 +2393,9 @@ flowchart LR
   room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
   away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
-  of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
+  of the source and its language, so scrolling never tries again. A drawing that ran out of time is
+  drawn once more first, with the same time again, unless the conversation has been left: the time
+  counts the worker's start, which can be slow the first time. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
 - **Chat with the real worker** is checked on Windows by two ignored tests, which CI runs after
   building `kumochid` (`pictures_worker_tests.rs`). An answer's SVG and chart become pictures, and
@@ -2594,6 +2612,7 @@ image never makes the field again. Nothing shows while the pump offers no image.
   why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
   as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
   with Chat open there is no peek; so too of a hold the brain refused or never kept without saying why.
+  Once Restore brought them back it says only that a picture wasn't kept, if one was lost.
   Of a message the brain turned down (`TurnRefused`, or a run that
   failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
   sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
@@ -2783,8 +2802,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 - **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
   is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
-  take it, then "I moved this one to Qwen3 8B on this computer." shell-core's `fell_back_line` writes
-  it. The words don't claim an answer, since the line stays when the turn is stopped before the model
+  take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
+  your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"

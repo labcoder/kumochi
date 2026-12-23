@@ -94,6 +94,13 @@ impl Ready {
         self.trusted_draw
     }
 
+    /// Whether `choice`'s model is one this kind lists. The dev fixture answers any.
+    pub(super) fn lists(&self, choice: Option<&ModelChoice>) -> bool {
+        self.trusted()
+            || choice
+                .is_some_and(|choice| self.models.iter().any(|model| model.slug == choice.model))
+    }
+
     #[cfg(not(any(test, debug_assertions, feature = "gate-fixture")))]
     #[expect(clippy::unused_self, reason = "a release build never trusts a draw")]
     fn trusted(&self) -> bool {
@@ -808,9 +815,7 @@ impl Coordinator {
         let Availability::Ready(ready) = self.availability_of(kind) else {
             return Some(sign_in_needed());
         };
-        let listed = choice
-            .is_some_and(|choice| ready.models.iter().any(|model| model.slug == choice.model));
-        (!listed && !ready.trusted()).then(model_unavailable)
+        (!ready.lists(choice)).then(model_unavailable)
     }
 
     pub(super) fn resolve_chatgpt_effort(

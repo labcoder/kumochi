@@ -291,7 +291,7 @@ fn a_taskbar_save_refusal_does_not_appear_on_general_s_bar_position_row() {
         error: UserError::from(ErrorKey::SettingsRefused),
     });
     shell.erase_screen();
-    assert_eq!(shell.screen.general.position_notice, None);
+    assert_eq!(shell.screen.general.position_save.error, None);
     assert_eq!(shell.prefs.taskbar_choice(), Some(TaskbarChoice::Hidden));
     assert_eq!(
         sent(&heard),
@@ -563,7 +563,7 @@ fn an_older_taskbar_save_answer_keeps_the_newer_unsent_warning() {
     assert_eq!(taskbar_notice(&shell).as_deref(), warning);
     assert_eq!(sent(&heard), []);
     panel_press(&mut shell, 1, GeneralPress::Taskbar(Hidden), now);
-    assert_eq!(taskbar_notice(&shell), None);
+    assert_eq!(taskbar_notice(&shell).as_deref(), Some("Saving…"));
     assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
     assert_eq!(
         sent(&heard),
@@ -614,7 +614,7 @@ fn taskbar_reports_both_relevant_failures_and_retires_the_old_choice_notice() {
         None,
         "the retired notice stays gone"
     );
-    assert_eq!(shell.screen.general.position_notice, None);
+    assert_eq!(shell.screen.general.position_save.error, None);
     assert_eq!(sent(&heard), []);
 }
 
@@ -655,7 +655,7 @@ fn a_previous_pair_s_save_refusal_cannot_mask_the_current_taskbar_failure() {
     );
     assert_eq!(shell.prefs.saved_taskbar_choice(), Some(Shown));
     shell.erase_screen();
-    assert_eq!(shell.screen.general.position_notice, None);
+    assert_eq!(shell.screen.general.position_save.error, None);
     assert_eq!(sent(&heard), []);
 }
 
