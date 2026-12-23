@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "properties": {
+    "alt": { "type": "string" },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "stage": { "type": "integer" }
+        },
+        "required": ["from"],
+        "additionalProperties": false
+      }
+    },
+    "shapes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string", "enum": ["circle", "square", "rectangle", "text"] },
+          "color": { "type": "string", "enum": ["blue", "red", "orange", "green", "purple", "teal", "accent"] },
+          "position": { "type": "string", "enum": ["center", "left", "right", "top", "bottom"] },
+          "size": { "type": "string", "enum": ["small", "normal", "large"] },
+          "text": { "type": "string" }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["alt"],
+  "additionalProperties": false
+}
