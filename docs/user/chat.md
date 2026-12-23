@@ -110,8 +110,8 @@ which opens the model picker by the box. It goes away once you send another mess
 chat once you pick a model. If the limit was hit before your message finished sending, the
 message only says something went wrong and no card shows, even after you reopen the chat.
 
-While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt by
-default); **Send** takes their place once you type. Type in the box under the conversation and
+While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt, or
+[your own shortcut](shortcut.md#your-own-shortcut)); **Send** takes their place once you type. Type in the box under the conversation and
 press Enter or **Send**; Shift+Enter starts a new line.
 While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
 go to the input method. Your words stay in the box until Kumo takes them: closing the panel,

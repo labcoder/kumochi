@@ -1,10 +1,10 @@
 //! The dock's keys on the UI thread: core's keyboard dispatcher on the dock's proxy and the shared
-//! [`Hold`] it feeds, whose talk Esc is Ctrl+Alt+Esc. Plain Esc is one registration on the proxy,
-//! held while a drawing is shown or the dock's drag is held, so neither refuses the other; its
-//! press normally goes to the pump's Esc, and the drawing's refusal goes to the pump too, which
-//! offers Esc's control on the peek instead. A drawing gives the registration back while a
-//! Kumochi window is in front ([`foreground`]), so that window's own Esc, an editor's composition
-//! or a shortcut capture sees the key. A lost hold gives plain Esc back too.
+//! [`Hold`] it feeds, whose talk Esc is Ctrl+Alt+Esc for the default chord's holds alone. Plain Esc
+//! is one registration on the proxy, held while a drawing is shown or the dock's drag is held, so
+//! neither refuses the other; its press normally goes to the pump's Esc, and the drawing's refusal
+//! goes to the pump too, which offers Esc's control on the peek instead. A drawing gives the
+//! registration back while a Kumochi window is in front ([`foreground`]), so that window's own Esc,
+//! an editor's composition or a shortcut capture sees the key. A lost hold gives plain Esc back too.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -12,9 +12,9 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::ReleasePointer;
-use kumochi_protocol::message::GestureId;
+use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
-use kumochi_shell_core::input::Event;
+use kumochi_shell_core::input::{Event, shortcut as custom};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
@@ -148,6 +148,32 @@ pub(super) fn release_talk(gesture: GestureId) {
             hold.hold.release_talk(gesture);
         }
     });
+}
+
+/// Follows `chord` as the saved custom chord, from the next neutral.
+pub(super) fn follow(chord: ShortcutChord) {
+    HOLD.with(|cell| {
+        if let Some(hold) = cell.get() {
+            hold.hold.follow(chord);
+        }
+    });
+}
+
+/// The saved custom chord's `event` from `keys` on `proxy`; returns what it needs next.
+pub(super) fn hear(
+    proxy: HWND,
+    keys: &Weak<Keys>,
+    event: custom::Event,
+    at: EventTime,
+) -> custom::Wants {
+    HOLD.with(|cell| {
+        cell.get().map_or(custom::Wants::Neutral, |hold| {
+            let keys = Weak::clone(keys);
+            let wants = hold.hold.hear(&Chord { proxy, keys }, event, at);
+            hold.post_rebuild(proxy);
+            wants
+        })
+    })
 }
 
 /// The dock keys' one plain Esc on the armed proxy, shared by a shown drawing and a held drag.

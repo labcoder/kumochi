@@ -820,6 +820,341 @@ fn spoken_words_fill_only_an_empty_field() {
     }
 }
 
+#[test]
+fn a_return_waits_for_the_field_before_spending_its_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("earlier"));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!()
+    };
+    let sent = desk.custody.sent(permit, 1, "earlier".into());
+    desk.editors.told(BoxTold::Clear {
+        write: sent.clear.unwrap(),
+        sent: "earlier".into(),
+    });
+    desk.settle();
+    let shown = field.stamp();
+    field.delivery.with(|d| d.bound = true);
+    let home = desk.custody.heard(Heard::Refused {
+        pair: PAIR,
+        turn: 1,
+        target: Some(ThreadId(1)),
+    });
+    let [
+        Told::Home {
+            write: Some(write), ..
+        },
+    ] = home.as_slice()
+    else {
+        panic!("one return")
+    };
+    desk.editors.told(BoxTold::Write(write.clone()));
+    assert!(
+        desk.posted.borrow().is_empty(),
+        "the field has not answered"
+    );
+    assert_eq!(field.draft.get_untracked(), "");
+    let staged = field.value()().stamp;
+    field.begin_composition();
+    assert!(!field.native_edit(&nsh_core::StampedEdit {
+        text: "日本".into(),
+        stamp: shown
+    }));
+    assert!(field.end_composition());
+    assert!(!field.delivered(nsh_core::InputWrite {
+        stamp: staged,
+        shown: false
+    }));
+    desk.settle();
+    assert_eq!(field.draft.get_untracked(), "日本");
+    assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
+    assert_eq!(
+        desk.custody
+            .restore(field.at.get().unwrap(), "日本")
+            .unwrap()
+            .words
+            .as_str(),
+        "earlier\n\n日本"
+    );
+}
+
+#[test]
+fn conflicting_late_words_wait_behind_restore() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let dock = desk.mount();
+    desk.show(dock, 0);
+    assert!(dock.edited("abc"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(window.edited("a日本c"));
+    assert!(!dock.edited("aBc"));
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "a日本c");
+    assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
+}
+
+#[test]
+fn leaving_settles_a_native_write_once_even_before_its_result_arrives() {
+    for shown in [false, true] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let dock = desk.mount();
+        desk.show(dock, 0);
+        dock.delivery.with(|d| d.bound = true);
+        let fill = desk
+            .custody
+            .spoken_home(SlotKey::Kumo, "earlier".into(), &Reader::Local)
+            .unwrap();
+        desk.editors.told(BoxTold::Fill(fill));
+        let value = dock.value()();
+        let stage = value.stage.unwrap();
+        if shown {
+            assert!(stage.claim());
+        }
+        dock.leave();
+        assert!(!stage.claim());
+        assert!(!dock.delivered(nsh_core::InputWrite {
+            stamp: value.stamp,
+            shown
+        }));
+        assert!(matches!(
+            desk.posted.borrow().as_slice(),
+            [BoxInput::Answered { .. }, BoxInput::Leave { .. }]
+        ));
+        desk.settle();
+        let window = desk.mount();
+        desk.show(window, 1);
+        assert_eq!(
+            window.draft.get_untracked(),
+            if shown { "earlier" } else { "" }
+        );
+        assert_eq!(
+            desk.custody.held(SlotKey::Kumo),
+            (!shown).then_some(Why::NotSent)
+        );
+    }
+}
+
+#[test]
+fn a_clear_rejected_after_an_edit_or_cancelled_mark_is_decided_again() {
+    for suffix in ["日本", ""] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let field = desk.mount();
+        desk.show(field, 0);
+        field.delivery.with(|d| d.bound = true);
+        assert!(field.edited("sent"));
+        field.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!()
+        };
+        let write = desk.custody.sent(permit, 1, "sent".into()).clear.unwrap();
+        let shown = field.stamp();
+        desk.editors.told(BoxTold::Clear {
+            write,
+            sent: "sent".into(),
+        });
+        let first = field.value()();
+        assert_eq!(first.text, "");
+        field.press(Seen::default());
+        assert!(desk.posted.borrow().is_empty());
+        if suffix.is_empty() {
+            field.begin_composition();
+            assert!(!field.end_composition());
+        } else {
+            assert!(field.native_edit(&nsh_core::StampedEdit {
+                text: format!("sent{suffix}"),
+                stamp: shown,
+            }));
+        }
+        assert!(!first.stage.unwrap().claim());
+        assert!(!field.delivered(nsh_core::InputWrite {
+            stamp: first.stamp,
+            shown: false,
+        }));
+        assert!(desk.posted.borrow().is_empty());
+        let retry = field.value()();
+        assert_eq!(retry.stamp, first.stamp + 1);
+        assert_eq!(retry.text, suffix);
+        assert!(retry.stage.unwrap().claim());
+        field.delivered(nsh_core::InputWrite {
+            stamp: retry.stamp,
+            shown: true,
+        });
+        assert_eq!(field.draft.get_untracked(), suffix);
+        assert!(matches!(
+            desk.posted.borrow().as_slice(),
+            [BoxInput::Answered {
+                answer: Answer::Applied(_),
+                ..
+            }]
+        ));
+        if !suffix.is_empty() {
+            desk.settle();
+            field.press(Seen::default());
+            assert!(matches!(
+                desk.posted.borrow().as_slice(),
+                [BoxInput::Press { words, .. }] if words == suffix
+            ));
+        }
+    }
+}
+
+#[test]
+fn leaving_before_a_late_join_is_shown_keeps_the_late_version_for_restore() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let dock = desk.mount();
+    desk.show(dock, 0);
+    assert!(dock.edited("abc"));
+    let window = desk.mount();
+    desk.show(window, 1);
+    window.delivery.with(|d| d.bound = true);
+    assert!(window.edited("abcx"));
+    assert!(!dock.edited("abc!"));
+    desk.settle();
+    let proposal = window.value()();
+    assert_eq!(proposal.text, "abcx!");
+    window.leave();
+    assert!(!proposal.stage.unwrap().claim());
+    desk.settle();
+    assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
+    desk.show(dock, 0);
+    assert_eq!(dock.draft.get_untracked(), "abcx");
+    assert_eq!(
+        desk.custody
+            .restore(dock.at.get().unwrap(), "abcx")
+            .unwrap()
+            .words
+            .as_str(),
+        "abc!\n\nabcx"
+    );
+}
+
+#[test]
+fn a_link_loss_does_not_answer_a_clear_in_place_of_the_field() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    field.delivery.with(|d| d.bound = true);
+    assert!(field.edited("sent"));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!()
+    };
+    let write = desk.custody.sent(permit, 1, "sent".into()).clear.unwrap();
+    desk.editors.told(BoxTold::Clear {
+        write,
+        sent: "sent".into(),
+    });
+    let value = field.value()();
+    let (told, _) = desk.custody.lost(PAIR);
+    assert!(matches!(
+        told.as_slice(),
+        [Told::Home {
+            write: None,
+            why: Why::DeliveryUnknown,
+            ..
+        }]
+    ));
+    assert!(value.stage.unwrap().claim());
+    let result = nsh_core::InputWrite {
+        stamp: value.stamp,
+        shown: true,
+    };
+    assert!(field.delivered(result));
+    assert!(!field.delivered(result));
+    assert_eq!(desk.posted.borrow().len(), 1);
+    desk.settle();
+    assert_eq!(field.draft.get_untracked(), "");
+    assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::DeliveryUnknown));
+}
+
+#[test]
+fn a_composition_finishing_after_handoff_goes_to_the_new_writer() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let dock = desk.mount();
+    desk.show(dock, 0);
+    dock.begin_composition();
+    assert!(!dock.native_edit(&nsh_core::StampedEdit {
+        stamp: dock.stamp(),
+        text: "日本".into()
+    }));
+    let window = desk.mount();
+    desk.show(window, 1);
+    assert!(!dock.end_composition());
+    desk.settle();
+    assert_eq!(window.draft.get_untracked(), "日本");
+}
+
+#[test]
+fn a_clear_during_conversion_uses_only_the_committed_suffix() {
+    for (commit, expected) in [(Some("sent日本"), "日本"), (None, "")] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let field = desk.mount();
+        desk.show(field, 0);
+        field.delivery.with(|d| d.bound = true);
+        assert!(field.edited("sent"));
+        field.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!()
+        };
+        let write = desk.custody.sent(permit, 1, "sent".into()).clear.unwrap();
+        let stamp = field.stamp();
+        field.begin_composition();
+        let marked = |text: &str| nsh_core::StampedEdit {
+            text: text.into(),
+            stamp,
+        };
+        assert!(!field.native_edit(&marked("sentに")));
+        desk.editors.told(BoxTold::Clear {
+            write,
+            sent: "sent".into(),
+        });
+        assert_eq!(field.value()().stamp, stamp);
+        assert!(desk.posted.borrow().is_empty());
+        assert!(!field.native_edit(&marked(commit.unwrap_or("sent"))));
+        field.end_composition();
+        let value = field.value()();
+        assert_eq!(value.text, expected);
+        assert!(!field.delivered(nsh_core::InputWrite { stamp, shown: true }));
+        assert!(desk.posted.borrow().is_empty());
+        assert!(value.stage.unwrap().claim());
+        field.delivered(nsh_core::InputWrite {
+            stamp: value.stamp,
+            shown: true,
+        });
+        assert_eq!(field.draft.get_untracked(), expected);
+        assert!(matches!(
+            desk.posted.borrow().as_slice(),
+            [BoxInput::Answered {
+                answer: Answer::Applied(_),
+                ..
+            }]
+        ));
+    }
+}
+
 /// The dock and the window hand the words back and forth: the dock writes "kumo a", the window
 /// takes it and types "kumo abc", and the dock takes "kumo abc" back. Returns both boxes and the
 /// stamp the dock's field showed before that last takeover.
@@ -1006,6 +1341,45 @@ fn under_the_line(desk: &mut Desk) -> (BoxEditor, Reader) {
 
 const LINE: &str =
     "You wrote this for the model on this computer. Press Send again to send it to Luna.";
+
+#[test]
+fn a_stamped_late_join_keeps_the_departed_fields_local_mark() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (dock, luna) = under_the_line(&mut desk);
+    let window = desk.mount();
+    desk.show(window, 1);
+    window.delivery.with(|d| d.bound = true);
+    assert!(window.edited(""));
+    assert!(!dock.edited("mine again"));
+    desk.settle();
+    let value = window.value()();
+    assert_eq!(value.text, " again");
+    assert!(value.stage.unwrap().claim());
+    window.delivered(nsh_core::InputWrite {
+        stamp: value.stamp,
+        shown: true,
+    });
+    window.press(Seen::default());
+    assert_eq!(desk.decide_for(&luna), None);
+    assert_eq!(window.reminded().as_deref(), Some(LINE));
+}
+
+#[test]
+fn a_press_during_composition_does_not_consume_the_local_reminder() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (field, luna) = under_the_line(&mut desk);
+    field.begin_composition();
+    field.press(Seen::default());
+    assert!(desk.posted.borrow().is_empty());
+    assert_eq!(field.reminded().as_deref(), Some(LINE));
+    assert!(!field.end_composition());
+    field.press(Seen::default());
+    assert_eq!(desk.decide_for(&luna).as_deref(), Some("mine"));
+}
 
 /// The press under the line sends, an edit made since included. Mutation: post it as a first press,
 /// or take the line down on an edit.

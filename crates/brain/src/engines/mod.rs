@@ -603,6 +603,7 @@ fn stream_kind(failure: crate::connections::model::error::Failure) -> &'static s
         Failure::Protocol => "protocol",
         Failure::Rebuild => "rebuild",
         Failure::Spent => "spent",
+        Failure::Unreachable => "unreachable",
         Failure::Transport => "transport",
         Failure::Withheld => "withheld",
         Failure::Request => "request",
@@ -1389,6 +1390,7 @@ more"
         for (failure, name) in [
             (Failure::Protocol, "protocol"),
             (Failure::Truncated, "truncated"),
+            (Failure::Unreachable, "unreachable"),
             (Failure::Transport, "transport"),
             (Failure::Request, "request"),
             (Failure::Incomplete, "incomplete"),

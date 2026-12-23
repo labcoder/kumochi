@@ -1032,3 +1032,7 @@ impl Panel {
 #[cfg(test)]
 #[path = "panel/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "panel/large_text_tests.rs"]
+mod large_text_tests;

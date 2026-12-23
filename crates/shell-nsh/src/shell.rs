@@ -26,7 +26,7 @@ use kumochi_shell_core::chat_notice::Source;
 pub(crate) use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
+use kumochi_shell_core::input::shortcut::binding::Listener;
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, Refusal as LinkRefusal, Session, batch, policy,
@@ -918,7 +918,7 @@ pub(crate) struct Shell {
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
-    dismissal_sample: Option<(DismissSample, bool)>,
+    dismissal_sample: Option<(DismissSample, Option<bool>)>,
     dismissal_available: bool,
     panel_placement: Option<panel_placement::PendingPanel>,
     /// The draw-timing fixture's question, until it is asked.
@@ -2056,25 +2056,23 @@ impl Shell {
             .panel()
             .and_then(|panel| self.dismissal_connection(panel.opening.id()));
         let drawing = match (&self.scenes, panel) {
-            (Scenes::Drawn(drawings), Some(connection)) => Some((drawings, connection)),
+            (Scenes::Drawn(drawings), Some(_)) => Some(drawings),
             _ => None,
         };
-        let sample = drawing.and_then(|(drawings, _)| drawings.dismissal_sample());
+        let sample = drawing.and_then(|drawings| drawings.dismissal_sample());
         let previous = self.dismissal_sample;
         if previous.map(|(sample, _)| sample) == sample {
             return;
         }
-        self.dismissal_sample = sample.zip(drawing).map(|(sample, (drawings, connection))| {
+        self.dismissal_sample = sample.zip(drawing).map(|(sample, drawings)| {
             let display = previous
                 .filter(|(old, _)| old.display == sample.display)
-                .map_or_else(
-                    || drawings.dismissal_display(connection),
-                    |(_, display)| display,
-                );
+                .and_then(|(_, display)| display)
+                .or_else(|| drawings.dismissal_display());
             (sample, display)
         });
-        let available = self.dismissal_sample.is_some_and(|(_, display)| display)
-            && drawing.is_some_and(|(drawings, _)| drawings.presenter().has_dismiss_target());
+        let available = matches!(self.dismissal_sample, Some((_, Some(true))))
+            && drawing.is_some_and(|drawings| drawings.presenter().has_dismiss_target());
         if std::mem::replace(&mut self.dismissal_available, available) != available {
             self.owed
                 .push(Owed::Next(Next::DismissAvailable(available)));
@@ -2084,10 +2082,7 @@ impl Shell {
     fn shortcut_current(&self, lease: ShortcutLease) -> bool {
         lease.current()
             && self.session.as_ref().is_some_and(Session::open)
-            && self
-                .prefs
-                .shortcut
-                .current(lease.serial, ShortcutTarget::Default)
+            && self.prefs.shortcut.live(lease.serial)
     }
 
     fn shortcut_heard(&mut self, event: ShortcutEvent) {
@@ -2121,9 +2116,7 @@ impl Shell {
     fn publish_shortcut(&mut self) {
         if self.inert() || self.quit {
             self.prefs.shortcut.disconnected();
-        } else if !self.keys.heard()
-            && self.prefs.shortcut.route().target == ShortcutTarget::Default
-        {
+        } else if !self.keys.heard() && self.prefs.shortcut.route().target.live() {
             let serial = self.prefs.shortcut.route().serial;
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
@@ -2329,7 +2322,8 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        if self.page != Page::Hidden || self.tray.blocks_capture() {
+        // The same goes for Kumo's own window.
+        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.away() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()

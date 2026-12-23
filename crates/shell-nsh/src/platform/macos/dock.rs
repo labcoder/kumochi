@@ -14,9 +14,7 @@ use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use nsh_platform_macos::objc2::MainThreadMarker;
 #[cfg(not(test))]
 use nsh_platform_macos::objc2::rc::Retained;
-#[cfg(not(test))]
-use nsh_platform_macos::objc2_app_kit::NSScreen;
-use nsh_platform_macos::objc2_app_kit::{NSWindow, NSWindowOrderingMode};
+use nsh_platform_macos::objc2_app_kit::{NSScreen, NSWindow, NSWindowOrderingMode};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
@@ -483,7 +481,6 @@ fn placing(position: Position, area: DockArea, scale: f32) -> Option<DockGeometr
 }
 
 /// The primary display's height in points.
-#[cfg(not(test))]
 pub(super) fn primary(mtm: MainThreadMarker) -> Option<f64> {
     Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
 }

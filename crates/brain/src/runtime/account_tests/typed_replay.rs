@@ -400,7 +400,10 @@ async fn typed_replay_stop_during_refresh_does_not_send_the_stopped_turn() {
     brain.close().await;
     assert_eq!(
         outcomes(&scratch),
-        [outcome("interrupted", "stop"), ("done".into(), None)]
+        [
+            outcome("interrupted", "connection/stopped/not_sent"),
+            ("done".into(), None)
+        ]
     );
     assert_eq!(
         saved_refresh(&scratch, &store),

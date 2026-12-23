@@ -47,7 +47,7 @@ pub struct KeyLayout(pub(super) usize);
 pub struct EventTime {
     /// When the native callback began.
     pub instant: Instant,
-    /// The left Ctrl and left Alt still held, as a modifier release saw them.
+    /// The talk chord's keys still held, as the release of one of them saw them.
     pub held: TalkHeld,
     /// Whether the event repeats a modifier that was already down.
     pub repeated_modifier: bool,

@@ -1574,7 +1574,9 @@ fn a_step_that_arrived_unseen_stops_the_pointer_but_not_the_list() {
         draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
         shown_cards(&mut presenter);
         assert_eq!(presenter.dismiss_birth(target), None, "never on screen");
+        assert!(!presenter.has_dismiss_target(), "never on screen");
         assert!(!presenter.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        assert!(presenter.has_dismiss_target());
         (presenter, now)
     };
     for applied in [false, true] {

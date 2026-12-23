@@ -190,7 +190,8 @@ impl Shell {
         }
     }
 
-    /// Admits the press `stamp` on Kumo and asks its input surface to take the pointer.
+    /// Admits the press `stamp` on Kumo and asks its input surface to take the pointer. A capture
+    /// that may still take a frame refuses it, as he refuses a capture.
     pub(super) fn grab_kumo(
         &mut self,
         stamp: u64,
@@ -198,7 +199,9 @@ impl Shell {
         at: [i32; 2],
         now: Instant,
     ) -> Option<Request> {
-        if self.quitting_or_restarting() || !self.pulls.grab(stamp, origin, at, now) {
+        let capturing =
+            self.capture.stand() != super::Stand::Idle || self.capture.has_published_capture(now);
+        if self.quitting_or_restarting() || capturing || !self.pulls.grab(stamp, origin, at, now) {
             return None;
         }
         self.owed
