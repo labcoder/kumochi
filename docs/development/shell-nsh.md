@@ -2575,6 +2575,22 @@ image never makes the field again. Nothing shows while the pump offers no image.
 | Preparing to ready | the spinner and the picture cross-fade in place, `LIGHT_MS` | at once |
 | The spinner | turns only while an image is prepared | still |
 
+#### The box's screen
+
+`screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
+pill: the screen button right of the picture button, and in the same row above the words the chip while
+the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
+screen, which is always so while `TYPED_SCREEN` is off.
+
+- **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
+  included, even if nothing could be offered now. It takes no picture, and gives the field the focus.
+  A change to what a press asks remakes the button, so a press queued before it reaches a button
+  that's gone: a late "take it off" can't include the screen under a new offer.
+- **Off always says why**: the button's name and note are the pump's reason (`ScreenWhy::text`).
+- **The chip says what goes where.** Its note and what a screen reader hears name the model the
+  screenshot goes to, and that Send takes it.
+- It moves as the image's row does, in the table above.
+
 - **One decision.** Custody's `press` decides a box's press from the pump's `Facts` (the pair's
   admission, main and the working task) and the press's source; a card's reply is decided the same
   way. A repeat and Carry on are custody's canned presses, decided the same way with no source. An offer carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run

@@ -51,6 +51,16 @@ impl CardBand {
             && other.min[1] < self.max[1]
     }
 
+    /// The strip along the bottom edge that is just as high as `card`.
+    #[must_use]
+    pub fn bottom(self, card: Self) -> Self {
+        let top = self.max[1] - (card.max[1] - card.min[1]);
+        Self {
+            min: [self.min[0], top],
+            ..self
+        }
+    }
+
     /// The four free regions, below, above, left, then right.
     pub fn around(self, occupied: Self) -> [Self; 4] {
         let [x, y] = self.min;
@@ -203,6 +213,12 @@ impl LayoutState {
     pub fn place_in_band(&self, stage: Rect, band: CardBand) -> Option<Placed> {
         let (placed, _, fits) = self.project_in_band(stage.into(), band);
         fits.then_some(placed)
+    }
+
+    /// The card round what is drawn once [`Self::place_in_band`] puts it in a band.
+    pub fn card_in_band(&self, stage: Rect, band: CardBand) -> Option<CardRect> {
+        let placed = self.place_in_band(stage, band)?;
+        Some(self.drawn_card(placed.card, placed.transform.0[0]))
     }
 
     pub(crate) fn project_in_band(
