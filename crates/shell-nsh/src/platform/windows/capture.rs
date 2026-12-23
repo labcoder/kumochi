@@ -115,7 +115,8 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
         }
         (reply, over)
     });
-    if over && slot == Slot::Kumo && KUMO.take().is_some() {
+    // The end of a window that is gone says nothing of one that took its place.
+    if over && slot == Slot::Kumo && KUMO.take().is_some() && reply == Reply::Done {
         seat::uncovered();
     }
     reply

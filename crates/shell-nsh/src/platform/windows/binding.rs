@@ -379,9 +379,18 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
         return true;
     }
     let Some(host) = host else {
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        // SAFETY: the marker names this thread's own live top-level window.
-        let stands = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.is_ok();
+        // Windows can take HWND_TOPMOST for a shown window and leave it where it was. Behind the
+        // dock, which is always on top, he is above other apps' windows all the same.
+        let after = [
+            Some(HWND_TOPMOST),
+            dock().filter(|&dock| presence::shown_topmost(dock)),
+        ];
+        let stands = after.into_iter().flatten().any(|after| {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            // SAFETY: both are this thread's own live top-level windows.
+            unsafe { SetWindowPos(window, Some(after), 0, 0, 0, 0, flags) }.ok();
+            presence::shown_topmost(window)
+        });
         quit_on_top(window);
         return stands;
     };
@@ -1005,6 +1014,27 @@ pub(super) mod tests {
         // SAFETY: a read of the z-order below this thread's own live window.
         let below = unsafe { GetWindow(kumo.0, GW_HWNDNEXT) }.expect("a window below his");
         assert_eq!(below, sheet.0);
+    }
+
+    /// Mutation: take Windows' word that he was raised.
+    #[test]
+    fn a_kumo_shown_among_other_apps_windows_is_raised_above_them_all() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, WS_EX_TOPMOST};
+
+        let dock = Window::extended(WS_EX_TOPMOST, WS_POPUP, None);
+        let (kumo, sheet) = (Window::top_level(), Window::top_level());
+        for window in [&dock, &kumo] {
+            // SAFETY: shows this thread's own zero-area fixture without activating it.
+            let _was_visible = unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
+        }
+        let _dock = dock_under(dock.0);
+        let _kumo = adopted_as(Kind::Kumo, kumo.0);
+        let _sheet = adopted_as(Kind::Puffs, sheet.0);
+        assert!(!presence::shown_topmost(kumo.0), "as he sits on an app");
+        assert!(stand_kumo(None));
+        assert!(presence::shown_topmost(kumo.0));
+        assert!(place_puffs([10, 20, 400, 300]), "right behind him");
+        assert!(presence::shown_topmost(kumo.0));
     }
 
     /// Leaves its window where it is in the z-order, as a system that refuses that move would.
