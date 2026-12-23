@@ -86,11 +86,16 @@ impl Behind {
         if at.is_none() {
             self.refused = false;
         }
-        if let Some(body) = at.filter(|_| motion)
-            && let Some(bounds) = self.follow(body)
-            && held
-        {
-            self.trail.accept(now, self.body.centre, bounds);
+        if let Some(body) = at.filter(|_| motion) {
+            // Only a hand takes the sheet to another display: on the way home it stays with them.
+            if held {
+                self.cross(body);
+            }
+            if let Some(bounds) = self.follow(body)
+                && held
+            {
+                self.trail.accept(now, self.body.centre, bounds);
+            }
         }
         if held {
             self.open();
@@ -98,11 +103,8 @@ impl Behind {
             self.trail.end();
         }
         let look = if dark() { Look::Dusk } else { Look::Day };
-        let puffs = if self.window.is_some() {
-            self.trail.sample(now, self.body, look)
-        } else {
-            Puffs::default()
-        };
+        // Sampled with no sheet too, which is what ages them out.
+        let puffs = self.trail.sample(now, self.body, look);
         self.show(puffs);
         if !held && !self.trail.has_puffs() {
             self.close();
@@ -110,29 +112,37 @@ impl Behind {
         self.trail.has_puffs()
     }
 
-    /// Notes where `body` is, on a fresh trail if that is another display. The area of the
-    /// sheet, once there is a display for one.
+    /// Takes the sheet to the display `body` is on. What is already out was left in the other's
+    /// points, so another display starts a fresh trail.
+    fn cross(&mut self, body: Body) {
+        let was = self.shown.display.get_untracked();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a place on the desktop fits an i32"
+        )]
+        let at = PhysicalPoint(middle(body).map(|side| side.round() as i32));
+        if let Some(found) = display_at(at)
+            && was != Some(found)
+        {
+            if was.is_some() {
+                self.trail = Trail::default();
+            }
+            self.shown.display.set(Some(found));
+        }
+    }
+
+    /// Notes where `body` is in the sheet's points. The area of the sheet, once there is a
+    /// display for one.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
-        reason = "a place on the desktop fits an i32, and in points an f32"
+        reason = "a place on the desktop in points fits an f32"
     )]
     fn follow(&mut self, body: Body) -> Option<Rect> {
-        let [x, y] = body.floor;
-        let centre = [x, y - f64::from(FLOOR_BELOW) * body.width];
-        let mut display = self.shown.display.get_untracked();
-        if let Some(found) = display_at(PhysicalPoint(centre.map(|side| side.round() as i32)))
-            && display != Some(found)
-        {
-            // What is already out was left in the other display's points.
-            if display.is_some() {
-                self.trail = Trail::default();
-            }
-            display = Some(found);
-            self.shown.display.set(display);
-        }
-        let (rect, scale) = display?;
+        let (rect, scale) = self.shown.display.get_untracked()?;
         let scale = f64::from(scale);
+        let centre = middle(body);
         let [across, down] =
             [0, 1].map(|i| ((centre[i] - f64::from(rect.origin[i])) / scale) as f32);
         self.body = Cloud {
@@ -188,6 +198,12 @@ impl Behind {
             self.shown.words.set(words);
         }
     }
+}
+
+/// The middle of the cloud `body` is drawn as, in physical pixels.
+fn middle(body: Body) -> [f64; 2] {
+    let [x, y] = body.floor;
+    [x, y - f64::from(FLOOR_BELOW) * body.width]
 }
 
 /// Gives the pull `lifted` shows its puffs. `under` says his own window shows, which the sheet

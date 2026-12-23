@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::presence::geometry::Position;
-use nsh_core::access::Access;
+use nsh_core::access::{Access, Capabilities};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
 use nsh_core::element::{Environment, Root, point, px, size};
 use nsh_core::geometry::Bounds;
@@ -72,7 +72,7 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn mounted(clock: Clock, motion: Motion) -> Self {
+    fn mounted(clock: Clock, motion: Motion, declared: Capabilities) -> Self {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
         core.set_environment(Environment {
             os: System::MacOs,
@@ -80,7 +80,7 @@ impl Desktop {
             ..Environment::default()
         });
         core.set_access(Arc::new(Access {
-            declared: app_capabilities(),
+            declared,
             ..Access::default()
         }));
         core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
@@ -222,6 +222,11 @@ struct Held {
 
 impl Held {
     fn new(motion: Motion, displays: &[(PhysicalRect, f32)]) -> Self {
+        Self::declaring(app_capabilities(), motion, displays)
+    }
+
+    /// The same, in an app that may open only what `declared` grants.
+    fn declaring(declared: Capabilities, motion: Motion, displays: &[(PhysicalRect, f32)]) -> Self {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         DISPLAYS.replace(displays.to_vec());
@@ -232,7 +237,7 @@ impl Held {
         assert!(pulls.grab(7, Origin::Dock, [720, 60], clock.now()));
         let (tell, inputs) = async_channel::unbounded::<Act>();
         PULL.replace(Some((pulls.clone(), inputs)));
-        let mut desktop = Desktop::mounted(clock, motion);
+        let mut desktop = Desktop::mounted(clock, motion, declared);
         desktop.run(3);
         Self {
             desktop,
@@ -362,6 +367,17 @@ fn a_sheet_that_cannot_be_placed_shows_nothing() {
     assert_eq!(held.desktop.puffs(), []);
 }
 
+/// Mutation: age the puffs only where a sheet shows them, so a refused one is owed frames for
+/// good.
+#[test]
+fn a_sheet_that_cannot_open_asks_for_no_frame_once_he_is_home() {
+    let mut held = Held::declaring(Capabilities::default(), Motion::Full, &[DISPLAY]);
+    let at = held.carry(300);
+    assert_eq!(held.desktop.open("kumo-puffs"), 0, "refused");
+    held.step(PullInput::Up(at), 90);
+    assert!(!held.desktop.core.wants_frame(), "nothing left to step");
+}
+
 /// Mutations: open the sheet with reduced motion, or with no display to size it to.
 #[test]
 fn reduced_motion_or_no_display_opens_no_sheet() {
@@ -407,4 +423,25 @@ fn a_carry_onto_another_display_moves_the_sheet_there_with_a_fresh_trail() {
     held.desktop.shown("kumo-puffs", 1440.0);
     assert_eq!(PLACED.take(), [[1440, 0, 2880, 1800]]);
     assert!(held.pulls.away());
+}
+
+/// Mutation: take the sheet to whatever display he crosses, on the way home too.
+#[test]
+fn puffs_fade_where_they_were_left_while_he_flies_home_to_another_display() {
+    let [left, right] = [0, 1440].map(|x| {
+        let origin = [x, 0];
+        let size = [1440, 900];
+        (PhysicalRect { origin, size }, 1.0)
+    });
+    let mut held = Held::new(Motion::Full, &[left, right]);
+    held.desktop.shown("kumo-puffs", 1440.0);
+    // Leftward, so the puffs lie away from his way home.
+    for stride in 0..10 {
+        held.step(PullInput::Move([2100 - 60 * stride, 400]), 4);
+    }
+    assert_ne!(held.desktop.puffs(), []);
+    held.step(PullInput::Up([1560, 400]), 8);
+    assert_ne!(held.desktop.puffs(), [], "still fading");
+    held.desktop.run(30);
+    assert_eq!(held.desktop.open("kumo-puffs"), 0);
 }

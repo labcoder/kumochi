@@ -405,7 +405,8 @@ focus and sits directly under his (`Dock::place_puffs`).
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
   costs no shading. With nothing left to fade, no frame is asked for and nothing redraws.
 - **Another display.** The sheet moves there with a fresh trail, since what was out was left in the
-  other display's points.
+  other display's points. Once he is let go the sheet stays where it is, so what is out fades there
+  while he flies home.
 - With reduced motion, or with no shader, no sheet opens. If it can't open, he is pulled with no
   trail.
 - shortcut: the Mac names only its primary display, so a pull onto another has no trail.
