@@ -5276,7 +5276,7 @@ fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
         let mut m = Mounted::new(1);
         let at = above.then(|| {
             m.scroll(m.end() - 120.0);
-            m.reading(HistoryEdge::Inside)
+            m.reading(INSIDE)
         });
         let mounted: Vec<_> = m.text.keys().copied().collect();
         let end = m.end();
@@ -5323,11 +5323,13 @@ fn a_reader_paused_inside_a_slow_turns_line_stays_as_it_goes() {
     m.change(Change::Publish);
     let near = m.end() - 2.0;
     m.scroll(near);
-    let at = m.reading(HistoryEdge::Newer);
+    m.reading(INSIDE);
+    m.settle();
+    let at = m.position();
     m.chat.fixture_ended(Answer::Stopped);
     m.change(Change::Publish);
     assert!(!m.words().contains(&SLOW_LINE));
-    m.assert_at(at);
+    assert_eq!(m.position(), at);
     assert!((m.physical_sample().offset.y.0 - near).abs() <= 0.5);
     assert!(near <= m.end(), "nothing pulls them back");
 }
@@ -5347,21 +5349,21 @@ fn a_slow_turns_line_is_not_heard_again_after_older_pages() {
         threads.older_events();
         reply(threads, &older(Some(51)), 50..=50, None);
     });
+    m.chat.fixture_slow(MAIN, RunId(7));
     publish_hearing(&mut m, &mut said);
     assert_eq!(m.window(), (50, 249));
     for _ in 0..4 {
         m.key("PageDown");
         apply_reader_inputs(&mut m);
     }
-    m.chat.fixture_update(|threads, _| {
-        let after = PageOf::EventsAfter {
-            thread: MAIN,
-            after: EventId(249),
-        };
-        reply(threads, &after, 250..=250, None);
-    });
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &newer_page(249), 250..=250, None));
+    m.chat.fixture_slow(MAIN, RunId(7));
     publish_hearing(&mut m, &mut said);
     assert_eq!(m.window(), (51, 250));
+    m.key("End");
+    apply_reader_inputs(&mut m);
+    publish_hearing(&mut m, &mut said);
     assert_eq!(said.len(), 1, "heard once: {said:?}");
     assert!(m.words().contains(&SLOW_LINE));
 }
