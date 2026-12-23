@@ -2671,6 +2671,25 @@ fn hiding_a_waiting_chat_never_sends_its_open_or_waits_for_a_hide_receipt() {
     assert!(!shell.panel_hiding(), "no native panel was asked");
 }
 
+/// Mutation: let either ask wait on after its lease ended.
+#[test]
+fn a_panel_waiting_for_its_place_is_refused_once_its_lease_ends() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let ended = ShortcutLease {
+        serial: 7,
+        epoch: 0,
+    };
+    for event in [Event::DoubleTap, Event::SeatedDoubleTap] {
+        let (mut shell, _stage) = drawing_at_dock(overlapping_dock());
+        let now = Instant::now() + Duration::from_secs(30);
+        shell.surface_from_shortcut(event, now, Some(ended));
+        assert!(shell.waiting_panel().is_some(), "a drawing is in its place");
+        assert_eq!(shell.follow_panel_placement(now), None);
+        assert!(shell.panel().is_none(), "{event:?}");
+    }
+}
+
 #[test]
 fn a_drawing_outside_the_glass_does_not_delay_chat() {
     use kumochi_shell_core::presence::geometry::Position;

@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::Intent;
 #[cfg(test)]
 use kumochi_shell_core::presence::navigation::Navigation;
 use kumochi_shell_core::presence::wanted::{Front, Landing, Tab};
@@ -188,7 +187,8 @@ pub(super) struct Panel {
     header: Cell<Option<Header>>,
     view: ViewState,
     draft_writer: Cell<u64>,
-    back_tab: Cell<Option<Tab>>,
+    /// Where this opening lands, when that isn't Chat.
+    landing: Cell<Option<Landing>>,
     fit: Cell<Fit<Placement>>,
     admission: Cell<Admission>,
     closing: Cell<Option<Close>>,
@@ -256,7 +256,7 @@ impl Panel {
             header: Cell::default(),
             view,
             draft_writer: Cell::default(),
-            back_tab: Cell::default(),
+            landing: Cell::default(),
             fit: Cell::default(),
             admission: Cell::default(),
             closing: Cell::default(),
@@ -287,13 +287,17 @@ impl Panel {
             }
             | TypingAsk::OpenShortcut {
                 opening, position, ..
+            }
+            | TypingAsk::NewTask {
+                opening, position, ..
             } => {
                 if self.ended.get() {
                     return;
                 }
-                let (shortcut, back) = match ask {
+                let (shortcut, landing) = match ask {
                     TypingAsk::OpenShortcut { shortcut, .. } => (Some(shortcut), None),
-                    TypingAsk::Back { tab, .. } => (None, Some(tab)),
+                    TypingAsk::Back { tab, .. } => (None, Some(Landing::Tab(tab))),
+                    TypingAsk::NewTask { shortcut, .. } => (shortcut, Some(Landing::NewTask)),
                     _ => (None, None),
                 };
                 if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
@@ -301,7 +305,7 @@ impl Panel {
                     return;
                 }
                 let (arrival, stopped) =
-                    self.begin_with_lease(opening, Instant::now(), shortcut, back);
+                    self.begin_with_lease(opening, Instant::now(), shortcut, landing);
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
@@ -387,12 +391,12 @@ impl Panel {
         opening: u64,
         now: Instant,
         shortcut: Option<PairedLease>,
-        back: Option<Tab>,
+        landing: Option<Landing>,
     ) -> (Arrival, async_channel::Receiver<()>) {
         self.close_dismissal();
         self.retire_connections();
         self.stop_arrival();
-        self.back_tab.set(back);
+        self.landing.set(landing);
         self.closing.set(None);
         self.fit.take();
         self.admission.set(Admission::Placing);
@@ -530,13 +534,13 @@ impl Panel {
             self.draft_writer.set(self.view.claim());
             self.tell(event);
             if let Some(header) = self.header.get() {
-                let back = self.back_tab.take();
-                let tab = back.unwrap_or(Tab::Chat);
-                header.navigation.set(self.view.selected(Landing::Tab(tab)));
+                let asked = self.landing.take();
+                let landing = asked.unwrap_or(Landing::Tab(Tab::Chat));
+                header.navigation.set(self.view.selected(landing));
                 header.admitted.set(true);
-                if back.is_some() || focus == ComposerFocus::Deferred {
+                if asked.is_some() || focus == ComposerFocus::Deferred {
                     let field = focus.early().is_none().then(|| self.field.get()).flatten();
-                    header.navigate(field, self.view, |n| n.choose(tab, Intent::Activated));
+                    header.navigate(field, self.view, |n| n.land(landing));
                 }
             }
         } else {

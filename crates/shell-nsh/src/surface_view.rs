@@ -210,8 +210,8 @@ impl ViewState {
             Landing::Settings(target) => {
                 navigation.settings(Some(target));
             }
-            Landing::Tab(tab) => {
-                navigation.choose(tab, Intent::Roved);
+            Landing::Tab(_) | Landing::NewTask => {
+                navigation.choose(landing.tab(), Intent::Roved);
             }
         }
         self.navigation.set(navigation);

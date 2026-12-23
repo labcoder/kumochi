@@ -237,6 +237,8 @@ pub(crate) enum NativeEvent {
     KumoOffer(u64, Option<perch::Offer>),
     /// Where he sits now, after his host moved; none once that seat is over.
     Perched(Option<seat::Perched>),
+    /// The name of the app he was dropped on as that seat began at this revision.
+    KumoApp(u64, kumochi_protocol::message::AppName),
     PeekClicked,
     Fullscreen(Primary),
     /// The process of the window now in front and when that was seen: once at the start, then as
@@ -432,6 +434,7 @@ impl fmt::Debug for NativeEvent {
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
             Self::Prepared(_) => "Prepared",
+            Self::KumoApp(..) => "KumoApp",
         })
     }
 }
@@ -740,6 +743,12 @@ pub(crate) enum TypingAsk {
         position: Position,
         tab: Tab,
     },
+    /// Open on the New task box, inside the shortcut's lease when one is live.
+    NewTask {
+        opening: u64,
+        position: Position,
+        shortcut: Option<PairedLease>,
+    },
     /// Hide, giving the foreground back first only for `restore`.
     Hide { opening: u64, restore: bool },
 }
@@ -968,7 +977,7 @@ pub(crate) struct Shell {
     voice_over: bool,
     attention: Attention,
     copy: copy::Key<'static>,
-    drawing_replacement_failed: Option<ThreadId>,
+    drawing_turn_notice: Option<(ThreadId, Text)>,
     drawing_notice_run: Option<RunId>,
     saved_drawing_notice: SavedDrawingNotice,
     /// Whether the view's peek is open, so each opening is announced once.
@@ -1104,7 +1113,7 @@ impl Shell {
             voice_over: false,
             attention: Attention::default(),
             copy: copy::Key::default(),
-            drawing_replacement_failed: None,
+            drawing_turn_notice: None,
             drawing_notice_run: None,
             saved_drawing_notice: SavedDrawingNotice::Unseen,
             voice: announce::PeekVoice::default(),
@@ -1617,6 +1626,10 @@ impl Shell {
                 self.pulls.perched(seat, now);
                 None
             }
+            NativeEvent::KumoApp(seat, app) => {
+                self.pulls.named(seat, app);
+                None
+            }
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
                 None
@@ -1884,8 +1897,10 @@ impl Shell {
 
     fn drawing_notice(&self, thread: Option<ThreadId>) -> Option<Text> {
         self.session.as_ref().filter(|session| session.open())?;
-        if self.drawing_replacement_failed.is_some() && self.drawing_replacement_failed == thread {
-            Some(Text::DrawingReplacementFailed)
+        if let Some((owner, text)) = self.drawing_turn_notice
+            && Some(owner) == thread
+        {
+            Some(text)
         } else {
             (self.saved_drawing_notice == SavedDrawingNotice::Showing)
                 .then_some(Text::SavedDrawingRejected)
@@ -1893,7 +1908,7 @@ impl Shell {
     }
 
     fn reset_drawing_notices(&mut self) {
-        self.drawing_replacement_failed = None;
+        self.drawing_turn_notice = None;
         self.drawing_notice_run = None;
         self.saved_drawing_notice = SavedDrawingNotice::Unseen;
     }
@@ -2007,10 +2022,7 @@ impl Shell {
     }
 
     fn peek_drawing_notice(&self) -> Option<Text> {
-        if (self.drawing_replacement_failed.is_some()
-            || self.saved_drawing_notice == SavedDrawingNotice::Showing)
-            && !self.chat.runs().maintenance_connection()
-        {
+        if !self.chat.runs().maintenance_connection() {
             return self.drawing_notice(self.chat.peek_thread());
         }
         None
@@ -2841,9 +2853,9 @@ impl Shell {
                 && origin.is_some()
                 && matches!(applied.registration, Registration::Named(_))
             {
-                if self.drawing_replacement_failed == Some(thread) {
-                    self.drawing_replacement_failed = None;
-                }
+                self.drawing_turn_notice = self
+                    .drawing_turn_notice
+                    .filter(|(owner, _)| *owner != thread);
                 if self.saved_drawing_notice == SavedDrawingNotice::Showing {
                     self.saved_drawing_notice = SavedDrawingNotice::Dismissed;
                 }
@@ -2903,16 +2915,29 @@ impl Shell {
         let act = match event {
             LinkEvent::DrawingNotice {
                 generation,
-                key: ErrorKey::DrawingReplacementFailed,
+                key: key @ (ErrorKey::DrawingReplacementFailed | ErrorKey::DrawingNotReturned),
                 thread,
                 run,
             } if self.session.as_ref().is_some_and(|session| {
                 session.open() && session.generation() == generation
             }) && !self.chat.runs().maintenance_connection() =>
             {
-                if self.drawing_notice_run.is_none_or(|previous| run > previous) {
+                let runs = self.chat.runs();
+                let loss = key == ErrorKey::DrawingReplacementFailed;
+                let admissible = loss || (run == runs.newest_run() && !runs.output_fenced(run));
+                let supersedes = loss
+                    && self.drawing_notice_run == Some(run)
+                    && self.drawing_turn_notice == Some((thread, Text::DrawingNotReturned));
+                if admissible
+                    && (supersedes || self.drawing_notice_run.is_none_or(|previous| run > previous))
+                {
                     self.drawing_notice_run = Some(run);
-                    self.drawing_replacement_failed = Some(thread);
+                    let text = if loss {
+                        Text::DrawingReplacementFailed
+                    } else {
+                        Text::DrawingNotReturned
+                    };
+                    self.drawing_turn_notice = Some((thread, text));
                 }
                 None
             }

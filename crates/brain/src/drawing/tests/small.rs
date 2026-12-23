@@ -125,12 +125,10 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
         assert_eq!(store.visible(), original);
     }
 
-    store.run(&mut drawing, closed(1));
-    drawing.local_author(RunId(2), LOCAL);
     let targets = drawing.small_targets(THREAD, LOCAL);
     let addition =
         r#"{"alt":"Add Bay","links":[{"from":"Park","to":"Lake"},{"from":"Lake","to":"Bay"}]}"#;
-    let added = store.run(&mut drawing, local(2, "draw-1", targets.clone(), addition));
+    let added = store.run(&mut drawing, local(1, "draw-1", targets.clone(), addition));
     assert_eq!(trace(&added), ["write step 2", "step 1#1", "end 1 true"]);
     assert_eq!(added.calls[0].drawn, [wire("small-9")]);
     assert_eq!(handle(&drawing, 1, "small-2"), zoo);
@@ -147,19 +145,47 @@ fn local_create_and_add_work_but_neither_zoo_removal_can_change_the_diagram() {
     );
     assert_eq!(store.cleared, []);
 
-    let stale = store.run(&mut drawing, local(2, "draw-2", targets, addition));
+    let stale = store.run(&mut drawing, local(1, "draw-2", targets, addition));
     assert_eq!(trace(&stale), Vec::<String>::new());
     assert_eq!(
         stale.calls[0].tool_text(),
         "drawn: []; stopped: The diagram changed while this request was running.; This tool cannot remove existing boxes or arrows."
     );
     let current = drawing.small_targets(THREAD, LOCAL);
-    let duplicate = store.run(&mut drawing, local(2, "draw-3", current, addition));
+    let duplicate = store.run(&mut drawing, local(1, "draw-3", current, addition));
     assert_eq!(trace(&duplicate), Vec::<String>::new());
     assert_eq!(
         duplicate.calls[0].tool_text(),
         "drawn: []; Links already shown. Nothing changed.; This tool cannot remove existing boxes or arrows."
     );
+}
+
+#[test]
+fn a_refused_edit_counts_as_no_drawing_until_the_turn_draws_something() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    store.run(&mut drawing, local(1, "park", vec![], PARK));
+    store.run(&mut drawing, closed(1));
+    let original = store.visible();
+
+    let edit = RunId(2);
+    drawing.local_author(edit, LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    assert_eq!(targets.len(), 1);
+    let remove = r#"{"alt":"Remove the Zoo arrow","redraw":true,"links":[{"from":"Park","to":"Lake"},{"from":"Zoo"}]}"#;
+    let refused = store.run(&mut drawing, local(edit.0, "edit", targets.clone(), remove));
+    assert_eq!(
+        refused.calls[0].tool_text(),
+        "drawn: []; stopped: Redraw is not available.; This tool cannot remove existing boxes or arrows."
+    );
+    assert_eq!(store.visible(), original);
+    assert!(drawing.drew_nothing(edit));
+
+    let drew = store.run(&mut drawing, local(edit.0, "new", targets, TEA));
+    assert_eq!(drew.calls[0].drawn, [wire("small-4")]);
+    assert_eq!(store.visible().len(), 2);
+    assert!(!drawing.drew_nothing(edit));
 }
 
 #[test]
@@ -205,19 +231,17 @@ fn a_link_clash_names_only_matched_boxes_from_the_same_local_server() {
     const OTHER: &str = "zqxforeignlocalname";
     let mut drawing = Drawing::default();
     let mut store = Store::default();
-    drawing.local_author(RunId(1), LOCAL);
-    let tea = store.run(&mut drawing, local(1, "tea", Vec::new(), TEA));
-    assert_eq!(tea.calls[0].scene, Some(SceneId(1)));
-    let rain = br#"{"records":[{"begin":{"scene":"rain","surface":"overlay","alt":"Rain","others":"keep"}},{"step":{"id":"start","put":[{"node":{"id":"cloud","label":"Cloud"}},{"node":{"id":"water","label":"Water"}}]}},{"end":{}}]}"#;
-    let rain = store.run(&mut drawing, call(1, "rain", rain.to_vec()));
-    assert_eq!(rain.calls[0].scene, Some(SceneId(2)));
-    store.run(&mut drawing, closed(1));
     drawing.local_author(RunId(2), ConnectionTag(8));
     let foreign = format!(r#"{{"alt":"Other server","links":[{{"from":"{OTHER}"}}]}}"#);
     let out = store.run(&mut drawing, local(2, "foreign", Vec::new(), &foreign));
     assert_eq!(out.calls[0].error, None);
     store.run(&mut drawing, closed(2));
     drawing.local_author(RunId(3), LOCAL);
+    let tea = store.run(&mut drawing, local(3, "tea", Vec::new(), TEA));
+    assert_eq!(tea.calls[0].scene, Some(SceneId(2)));
+    let rain = br#"{"records":[{"begin":{"scene":"rain","surface":"overlay","alt":"Rain","others":"keep"}},{"step":{"id":"start","put":[{"node":{"id":"cloud","label":"Cloud"}},{"node":{"id":"water","label":"Water"}}]}},{"end":{}}]}"#;
+    let rain = store.run(&mut drawing, call(3, "rain", rain.to_vec()));
+    assert_eq!(rain.calls[0].scene, Some(SceneId(3)));
     let before = store.visible();
 
     let split = format!(
@@ -255,7 +279,7 @@ fn a_link_clash_names_only_matched_boxes_from_the_same_local_server() {
     let args = r#"{"alt":"Rain and water","links":[{"from":"Cloud","to":"Water"}]}"#;
     let unique = store.run(&mut drawing, local(3, "unique", targets, args));
     assert_eq!(unique.calls[0].error, None);
-    assert_eq!(unique.calls[0].scene, Some(SceneId(2)));
+    assert_eq!(unique.calls[0].scene, Some(SceneId(3)));
 }
 
 #[test]
@@ -488,4 +512,68 @@ fn the_shared_object_limit_never_clears_hidden_drawings_for_a_compact_call() {
     ));
     assert_eq!(store.visible(), before);
     assert_eq!(store.cleared, []);
+}
+
+#[test]
+fn a_later_answer_cannot_append_an_arrow_by_matching_earlier_box_names() {
+    const BEFORE: &str = r#"{"alt":"Ferry diagram","links":[{"from":"Beacon","to":"Ferry"},{"from":"Ferry","to":"Wharf"},{"from":"Wharf","to":"Raft"}]}"#;
+    const REPLACE: &str = r#"{"alt":"Replace one arrow","redraw":true,"links":[{"from":"Beacon","to":"Raft"},{"from":"Ferry","to":"Wharf"},{"from":"Wharf","to":"Raft"}]}"#;
+    const APPEND: &str =
+        r#"{"alt":"Add the new arrow instead","links":[{"from":"Beacon","to":"Raft"}]}"#;
+
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    drawing.local_author(RunId(1), LOCAL);
+    let created = store.run(&mut drawing, local(1, "diagram", vec![], BEFORE));
+    assert_eq!(created.calls[0].scene, Some(SceneId(1)));
+    store.run(&mut drawing, closed(1));
+    let original = store.visible();
+    assert_eq!(original.len(), 1);
+
+    drawing.local_author(RunId(2), LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let replace = store.run(&mut drawing, local(2, "replace", targets.clone(), REPLACE));
+    assert_eq!(replace.calls[0].drawn, []);
+    assert_eq!(store.visible(), original);
+
+    let append = store.run(&mut drawing, local(2, "append", targets, APPEND));
+    assert_eq!(trace(&append), Vec::<String>::new());
+    assert_eq!(append.calls[0].scene, None);
+    assert_eq!(
+        append.calls[0].tool_text(),
+        "drawn: []; stopped: A box name matches an earlier drawing that cannot be changed. Offer a new drawing with different names, or reuse the names after the user dismisses the earlier drawing.; This tool cannot remove existing boxes or arrows."
+    );
+    assert_eq!(store.visible(), original);
+    assert_eq!(store.cleared, []);
+
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let fresh = r#"{"alt":"A lantern","links":[{"from":"Lantern"}]}"#;
+    let fresh = store.run(&mut drawing, local(2, "fresh", targets, fresh));
+    assert_eq!(fresh.calls[0].scene, Some(SceneId(2)));
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let addition = r#"{"alt":"Lantern fuel","links":[{"from":"Lantern","to":"Fuel"}]}"#;
+    let addition = store.run(&mut drawing, local(2, "fuel", targets, addition));
+    assert_eq!(trace(&addition), ["write step 2", "step 2#1", "end 2 true"]);
+    assert_eq!(addition.calls[0].scene, Some(SceneId(2)));
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let box_only = r#"{"alt":"Add a cup","links":[{"from":"Cup"}]}"#;
+    let box_only = store.run(&mut drawing, local(2, "cup", targets, box_only));
+    assert_eq!(trace(&box_only), ["write step 3", "step 2#2", "end 2 true"]);
+    assert_eq!(box_only.calls[0].scene, Some(SceneId(2)));
+    assert_eq!(store.visible()[0], original[0]);
+    assert_eq!(store.cleared, []);
+
+    store.run(&mut drawing, closed(2));
+    store.run(
+        &mut drawing,
+        Input::Clear {
+            scenes: vec![SceneId(1)],
+        },
+    );
+    assert_eq!(store.cleared, [SceneId(1)]);
+    drawing.local_author(RunId(3), LOCAL);
+    let targets = drawing.small_targets(THREAD, LOCAL);
+    let reuse = store.run(&mut drawing, local(3, "reuse", targets, APPEND));
+    assert_eq!(reuse.calls[0].scene, Some(SceneId(3)));
+    assert_eq!(store.cleared, [SceneId(1)]);
 }

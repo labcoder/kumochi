@@ -54,6 +54,16 @@ fn typing_ask(
             position,
             tab: ask.tab,
         }
+    } else if ask.from == Asker::Seated {
+        let shortcut = match lease {
+            Some(shortcut) => Some(super::PairedLease(shortcut, session?.clone())),
+            None => None,
+        };
+        TypingAsk::NewTask {
+            opening,
+            position,
+            shortcut,
+        }
     } else if let Some(shortcut) = lease {
         TypingAsk::OpenShortcut {
             opening,
@@ -78,7 +88,11 @@ fn moves_host(event: Event) -> bool {
 fn asks_for_chat(event: Event) -> bool {
     matches!(
         event,
-        Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
+        Event::PeekClicked
+            | Event::DoubleTap
+            | Event::SeatedDoubleTap
+            | Event::TrayClicked
+            | Event::TrayOpen
     )
 }
 
@@ -572,12 +586,21 @@ impl Shell {
         }
     }
 
+    /// A double tap while Kumo sits where he was dropped asks for a new task from there.
+    fn seated_or_not(&self, event: Event) -> Event {
+        match event {
+            Event::DoubleTap if self.pulls.dropped() => Event::SeatedDoubleTap,
+            event => event,
+        }
+    }
+
     pub(super) fn surface_from_shortcut(
         &mut self,
         event: Event,
         now: Instant,
         lease: Option<super::ShortcutLease>,
     ) {
+        let event = self.seated_or_not(event);
         let asks_for_chat = asks_for_chat(event);
         // A stopped link arms only Retry and Quit: any open shows the failure's line again.
         if self.link_stopped() && (asks_for_chat || matches!(event, Event::OpenWindow(_))) {
@@ -615,6 +638,7 @@ impl Shell {
         {
             self.owed.push(Owed::Next(Next::Present(want)));
         }
+        let starts_task = event == Event::SeatedDoubleTap && native.is_some();
         let mut panel_open = None;
         let mut cancel_wait = false;
         for effect in [native, waited].into_iter().flatten() {
@@ -674,6 +698,9 @@ impl Shell {
         }
         if let Some((ask, at)) = panel_open {
             self.place_panel_before_open(ask, at, now);
+        }
+        if starts_task {
+            self.start_linked();
         }
     }
 
