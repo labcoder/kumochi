@@ -1410,11 +1410,13 @@ impl Saving {
         });
     }
 
-    /// Notes what is somewhere else than when the section opened.
+    /// Notes what is somewhere else than when the section opened. Words that changed, as a
+    /// dropdown's pick does, may sit elsewhere in their control, which is checked itself.
     fn check(&mut self, when: &str) {
         let now = self.places();
         for (id, (was, words)) in &self.rest {
-            if let Some((is, _)) = now.get(id)
+            if let Some((is, said)) = now.get(id)
+                && said == words
                 && (is.0 - was.0).abs() > SLACK.0
             {
                 self.faults.push(format!(
@@ -1474,11 +1476,18 @@ fn fields_save(page: &mut Saving) {
             _ => None,
         })
         .collect();
+    let unsaved = |page: &Saving| {
+        page.words()
+            .iter()
+            .filter(|text| *text == "Unsaved")
+            .count()
+    };
     page.says("Saved");
+    assert_eq!(unsaved(page), 0);
     for field in [Field::Assistant, Field::User] {
         page.prefs.change(field, "Momo");
         page.show_prefs();
-        page.says("Unsaved");
+        assert_eq!(unsaved(page), 1);
         page.check("a name typed");
         for input in &inputs {
             page.page

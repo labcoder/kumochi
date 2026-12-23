@@ -138,6 +138,7 @@ fn picker(
                     view()
                         .grid()
                         .grid_cols(1)
+                        .items_center()
                         .flex_shrink(1.0)
                         .min_w(px(0.0))
                         .children(others.into_iter().flatten())
