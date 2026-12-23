@@ -4,7 +4,7 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, HWND, SetLastError};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
@@ -48,19 +48,48 @@ impl Drop for Open {
     }
 }
 
-/// Whether the clipboard, read for `owner`, holds exactly `expected`, or the step that was refused.
+/// Whether `window` is the one in front.
+fn in_front(window: HWND) -> bool {
+    // SAFETY: reads a handle without taking ownership.
+    !window.is_null() && unsafe { GetForegroundWindow() } == window
+}
+
+/// How the clipboard call `step` ended: only Windows denying access says who may read.
+fn stopped(step: &str, error: &io::Error) -> String {
+    if error.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) {
+        format!("denied at {step}")
+    } else {
+        format!("failed at {step} {error:?}")
+    }
+}
+
+/// Whether the clipboard, read for `owner`, holds exactly `expected`, or how the read was stopped.
 /// Another app can put its own text there at any time, so what it holds never leaves this function.
-fn holds(owner: HWND, expected: &str) -> Result<bool, String> {
-    let _open = Open::new(owner).map_err(|error| format!("open {error:?}"))?;
+/// Opening can wait, and another app can take the front meanwhile, so whether `owner` is in front
+/// is seen after that, just before the read.
+fn holds(owner: HWND, expected: &str) -> (bool, Result<bool, String>) {
+    let open = Open::new(owner);
+    let front = in_front(owner);
+    let found = open
+        .map_err(|error| stopped("open", &error))
+        .and_then(|open| matches(&open, expected));
+    (front, found)
+}
+
+/// Whether the open clipboard holds exactly `expected`, or how the read was stopped.
+fn matches(_open: &Open, expected: &str) -> Result<bool, String> {
+    // Opening may have been denied until it worked, so an old error is cleared first.
+    // SAFETY: sets this thread's last error and nothing else.
+    unsafe { SetLastError(ERROR_SUCCESS) };
     // SAFETY: the clipboard is open on this thread.
     let data = unsafe { GetClipboardData(CF_UNICODETEXT) };
     if data.is_null() {
-        return Err(format!("read {:?}", io::Error::last_os_error()));
+        return Err(stopped("read", &io::Error::last_os_error()));
     }
     // SAFETY: the clipboard's global handle is live while the clipboard is open.
     let start = unsafe { GlobalLock(data) }.cast::<u16>().cast_const();
     if start.is_null() {
-        return Err(format!("lock {:?}", io::Error::last_os_error()));
+        return Err(format!("failed at lock {:?}", io::Error::last_os_error()));
     }
     let expected: Vec<u16> = expected.encode_utf16().chain(Some(0)).collect();
     // SAFETY: the handle is live, as above.
@@ -81,20 +110,26 @@ fn holds(owner: HWND, expected: &str) -> Result<bool, String> {
 /// Whether this process can read `expected` off the clipboard: first with no window, then with one
 /// it tried to bring to the front. Says only which it was, never what the clipboard held.
 pub(super) fn attempts(expected: &str) -> [String; 2] {
-    let read = |owner| match holds(owner, expected) {
+    let said = |found| match found {
         Ok(true) => "read".to_owned(),
         Ok(false) => "read something else".to_owned(),
-        Err(what) => format!("refused: {what}"),
+        Err(how) => how,
     };
-    let windowless = read(std::ptr::null_mut());
+    let (_, windowless) = holds(std::ptr::null_mut(), expected);
     let in_front = Front::new().map_or_else(
-        || format!("refused: window {:?}", io::Error::last_os_error()),
+        || {
+            format!(
+                "front=false failed at window {:?}",
+                io::Error::last_os_error()
+            )
+        },
         |window| {
-            let front = window.take();
-            format!("front={front} {}", read(window.0))
+            window.take();
+            let (front, found) = holds(window.0, expected);
+            format!("front={front} {}", said(found))
         },
     );
-    [format!("windowless {windowless}"), in_front]
+    [format!("windowless {}", said(windowless)), in_front]
 }
 
 /// A small visible window of this thread.
@@ -135,8 +170,7 @@ impl Front {
                 // SAFETY: the message was filled in above.
                 unsafe { DispatchMessageW(&raw const message) };
             }
-            // SAFETY: reads a handle without taking ownership.
-            let front = unsafe { GetForegroundWindow() } == self.0;
+            let front = in_front(self.0);
             if front || Instant::now() >= until {
                 return front;
             }
