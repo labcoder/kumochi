@@ -212,4 +212,31 @@ mod tests {
         assert!(grip(Some((id(host.0), seat(340.0)))));
         there(340.0);
     }
+
+    /// Mutations: take the whole box around him; let a press on him through; leave the handle's
+    /// pixels up once he can't be taken.
+    #[test]
+    fn a_press_on_his_body_is_the_handle_s_and_one_beside_it_is_the_app_s() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+
+        super::super::tests::on_private_desktop(|| {
+            let app = Window::pressable([200, 100, 200, 200]);
+            let kumo = Window::top_level();
+            let _marker = kumo_under(kumo.0);
+            let on_him = [(300, 183), (300, 190), (288, 195), (312, 195)];
+            let beside = [(288, 183), (312, 183), (270, 190), (330, 190), (300, 175)];
+            // SAFETY: a hit test on the private desktop, without moving the pointer.
+            let hit = |(x, y)| unsafe { WindowFromPoint(POINT { x, y }) };
+            let pressed = || (on_him.map(hit), beside.map(hit));
+            assert_eq!(pressed(), ([app.0; 4], [app.0; 5]), "before he sits there");
+            assert!(grip(Some((id(app.0), seat(300.0)))));
+            let handle = shown().expect("shown");
+            assert_eq!(pressed(), ([handle; 4], [app.0; 5]));
+            assert!(grip(None));
+            assert_eq!(pressed(), ([app.0; 4], [app.0; 5]), "once he is off it");
+            // The desktop closes only with no window left on it.
+            HANDLE.take();
+        });
+    }
 }

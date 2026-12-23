@@ -933,6 +933,22 @@ pub(super) mod tests {
             Self::new(WS_POPUP, None)
         }
 
+        /// One shown over all of `frame`, for a press to land on.
+        pub(in crate::platform::windows) fn pressable([x, y, width, height]: [i32; 4]) -> Self {
+            use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+
+            /// Without this style a static control says the pointer isn't over it.
+            const SS_NOTIFY: WINDOW_STYLE = WINDOW_STYLE(0x100);
+
+            let window = Self::new(WS_POPUP | SS_NOTIFY, None);
+            // SAFETY: this thread's own live window.
+            let _was_disabled = unsafe { EnableWindow(window.0, true) };
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            // SAFETY: as above; it is placed and shown without activating it.
+            unsafe { SetWindowPos(window.0, None, x, y, width, height, flags) }.expect("shown");
+            window
+        }
+
         pub(in crate::platform::windows) fn minimized() -> Self {
             Self::new(WS_POPUP | WS_MINIMIZE, None)
         }
