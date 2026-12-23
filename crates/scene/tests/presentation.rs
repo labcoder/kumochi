@@ -778,7 +778,7 @@ fn moving(track: &str, ease: &str, peak: f32, rest: f32) -> serde_json::Value {
     ]})
 }
 
-/// Mutations: ignore a stroke's width, its halo, an entrance, an ancestor's entrance or a track;
+/// Mutations: ignore a stroke's width, its halo, its joins, an entrance, an ancestor's entrance or a track;
 /// count a fade as movement; forget the reach at the next step.
 #[test]
 fn a_card_holds_all_the_drawing_can_show() {
@@ -795,6 +795,15 @@ fn a_card_holds_all_the_drawing_can_show() {
                 json!({"put":[{"line":{"id":"a","from":[100,78],"to":[500,78],"width":40}}]}),
                 steady,
                 rect(556.0, 252.0, 888.0, 88.0),
+            )],
+        ),
+        (
+            "a sharp corner in a wide stroke keeps the longest point its join can have",
+            size,
+            vec![(
+                json!({"put":[{"path":{"id":"a","d":"M280 100 L300 160 L320 100","width":20}}]}),
+                steady,
+                rect(864.0, 244.0, 272.0, 312.0),
             )],
         ),
         (
