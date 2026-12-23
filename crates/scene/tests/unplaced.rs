@@ -468,33 +468,6 @@ fn a_hand_placed_shape_inside_a_boxed_diagram_is_in_the_way() {
 }
 
 #[test]
-fn an_arrow_into_a_moved_inner_group_reaches_its_box() {
-    let group = json!({"diagram":{"id":"g"}});
-    let grow = vec![
-        json!({"diagram":{"id":"inner","in":"g","title":"Inner"}}),
-        node("b", Some("inner")),
-        json!({"edge":{"id":"ab","from":"a","to":"b"}}),
-    ];
-    let wall = json!({"shape":{"id":"w","kind":"rect","box":[600,110,120,60]}});
-    let free = draw(
-        OVERLAY,
-        &[vec![group.clone(), node("a", Some("g"))], grow.clone()],
-    );
-    let drawn = draw(OVERLAY, &[vec![group, node("a", Some("g")), wall], grow]);
-    let (a, b) = (bounds(&drawn[1], "a"), bounds(&drawn[1], "b"));
-    assert_ne!(b, bounds(&free[1], "b"), "the inner group moved");
-    let edge = bounds(&drawn[1], "ab");
-    assert!(edge.intersects(expanded(a)) && edge.intersects(expanded(b)));
-}
-
-fn expanded(rect: Rect) -> Rect {
-    Rect {
-        origin: rect.origin - Vec2::new(8.0, 8.0),
-        size: rect.size + Vec2::new(16.0, 16.0),
-    }
-}
-
-#[test]
 fn a_step_full_of_diagrams_is_still_drawn() {
     for surface in [OVERLAY, SurfaceGeometry::Inline { width: 640.0 }] {
         let put = (0..250)

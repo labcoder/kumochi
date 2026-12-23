@@ -380,22 +380,8 @@ fn prepare_once(
             .or_insert(glide);
     }
     update_group_bounds(&mut after);
-    if unplaced {
-        let moved = compound::place_unplaced(&mut after, surface, &motions)?;
-        if !moved.is_empty() {
-            // A group's own arrows and marks were built against its boxes before they moved.
-            let stale: Vec<_> = prebuilt
-                .iter()
-                .filter(|id| compound::follows(&after, &after.objects[*id], &moved))
-                .cloned()
-                .collect();
-            for id in stale {
-                prebuilt.remove(&id);
-                after.objects.remove(&id);
-                after.handles.remove(&sources[&id].0);
-            }
-            update_group_bounds(&mut after);
-        }
+    if unplaced && compound::place_unplaced(&mut after, surface, &motions)? {
+        update_group_bounds(&mut after);
     }
     let mut pending = pending(&prebuilt);
     // On the screen, labels go last, so each one sees every mark of its step.

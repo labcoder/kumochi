@@ -15,7 +15,7 @@ use crate::{
     limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
     record::Direction,
-    state::{object, work::Motion},
+    state::work::Motion,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -357,22 +357,14 @@ fn free_move(
         .map_or_else(Vec2::default, |(_, by)| by)
 }
 
-/// Whether `object` is inside something that `moved`, or drawn from it.
-pub(super) fn follows(state: &LayoutState, object: &Placed, moved: &BTreeSet<Handle>) -> bool {
-    object::reference_ids(&object.source)
-        .iter()
-        .filter_map(|id| state.objects.get(id))
-        .any(|target| moved.contains(&target.item.handle) || follows(state, target, moved))
-}
-
 /// Moves each batch of new things that has no position off everything else at rest, before
-/// arrows and labels take their anchors, and returns what moved. Nothing drawn earlier, and
+/// arrows and labels take their anchors, and returns whether any moved. Nothing drawn earlier, and
 /// nothing the model placed, moves; a batch with no free place stays where it is.
 pub(super) fn place_unplaced(
     state: &mut LayoutState,
     surface: SurfaceGeometry,
     motions: &StepMotions,
-) -> Result<BTreeSet<Handle>, PrepareError> {
+) -> Result<bool, PrepareError> {
     let mut moved = BTreeSet::new();
     let areas = areas(state, motions)?;
     let mut batches: Vec<_> = areas.iter().filter_map(|area| area.batch).collect();
@@ -440,7 +432,7 @@ pub(super) fn place_unplaced(
             }
         }
     }
-    Ok(moved)
+    Ok(!moved.is_empty())
 }
 
 /// A titled cluster's rectangle around its children's `contents`, and its title's ink: a band
