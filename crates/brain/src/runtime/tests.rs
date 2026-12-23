@@ -1281,7 +1281,10 @@ async fn a_full_control_queue_still_applies_store_effects() {
     assert_eq!(reply.expect("answered"), Some(Input::RunStored { run }));
     brain.offline(Input::RunStored { run });
     brain.close().await;
-    assert_eq!(outcomes(&scratch), [outcome("interrupted", "stop")]);
+    assert_eq!(
+        outcomes(&scratch),
+        [outcome("interrupted", "connection/stopped/not_sent")]
+    );
 }
 
 /// A lost shell leaves a replaced run whose turn is still being written, and a held turn behind

@@ -1023,6 +1023,8 @@ struct TurnProgress {
     speech_hints: speech::Hints,
     mood: reply_mood::Opening,
     wrote_reply: bool,
+    /// The engine answered the user's turn, with text or without.
+    answered: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
@@ -2511,6 +2513,7 @@ impl Coordinator {
         let loss = match outcome {
             RunEnd::Interrupted(
                 Interruption::Stop
+                | Interruption::StoppedUnsent
                 | Interruption::Replaced
                 | Interruption::ReplacedUnsent
                 | Interruption::Deleted,

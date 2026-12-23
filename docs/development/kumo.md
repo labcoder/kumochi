@@ -208,9 +208,9 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
 - **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
   the peek or his window is still open (`KumoPull::away`), and refuses a pull while a capture may
   still take a frame or its windows aren't restored.
-- shortcut: he keeps the size in pixels that the dock's display gave him, he can't be picked up
-  from another app's window yet, and captures are refused for as long as he sits there. All three
-  are settled before the switch goes on.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, he can't be
+  picked up from another app's window yet, and captures are refused for as long as he sits
+  there. All three are settled before the switch goes on.
 
 ## The label
 

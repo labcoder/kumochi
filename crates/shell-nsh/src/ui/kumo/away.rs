@@ -30,8 +30,8 @@ use crate::platform::{ADOPTED, KUMO_MARKER};
 use crate::ui::theme::{Size, length};
 use crate::words::with_catalog;
 
-/// The widest the label gets, its height and how far its top hangs under his floor, in points; a
-/// longer name is cut short.
+/// The widest the label gets, its height and how far its top hangs under his floor, in points of the
+/// dock's display; a longer name is cut short.
 const LABEL: [f64; 3] = [320.0, 32.0, 10.0];
 
 /// The surface under him where there is none: too far below to take his shadow, in body units.
@@ -268,15 +268,17 @@ fn content(
         }
     });
     let (perch, drawn) = (picture.perch, picture.drawn);
-    let place = computed(move || {
+    let here = computed(move || {
         // shortcut: a window on a display of another scale reports it once the move settles, so
         // Kumo is the wrong size until then; read the scale as he crosses if a desk shows it.
         let points = own
             .state()
             .map(|state| f64::from(state.content_bounds.size.width.0));
-        let scale = points
+        points
             .filter(|points| *points > 0.0)
-            .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points);
+            .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points)
+    });
+    let place = computed(move || {
         let Off { body, seat, .. } = off.get();
         let surface = match seat {
             Some(seat) => -fall(body, seat.body),
@@ -286,7 +288,7 @@ fn content(
                     .map_or(NOWHERE, |perch| perch.k[3])
             }),
         };
-        let place = sheet.place(body, surface, scale);
+        let place = sheet.place(body, surface, here.get());
         Some(if away.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
@@ -306,6 +308,13 @@ fn content(
         let [left, top, width, height] = place.with(|place| place.unwrap_or_default().frame);
         style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
     });
+    // The window keeps its size in pixels on every display, and so does all that is in it.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a ratio of display scales"
+    )]
+    let zoom = computed(move || (f64::from(scale) / here.get()) as f32);
     view()
         .size_full()
         .pointer_events(nsh_core::PointerEvents::None)
@@ -318,11 +327,8 @@ fn content(
                 .h(px(0.0)),
         )
         .child(cloud)
-        .child(label(off, away, move || {
-            place.with(|place| {
-                let place = place.unwrap_or_default();
-                [place.frame[0] + place.k[0], place.k[1]]
-            })
+        .child(label(off, (away, zoom), move || {
+            place.with(|place| hung(place.unwrap_or_default(), zoom.get()))
         }))
 }
 
@@ -337,12 +343,25 @@ fn fall(body: Body, seat: Body) -> f32 {
     (across.hypot(down) / body.width) as f32 * BODY
 }
 
-/// The label for the window he would be dropped on, centred under `foot`, his floor in the window,
-/// in points. Once it has shown, that window can take him.
+/// Where the label hangs under him at `place`: its left, top and size in points, `zoom` of which
+/// make one of the dock's display.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    reason = "small whole sizes"
+)]
+fn hung(place: Place, zoom: f32) -> [f32; 4] {
+    let [width, height, gap] = LABEL.map(|part| part as f32 * zoom);
+    let foot = place.frame[0] + place.k[0];
+    [foot - width / 2.0, place.k[1] + gap, width, height]
+}
+
+/// The label for the window he would be dropped on, at `frame` in his own. Once it has shown,
+/// that window can take him.
 fn label(
     off: Signal<Off>,
-    away: Memo<bool>,
-    foot: impl Fn() -> [f32; 2] + Copy + 'static,
+    (away, zoom): (Memo<bool>, Memo<f32>),
+    frame: impl Fn() -> [f32; 4] + Copy + 'static,
 ) -> impl IntoElement {
     let offer = computed(move || off.with(|off| off.offer).filter(|_| away.get()));
     effect(move || {
@@ -358,12 +377,6 @@ fn label(
             drop(run_on_main_thread(move || seat::shown(offer.watch)));
         });
     });
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::as_conversions,
-        reason = "small whole sizes"
-    )]
-    let [width, height, gap] = LABEL.map(|part| part as f32);
     when(
         move || offer.with(Option::is_some),
         move || {
@@ -376,26 +389,25 @@ fn label(
             })
             .truncate()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(|| px(length(Size::TextBody, 14.0)))
+            .text_size(move || px(length(Size::TextBody, 14.0) * zoom.get()))
+            .line_height(move || px(length(Size::LeadingBody, 20.0) * zoom.get()))
             .text_color(|| theme().foreground);
-            row(name)
-                .style_with(move |style| {
-                    let [x, y] = foot();
-                    style.left(px(x - width / 2.0)).top(px(y + gap))
-                })
-                .w(px(width))
-                .h(px(height))
+            row(name, zoom).style_with(move |style| {
+                let [left, top, width, height] = frame();
+                style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
+            })
         },
     )
 }
 
 /// `name` on its own ground, in the middle of its row.
-fn row(name: nsh_core::element::Text) -> View {
+fn row(name: nsh_core::element::Text, zoom: Memo<f32>) -> View {
     let ground = view()
         .max_w(relative(1.0))
-        .px(px(12.0))
-        .py(px(5.0))
-        .rounded(px(8.0))
+        .style_with(move |style| {
+            let [across, down, corner] = [12.0, 4.0, 8.0].map(|part| px(part * zoom.get()));
+            style.px(across).py(down).rounded(corner)
+        })
         .bg(|| theme().background)
         .border_1()
         .border_color(|| theme().border)
