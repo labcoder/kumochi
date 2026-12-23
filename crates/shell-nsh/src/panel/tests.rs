@@ -2447,6 +2447,7 @@ fn recovery_panel_cases(
             | MountItem::Command { id, command: Command::Focus | Command::Blur | Command::SetSelection { .. } }
             if *id == input
         )), "resizing must not reset the native editor");
+        let resize_items = items.len();
         items.extend(resized);
         let chain = recovery_scroll_chain(&items, &button_path);
         let recovery_bottom = chain.first().map_or_else(
@@ -2460,6 +2461,15 @@ fn recovery_panel_cases(
         let [(card, card_end), (footer, footer_end)] = chain.as_slice() else {
             panic!("the recovery card and editor need bounded viewports");
         };
+        if index > 0 && sharing && !cases[index - 1].2 {
+            assert!(
+                items[resize_items..].iter().any(|item| matches!(item,
+                    MountItem::Command { id, command: Command::ScrollTo { y, animated: false, .. } }
+                    if id == footer && (*y - *footer_end).abs() < px(0.5)
+                )),
+                "shortening the dock with the editor focused reveals it without asking for focus"
+            );
+        }
         assert!(input_path.contains(footer) && !input_path.contains(card));
         assert_eq!(
             *footer_end > px(0.5),
@@ -2488,6 +2498,7 @@ fn recovery_panel_cases(
         let anchored_header = visible_frame(&core, header);
         let anchored_task = task_heading.map(|node| visible_frame(&core, node));
         assert_recovery_reveal(&mut core, &chain, button, label);
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
         assert_composer_reveal(&mut core, (*footer, *footer_end), input, composer);
         assert_eq!(visible_frame(&core, header), anchored_header);
         assert_eq!(
