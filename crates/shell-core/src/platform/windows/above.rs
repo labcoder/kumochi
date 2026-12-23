@@ -263,11 +263,13 @@ mod tests {
     }
 
     /// Ours as the last always-on-top window is just above the first ordinary one, and still
-    /// shows over every ordinary window: being adjacent isn't being placed.
+    /// shows over every ordinary window: being adjacent isn't being placed. A thread's first
+    /// window owns its hidden input window, which Windows keeps just above it, so the host
+    /// here is the second.
     #[test]
     fn an_always_on_top_window_of_ours_just_above_an_ordinary_host_is_moved_into_its_band() {
         let _alone = alone();
-        let [host, own] = [(); 2].map(|()| window());
+        let [first, host, own] = [(); 3].map(|()| window());
         order(host, HWND_TOP);
         order(own, HWND_TOPMOST);
         if let Some(last) = above(host).filter(|last| *last != own) {
@@ -278,7 +280,7 @@ mod tests {
         assert_eq!(place_above(own.0.expose_provenance(), id_of(host)), Ok(()));
         assert_eq!(above(host), Some(own));
         assert_eq!(band(own), Some(Ordinary));
-        for window in [host, own] {
+        for window in [first, host, own] {
             // SAFETY: destroys this thread's own test window.
             unsafe { DestroyWindow(window) }.expect("a test window is destroyed");
         }

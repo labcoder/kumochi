@@ -1396,7 +1396,10 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   (`platform/windows/above.rs`). Our window ends in the host's band: when the window just
   above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
   ordinary windows rather than behind that one, where it would become always-on-top and show
-  over everything. For the same reason ours counts as placed only when it's just above the host
+  over everything. Most often the window just above a host is a hidden input window its own
+  thread keeps over it, ordinary like the host, and ours goes right behind that (seen on
+  Windows 11 with a real app in front). For the same reason ours counts as placed only when
+  it's just above the host
   and in its band: the last always-on-top window sits just above the first ordinary one.
   Nothing is ordered unless the host is still that process's and thread's window and ours is
   the calling thread's own, and the order is read again after the call: when it can't be
