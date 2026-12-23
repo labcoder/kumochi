@@ -1136,7 +1136,7 @@ impl InputState {
             let follow = self.focused.get()
                 && start == end
                 && (client.top..client.bottom).contains(&e.position(end).y);
-            (scroll, follow)
+            (scroll, follow.then_some(end))
         });
         e.update(
             |p| {
@@ -1258,10 +1258,18 @@ impl InputState {
             e.send(EM_SETLANGOPTIONS, 0, want as isize);
         }
         self.update_client_on(e);
-        if let Some((mut scroll, follow)) = viewport {
+        if let Some((mut scroll, caret)) = viewport {
             e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
-            if follow {
-                e.send(windows::Win32::UI::Controls::EM_SCROLLCARET, 0, 0);
+            if let Some(at) = caret {
+                let client = e.props().client;
+                let last = (client.bottom - (line * s).ceil() as i32).max(client.top);
+                let y = e.position(at).y;
+                let dy = y - y.clamp(client.top, last);
+                if dy != 0 {
+                    e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+                    scroll.y = (scroll.y + dy).max(0);
+                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+                }
             }
         }
     }
@@ -4051,6 +4059,11 @@ mod tests {
 
     #[test]
     fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
+        check_growing_draft(false);
+        check_growing_draft(true);
+    }
+
+    fn check_growing_draft(inactive: bool) {
         let surface = Surface::new(Default::default());
         let words = "a line of words that wraps in the draft ".repeat(20);
         let (view, input) = typed_draft(&surface, &words);
@@ -4064,16 +4077,27 @@ mod tests {
             assert!(scroll > 0);
             assert!(
                 (client.top..client.bottom).contains(&y),
-                "caret at {y}, client {client:?}, scrolled {scroll}"
+                "caret at {y}, client {client:?}, scrolled {scroll}, active {}",
+                input.active.get()
             );
         };
         visible();
+        if inactive {
+            window_focus(&surface, false);
+            assert!(!input.active.get());
+            visible();
+        }
         let mut cfg = input.config.borrow().clone();
         cfg.style.font_size = Points(21.0);
         cfg.style.line_height = Points(30.0);
         config(&surface, &view, &cfg);
         resize(&view, (460.0, 120.0));
         visible();
+        if inactive {
+            window_focus(&surface, true);
+            assert!(input.active.get());
+            visible();
+        }
         assert_eq!(input.text(), words);
         scroll_to(&view, Points(0.0));
         assert_eq!(scrolled(&input), 0);
