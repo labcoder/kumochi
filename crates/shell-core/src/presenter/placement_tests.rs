@@ -2357,7 +2357,7 @@ fn a_second_drawing_shrinks_beside_the_first_when_the_chat_is_open_and_keeps_its
 }
 
 /// Mutations: drop either limit; leave out how far the words are already scaled, by themselves or
-/// by what holds them, or how far they once were; always round the scale down.
+/// by what holds them or by its fit, or how far they once were; always round the scale down.
 #[test]
 fn a_second_drawing_too_small_to_read_is_centred_at_its_usual_size() {
     let usual = 2.0_f32.to_bits();
@@ -2390,6 +2390,29 @@ fn a_second_drawing_too_small_to_read_is_centred_at_its_usual_size() {
     let held = r#"{"step":{"id":"t","put":[{"diagram":{"id":"d","enter":"none"}},{"text":{"id":"t","in":"d","at":[200,10],"text":"hi","size":16}},{"anim":{"target":"d","track":"scale","keys":[[0,0.5],[2000,0.5],[2100,1]]}}]}}"#;
     let (.., scale) = over_chat(OVER_CHAT, 55, step(held));
     assert_eq!(scale.to_bits(), usual, "or in a diagram that is");
+
+    // Five of these nodes need the diagram shrunk to fit its canvas, and four don't.
+    for (nodes, limited) in [(4, true), (5, false)] {
+        let edge = |n| {
+            format!(
+                r#"{{"edge":{{"id":"e{n}","from":"n{n}","to":"n{}"}}}},"#,
+                n + 1
+            )
+        };
+        let nodes: String = (0..nodes)
+            .map(|n| {
+                format!(r#"{{"node":{{"id":"n{n}","in":"d","label":"A longer label {n}"}}}},"#)
+            })
+            .chain((0..nodes - 1).map(edge))
+            .collect();
+        let picture = format!(
+            r#"{{"step":{{"id":"t","put":[{{"diagram":{{"id":"d","dir":"right"}}}},{nodes}{{"text":{{"id":"t","in":"d","at":[0,0],"text":"hi","size":10}}}}]}}}}"#
+        );
+        let (presenter, ..) = over_chat(OVER_CHAT, 55, step(&picture));
+        let view = &presenter.scenes[&SceneId(LIVE.0 + 1)].view;
+        let most = view.band().expect("a place").most;
+        assert_eq!(most.is_finite(), limited, "{most}");
+    }
 
     let exact = Rect {
         size: Vec2::new(2496.0, 860.0),
