@@ -323,6 +323,8 @@ fn label(
         spawn(async move {
             next_frame().await;
             next_frame().await;
+            #[cfg(test)]
+            tests::LABELLED.with_borrow_mut(|shown| shown.push(stamp));
             drop(run_on_main_thread(move || seat::shown(stamp, offer.watch)));
         });
     });

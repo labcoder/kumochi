@@ -177,7 +177,7 @@ impl KumoPull {
     }
 
     /// The pull `stamp` is over the window it would drop him on, or over none.
-    pub(super) fn offered(&self, stamp: u64, offer: Option<Offer>) {
+    pub(crate) fn offered(&self, stamp: u64, offer: Option<Offer>) {
         if self.held() == Some(stamp) {
             self.0.offer.set(offer.map(|offer| (stamp, offer)));
             self.show(self.0.live.get());
@@ -187,7 +187,7 @@ impl KumoPull {
     /// His host moved and he is there already, or the seat is over and he flies home from it.
     // shortcut: a host moved while he still settles on it takes him to his seat at once; carry
     // the settle along if a desk shows the jump.
-    pub(super) fn perched(&self, seat: Option<Perched>, now: Instant) {
+    pub(crate) fn perched(&self, seat: Option<Perched>, now: Instant) {
         let was = self.0.seat.replace(seat);
         if self.held().is_some() || (seat, was) == (None, None) {
             return;
@@ -321,10 +321,31 @@ impl KumoPull {
     }
 }
 
+/// An offer of a window whose title must reach no log.
+#[cfg(test)]
+pub(crate) fn offer() -> Offer {
+    use kumochi_shell_core::platform::host::fixture::sentinel;
+    use kumochi_shell_core::presence::carry::{Candidates, Sample};
+    use kumochi_shell_core::presence::drag::Generation;
+    use kumochi_shell_core::presence::perch::target_fixtures::{HOST, host};
+
+    let target = |_| Some(host(HOST, 0));
+    let mut candidates = Candidates::default();
+    let sample = candidates.sample(Generation::new(1), [300, 210], Instant::now(), target);
+    let Sample::Arm(_, watch, _) = sample else {
+        panic!("a new window");
+    };
+    Offer {
+        watch,
+        label: sentinel(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
+    use kumochi_shell_core::platform::host::fixture::assert_no_sentinel;
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::geometry::peek::Visibility;
 
@@ -447,5 +468,108 @@ mod tests {
         pulls.mount(&wake);
         step(804);
         assert_eq!(wakes.get(), 3);
+    }
+
+    fn seat(revision: u64, x: f64) -> Perched {
+        let body = Body {
+            floor: [x, 300.0],
+            width: 32.0,
+        };
+        Perched { revision, body }
+    }
+
+    /// Mutations: settle back on the peek; end the seat once he rests; follow his host late; let
+    /// the empty peek be pulled.
+    #[test]
+    fn he_settles_where_he_landed_and_stays_with_his_host() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let pulls = pulled(now);
+        pulls.step(PullInput::Move([500, 280]), now);
+        pulls.sample(later, FULL);
+        let held = pulls.sample(later, FULL).0.expect("held").body;
+        pulls.step(PullInput::Landed(seat(4, 500.0)), later);
+        assert!(!pulls.holds_dock(), "the peek may close");
+        let off = pulls.sample(later, FULL).0.expect("off");
+        assert_eq!(
+            (off.body, off.seat),
+            (held, Some(seat(4, 500.0))),
+            "no jump"
+        );
+
+        let rest = later + Duration::from_secs(1);
+        for _ in 0..2 {
+            let (off, frames) = pulls.sample(rest, FULL);
+            assert_eq!(off.expect("seated").body, seat(4, 500.0).body);
+            assert!(!frames, "and asleep");
+        }
+        assert!(pulls.away());
+        assert!(
+            !pulls.grab(8, Origin::Dock, [720, 60], rest),
+            "he isn't there"
+        );
+        pulls.perched(Some(seat(5, 560.0)), rest);
+        let off = pulls.sample(rest, FULL).0.expect("seated");
+        assert_eq!(off.body, seat(5, 560.0).body, "at once");
+        assert_eq!(off.seat, Some(seat(5, 560.0)));
+    }
+
+    /// Mutations: vanish with the seat; fly to the peek that closed; come back from an end told
+    /// twice.
+    #[test]
+    fn a_seat_that_ends_sends_him_home_to_the_bar_of_a_closed_dock() {
+        let now = Instant::now();
+        let pulls = pulled(now);
+        pulls.step(PullInput::Landed(seat(4, 500.0)), now);
+        let shut = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1440, 900],
+            1.0,
+            Some(Visibility::Rest),
+        )
+        .expect("fits");
+        pulls.placed(Some(shut), now);
+        let rest = now + Duration::from_secs(1);
+        assert_eq!(
+            pulls.sample(rest, FULL).0.map(|off| off.body),
+            Some(seat(4, 500.0).body)
+        );
+
+        pulls.perched(None, rest);
+        let (off, frames) = pulls.sample(rest, FULL);
+        let off = off.expect("on his way");
+        assert_eq!(
+            (off.body, off.seat),
+            (seat(4, 500.0).body, None),
+            "from there"
+        );
+        assert!(frames);
+        let nearly = rest + Duration::from_millis(600);
+        let near = pulls.sample(nearly, FULL).0.expect("still settling").body;
+        let bar = bar_body(shut).expect("closed");
+        assert!((near.floor[0] - bar.floor[0]).hypot(near.floor[1] - bar.floor[1]) < 5.0);
+        let home = rest + Duration::from_secs(2);
+        assert_eq!(pulls.sample(home, FULL), (None, false));
+        assert!(!pulls.away());
+        pulls.perched(None, home);
+        assert_eq!(pulls.sample(home, FULL), (None, false));
+    }
+
+    /// Mutations: show another pull's offer; keep the last one once he is let go.
+    #[test]
+    fn an_offer_is_shown_only_while_its_own_pull_holds_him() {
+        let now = Instant::now();
+        let pulls = pulled(now);
+        let offer = offer();
+        let shown = |pulls: &KumoPull| pulls.sample(now, FULL).0.expect("off").offer;
+        pulls.offered(6, Some(offer));
+        assert_eq!(shown(&pulls), None);
+        pulls.offered(7, Some(offer));
+        assert_eq!(shown(&pulls), Some((7, offer)));
+        assert_no_sentinel(&format!("{:?}", pulls.sample(now, FULL)));
+        pulls.step(PullInput::Up([900, 400]), now);
+        assert_eq!(shown(&pulls), None);
+        pulls.offered(7, Some(offer));
+        assert_eq!(shown(&pulls), None);
     }
 }
