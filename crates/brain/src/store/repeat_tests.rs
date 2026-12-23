@@ -8,11 +8,11 @@ use kumochi_protocol::message::{
 use rusqlite::{Connection, OptionalExtension as _};
 
 use super::context::Snapshot;
-use super::threads::{Claim, LocalClaim};
+use super::threads::{Claim, LocalBind, LocalClaim, Reader};
 use super::{
     Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, UnsentScreen, schema,
 };
-use crate::context::Body;
+use crate::context::{Body, ConnectionTag};
 use crate::test_support::Scratch;
 
 const WORDS: &str = "What changed in the release notes?";
@@ -671,6 +671,98 @@ fn an_undelivered_message_reads_so_only_until_a_later_turn_may_have_carried_it()
                 screen: None,
             }
         );
+    }
+}
+
+/// A later turn takes the mark off a message only when its model is given that message: a cloud
+/// turn never does for words that stayed on this computer, sent on or not, and another local server
+/// never does for this one's. Words that did reach a cloud model are the cloud's from then on.
+/// Mutations: count every later turn; count every local server; leave out words sent on; count a
+/// local message as one a cloud turn read.
+#[test]
+fn only_a_turn_whose_model_could_read_a_message_takes_its_mark() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, LocalModelId, ModelChoice, ModelSlug, ScreenRecipient,
+    };
+
+    let luna = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("slug"),
+    };
+    let model = LocalModelId::new("m").expect("id");
+    let default = ModelChoice {
+        model: ModelSlug::new("local-m").expect("slug"),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let (one, two) = (ConnectionTag(7), ConnectionTag(9));
+    let on = |tag| {
+        Claim::Local(LocalClaim {
+            tag,
+            endpoint: "127.0.0.1:1",
+            model: &model,
+            slug: &default.model,
+            default: Some(&default),
+        })
+    };
+    let readers = [Reader::Cloud, Reader::Local(one), Reader::Local(two)];
+    for (name, claim, reached, read_by) in [
+        ("cloud", Claim::Cloud, false, [true, true, true]),
+        ("local", on(one), false, [false, true, false]),
+        ("sent on", Claim::SentOn(&luna), false, [false, true, true]),
+        ("reached", Claim::SentOn(&luna), true, [true, true, true]),
+    ] {
+        for (at, end) in [
+            RunEnd::Interrupted(Interruption::ReplacedUnsent),
+            failure(DeliveryProof::NotSent),
+            failure(DeliveryProof::NotAccepted),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (reader, read) in readers.into_iter().zip(read_by) {
+                let scratch = Scratch::new("mark-by-reader");
+                let mut store = Store::open(&scratch.db()).expect("store");
+                store.recover().expect("recover");
+                let main = store.main_thread().expect("main");
+                let begin = |store: &mut Store, run, text, claim| {
+                    let begun =
+                        store.begin_routed_turn((main, None), RunId(run), text, None, None, claim);
+                    assert_eq!(begun.expect("stored"), LocalBind::Bound);
+                };
+                begin(&mut store, 1, WORDS, claim);
+                if reached {
+                    store.reached_cloud(RunId(1), &luna).expect("marked");
+                }
+                store.end_run(main, RunId(1), &[], end).expect("ended");
+                let event = newest(&store, main);
+                let marked = |store: &Store| {
+                    let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
+                    let row = rows.into_iter().find(|row| row.id == event);
+                    row.expect("the message").kind != PageEventKind::User
+                };
+                assert!(marked(&store), "{name} {at}: the newest");
+                let later = match reader {
+                    Reader::Local(tag) => on(tag),
+                    _ => Claim::Cloud,
+                };
+                begin(&mut store, 2, "more", later);
+                store
+                    .end_run(main, RunId(2), &[], RunEnd::Done)
+                    .expect("ended");
+                let snapshot = Snapshot::begin(&store.conn).expect("read");
+                let given = snapshot
+                    .conversation(main, reader, None, 1024)
+                    .expect("read");
+                let given = (given.iter())
+                    .any(|item| matches!(&item.body, Body::User(text) if text == WORDS));
+                assert_eq!(
+                    (given, marked(&store)),
+                    (read, !read),
+                    "{name} {at} {reader:?}"
+                );
+            }
+        }
     }
 }
 
