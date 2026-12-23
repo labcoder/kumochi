@@ -70,7 +70,7 @@ struct Rig {
     drawings: Drawings,
     stage: Option<Stage>,
     jobs: Jobs,
-    saved_drawing_rejected: bool,
+    saved_drawing_notice: SavedDrawingNotice,
 }
 
 impl Rig {
@@ -120,7 +120,7 @@ impl Rig {
             drawings: Drawings::new(staged(), painter, queued(&jobs), system_dark),
             stage,
             jobs,
-            saved_drawing_rejected: false,
+            saved_drawing_notice: SavedDrawingNotice::default(),
         };
         rig.driver().connected();
         rig.driver().described(1, &Bounded::default());
@@ -133,7 +133,7 @@ impl Rig {
             session: &mut self.session,
             prefs: &self.prefs,
             drawings: &mut self.drawings,
-            saved_drawing_rejected: &mut self.saved_drawing_rejected,
+            saved_drawing_notice: &mut self.saved_drawing_notice,
         }
     }
 

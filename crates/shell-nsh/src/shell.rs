@@ -51,7 +51,7 @@ use kumochi_shell_core::presence::wanted::{
     Event as SurfaceEvent, Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser, owner};
-use kumochi_shell_core::runs::{Models, RunTail};
+use kumochi_shell_core::runs::{Models, Registration, RunTail};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update, VoiceModels};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Connected;
@@ -65,7 +65,7 @@ use super::capture::{
 };
 use crate::drawing::{
     Anchor, Bound, DismissChoice, DismissOffer, DismissSample, Drawings, Driver, Events,
-    ReleaseTarget,
+    ReleaseTarget, SavedDrawingNotice,
 };
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
@@ -960,8 +960,9 @@ pub(crate) struct Shell {
     voice_over: bool,
     attention: Attention,
     copy: copy::Key<'static>,
-    drawing_replacement_failed: Option<(ThreadId, RunId)>,
-    saved_drawing_rejected: bool,
+    drawing_replacement_failed: Option<ThreadId>,
+    drawing_notice_run: Option<RunId>,
+    saved_drawing_notice: SavedDrawingNotice,
     /// Whether the view's peek is open, so each opening is announced once.
     voice: announce::PeekVoice,
     voice_models: VoiceModels,
@@ -1094,7 +1095,8 @@ impl Shell {
             attention: Attention::default(),
             copy: copy::Key::default(),
             drawing_replacement_failed: None,
-            saved_drawing_rejected: false,
+            drawing_notice_run: None,
+            saved_drawing_notice: SavedDrawingNotice::Unseen,
             voice: announce::PeekVoice::default(),
             voice_models: Os::VOICE_MODELS,
             taskbar: general::Taskbar::with_setter(Os::SET_TASKBAR),
@@ -1170,7 +1172,7 @@ impl Shell {
             session: &mut self.session,
             prefs: &self.prefs,
             drawings,
-            saved_drawing_rejected: &mut self.saved_drawing_rejected,
+            saved_drawing_notice: &mut self.saved_drawing_notice,
         });
         let asks = drawings.take_watch_asks();
         let acts: Vec<Act> = drawings.take_acts().collect();
@@ -1247,9 +1249,9 @@ impl Shell {
 
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
-        let rejected = self.saved_drawing_rejected;
+        let notice = self.saved_drawing_notice;
         self.drive(|driver| driver.due(now));
-        if !rejected && self.saved_drawing_rejected {
+        if notice != self.saved_drawing_notice {
             self.tell_kumo(now);
         }
         self.settle_picture(now);
@@ -1858,15 +1860,18 @@ impl Shell {
 
     fn drawing_notice(&self, thread: Option<ThreadId>) -> Option<Text> {
         self.session.as_ref().filter(|session| session.open())?;
-        if self
-            .drawing_replacement_failed
-            .is_some_and(|(owner, _)| Some(owner) == thread)
-        {
+        if self.drawing_replacement_failed.is_some() && self.drawing_replacement_failed == thread {
             Some(Text::DrawingReplacementFailed)
         } else {
-            self.saved_drawing_rejected
+            (self.saved_drawing_notice == SavedDrawingNotice::Showing)
                 .then_some(Text::SavedDrawingRejected)
         }
+    }
+
+    fn reset_drawing_notices(&mut self) {
+        self.drawing_replacement_failed = None;
+        self.drawing_notice_run = None;
+        self.saved_drawing_notice = SavedDrawingNotice::Unseen;
     }
 
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
@@ -1976,7 +1981,8 @@ impl Shell {
     }
 
     fn peek_drawing_notice(&self) -> Option<Text> {
-        if (self.drawing_replacement_failed.is_some() || self.saved_drawing_rejected)
+        if (self.drawing_replacement_failed.is_some()
+            || self.saved_drawing_notice == SavedDrawingNotice::Showing)
             && !self.chat.runs().maintenance_connection()
         {
             return self.drawing_notice(self.chat.peek_thread());
@@ -2800,6 +2806,17 @@ impl Shell {
                 ..
             } = event
         {
+            if phase == Phase::Thinking
+                && origin.is_some()
+                && matches!(applied.registration, Registration::Named(_))
+            {
+                if self.drawing_replacement_failed == Some(thread) {
+                    self.drawing_replacement_failed = None;
+                }
+                if self.saved_drawing_notice == SavedDrawingNotice::Showing {
+                    self.saved_drawing_notice = SavedDrawingNotice::Dismissed;
+                }
+            }
             let tail = RunTail {
                 run,
                 thread,
@@ -2848,8 +2865,7 @@ impl Shell {
             _ => false,
         };
         if replaced {
-            self.drawing_replacement_failed = None;
-            self.saved_drawing_rejected = false;
+            self.reset_drawing_notices();
             self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }
         let act = match event {
@@ -2862,11 +2878,9 @@ impl Shell {
                 session.open() && session.generation() == generation
             }) && !self.chat.runs().maintenance_connection() =>
             {
-                if self
-                    .drawing_replacement_failed
-                    .is_none_or(|(_, previous)| run >= previous)
-                {
-                    self.drawing_replacement_failed = Some((thread, run));
+                if self.drawing_notice_run.is_none_or(|previous| run > previous) {
+                    self.drawing_notice_run = Some(run);
+                    self.drawing_replacement_failed = Some(thread);
                 }
                 None
             }
@@ -3212,8 +3226,7 @@ impl Shell {
     /// The shell ends the pair itself: a lost hold's words go home while `Runs` still know the
     /// pair's main chat, then the chat forgets the pair.
     fn pair_lost(&mut self) {
-        self.drawing_replacement_failed = None;
-        self.saved_drawing_rejected = false;
+        self.reset_drawing_notices();
         self.hold_lost();
         self.attention.disconnected();
         self.chat.disconnected();

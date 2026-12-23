@@ -119,6 +119,17 @@ fn run_state(thread: u64, run: u64, phase: Phase) -> LinkEvent {
     }
 }
 
+fn accepted_turn(thread: u64, run: u64, origin: RunOrigin) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(thread),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(origin),
+    }
+}
+
 #[test]
 fn a_late_drawing_failure_shows_in_the_mounted_box() {
     const LINE: &str = "The replacement couldn't be drawn. Your previous drawings were removed.";
@@ -127,14 +138,14 @@ fn a_late_drawing_failure_shows_in_the_mounted_box() {
     opened.step();
     opened.shell.apply(run_state(1, 7, Phase::Done));
     let before = opened.step().0;
-    let notice = |generation, thread| LinkEvent::DrawingNotice {
+    let notice = |generation, thread, run| LinkEvent::DrawingNotice {
         generation,
         key: ErrorKey::DrawingReplacementFailed,
         thread: ThreadId(thread),
-        run: RunId(7),
+        run: RunId(run),
     };
-    for (generation, thread) in [(0, 1), (1, 8)] {
-        opened.shell.apply(notice(generation, thread));
+    for (generation, thread, run) in [(0, 1, 7), (1, 8, 6)] {
+        opened.shell.apply(notice(generation, thread, run));
         assert!(
             !opened.shell.owed.iter().any(
                 |owed| matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == LINE)
@@ -142,7 +153,7 @@ fn a_late_drawing_failure_shows_in_the_mounted_box() {
         );
         assert_eq!(opened.step().0, None);
     }
-    opened.shell.apply(notice(1, 1));
+    opened.shell.apply(notice(1, 1, 7));
     let peek = opened
         .shell
         .owed
@@ -157,7 +168,7 @@ fn a_late_drawing_failure_shows_in_the_mounted_box() {
     assert_eq!(frame.size.height, nsh_core::Points(32.0));
     assert!(frame.size.width <= nsh_core::Points(316.0));
     let after = opened.step().0;
-    opened.shell.apply(notice(1, 1));
+    opened.shell.apply(notice(1, 1, 7));
     assert_eq!(opened.step().0, None, "a duplicate does not update the box");
     let words =
         crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
@@ -166,9 +177,53 @@ fn a_late_drawing_failure_shows_in_the_mounted_box() {
         1,
         "{words:?}",
     );
+    opened.shell.apply(accepted_turn(
+        8,
+        8,
+        RunOrigin::Hold {
+            gesture: GestureId(1),
+        },
+    ));
+    opened.shell.apply(run_state(8, 8, Phase::Done));
+    opened.step();
+    assert_eq!(
+        opened.shell.peek_drawing_notice(),
+        Some(Text::DrawingReplacementFailed),
+        "another conversation keeps this line"
+    );
+    assert_eq!(cleared(&opened.send("draw it again")), ["draw it again"]);
+    opened.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+        reason: None,
+    });
+    let told = opened.box_told();
+    let [BoxTold::Write(write)] = told.as_slice() else {
+        panic!("the refused words return to the box: {told:?}");
+    };
+    opened.at = Some(opened.apply(write));
+    opened.step();
+    assert_eq!(
+        opened.shell.peek_drawing_notice(),
+        Some(Text::DrawingReplacementFailed),
+        "the refused turn leaves the line"
+    );
+    assert_eq!(
+        cleared(&opened.send("try another drawing")),
+        ["try another drawing"]
+    );
+    opened
+        .shell
+        .apply(accepted_turn(1, 9, RunOrigin::Typed { turn: 2 }));
+    let composer = opened.step().0.expect("the accepted turn updates the box");
+    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(opened.shell.peek_drawing_notice(), None);
+    opened.shell.apply(notice(1, 1, 7));
+    assert_eq!(opened.shell.peek_drawing_notice(), None, "no old duplicate");
     opened.shell.apply(LinkEvent::Connected(session(2)));
     opened.shell.apply(settings_at(2, DockPosition::Center));
-    opened.shell.apply(notice(1, 1));
+    opened.shell.apply(notice(1, 1, 7));
     assert_eq!(opened.step().0.and_then(|shown| shown.drawing_notice), None);
 }
 
@@ -232,6 +287,16 @@ fn rejected_saved_drawings_share_one_notice_in_the_mounted_box() {
         1,
         "{words:?}"
     );
+    opened.shell.apply(accepted_turn(
+        8,
+        9,
+        RunOrigin::Hold {
+            gesture: GestureId(1),
+        },
+    ));
+    let composer = opened.step().0.expect("the accepted hold updates the box");
+    assert_eq!(composer.drawing_notice, None);
+    assert_eq!(opened.shell.peek_drawing_notice(), None);
 }
 
 const TASK: WorkingTask = WorkingTask {

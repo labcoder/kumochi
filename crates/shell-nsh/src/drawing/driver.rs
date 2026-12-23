@@ -20,6 +20,14 @@ use super::cover::HostDriver;
 use super::{Drawings, Watchdog};
 use crate::platform::shell::Act;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SavedDrawingNotice {
+    #[default]
+    Unseen,
+    Showing,
+    Dismissed,
+}
+
 /// shell-core's `owner::Port` over this shell: the link, its session and settings, and the drawing
 /// state.
 pub(crate) struct Driver<'a> {
@@ -27,7 +35,7 @@ pub(crate) struct Driver<'a> {
     pub(crate) session: &'a mut Option<Session>,
     pub(crate) prefs: &'a Settings,
     pub(crate) drawings: &'a mut Drawings,
-    pub(crate) saved_drawing_rejected: &'a mut bool,
+    pub(crate) saved_drawing_notice: &'a mut SavedDrawingNotice,
 }
 
 impl Drawings {
@@ -172,7 +180,9 @@ impl Driver<'_> {
 
 impl Port for Driver<'_> {
     fn recovery_rejected(&mut self) {
-        *self.saved_drawing_rejected = true;
+        if *self.saved_drawing_notice == SavedDrawingNotice::Unseen {
+            *self.saved_drawing_notice = SavedDrawingNotice::Showing;
+        }
     }
 
     type Error = Infallible;

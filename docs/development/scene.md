@@ -2869,7 +2869,7 @@ the stage. After the old clear is submitted, the redraw no longer rolls back the
 A refusal before paint then reports the loss through the existing replacement notice.
 If the process stops before the old clear commits, recovery may show both.
 
-Three limits remain:
+Limits that remain:
 
 - With four occupied slots, or whenever the replacement can't coexist with the old drawing, the
   same-write path can durably clear the old drawing before first paint. If the replacement is
@@ -2880,10 +2880,13 @@ Three limits remain:
 - A spare-slot disconnect before first paint keeps both drawings but loses the association.
   They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
   evict another task's oldest drawing.
+- For Claude Code and local-model redraws, even a free slot doesn't protect the old drawing.
+  They use the existing same-write path. After that write, Stop or a refusal before the first
+  paint can remove the replacement too, leaving neither drawing.
 
-A redraw with another step already queued (including from a companion call), local draws,
-redraws replacing a local drawing, and Claude Code's MCP draws also use the same-write path.
-These paths preserve the visual handoff and speech ordering, not the old drawing on refusal.
+A redraw with another step already queued (including from a companion call) and a cloud redraw
+replacing a local drawing also use the same-write path. These paths preserve the visual handoff
+and speech ordering, not the old drawing on refusal.
 
 On the spare-slot path both drawings can overlap at the swap for as long as the successor's
 paint report and the old drawing's removal take. That interval has not been measured.

@@ -2540,7 +2540,9 @@ sequenceDiagram
   again when the box returns to that conversation (`said_once`).
   A redraw that lost the old drawing uses this same line and the peek's glance, only on
   the connection and task that received the failure. When the presenter rejects saved stills
-  in its recovery batch, those lines say once that a saved drawing couldn't be shown. Higher
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
   priority refusals, questions and Stop or Retry controls still take their places. Ordinary
   reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
