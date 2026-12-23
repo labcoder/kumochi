@@ -4190,25 +4190,21 @@ fn a_dropped_check_says_why_until_the_next_send() {
     ));
 
     // Whatever drops it, an offer restamped for the same model too.
-    let restamped = |typed: &mut Typed| {
-        let mut state = on();
-        if let ScreenHolds::On { revision, .. } = &mut state {
-            *revision = revision.next();
-        }
-        typed.shell.apply(LinkEvent::ScreenHolds {
-            generation: 1,
-            state,
-        });
-    };
-    let causes: [fn(&mut Typed); 2] = [
+    let causes: [fn(&mut Typed); 3] = [
         |typed| typed.shell.session = None,
         |typed| typed.shell.watch_failed = true,
+        |typed| {
+            let mut state = on();
+            if let ScreenHolds::On { revision, .. } = &mut state {
+                *revision = revision.next();
+            }
+            typed.shell.apply(LinkEvent::ScreenHolds {
+                generation: 1,
+                state,
+            });
+        },
     ];
-    for cause in causes
-        .iter()
-        .map(|cause| cause as &dyn Fn(&mut Typed))
-        .chain([&restamped as _])
-    {
+    for cause in causes {
         let mut typed = typed_ready(now);
         let _ = typed.field(now);
         typed.tick(now);

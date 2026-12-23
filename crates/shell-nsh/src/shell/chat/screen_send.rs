@@ -50,6 +50,10 @@ pub(crate) enum ScreenWhy {
 }
 
 impl ScreenWhy {
+    #[expect(
+        dead_code,
+        reason = "the view words the button with it once it draws one (OSC-1105)"
+    )]
     pub(crate) fn text(self) -> Text {
         match self {
             Self::Model => Text::TypedScreenModel,
