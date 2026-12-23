@@ -547,6 +547,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             given_back: None,
             drawing_notice: None,
             image: None,
+            screen: None,
         })
     );
 }
@@ -1007,6 +1008,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             given_back: None,
             drawing_notice: None,
             image: None,
+            screen: None,
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -1063,6 +1065,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         given_back: None,
         drawing_notice: None,
         image: None,
+        screen: None,
     }))];
     for next in carried {
         let shown = format!("{next:?}");

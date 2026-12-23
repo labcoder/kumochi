@@ -374,6 +374,7 @@ fn a_sensitive_input_reports_its_state_and_never_its_text() {
             text: String::new(),
             count: 0,
             stamp: 0,
+            splice: None,
         })
     );
     let printed = format!("{events:?}");
@@ -939,7 +940,7 @@ fn system_overlays_own_only_their_windows_paste_and_return() {
         press(key(VK_RETURN.0, true));
         assert!(matches!(s.take_events().as_slice(), [
             (149, EventKind::SensitiveChange, _),
-            (149, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0 }),
+            (149, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
         ] if text.is_empty()));
         crate::system::clear(&s);
         blur_all(&s);
@@ -1018,7 +1019,7 @@ fn only_plain_main_and_keypad_return_submit_a_sensitive_field() {
         ));
         assert!(matches!(s.take_events().as_slice(), [
             (156, EventKind::SensitiveChange, _),
-            (156, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0 }),
+            (156, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
         ] if text.is_empty()));
     }
     blur_all(&s);
@@ -1137,7 +1138,7 @@ fn focused_return_masks_before_submit_and_retires_the_reveal_ticket() {
     let events = s.take_events();
     let [
         (147, EventKind::SensitiveChange, state),
-        (147, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0 }),
+        (147, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
     ] = events.as_slice()
     else {
         panic!("expected a masked ticket followed by a single submit");
@@ -1255,7 +1256,7 @@ fn local_paste_and_return_precede_shortcuts_without_repeating() {
         (143, EventKind::PasteRequest, EventPayload::None),
         (143, EventKind::PasteRequest, EventPayload::None),
         (143, EventKind::SensitiveChange, state),
-        (143, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0 }),
+        (143, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
     ] = events.as_slice()
     else {
         panic!("expected two paste requests and one masked submit");

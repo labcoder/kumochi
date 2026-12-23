@@ -54,8 +54,8 @@ pub(super) fn picture_gate(
     let (route, info) = match found {
         Ok(found) => found,
         Err(off) if consent == Consent::Standing => return ScreenHolds::Off(off),
-        // A hold's reason is the user's switch, whatever the model could take.
-        Err(_) => return ScreenHolds::Off(ScreenOff::TurnedOff),
+        // A hold's reason is the user's switch; a typed message's is the model.
+        Err(off) => return ScreenHolds::TypedOff(off),
     };
     let (model, connection) = (info.display_name.clone(), route.kind);
     let (slug, revision) = (info.slug.clone(), NoticeRevision::FIRST);

@@ -157,6 +157,7 @@ impl Accounts {
             | ErrorKey::LocalUnsent
             | ErrorKey::LocalTooLong
             | ErrorKey::LocalRemote
+            | ErrorKey::LocalOllamaOld
             | ErrorKey::ImageUnreadable
             | ErrorKey::ImageBusy
             | ErrorKey::ImageModelChanged

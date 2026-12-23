@@ -1350,6 +1350,7 @@ fn inputs_report_their_text_size_as_it_changes() {
                 text: text.into(),
                 count: count as u32 + 1,
                 stamp: 0,
+                splice: None,
             },
         );
         last = wait(&last).1;
@@ -2196,6 +2197,7 @@ fn inputs_and_list_slots() {
             text: "hi".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         },
     );
     next(&rx, |b| text_id(b, "change hi").is_some());
@@ -2206,6 +2208,7 @@ fn inputs_and_list_slots() {
             text: "hi".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         },
     );
     next(&rx, |b| text_id(b, "submit hi").is_some());

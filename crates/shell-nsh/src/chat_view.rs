@@ -132,6 +132,7 @@ struct Page {
     list_keys: HashMap<RowKey, RowKey>,
     tail: Tail,
     older: bool,
+    newer: bool,
     assistant: String,
     writing: bool,
     slow: bool,
@@ -215,19 +216,19 @@ impl Conversation {
     }
 
     fn page(chat: &Chat, previous: Option<&Page>) -> Page {
-        let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
+        let (mapping, rows, tail, older, newer, assistant) = chat.read(|threads, rows, _| {
             let tail = threads.chat_tail();
+            let ready = !threads.reading()
+                && !rows
+                    .rows()
+                    .iter()
+                    .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
             (
                 rows.mapping(),
                 rows.rows().to_vec(),
                 tail,
-                tail != Tail::Unknown
-                    && threads.before.is_some()
-                    && !threads.reading()
-                    && !rows
-                        .rows()
-                        .iter()
-                        .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _))),
+                ready && tail != Tail::Unknown && threads.before.is_some(),
+                ready && tail == Tail::Evicted,
                 threads
                     .settings
                     .as_ref()
@@ -255,6 +256,7 @@ impl Conversation {
             rows,
             tail,
             older,
+            newer,
             assistant,
             alias,
             list_keys,
@@ -610,12 +612,14 @@ impl List {
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
+        let more = computed(move || conversation.page.with(|p| p.older || p.newer));
         effect(move || {
             let active = self.active.get();
             let visit = self.visit.get();
             let width = self.width.get();
             let height = self.height.get();
             let mapping = mapping.get();
+            more.get();
             let layout = visit.map(|visit| RowLayout {
                 visit,
                 mapping,
@@ -654,7 +658,10 @@ impl List {
                             {
                                 self.remeasure();
                             }
-                            _ => self.restore(),
+                            _ => {
+                                self.restore();
+                                self.look();
+                            }
                         }
                     }
                 });
@@ -815,6 +822,7 @@ impl List {
                     self.scrolled(event);
                 }
             })
+            .on_wheel(move |event: &nsh_core::WheelEvent| self.wheel(visit, event))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.visit.get_untracked() == visit {
                     self.height.set(bounds.size.height);
