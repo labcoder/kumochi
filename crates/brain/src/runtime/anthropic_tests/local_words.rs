@@ -433,6 +433,15 @@ async fn a_repeat_or_an_unknown_task_sends_a_cloud_model_nothing() {
                 }
             }
         }
+        assert_eq!(
+            shell.kept,
+            [
+                (RunId(last + 2), false),
+                (RunId(last + 3), true),
+                (RunId(last + 4), true)
+            ],
+            "every turn's word, once"
+        );
         drop(shell);
     };
     let (ended, ()) = timeout(PATIENCE, async {
@@ -1628,7 +1637,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
 
 /// A key whose models were never listed when Kumochi started posts nothing, and the message is
 /// answered here. The line names a reason only when it's known: a reply nobody could use isn't
-/// Anthropic being unreachable, and a key this computer can't read or use wasn't turned down.
+/// Anthropic being unreachable, a list held back for a rate limit isn't a message refused, and a key this computer can't read or use wasn't turned down.
 /// Mutations: never say why a list wasn't read; call an unusable reply unreachable; call every
 /// rejected key refused; say nothing of an unreadable one.
 #[tokio::test]
@@ -1645,6 +1654,11 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
             "refused",
             Some(reply("401 Refused", "{}")),
             "fell_back KeyRefused",
+        ),
+        (
+            "limited",
+            Some(reply("429 Too Many Requests", "{}")),
+            "fell_back Unavailable",
         ),
         (
             "cut-list",

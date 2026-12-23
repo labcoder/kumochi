@@ -913,21 +913,22 @@ impl Brain {
         let other_model = matches!(hold.screen, ScreenPart::Armed)
             && !hold.matches_screen_recipient(choice.as_ref());
         if !matches!(hold.screen, ScreenPart::None) {
-            match self.display_gate(
+            let gate = self.display_gate(
                 choice
                     .as_ref()
                     .map(|choice| (choice.connection, &choice.model)),
-            ) {
-                ScreenHolds::On { .. } if other_model => {
+            );
+            match gate.for_hold() {
+                Ok(_) if other_model => {
                     self.holds.close_screen_as(Some(ScreenClass::NotReady));
                 }
-                ScreenHolds::On { .. } => {}
+                Ok(_) => {}
                 // Switched off by the user, so the hold goes on as voice with no line.
-                ScreenHolds::Off(ScreenOff::TurnedOff) => self.holds.close_screen_as(None),
-                ScreenHolds::Off(ScreenOff::ModelCantSee) => {
+                Err(ScreenOff::TurnedOff) => self.holds.close_screen_as(None),
+                Err(ScreenOff::ModelCantSee) => {
                     self.holds.close_screen_as(Some(ScreenClass::ModelCantSee));
                 }
-                ScreenHolds::Off(ScreenOff::NotReady | ScreenOff::Unsupported) => {
+                Err(ScreenOff::NotReady | ScreenOff::Unsupported) => {
                     self.holds.close_screen_as(Some(ScreenClass::NotReady));
                 }
             }
@@ -1259,13 +1260,9 @@ impl Brain {
         self.coordinator
             .lose_pictures(Some(ConnectionKind::ClaudeCode));
         if self.holds.screen_sent.as_ref().is_some_and(|(state, _)| {
-            matches!(
-                state,
-                ScreenHolds::On {
-                    connection: ConnectionKind::ClaudeCode,
-                    ..
-                }
-            )
+            state
+                .for_typed()
+                .is_ok_and(|offer| offer.connection == ConnectionKind::ClaudeCode)
         }) {
             self.holds.screen_sent = None;
         }
@@ -1303,11 +1300,11 @@ impl Brain {
                 !coordinator.takes_pictures(recipient.route.kind, &recipient.model)
             });
         let (state, tag) = self.offered();
-        let offer = |state: &ScreenHolds| match state {
-            ScreenHolds::On {
-                connection, slug, ..
-            } => Some((*connection, slug.clone())),
-            ScreenHolds::Off(_) => None,
+        // What an offer authorizes: its model, and whether holds may use it too.
+        let offer = |state: &ScreenHolds| {
+            let offer = state.for_typed().ok()?;
+            let holds = state.for_hold().is_ok();
+            Some((offer.connection, offer.slug.clone(), holds))
         };
         let sent = self.holds.screen_sent.as_ref();
         if matches!(update, OfferUpdate::Changed)
@@ -1323,7 +1320,9 @@ impl Brain {
         };
         self.holds.notice = Some(notice);
         let mut stamped = state.clone();
-        if let ScreenHolds::On { revision, .. } = &mut stamped {
+        if let ScreenHolds::On { revision, .. } | ScreenHolds::TypedOnly { revision, .. } =
+            &mut stamped
+        {
             *revision = notice;
         }
         link.control(&match update {
@@ -1360,15 +1359,17 @@ impl Brain {
         &self,
         notice: Option<NoticeRevision>,
     ) -> Option<(ConnectionKind, &ModelSlug)> {
+        let offer = self.offer_standing(notice)?.for_hold().ok()?;
+        Some((offer.connection, offer.slug))
+    }
+
+    /// The state last sent, while `notice` names it and it still says what the brain would send
+    /// now.
+    fn offer_standing(&self, notice: Option<NoticeRevision>) -> Option<&ScreenHolds> {
         let sent = self.holds.screen_sent.as_ref().filter(|sent| {
             notice.is_some() && notice == self.holds.notice && **sent == self.offered()
         })?;
-        match &sent.0 {
-            ScreenHolds::On {
-                connection, slug, ..
-            } => Some((*connection, slug)),
-            ScreenHolds::Off(_) => None,
-        }
+        Some(&sent.0)
     }
 
     /// Takes a screen task's answer. The capture's end, either way, releases the shell's

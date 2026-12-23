@@ -341,6 +341,18 @@ impl Config {
         })
     }
 
+    /// Whether the user's Off for show-screen is known to be on disk: a stored `false` under its own
+    /// key, or under `screen_holds` when it has none. A file that can't be read, a value that isn't
+    /// a boolean and a write whose outcome isn't known all read as off without being one.
+    pub(crate) fn show_screen_saved_off(&self) -> bool {
+        let Ok(table) = &self.table else {
+            return false;
+        };
+        let voice = table.get(VOICE).and_then(Value::as_table);
+        let stored = voice.and_then(|voice| voice.get(SHOW_SCREEN).or(voice.get(SCREEN_HOLDS)));
+        !self.unconfirmed && stored.and_then(Value::as_bool) == Some(false)
+    }
+
     pub(crate) fn queued_hold_preferences_known(&self) -> bool {
         let Ok(table) = &self.table else {
             return false;

@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{AssistantName, ControlToShell, Deleted, ThreadId};
 
-use super::{R, T, build_context, built, ends_failed, fresh, request};
+use super::{R, T, build_context, built, ends_failed, fresh, kept, request};
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{
     BuildContext, BuildKey, ContextBuilt, Coordinator, Effect, Input, SendKey, Stale, StoreOp,
@@ -173,7 +173,7 @@ fn kumo_building() -> Coordinator {
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
-        vec![kumo_build(1, None)]
+        vec![kept(R), kumo_build(1, None)]
     );
     core
 }
@@ -224,7 +224,7 @@ fn a_delete_pending_when_the_build_began_voids_it_even_once_answered() {
     core.handle(delete(B)).expect("accepted");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
-        vec![kumo_build(1, None)]
+        vec![kept(R), kumo_build(1, None)]
     );
     core.handle(hidden(B)).expect("pending");
     assert_eq!(
@@ -319,7 +319,7 @@ fn a_build_too_large_fails_the_run_on_its_budget_and_a_failed_one_on_the_store()
         .expect("a turn is never stale");
         assert_eq!(
             core.handle(Input::TurnStored { run: R }).expect("current"),
-            vec![build_context(R, T, 1)]
+            vec![kept(R), build_context(R, T, 1)]
         );
         let result = Input::ContextBuilt(ContextBuilt {
             key: key(1),

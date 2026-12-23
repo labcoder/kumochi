@@ -2005,6 +2005,7 @@ fn a_fresh_deferred_plain_esc_clears_the_drawing_after_entering_rename(cx: &mut 
                     choice: None,
                     task: None,
                     last_line: String::new(),
+                    app: None,
                 }],
                 next: None,
             });

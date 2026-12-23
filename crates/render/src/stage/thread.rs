@@ -16,11 +16,13 @@ use super::{
     GpuFailure, HoldPaint, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened,
     Outcome, Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission,
     Surface, Swap, Tick, View, Visibility, Warm, extent,
-    platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
+    platform::{GIVE_BACK, Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
 };
-use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, MAX_LABEL_SCALE, PICTURES, UPLOADED, WARM_IDLE};
+use crate::limits::{
+    GIVE_BACK_AFTER, GPU_BUDGET, MAX_IN_FLIGHT, MAX_LABEL_SCALE, PICTURES, UPLOADED, WARM_IDLE,
+};
 
 /// What a turn leaves for the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +87,7 @@ pub(crate) enum Step {
     Hide,
     Release,
     Destroy,
+    GiveBack,
 }
 
 /// A test's change to the window, and the step it is made at.
@@ -156,6 +159,10 @@ pub(crate) struct Stage {
     /// Until when the owner's warm holds the device and the raster with no host: [`WARM_IDLE`]
     /// past the last warm or the last host, whichever is later. None while cold.
     warm: Option<Instant>,
+    /// Whether the stage held a device since it last timed a give-back.
+    used: bool,
+    /// When to ask the system to take back what the last device freed.
+    give_back: Option<Instant>,
     slept: bool,
     cut_short: bool,
     sink: Box<dyn EventSink>,
@@ -215,6 +222,8 @@ impl Stage {
             family,
             wanted: None,
             warm: None,
+            used: false,
+            give_back: None,
             slept: false,
             cut_short: false,
             sink,
@@ -311,6 +320,7 @@ impl Stage {
         if !self.cut_short {
             self.tick(clock());
             self.observe();
+            self.give_back(clock);
         }
         if self.cut_short {
             return Turn::End;
@@ -321,6 +331,7 @@ impl Stage {
             self.show.next_expiry(),
             retry,
             self.warm.filter(|_| !self.held()),
+            self.give_back.filter(|_| self.let_go()),
         ];
         Turn::Idle(due.into_iter().flatten().min())
     }
@@ -487,7 +498,11 @@ impl Stage {
         self.shed();
         let gpu = match &mut self.gpu {
             Some(gpu) => gpu,
-            gpu => gpu.insert((self.open)(GPU_BUDGET)?),
+            gpu => {
+                let made = (self.open)(GPU_BUDGET)?;
+                self.used = true;
+                gpu.insert(made)
+            }
         };
         gpu.surface(window.visual(), size)
     }
@@ -534,6 +549,7 @@ impl Stage {
         self.shed();
         if self.gpu.is_none() {
             self.gpu = (self.open)(GPU_BUDGET).ok();
+            self.used |= self.gpu.is_some();
         }
         if cold {
             self.make_raster();
@@ -561,6 +577,27 @@ impl Stage {
             self.warm = None;
             self.reap();
         }
+    }
+
+    /// Once the stage has let its device go, however it went, asks the system one time to take
+    /// back the memory that freed, [`GIVE_BACK_AFTER`] past the turn that let it go. A stage in
+    /// use again by then doesn't ask; its next let-go is timed anew.
+    fn give_back(&mut self, clock: &impl Fn() -> Instant) {
+        let Some(ask) = GIVE_BACK.filter(|_| self.let_go()) else {
+            return;
+        };
+        if std::mem::take(&mut self.used) {
+            self.give_back = Some(clock() + GIVE_BACK_AFTER);
+        } else if self.give_back.take_if(|at| *at <= clock()).is_some() {
+            #[cfg(test)]
+            step(Step::GiveBack);
+            ask();
+        }
+    }
+
+    /// Whether the stage holds no device and nothing holds it warm.
+    fn let_go(&self) -> bool {
+        self.gpu.is_none() && self.warm.is_none() && !self.held()
     }
 
     /// Whether a host or an uploaded geometry holds the device.
@@ -1323,6 +1360,7 @@ impl Stage {
             self.open = Gpu::software;
         }
         self.gpu = Some(gpu);
+        self.used = true;
     }
 
     /// The label sheet, and the page once the raster is made.

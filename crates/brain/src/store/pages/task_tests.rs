@@ -1,5 +1,6 @@
 use kumochi_protocol::message::{
-    FailReason, RunId, TaskCounts, TaskFact, TaskRunOutcome, TaskState, ThreadId, ThreadTitle,
+    AppName, DataToShell, FailReason, PageOf, RunId, TaskCounts, TaskFact, TaskResult,
+    TaskRunOutcome, TaskSeek, TaskState, ThreadId, ThreadTitle,
 };
 use rusqlite::params;
 
@@ -436,6 +437,46 @@ fn first_line_reads_markdown_as_plain_text() {
     ] {
         assert_eq!(first_line(said.as_bytes()), line, "{said:?}");
     }
+}
+
+#[test]
+fn a_listed_task_carries_the_app_it_was_started_from_and_the_notice_does_not() {
+    let scratch = Scratch::new("task-app-row");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().unwrap();
+    let (linked, plain) = (ThreadId(main.0 + 1), ThreadId(main.0 + 2));
+    let app = AppName::new("Notes").unwrap();
+    for (task, run, app) in [(linked, 1, Some(&app)), (plain, 2, None)] {
+        store
+            .begin_linked_turn(
+                (task, Some("task"), app),
+                RunId(run),
+                "ask",
+                None,
+                None,
+                crate::store::Claim::Cloud,
+            )
+            .unwrap();
+    }
+    for search in [None, Some("ask")] {
+        let page = PageOf::Tasks {
+            search: search.map(str::to_owned),
+            seek: TaskSeek::First,
+        };
+        let DataToShell::TaskPage {
+            result: TaskResult::Window { mut tasks, .. },
+            ..
+        } = store.pages().read_page(1, page, None).unwrap()
+        else {
+            panic!("a task page");
+        };
+        tasks.sort_by_key(|row| row.id.0);
+        let apps: Vec<_> = tasks.into_iter().map(|row| (row.id, row.app)).collect();
+        assert_eq!(apps, [(linked, Some(app.clone())), (plain, None)]);
+    }
+    store.end_run(linked, RunId(1), &[], RunEnd::Done).unwrap();
+    let notice = store.task_attention().unwrap().unwrap();
+    assert_eq!((notice.id, notice.app), (linked, None));
 }
 
 #[test]

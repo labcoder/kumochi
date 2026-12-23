@@ -126,6 +126,7 @@ fn an_ask_starts_a_run_in_the_scenes_thread_with_the_parts_text_and_the_shell_fo
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: ASKED,
                 text: text.into(),
                 screen: None,
@@ -361,7 +362,7 @@ fn a_cut_at_each_stage_before_the_grant_leaves_the_ask_nothing_to_send() {
                 let effects = core
                     .handle(Input::TurnStored { run: ASKED })
                     .expect("current");
-                let Some(Effect::Store(StoreOp::BuildContext(build))) = effects.first() else {
+                let Some(Effect::Store(StoreOp::BuildContext(build))) = effects.last() else {
                     panic!("a build starts: {effects:?}");
                 };
                 attempt = build.key.attempt;

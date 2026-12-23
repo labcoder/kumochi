@@ -115,6 +115,24 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
     assert_eq!(thread, Some(ThreadId(1)));
     assert_eq!(reason, Some(ErrorKey::NotRepeatable.into()));
     runs.refused(turn, thread, reason.as_ref());
+    frame::write(
+        &mut &link.control,
+        &ControlToShell::TurnKept {
+            run: RunId(11),
+            kept: true,
+        },
+        Pipe::Control,
+    )
+    .expect("the kept turn written");
+    let LinkEvent::TurnKept {
+        generation,
+        run,
+        kept: true,
+    } = next(&events)
+    else {
+        panic!("the kept turn's run");
+    };
+    assert_eq!((generation, run), (session.generation(), RunId(11)));
     let (applied, _) = runs.apply_run_state(
         RunId(11),
         ThreadId(1),
@@ -600,6 +618,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
             choice: None,
             task: None,
             last_line: String::new(),
+            app: None,
         }],
         next: Some(ThreadCursor {
             id: ThreadId(3),
