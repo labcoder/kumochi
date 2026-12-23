@@ -212,9 +212,11 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   refuses one while he is in the hand, settling or flying home, while the puffs' sheet is open, and
   while his window is open with nobody seated or he sits with none (`KumoPull::blocks_capture`). It
   refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
-  window opens under one.
-- shortcut: he and his label keep the size in pixels that the dock's display gave them, and he can't
-  be picked up from another app's window yet. Both are settled before the switch goes on.
+  window opens under one. The handle on a seated Kumo (below) has no slot: it is off the screen
+  before his window is covered, or the capture is refused, and it is back once that is over.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, and on the
+  Mac he can't be picked up from another app's window yet. Both are settled before the switch goes
+  on.
 
 ## The label
 
@@ -278,6 +280,17 @@ sequenceDiagram
 - **Refused.** The system can refuse to move his window or to put it above the host's. Either is
   looked at once more, since a host sliding off with its Space refuses too, and a second refusal
   sends him home: he is never said to be where his window isn't.
+- **Picked up again.** His window passes every click through, so on Windows a second one, the
+  handle, takes the press (`platform/windows/dock/handle.rs`). It is as big as his body, has pixels
+  only where his body is, so a press beside him reaches the app, and sits between his window and
+  the host's. It is there only while he sits still where he can be seen (`Hosts::grip`). If it can't
+  be put there he keeps his seat, and the next change of the host tries again. The press asks for a
+  pull as one on the peek does, naming the seat's revision. Once granted, the dock's proxy holds
+  the pointer for the rest of the drag, and his first pose in the hand raises him above every window
+  before the puffs' sheet goes behind him.
+- **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
+  press gives it back where the host is by then, unless that window is gone or the dock is open. A
+  release that lands nowhere ends it, and he goes home.
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.
