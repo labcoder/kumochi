@@ -7,6 +7,7 @@ use crate::{
 };
 
 mod ids;
+mod shapes;
 pub use ids::DrawRecord;
 
 /// Parses the closed 2D draw-tool surface, excluding even null solid-only fields.
@@ -86,7 +87,7 @@ fn parse_draw(
     index: u32,
     omitted: &mut ids::Omitted,
 ) -> Result<Record, StepError> {
-    let mut record = match parse_record(bytes) {
+    let mut record = match parse_shaped(bytes) {
         Err(error)
             if error.code == ErrorCode::MissingField
                 && matches!(error.path.as_str(), "v" | "surface") =>
@@ -97,7 +98,7 @@ fn parse_draw(
             if error.code == ErrorCode::MissingField
                 && error.path.as_str().rsplit('.').next() == Some("id") =>
         {
-            parse_record(&ids::defaults(bytes, index, omitted)?.ok_or(error)?)?
+            parse_shaped(&ids::defaults(bytes, index, omitted)?.ok_or(error)?)?
         }
         record => record?,
     };
@@ -131,6 +132,19 @@ fn parse_draw(
         }
     }
     Ok(record)
+}
+
+/// [`parse_record`], with a node whose shape name the format doesn't have read as a plain box.
+fn parse_shaped(bytes: &[u8]) -> Result<Record, StepError> {
+    match parse_record(bytes) {
+        Err(error)
+            if error.code == ErrorCode::OutOfRange
+                && error.path.as_str().ends_with(".node.shape") =>
+        {
+            parse_record(&shapes::known(bytes)?)
+        }
+        record => record,
+    }
 }
 
 fn normalize_bends(step: &mut crate::Step) {

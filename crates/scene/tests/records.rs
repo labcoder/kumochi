@@ -1,6 +1,6 @@
 //! Scene-format behavior and privacy regressions.
 use kumochi_scene::record::{
-    Anchor, Cell, Color, KeyValue, Others, Point, Start, Surface, Token, Version,
+    Anchor, Cell, Color, KeyValue, NodeShape, Others, Point, Start, Surface, Token, Version,
 };
 use kumochi_scene::{
     Begin, ErrorCode, Finite, Record, StepError, Text, WireId, parse_draw_record, parse_record,
@@ -296,6 +296,58 @@ fn draw_id_defaults_do_not_repair_explicit_invalid_ids_or_duplicate_keys() {
     ] {
         let error = parse_draw_record(input.as_bytes()).expect_err("only absent ids default");
         assert_eq!(error.code, expected, "{input}");
+    }
+}
+
+#[test]
+fn a_new_node_with_an_unknown_shape_name_is_a_plain_box() {
+    let input = r#"{"step":{"put":[{"node":{"id":"a","label":"A","shape":"cloud"}},{"edge":{"from":"a","to":"b"}},{"node":{"id":"b","label":"B","shape":"hexagon"}},{"node":{"id":"c","label":"C","shape":"pill"}}]}}"#;
+    let Record::Step(step) = parse_draw_record(input.as_bytes()).expect("a drawable step") else {
+        panic!("step")
+    };
+    let shapes: Vec<_> = step
+        .put
+        .iter()
+        .filter_map(|op| match op {
+            kumochi_scene::Op::Node(node) => Some((node.id.as_str(), node.shape)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            ("a", NodeShape::Box),
+            ("b", NodeShape::Box),
+            ("c", NodeShape::Pill)
+        ]
+    );
+}
+
+#[test]
+fn only_an_unknown_shape_name_on_a_new_node_falls_back() {
+    let saved = r#"{"step":{"id":"s","put":[{"node":{"id":"a","label":"A","shape":"cloud"}}]}}"#;
+    assert_eq!(error(saved).code, ErrorCode::OutOfRange, "a saved record");
+    for (put, expected) in [
+        (
+            r#"{"node":{"id":"a","label":"A","shape":5}}"#,
+            ErrorCode::Malformed,
+        ),
+        (
+            r#"{"node":{"id":"a","label":"A","shape":"cloud","shape":"pill"}}"#,
+            ErrorCode::OutOfRange,
+        ),
+        (
+            r#"{"node":{"id":"a","label":"A","shape":"cloud","typo":1}}"#,
+            ErrorCode::UnknownField,
+        ),
+        (
+            r#"{"shape":{"id":"a","kind":"cloud","box":[0,0,9,9]}}"#,
+            ErrorCode::OutOfRange,
+        ),
+    ] {
+        let input = format!(r#"{{"step":{{"id":"s","put":[{put}]}}}}"#);
+        let error = parse_draw_record(input.as_bytes()).expect_err("still refused");
+        assert_eq!(error.code, expected, "{put}");
     }
 }
 
