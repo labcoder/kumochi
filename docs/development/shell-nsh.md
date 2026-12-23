@@ -2154,7 +2154,10 @@ reader's open and closed rows are kept per key until the reading life ends. The 
 without reprojecting the list. A stored row reads its entries when it opens and again only when
 the page changes.
 
-A native reader movement names the committed visit, viewport and row mapping. A layout clamp
+A native reader movement names the committed visit, viewport and row mapping. Chat opts into
+`reader_focus`: when revealing a focused control moves the list, the same reader samples as a
+wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
+off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
@@ -2166,7 +2169,10 @@ extent under the scrollbar's thumb, nor the scope that owns its pending measurem
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
-the end when needed (OSC-1747).
+the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
+the pump returns history to its newest page and tells the mounted list even if the rows haven't
+changed yet. Typed, pictured and repeated messages count when queued, speech when the released
+hold gets its run. Background turns and incoming text have no such effect.
 The anchor reconciles to the measured end even if a row is shorter than estimated or the bounded
 history drops an old row as a new one arrives. A native overscroll remains under the platform's control.
 
@@ -4473,7 +4479,7 @@ Kumochi's item, which has none, never heard it. The patch also gives Chat the ty
 backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
 offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
 rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
-trackpad and its glide, thumb, keys, selection autoscroll, release snaps) from commands, reveals,
+trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opted-in focus reveals) from commands,
 clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.

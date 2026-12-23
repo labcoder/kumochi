@@ -158,6 +158,7 @@ pub(crate) struct Conversation {
     life: Memo<Option<(u64, ThreadId)>>,
     /// The chat version of the last page built; issue rows read again only when it moves.
     version: Signal<u64>,
+    sent: Signal<u64>,
     reading: Signal<Reading>,
     passage: Stored<Option<Passage>>,
     known_end: Stored<Option<RowPlace>>,
@@ -186,6 +187,7 @@ impl Conversation {
             page,
             life: computed(move || page.with(|p| p.life)),
             version: signal(chat.version()),
+            sent: signal(chat.sent()),
             chat: stored(chat),
             reading: signal(Reading::Following),
             passage: stored(None),
@@ -248,9 +250,19 @@ impl Conversation {
 
     pub(crate) fn changed(self) {
         let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
-        let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
+        let (life, writing, sent) = self
+            .chat
+            .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
+        let sent_now = self.sent.get_untracked() != sent;
+        if sent_now {
+            self.known_end.replace(None);
+            self.passage.replace(None);
+            self.reading.set(Reading::Following);
+            self.sent.set(sent);
+        }
         // What was left goes before any frame, which a hidden host doesn't draw.
-        if left
+        if sent_now
+            || left
             || life.is_none()
             || self
                 .page
@@ -566,9 +578,14 @@ impl List {
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
+        let sent = stored(conversation.sent.get_untracked());
         effect(move || {
             let active = self.active.get();
             let visit = self.visit.get();
+            let current = conversation.sent.get();
+            if sent.replace(current) != current && active {
+                self.follow_end();
+            }
             let width = self.width.get();
             let height = self.height.get();
             let mapping = mapping.get();
@@ -760,6 +777,7 @@ impl List {
                     self.move_cursor(key);
                 }
             })
+            .reader_focus(true)
             .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
                 if Some(event.scope) == visit {
                     self.scrolled(event);

@@ -296,6 +296,7 @@ struct Mounted {
     /// Each view's mask gradients, as last mounted.
     masks: HashMap<NodeId, Vec<Gradient>>,
     content_sizes: HashMap<NodeId, Size<Points>>,
+    scroll_behavior: HashMap<NodeId, Box<nsh_core::ScrollBehavior>>,
     saw_latest: bool,
     applied: HashMap<NodeId, u32>,
     chat: Chat,
@@ -336,6 +337,10 @@ impl Mounted {
             }
         });
         chat.fixture_input(&Input::Enter);
+        Self::from_chat::<TWO_LISTS>(chat)
+    }
+
+    fn from_chat<const TWO_LISTS: bool>(chat: Chat) -> Self {
         let (changes, feed) = async_channel::unbounded();
         let (send, inputs) = async_channel::unbounded();
         let connections = Rc::new(Cell::new(0));
@@ -367,6 +372,7 @@ impl Mounted {
             styles: HashMap::new(),
             masks: HashMap::new(),
             content_sizes: HashMap::new(),
+            scroll_behavior: HashMap::new(),
             saw_latest: false,
             applied: HashMap::new(),
             chat,
@@ -432,6 +438,9 @@ impl Mounted {
                     }
                     MountItem::ScrollContent { id, size } => {
                         self.content_sizes.insert(id, size);
+                    }
+                    MountItem::ScrollBehavior { id, behavior } => {
+                        self.scroll_behavior.insert(id, behavior);
                     }
                     MountItem::ScrollBy { id, .. }
                     | MountItem::Command {
@@ -2238,9 +2247,25 @@ fn arrived(m: &mut Mounted) {
     m.chat.fixture_input(&input);
 }
 
+pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
+    let mut m = Mounted::from_chat::<false>(chat);
+    let end = m.position();
+    m.scroll(m.end() - 100.0);
+    m.reading(HistoryEdge::Inside);
+    assert_ne!(m.position(), end);
+    assert!(m.button("Latest ↓").is_some());
+    m.chat.take_change();
+    send();
+    assert!(m.chat.take_change(), "the send wakes Chat");
+    m.change(Change::Publish);
+    assert_eq!(m.button("Latest ↓"), None);
+    assert!((m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0);
+}
+
 struct ThumbHost {
     state: RefCell<ScrollState>,
     viewport: Size<Points>,
+    reader: Cell<Option<Points>>,
 }
 
 impl ScrollHost for ThumbHost {
@@ -2263,6 +2288,9 @@ impl ScrollHost for ThumbHost {
     fn event(&self, _: EventKind, _: EventPayload) {}
     fn report(&self, _: Point<Points>, _: u32) {}
     fn moved(&self, _: Point<Points>) {}
+    fn reader_moved(&self, offset: Point<Points>, _: Point<Points>) {
+        self.reader.set(Some(offset.y));
+    }
     fn pulled(&self, _: Points) {}
     fn relayout(&self) {}
     fn redraw(&self) {}
@@ -2274,18 +2302,49 @@ impl ScrollHost for ThumbHost {
     fn start_ticking(&self) {}
 }
 
-fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
-    m.scroll(m.end() - 120.0);
-    m.reading(HistoryEdge::Inside);
+fn scroll_host(m: &mut Mounted) -> ThumbHost {
     let sample = m.physical_sample();
     let mut state = ScrollState::default();
+    state.behavior.clone_from(&m.scroll_behavior[&m.list()]);
     state.content = sample.content_size;
     state.y = sample.offset.y;
     state.indicator = true;
-    let thumb = ThumbHost {
+    ThumbHost {
         state: RefCell::new(state),
         viewport: sample.size,
-    };
+        reader: Cell::new(None),
+    }
+}
+
+#[test]
+fn revealing_keyboard_focus_above_the_viewport_pauses_following() {
+    let mut m = Mounted::new(1);
+    let host = scroll_host(&mut m);
+    assert_eq!(scroll::reveal(&host, px(32.0), px(20.0)), px(0.0));
+    assert_eq!(host.reader.take(), None);
+    let moved = scroll::reveal(&host, px(-150.0), px(20.0));
+    assert!(moved.0 <= -150.0);
+    scroll::frame(&host, 1000.0);
+    let y = host.state.borrow().y;
+    let sample = m.sample_to(y.0);
+    assert_eq!(sample.delta.y, moved);
+    assert_eq!(host.reader.take(), Some(y));
+    m.native_reader(sample);
+    m.settle();
+    assert!(m.button("Latest ↓").is_some());
+    let at = m.reading(HistoryEdge::Inside);
+    stream(&mut m, "Background answer");
+    m.change(Change::Publish);
+    assert!(m.button("Kumo is answering ↓").is_some());
+    m.core.set_viewport(Size::new(px(280.0), px(240.0)));
+    m.settle();
+    m.assert_at(at);
+}
+
+fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
+    m.scroll(m.end() - 120.0);
+    m.reading(HistoryEdge::Inside);
+    let thumb = scroll_host(m);
     scroll::thumb_begin(&thumb);
     scroll::thumb_move(&thumb, point(px(0.0), px(20.0)));
     let end = thumb.state.borrow().y.0;

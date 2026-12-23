@@ -234,6 +234,7 @@ struct Model {
     handoff: Option<AnswerHandoff>,
     visit: Option<Visit>,
     version: u64,
+    sent: u64,
     retired_at: u64,
     /// Counts the clears, lost connections and erases, which nothing drawn from the conversation
     /// outlives.
@@ -328,6 +329,15 @@ impl Model {
             self.threads.current_row(thread)
         } else {
             self.browse.row(thread)
+        }
+    }
+
+    fn follow_sent(&mut self, target: Option<ThreadId>) {
+        if target.is_some() && self.member().0.open == target {
+            self.conversation().latest_chat();
+            self.sent = self.sent.wrapping_add(1);
+            self.refresh();
+            self.changed = true;
         }
     }
 
@@ -495,6 +505,7 @@ impl Chat {
             handoff: None,
             visit: None,
             version: 0,
+            sent: 0,
             retired_at: 0,
             forgotten: 0,
             project: true,
@@ -648,6 +659,10 @@ impl Chat {
 
     pub(crate) fn version(&self) -> u64 {
         self.0.borrow().version
+    }
+
+    pub(crate) fn sent(&self) -> u64 {
+        self.0.borrow().sent
     }
 
     /// Which stretch of a conversation this is: another thread or connection is a new one, and so is

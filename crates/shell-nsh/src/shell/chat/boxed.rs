@@ -444,6 +444,7 @@ impl super::Chat {
         let mut m = self.0.borrow_mut();
         let told = m.compose.boxes.custody.adopted(gesture, pair, run);
         m.box_told(told);
+        m.follow_sent(Some(run.thread));
     }
 }
 
@@ -900,17 +901,16 @@ impl Model {
             }
             (None, _) => Err(Some(Text::TurnNotSent)),
         };
-        let custody = &mut self.compose.boxes.custody;
         match sent {
             Ok(turn) => {
-                let sent = custody.sent(permit, turn, words.as_str().into());
+                let sent = self.sent(permit, turn, words.as_str().into());
                 if let Some(write) = sent.clear {
                     self.tell(BoxTold::Clear { write, sent: words });
                 }
                 true
             }
             Err(text) => {
-                let write = custody.unsent(permit);
+                let write = self.compose.boxes.custody.unsent(permit);
                 self.box_write(write);
                 if let Some(text) = text {
                     self.keep(route, source.editor, text);
@@ -918,6 +918,11 @@ impl Model {
                 false
             }
         }
+    }
+
+    pub(super) fn sent(&mut self, permit: Permit, turn: u32, words: Content) -> custody::Sent {
+        self.follow_sent(permit.target());
+        self.compose.boxes.custody.sent(permit, turn, words)
     }
 
     /// Writes `words` with the image of the conversation `permit` was pressed in, which leaves it

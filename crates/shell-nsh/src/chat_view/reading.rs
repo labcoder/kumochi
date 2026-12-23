@@ -430,6 +430,11 @@ impl List {
         if !self.active.get_untracked() {
             return;
         }
+        self.send(Input::Latest);
+        self.follow_end();
+    }
+
+    pub(super) fn follow_end(self) {
         let c = self.conversation;
         self.invalidate();
         self.delta_basis.replace(None);
@@ -439,7 +444,6 @@ impl List {
         } else {
             Viewport::Measured
         });
-        self.send(Input::Latest);
         if newest {
             self.remember_end();
             self.element.scroll_to_end(false);
