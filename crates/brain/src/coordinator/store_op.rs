@@ -318,6 +318,12 @@ pub struct LocalArrival {
 }
 
 impl LocalArrival {
+    /// Whether `other` is the same server: its tag, endpoint and model all. What a later check read
+    /// of its context or pictures doesn't make it another one.
+    pub(crate) fn same_server(&self, other: &Self) -> bool {
+        self.tag == other.tag && self.endpoint == other.endpoint && self.model == other.model
+    }
+
     /// The choice that names it, as a default that stands in for none saved does.
     pub(super) fn choice(&self) -> kumochi_protocol::message::ModelChoice {
         kumochi_protocol::message::ModelChoice {

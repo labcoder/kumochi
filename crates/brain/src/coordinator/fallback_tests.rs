@@ -474,6 +474,52 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
     );
 }
 
+/// A check that reads another context size, or none, while the message is out leaves the same server,
+/// so the message still moves there. A server whose size isn't known is asked for it before anything
+/// is built, and a message too long for it ends there. Mutation: compare the size too.
+#[test]
+fn a_message_moves_to_the_same_server_whatever_its_context_and_must_fit_it() {
+    for window in [None, Some(Window::of(Some(8_192)))] {
+        let mut core = core();
+        sending(&mut core, Some(MAIN));
+        core.set_local_arrival(Some(LocalArrival {
+            window,
+            ..arrival("m")
+        }));
+        let effects = finish(&mut core, unreachable());
+        assert_eq!(effects, moves(FallbackReason::Unreachable), "{window:?}");
+    }
+
+    let mut core = core();
+    let unsized_yet = LocalArrival {
+        window: None,
+        ..arrival("m")
+    };
+    core.set_local_arrival(Some(unsized_yet.clone()));
+    sending(&mut core, Some(MAIN));
+    finish(&mut core, unreachable());
+    stored(&mut core);
+    let key = engine_key(&core, R);
+    let built = build(&core, Err(Unbuilt::Unsized));
+    let asked = core.handle(built).expect("current");
+    assert!(asked.contains(&Effect::SizeLocal {
+        key,
+        local: unsized_yet
+    }));
+    core.handle(Input::LocalSized {
+        key,
+        size: Ok(Some(4_096)),
+    })
+    .expect("current");
+    let built = build(&core, Err(Unbuilt::TooLarge { room: None }));
+    let effects = core.handle(built).expect("current");
+    assert_eq!(
+        error_of(&effects).map(|error| error.key()),
+        Some(ErrorKey::LocalTooLong)
+    );
+    assert!(end_of(&effects).is_some());
+}
+
 /// A message with a picture never moves, whether or not a cloud model may have read it, and nor does
 /// a held one yet. Mutations: drop either check.
 #[test]

@@ -127,10 +127,10 @@ impl Coordinator {
             (ErrorKey::ModelUnavailable, Proof::Unsent) => self.unread[from]?,
             (reason, proof) => why(reason, proof)?,
         };
-        let local = run
-            .arrived
-            .local()
-            .filter(|local| self.local_arrival.as_ref() == Some(local))?;
+        let local = run.arrived.local().filter(|local| {
+            let now = self.local_arrival.as_ref();
+            now.is_some_and(|now| now.same_server(local))
+        })?;
         let Availability::Ready(ready) = self.availability_of(ConnectionKind::LocalChat) else {
             return None;
         };
