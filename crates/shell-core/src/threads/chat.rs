@@ -80,6 +80,8 @@ pub struct Mine {
     pub for_local: bool,
     /// A later message repeated this one.
     pub asked_below: bool,
+    /// The person typed or spoke it, as the page says.
+    pub written: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -843,6 +845,7 @@ fn project_event(
             asking,
             for_local: matches!(event.kind, PageEventKind::FailedLocal { .. }),
             asked_below: matches!(event.kind, PageEventKind::Repeated { .. }),
+            written: event.written,
         }),
     ))
 }

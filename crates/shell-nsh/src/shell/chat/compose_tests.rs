@@ -422,6 +422,7 @@ impl Opened {
             kind,
             text,
             cut: false,
+            written: false,
         }]);
     }
 
@@ -1806,6 +1807,7 @@ mod picker {
                 },
                 text: "my words".into(),
                 cut: false,
+                written: false,
             }],
         );
         let _ = opened.shell.native(
@@ -3728,6 +3730,7 @@ next"
                 kind,
                 text: String::new(),
                 cut: false,
+                written: false,
             };
             let line = PageEventKind::FellBack {
                 why: FallbackReason::Outage,

@@ -32,11 +32,16 @@ pub(crate) trait Speaker {
 #[cfg(any(test, target_arch = "x86_64"))]
 const WARM_UP_WINDOWS: usize = 125;
 
-/// Speaks a word nobody hears, so the driver builds its shaders during the load, not during the
+/// About as long as an answer's sentence: after a single word, a fresh container's first sentence on
+/// an RTX 3090 still took 2.6 s to 2.8 s to its first PCM, and later ones about 45 ms [measured].
+#[cfg(any(test, target_arch = "x86_64"))]
+const WARM_UP: &str = "Good morning, I hope you slept well, and your notes for today are ready.";
+
+/// Speaks a sentence nobody hears, so the driver builds its shaders during the load, not during the
 /// first answer.
 #[cfg(any(test, target_arch = "x86_64"))]
 fn warm_up(voice: &mut impl Speaker) -> Result<(), SpeakFailure> {
-    voice.start(&prompt(SpokenLanguage::English, "Hello."))?;
+    voice.start(&prompt(SpokenLanguage::English, WARM_UP))?;
     for _ in 0..WARM_UP_WINDOWS {
         if voice.window()?.is_none() {
             break;

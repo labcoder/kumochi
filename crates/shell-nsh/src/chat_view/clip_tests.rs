@@ -31,13 +31,18 @@ type File = Result<VideoFile, NoPlay>;
 /// The files asked for, each with where its answer goes.
 type Asked = mpsc::Receiver<(ClipPath, Sender<File>)>;
 
-fn chat(said: &[(PageEventKind, &str)]) -> (Mounted, Asked) {
+fn opener() -> (Open, Asked) {
     let (ask, asked) = mpsc::channel();
     let open: Open = Rc::new(move |clip| {
         let (tell, told) = async_channel::bounded(1);
         ask.send((clip, tell)).expect("the test waits");
         told
     });
+    (open, asked)
+}
+
+fn chat(said: &[(PageEventKind, &str)]) -> (Mounted, Asked) {
+    let (open, asked) = opener();
     (mounted(said, Some(open)), asked)
 }
 
@@ -49,6 +54,7 @@ fn mounted(said: &[(PageEventKind, &str)], open: Option<Open>) -> Mounted {
         kind: kind.clone(),
         text: (*text).to_owned(),
         cut: false,
+        written: *kind == PageEventKind::User,
     });
     Mounted::with_media(events.collect(), |_| None, open)
 }
@@ -120,6 +126,26 @@ fn no_card_shows_for_kumos_words_or_other_words_or_while_videos_are_off() {
     let off = mounted(&[(PageEventKind::User, ONE)], None);
     assert!(off.says(ONE));
     assert_eq!(off.button("Play video"), None);
+}
+
+#[test]
+fn an_ask_about_a_part_whose_label_is_a_path_shows_no_card() {
+    let ask = format!("Tell me about this part of the drawing: \u{201c}{ONE}\u{201d}.");
+    for written in [true, false] {
+        let event = PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind: PageEventKind::User,
+            text: ask.clone(),
+            cut: false,
+            written,
+        };
+        let (open, _asked) = opener();
+        let m = Mounted::with_media(vec![event], |_| None, Some(open));
+        assert!(m.says(&ask));
+        assert_eq!(m.button("Play video").is_some(), written);
+    }
 }
 
 #[test]

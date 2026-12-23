@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    ConnectionKind, ControlToShell, DataToBrain, Effort, ModelChoice, ModelSlug, Phase, RunId,
-    SceneId, ScreenChoice, ThreadId,
+    ConnectionKind, ControlToShell, DataToBrain, Effort, ModelChoice, ModelSlug, PageEventKind,
+    Phase, RunId, SceneId, ScreenChoice, ThreadId,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
@@ -133,6 +133,13 @@ fn assert_turn_context(context: &str, alt: &str) {
     );
 }
 
+/// The thread's newest message, and whether the person wrote it.
+fn newest_user(store: &Store, thread: ThreadId) -> Option<(String, bool)> {
+    let (events, _) = store.pages().events_page(thread, None, 10).expect("page");
+    let user = events.into_iter().find(|e| e.kind == PageEventKind::User);
+    user.map(|event| (event.text, event.written))
+}
+
 #[tokio::test]
 async fn an_ask_reaches_the_engine_in_the_scenes_thread_on_its_model_with_its_history() {
     let (label, info, alt) = (capped("ZQXBLSENT"), capped("JKVOSENT"), capped("WZPSENT"));
@@ -205,6 +212,8 @@ async fn an_ask_reaches_the_engine_in_the_scenes_thread_on_its_model_with_its_hi
         )
         .expect("the ask's row");
     assert_eq!(row, literal);
+    assert_eq!(newest_user(&store, T), Some((literal.clone(), false)));
+    assert_eq!(newest_user(&store, U), Some(("selected".to_owned(), true)));
     let users: Vec<&str> = input
         .iter()
         .filter_map(|item| match item {
