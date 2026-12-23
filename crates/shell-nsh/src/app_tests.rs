@@ -3584,6 +3584,7 @@ fn assert_greeting_reflows_but_does_not_follow_scroll(
             text: "W".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         }
     ));
     let mut edited = Vec::new();

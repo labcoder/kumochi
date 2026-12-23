@@ -205,6 +205,7 @@ pub(crate) fn seal(kind: EventKind, payload: &EventPayload) -> Option<EventPaylo
                 text: String::new(),
                 count: *count,
                 stamp: *stamp,
+                splice: None,
             })
         }
         (EventKind::KeyPress, EventPayload::Map(entries)) => match entries.as_slice() {
@@ -785,6 +786,7 @@ mod tests {
             text: MARKER.into(),
             count: 3,
             stamp: 5,
+            splice: None,
         };
         for kind in [
             EventKind::ChangeText,
@@ -800,6 +802,7 @@ mod tests {
                 text: String::new(),
                 count: 3,
                 stamp: 5,
+                splice: None,
             })
         );
         let press = |key: &str| EventPayload::Map(vec![("key", PayloadValue::Str(key.into()))]);
@@ -883,6 +886,7 @@ mod tests {
             text: MARKER.into(),
             count: 1,
             stamp: 0,
+            splice: None,
         };
         assert_eq!(
             seal(EventKind::PasteRequest, &pasted),

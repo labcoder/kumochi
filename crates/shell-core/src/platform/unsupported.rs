@@ -21,6 +21,12 @@ pub(crate) mod picked {
     pub(crate) fn cancel<T>(_: &std::thread::JoinHandle<T>) {}
 }
 
+/// No checked open of a named video here: its card says it can't be played.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_clip(_: &Path) -> Result<std::fs::File, crate::attach::Unread> {
+    Err(crate::attach::Unread::Failed)
+}
+
 /// No contained worker here: what needs one fails closed.
 pub(crate) mod contained {
     use std::io;

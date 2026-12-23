@@ -718,6 +718,7 @@ pub(crate) fn field(
         dismiss,
         compose: compose.clone(),
     };
+    let unlink = compose.clone();
     editor.connect(compose);
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
@@ -776,6 +777,7 @@ pub(crate) fn field(
                 .child(question(state, field, inset))
                 .child(held_row(state, inset))
                 .child(refusal)
+                .child(linked_row(state, field, inset, unlink))
                 .child(
                     composer_plate(field, state, inset, keyed, footer.focused, events)
                         .mt(px(RING_REACH)),
@@ -1323,6 +1325,63 @@ fn held_row(
                 move || !admitted.get() || editor.phase.get() != Phase::Writes,
             )
             .on_press(move || editor.restore())
+        }))
+}
+
+/// The app a new task will be linked to, directly over the box, and the button that removes it.
+fn linked_row(
+    state: &BoxState,
+    field: ElementRef,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    compose: impl Fn(compose::Input) + Clone + 'static,
+) -> impl IntoElement {
+    let BoxState {
+        admitted, composer, ..
+    } = *state;
+    let app = computed(move || composer.with(|c| c.app.clone()));
+    let linked = move || app.with(Option::is_some);
+    let live = said_once(composer, linked);
+    let strings = catalog();
+    view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mx(inset)
+        .h(move || {
+            if linked() {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(
+            text(move || {
+                app.with(|app| {
+                    app.as_ref()
+                        .map_or_default(|app| strings.linked_app(app.as_str()))
+                })
+            })
+            .accessibility_live_region(move || live.get())
+            .flex_1()
+            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+            .text_color(|| theme().foreground),
+        )
+        .child(when(linked, move || {
+            let compose = compose.clone();
+            compact(
+                catalog().get(Text::TasksUnlink),
+                Kind::Secondary,
+                move || !admitted.get(),
+            )
+            .on_press(move || {
+                if let Some((slot, _)) = composer.with_untracked(|c| c.slot) {
+                    compose(compose::Input::Unlink(slot));
+                }
+                // The pressed button goes, so the words get its focus.
+                field.focus();
+            })
         }))
 }
 
@@ -2606,6 +2665,7 @@ pub(super) mod tests {
                 text: "hello there".into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             };
             core.component_event(input, EventKind::ChangeText, &typed);
             assert_eq!(ASKED.with_borrow(Clone::clone), closed);
@@ -2628,6 +2688,7 @@ pub(super) mod tests {
             text: "hello".into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
@@ -2648,6 +2709,7 @@ pub(super) mod tests {
             text: "for task".into(),
             count: 1,
             stamp: core.input_stamp(input) - 1,
+            splice: None,
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
@@ -2670,6 +2732,7 @@ pub(super) mod tests {
                 text: words.into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             };
             core.component_event(input, EventKind::SubmitEditing, &submit);
         }
@@ -3420,6 +3483,7 @@ pub(super) mod tests {
                     text: "mine".into(),
                     count: 0,
                     stamp: core.input_stamp(input),
+                    splice: None,
                 };
                 core.component_event(input, EventKind::SubmitEditing, &text);
             }
@@ -3624,6 +3688,7 @@ pub(super) mod tests {
             text: text.into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         core.run_component_tasks();
@@ -3651,6 +3716,7 @@ pub(super) mod tests {
             text: late.into(),
             count: 1,
             stamp: shown,
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
     }
@@ -3732,6 +3798,7 @@ pub(super) mod tests {
                     text: text.into(),
                     count,
                     stamp,
+                    splice: None,
                 },
             );
             assert_eq!(values(&mut core, input), []);
@@ -3829,6 +3896,7 @@ pub(super) mod tests {
             text: "ab".into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         assert_eq!(
