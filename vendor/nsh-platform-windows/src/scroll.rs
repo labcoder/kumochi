@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
 //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
 //! their offsets, wheel / touchpad / touch / keyboard scrolling with
 //! momentum, snapping, the core's scroll requests and scroll events.
@@ -402,6 +402,11 @@ pub(crate) fn config(
 /// `ScrollContent`.
 pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>) {
     shared::content(&Host::new(surface, view), size);
+}
+
+/// `Frame` gave the view another size.
+pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
+    shared::resized(&Host::new(surface, view));
 }
 
 /// `ScrollBy`.

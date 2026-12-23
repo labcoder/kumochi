@@ -1,4 +1,4 @@
-// Modified for Kumochi: committed reader scroll samples (docs/development/shell-nsh.md).
+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
 //! Scroll views: offsets, wheel / trackpad / keyboard scrolling,
 //! snapping, sticky cells, zooming, the core's scroll requests, scroll
 //! events.
@@ -2690,28 +2690,37 @@ pub(crate) fn config(
 /// the next frame, once the rest of the batch (the `ScrollBy` that keeps
 /// the visible content in place) is applied.
 pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>) {
-    let (past, zooms) = {
+    let zooms = {
         let mut state = view.state_mut();
         let Some(s) = state.scroll.as_mut() else {
             return;
         };
         s.content = (size.width.0, size.height.0);
-        let (p, zooms) = (pos(s), s.behavior.zooms());
-        let (min, max) = limits(&state);
-        (
-            p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5,
-            zooms,
-        )
+        s.behavior.zooms()
     };
     if zooms {
         // Centered content moves with its size.
         apply_offset(surface, view);
     }
+    resized(surface, view);
+    update_overlays(view);
+    crate::access::scroll_bar::moved(view);
+}
+
+/// The content or the viewport changed size: an offset now past the end goes
+/// back to it on the next frame, as [`content`] says.
+pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
+    let past = {
+        let state = view.state();
+        let Some(s) = &state.scroll else {
+            return;
+        };
+        let (p, (min, max)) = (pos(s), limits(&state));
+        p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5
+    };
     if past {
         ensure_ticking(surface, view);
     }
-    update_overlays(view);
-    crate::access::scroll_bar::moved(view);
 }
 
 /// `ScrollBy`: the core keeps the visible content in place (items above
@@ -3969,6 +3978,67 @@ mod tests {
             rest_at(Offset::new(0.0, -50.0), short),
             Some(Offset::new(0.0, 0.0))
         );
+    }
+
+    /// A viewport hidden (0 points tall), scrolled to the end it has there
+    /// and shown again over the same content goes back to its end; one whose
+    /// reader is within the content stays.
+    #[test]
+    fn a_viewport_that_changes_height_over_the_same_content_stays_within_it() {
+        use nsh_core::{MountItem, ROOT_ID};
+        let _guard = crate::text::detached_views_lock();
+        let surface = crate::text::mounted_surface();
+        let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+        let tall = |height: f32| MountItem::Frame {
+            id: 30,
+            frame: nsh_core::Bounds::new(
+                point(Points(0.0), Points(0.0)),
+                nsh_core::geometry::size(Points(100.0), Points(height)),
+            ),
+        };
+        let scroll_to = |y: f32| MountItem::Command {
+            id: 30,
+            command: Command::ScrollTo {
+                x: Points(0.0),
+                y: Points(y),
+                animated: false,
+            },
+        };
+        apply(MountItem::Create {
+            id: 30,
+            kind: ViewKind::Scroll,
+        });
+        apply(MountItem::Insert {
+            parent: ROOT_ID,
+            child: 30,
+            before: None,
+        });
+        apply(tall(100.0));
+        apply(MountItem::ScrollContent {
+            id: 30,
+            size: nsh_core::geometry::size(Points(100.0), Points(279.0)),
+        });
+        let view = surface.mounter.borrow().views[&30].clone();
+        let settled = || {
+            let ticking = view.state().scroll.as_ref().unwrap().live.ticking;
+            if ticking {
+                tick(&surface, &view, now());
+                view.state_mut().scroll.as_mut().unwrap().live.ticking = false;
+            }
+            current(&view).y
+        };
+        apply(scroll_to(60.0));
+        for height in [0.0, 100.0, 150.0, 100.0] {
+            apply(tall(height));
+            assert_eq!(settled(), 60.0, "{height} points tall");
+        }
+        apply(tall(0.0));
+        apply(scroll_to(279.0));
+        assert_eq!(settled(), 279.0, "hidden, all of it is range");
+        apply(tall(100.0));
+        assert_eq!(settled(), 179.0, "shown again");
+        apply(tall(150.0));
+        assert_eq!(settled(), 129.0, "taller");
     }
 
     /// A scroll view of `content` points in a 300 x 200 viewport.

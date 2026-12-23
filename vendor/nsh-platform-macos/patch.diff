@@ -725,11 +725,11 @@ index d7e763c..d31b86f 100644
              NSEventType::KeyDown,
              NSPoint::new(0.0, 0.0),
 diff --git a/src/mount.rs b/src/mount.rs
-index eb65bca..47f2f46 100644
+index eb65bca..4763c0c 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive input reattachment (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive input reattachment; scroll views told of their new size (docs/development/shell-nsh.md).
  //! Applies mount items to the views, in order. Each kind of content has
  //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
  //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -789,7 +789,15 @@ index eb65bca..47f2f46 100644
                  if parent.kind() == ViewKind::Stack {
                      crate::navigation::stack_changed(surface, parent, Some(child));
                  }
-@@ -813,11 +829,22 @@ impl Mounter {
+@@ -605,6 +621,7 @@ impl Mounter {
+                 // A scroll area's bar reads its position against the
+                 // viewport.
+                 if old.size != frame.size {
++                    crate::scroll::resized(surface, view);
+                     crate::access::scroll_bar::moved(view);
+                 }
+                 match view.kind() {
+@@ -813,11 +830,22 @@ impl Mounter {
                      crate::text_input::config(surface, view, config);
                  }
              }
@@ -817,7 +825,7 @@ index eb65bca..47f2f46 100644
                      self.stale_values.push(*id);
                  }
              }
-@@ -887,7 +914,9 @@ impl Mounter {
+@@ -887,7 +915,9 @@ impl Mounter {
              // An input edits; a pressable takes the keyboard focus as Tab
              // gives it.
              Command::Focus => match view {
@@ -829,11 +837,11 @@ index eb65bca..47f2f46 100644
                  _ => {}
              },
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 166fdb2..3b66559 100644
+index 166fdb2..17edea3 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: committed reader scroll samples (docs/development/shell-nsh.md).
++// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes (docs/development/shell-nsh.md).
  //! Scroll views: offsets, wheel / trackpad / keyboard scrolling,
  //! snapping, sticky cells, zooming, the core's scroll requests, scroll
  //! events.
@@ -1217,7 +1225,54 @@ index 166fdb2..3b66559 100644
              }
          }
          _ => {}
-@@ -2564,6 +2756,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
+@@ -2498,28 +2690,37 @@ pub(crate) fn config(
+ /// the next frame, once the rest of the batch (the `ScrollBy` that keeps
+ /// the visible content in place) is applied.
+ pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>) {
+-    let (past, zooms) = {
++    let zooms = {
+         let mut state = view.state_mut();
+         let Some(s) = state.scroll.as_mut() else {
+             return;
+         };
+         s.content = (size.width.0, size.height.0);
+-        let (p, zooms) = (pos(s), s.behavior.zooms());
+-        let (min, max) = limits(&state);
+-        (
+-            p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5,
+-            zooms,
+-        )
++        s.behavior.zooms()
+     };
+     if zooms {
+         // Centered content moves with its size.
+         apply_offset(surface, view);
+     }
++    resized(surface, view);
++    update_overlays(view);
++    crate::access::scroll_bar::moved(view);
++}
++
++/// The content or the viewport changed size: an offset now past the end goes
++/// back to it on the next frame, as [`content`] says.
++pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
++    let past = {
++        let state = view.state();
++        let Some(s) = &state.scroll else {
++            return;
++        };
++        let (p, (min, max)) = (pos(s), limits(&state));
++        p.x > max.x.max(min.x) + 0.5 || p.y > max.y.max(min.y) + 0.5
++    };
+     if past {
+         ensure_ticking(surface, view);
+     }
+-    update_overlays(view);
+-    crate::access::scroll_bar::moved(view);
+ }
+ 
+ /// `ScrollBy`: the core keeps the visible content in place (items above
+@@ -2564,6 +2765,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
                  to,
                  start,
                  duration,
@@ -1225,7 +1280,7 @@ index 166fdb2..3b66559 100644
                  momentum,
                  end,
              } => Phase::Animate {
-@@ -2571,6 +2764,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
+@@ -2571,6 +2773,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
                  to: to + d,
                  start,
                  duration,
@@ -1233,7 +1288,7 @@ index 166fdb2..3b66559 100644
                  momentum,
                  end,
              },
-@@ -2596,7 +2790,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
+@@ -2596,7 +2799,7 @@ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32)
          (pos(s), d)
      };
      if d != Offset::default() {
@@ -1242,7 +1297,7 @@ index 166fdb2..3b66559 100644
          let outside = {
              let state = view.state();
              state
-@@ -2636,7 +2830,7 @@ pub(crate) fn autoscroll(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
+@@ -2636,7 +2839,7 @@ pub(crate) fn autoscroll(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
      if to == from {
          return false;
      }
@@ -1251,7 +1306,7 @@ index 166fdb2..3b66559 100644
      true
  }
  
-@@ -2708,7 +2902,7 @@ pub(crate) fn behavior(surface: &Rc<Surface>, view: &NshView, behavior: &ScrollB
+@@ -2708,7 +2911,7 @@ pub(crate) fn behavior(surface: &Rc<Surface>, view: &NshView, behavior: &ScrollB
      }
      if let Some(room) = held {
          let to = current(view).with(false, -room);
@@ -1260,7 +1315,7 @@ index 166fdb2..3b66559 100644
      }
  }
  
-@@ -2745,9 +2939,25 @@ pub(crate) fn refreshing(surface: &Rc<Surface>, view: &NshView, refreshing: bool
+@@ -2745,9 +2948,25 @@ pub(crate) fn refreshing(surface: &Rc<Surface>, view: &NshView, refreshing: bool
      }
      let at = |y: f32| current(view).with(false, y);
      if refreshing && pos <= 0.5 {
@@ -1288,7 +1343,7 @@ index 166fdb2..3b66559 100644
      }
  }
  
-@@ -2765,47 +2975,55 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command)
+@@ -2765,47 +2984,55 @@ pub(crate) fn command(surface: &Rc<Surface>, view: &NshView, command: &Command)
          let center = center.map(|c| Offset::new(c.x.0, c.y.0));
          return zoom_to(surface, view, scale, center, animated);
      }
@@ -1377,7 +1432,7 @@ index 166fdb2..3b66559 100644
  // Zooming.
  
  /// Zooms `view` to `scale` with content point `c` (unzoomed) at point `at`
-@@ -2825,7 +3043,7 @@ fn zoom_at(surface: &Rc<Surface>, view: &NshView, scale: f32, c: Offset, at: Off
+@@ -2825,7 +3052,7 @@ fn zoom_at(surface: &Rc<Surface>, view: &NshView, scale: f32, c: Offset, at: Off
          );
          clamp(to, limits(&state))
      };
@@ -1386,7 +1441,7 @@ index 166fdb2..3b66559 100644
  }
  
  /// `zoomTo`: `scale` (within the limits) with content point `center`
-@@ -3065,7 +3283,7 @@ pub(crate) fn hovered(surface: &Rc<Surface>, view: &NshView) {
+@@ -3065,7 +3292,7 @@ pub(crate) fn hovered(surface: &Rc<Surface>, view: &NshView) {
              return;
          }
          s.live.alpha = 1.0;
@@ -1395,7 +1450,7 @@ index 166fdb2..3b66559 100644
      }
      update_overlays(view);
      ensure_ticking(surface, view);
-@@ -3089,7 +3307,7 @@ pub(crate) fn thumb_begin(surface: &Rc<Surface>, view: &NshView) {
+@@ -3089,7 +3316,7 @@ pub(crate) fn thumb_begin(surface: &Rc<Surface>, view: &NshView) {
          s.live.phase = Phase::Thumb { start };
          s.live.shown = now();
          s.live.alpha = 1.0;
@@ -1404,7 +1459,7 @@ index 166fdb2..3b66559 100644
      }
      update_overlays(view);
      emit(surface, view, EventKind::ScrollDragStart);
-@@ -3122,7 +3340,7 @@ pub(crate) fn thumb_move(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
+@@ -3122,7 +3349,7 @@ pub(crate) fn thumb_move(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
          let to = thumb_scroll(Points(start + d), Points(max), Points(travel)).0;
          clamp(pos(s).with(s.horizontal, to), lims)
      };
@@ -1413,7 +1468,7 @@ index 166fdb2..3b66559 100644
  }
  
  /// The grabbed indicator was let go: it fades from now, snapping views
-@@ -3304,7 +3522,7 @@ pub(crate) fn wheel(
+@@ -3304,7 +3531,7 @@ pub(crate) fn wheel(
      if gesture {
          feed(surface, view, pos, time);
      } else if !smooth {
@@ -1422,7 +1477,7 @@ index 166fdb2..3b66559 100644
      }
      ensure_ticking(surface, view);
  }
-@@ -3446,7 +3664,12 @@ pub(crate) fn momentum_end(surface: &Rc<Surface>, view: &NshView) {
+@@ -3446,7 +3673,12 @@ pub(crate) fn momentum_end(surface: &Rc<Surface>, view: &NshView) {
      settle(surface, view);
      set_phase(view, Phase::Idle);
      if t > 0.0 {
@@ -1436,7 +1491,7 @@ index 166fdb2..3b66559 100644
      }
      emit(surface, view, EventKind::MomentumEnd);
      emit(surface, view, EventKind::ScrollEnd);
-@@ -3569,7 +3792,15 @@ pub(crate) fn key_scroll(
+@@ -3569,7 +3801,15 @@ pub(crate) fn key_scroll(
          ),
      );
      interrupt(surface, &view);
@@ -1453,7 +1508,7 @@ index 166fdb2..3b66559 100644
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it.
      let id = view.state().id;
-@@ -3666,7 +3897,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
+@@ -3666,7 +3906,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
              continue;
          }
          let bounds = rect_in(&view);
@@ -1462,7 +1517,7 @@ index 166fdb2..3b66559 100644
              let state = view.state();
              let Some(s) = &state.scroll else { continue };
              let base = match s.live.phase {
-@@ -3675,7 +3906,12 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
+@@ -3675,7 +3915,12 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
                  _ => pos(s),
              };
              let dims = Offset::new(viewport(&state, true), viewport(&state, false));
@@ -1476,7 +1531,7 @@ index 166fdb2..3b66559 100644
          };
          // Along both axes: the limits keep a view where it does not move.
          let reveal = |start: f64, len: f64, moved: f32, horizontal: bool| {
-@@ -3699,7 +3935,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
+@@ -3699,7 +3944,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
          moved_x += to.x - base.x;
          moved_y += to.y - base.y;
          interrupt(surface, &view);
@@ -1485,7 +1540,75 @@ index 166fdb2..3b66559 100644
      }
  }
  
-@@ -3900,6 +4136,7 @@ mod tests {
+@@ -3735,6 +3980,67 @@ mod tests {
+         );
+     }
+ 
++    /// A viewport hidden (0 points tall), scrolled to the end it has there
++    /// and shown again over the same content goes back to its end; one whose
++    /// reader is within the content stays.
++    #[test]
++    fn a_viewport_that_changes_height_over_the_same_content_stays_within_it() {
++        use nsh_core::{MountItem, ROOT_ID};
++        let _guard = crate::text::detached_views_lock();
++        let surface = crate::text::mounted_surface();
++        let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
++        let tall = |height: f32| MountItem::Frame {
++            id: 30,
++            frame: nsh_core::Bounds::new(
++                point(Points(0.0), Points(0.0)),
++                nsh_core::geometry::size(Points(100.0), Points(height)),
++            ),
++        };
++        let scroll_to = |y: f32| MountItem::Command {
++            id: 30,
++            command: Command::ScrollTo {
++                x: Points(0.0),
++                y: Points(y),
++                animated: false,
++            },
++        };
++        apply(MountItem::Create {
++            id: 30,
++            kind: ViewKind::Scroll,
++        });
++        apply(MountItem::Insert {
++            parent: ROOT_ID,
++            child: 30,
++            before: None,
++        });
++        apply(tall(100.0));
++        apply(MountItem::ScrollContent {
++            id: 30,
++            size: nsh_core::geometry::size(Points(100.0), Points(279.0)),
++        });
++        let view = surface.mounter.borrow().views[&30].clone();
++        let settled = || {
++            let ticking = view.state().scroll.as_ref().unwrap().live.ticking;
++            if ticking {
++                tick(&surface, &view, now());
++                view.state_mut().scroll.as_mut().unwrap().live.ticking = false;
++            }
++            current(&view).y
++        };
++        apply(scroll_to(60.0));
++        for height in [0.0, 100.0, 150.0, 100.0] {
++            apply(tall(height));
++            assert_eq!(settled(), 60.0, "{height} points tall");
++        }
++        apply(tall(0.0));
++        apply(scroll_to(279.0));
++        assert_eq!(settled(), 279.0, "hidden, all of it is range");
++        apply(tall(100.0));
++        assert_eq!(settled(), 179.0, "shown again");
++        apply(tall(150.0));
++        assert_eq!(settled(), 129.0, "taller");
++    }
++
+     /// A scroll view of `content` points in a 300 x 200 viewport.
+     fn movable_with(content: (f32, f32), horizontal: bool, enabled: bool) -> bool {
+         let s = ScrollState {
+@@ -3900,6 +4206,7 @@ mod tests {
              to: Offset::new(0.0, 40.0),
              start: 0.0,
              duration: KEY_ANIMATION,
@@ -1493,7 +1616,7 @@ index 166fdb2..3b66559 100644
              momentum: false,
              end: true,
          };
-@@ -4394,4 +4631,180 @@ mod tests {
+@@ -4394,4 +4701,180 @@ mod tests {
          );
          assert_eq!(let_go(200.0, 200.0, 3.0), Motion::Still(200.0));
      }

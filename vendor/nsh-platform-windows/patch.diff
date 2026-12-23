@@ -4333,11 +4333,11 @@ index 56c93f5..769c4e1 100644
 +    text_input::sensitive::bind_sensitive,
  };
 diff --git a/src/mount.rs b/src/mount.rs
-index f733857..2ff4282 100644
+index f733857..64ad1a0 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs; scroll views told of their new size (docs/development/shell-nsh.md).
  //! Applies mount items to the views, in order. Each kind of content has
  //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
  //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -4369,7 +4369,17 @@ index f733857..2ff4282 100644
                  let same_size = old.size == frame.size;
                  if same_size {
                      view.moved_translation_only();
-@@ -264,6 +272,9 @@ impl Mounter {
+@@ -248,6 +256,9 @@ impl Mounter {
+                     old,
+                     self.layout_animation.as_ref(),
+                 );
++                if view.kind() == ViewKind::Scroll && !same_size {
++                    crate::scroll::resized(surface, view);
++                }
+                 match view.kind() {
+                     ViewKind::Stack => crate::navigation::stack_resized(surface, view),
+                     ViewKind::Canvas if !same_size => view.changed(),
+@@ -264,6 +275,9 @@ impl Mounter {
              MountItem::ViewStyle { id, style } => {
                  let Some(view) = &self.get(*id) else { return };
                  let old = std::mem::replace(&mut view.state_mut().style, style.clone());
@@ -4379,7 +4389,7 @@ index f733857..2ff4282 100644
                  crate::input::style_changed(view);
                  if old.cursor != style.cursor {
                      crate::input::cursor_changed(surface);
-@@ -411,10 +422,22 @@ impl Mounter {
+@@ -411,10 +425,22 @@ impl Mounter {
                      crate::text_input::config(surface, view, config);
                  }
              }
@@ -5371,11 +5381,11 @@ index 1edd4d9..2cc14cd 100644
      /// drawn in the client rectangle (200, 100)–(600, 200) through a target
      /// of `scale` with the transform scaled by `k`.
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 42f1f1b..dd12729 100644
+index 42f1f1b..35db485 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: committed reader scroll samples; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
++// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
  //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
  //! their offsets, wheel / touchpad / touch / keyboard scrolling with
  //! momentum, snapping, the core's scroll requests and scroll events.
@@ -5499,7 +5509,19 @@ index 42f1f1b..dd12729 100644
  /// Whether `view` is a scroll view the user can scroll by `(dx, dy)`
  /// ([`ScrollState::can_scroll`]). Input uses it to pick which of nested
  /// scroll views a wheel moves.
-@@ -614,10 +721,18 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
+@@ -297,6 +404,11 @@ pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>)
+     shared::content(&Host::new(surface, view), size);
+ }
+ 
++/// `Frame` gave the view another size.
++pub(crate) fn resized(surface: &Rc<Surface>, view: &NshView) {
++    shared::resized(&Host::new(surface, view));
++}
++
+ /// `ScrollBy`.
+ pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
+     shared::scroll_by(&Host::new(surface, view), point(Points(dx), Points(dy)));
+@@ -614,10 +726,18 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
  /// as iOS and Android do for the focused field: text inputs call it when
  /// they get the focus.
  pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
@@ -5522,7 +5544,7 @@ index 42f1f1b..dd12729 100644
          return;
      };
      // Content moved by the scroll views inside, which bounds measured now
-@@ -650,22 +765,31 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
+@@ -650,22 +770,31 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
  }
  
  /// Keyboard scrolling (arrows by a line, Page Up / Page Down and Space /
@@ -5562,7 +5584,16 @@ index 42f1f1b..dd12729 100644
      let (w, h) = {
          let size = root.state().frame.size;
          (size.width.0, size.height.0)
-@@ -779,6 +903,143 @@ mod tests {
+@@ -750,7 +879,7 @@ fn pick(view: &NshView, x: f32, y: f32) -> Option<NshView> {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use nsh_core::{Bounds, Point, Points, Size, scroll::KEY_LINE};
++    use nsh_core::{Bounds, MountItem, Point, Points, Size, scroll::KEY_LINE};
+     use windows::Win32::UI::Input::KeyboardAndMouse::{
+         VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_SPACE,
+     };
+@@ -779,6 +908,143 @@ mod tests {
          view
      }
  
@@ -5706,10 +5737,94 @@ index 42f1f1b..dd12729 100644
      #[test]
      fn can_scroll_follows_edges_and_mirroring() {
          let view = scroll_view(300.0, 400.0, (300.0, 1000.0), false);
-@@ -860,6 +1121,27 @@ mod tests {
+@@ -860,6 +1126,111 @@ mod tests {
          assert_eq!(key_move(&up), None);
      }
  
++    /// Mounts a scroll view 100 points tall over 279 points of content and
++    /// scrolls it to `y`, as the core's batches would.
++    fn mounted_scroll(surface: &Rc<Surface>, y: f32) -> NshView {
++        apply(
++            surface,
++            &[
++                MountItem::Create {
++                    id: 30,
++                    kind: ViewKind::Scroll,
++                },
++                MountItem::Insert {
++                    parent: nsh_core::ROOT_ID,
++                    child: 30,
++                    before: None,
++                },
++                tall(100.0),
++                MountItem::ScrollContent {
++                    id: 30,
++                    size: nsh_core::geometry::size(Points(100.0), Points(279.0)),
++                },
++                scroll_to(y),
++            ],
++        );
++        surface.view(30).expect("the scroll view")
++    }
++
++    fn tall(height: f32) -> MountItem {
++        MountItem::Frame {
++            id: 30,
++            frame: crate::geom::rect(0.0, 0.0, 100.0, height),
++        }
++    }
++
++    fn scroll_to(y: f32) -> MountItem {
++        MountItem::Command {
++            id: 30,
++            command: Command::ScrollTo {
++                x: Points(0.0),
++                y: Points(y),
++                animated: false,
++            },
++        }
++    }
++
++    /// Applies one batch, then draws a frame.
++    fn apply(surface: &Rc<Surface>, items: &[MountItem]) {
++        {
++            let mut mounter = surface.mounter.borrow_mut();
++            for item in items {
++                mounter.apply(surface, item);
++            }
++            mounter.end_batch(surface);
++        }
++        surface.step_frame_clients_at(surface.clock() + 0.016);
++    }
++
++    fn offset(view: &NshView) -> f32 {
++        view.state().scroll.as_ref().unwrap().y.0
++    }
++
++    #[test]
++    fn a_viewport_that_grows_over_the_same_content_ends_at_its_end() {
++        let surface = Surface::new(Default::default());
++        let view = mounted_scroll(&surface, 179.0);
++        assert_eq!(offset(&view), 179.0);
++        apply(&surface, &[tall(0.0)]);
++        apply(&surface, &[scroll_to(279.0)]);
++        assert_eq!(offset(&view), 279.0, "hidden, all of it is range");
++        apply(&surface, &[tall(100.0)]);
++        assert_eq!(offset(&view), 179.0, "shown again");
++        apply(&surface, &[tall(150.0)]);
++        assert_eq!(offset(&view), 129.0, "taller");
++    }
++
++    #[test]
++    fn a_reader_stays_in_place_while_the_viewport_hides_and_returns() {
++        let surface = Surface::new(Default::default());
++        let view = mounted_scroll(&surface, 60.0);
++        for height in [0.0, 100.0, 150.0, 100.0] {
++            apply(&surface, &[tall(height)]);
++            assert_eq!(offset(&view), 60.0, "{height} points tall");
++        }
++    }
++
 +    #[test]
 +    fn a_focused_viewport_scrolls_without_the_pointer() {
 +        let surface = Surface::new(Default::default());
