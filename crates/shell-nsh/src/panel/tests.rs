@@ -2351,41 +2351,46 @@ impl<const LOCAL_DRAFT: bool, const REDOCK: bool> Component
             RECOVERY_BOX.set(Some((tell, reports)));
         }
         if REDOCK {
-            let (tell, steps) = async_channel::unbounded();
-            drop(spawn(async move {
-                let mut opening = 1;
-                let mut _stopped = stopped;
-                while let Ok(step) = steps.recv().await {
-                    let now = Instant::now();
-                    match step {
-                        Redock::Arrive(tab) => {
-                            assert!(
-                                panel
-                                    .end_opening(&TypingAsk::Hide {
-                                        opening,
-                                        restore: false,
-                                    })
-                                    .is_some()
-                            );
-                            opening += 1;
-                            (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
-                        }
-                        Redock::Admit => {
-                            panel.finish(opening, TypingEvent::Activated(opening), now);
-                        }
-                        Redock::ShowRecovery => {
-                            chat.set_connected(
-                                kumochi_shell_core::threads::chat::Connected::Nothing,
-                            );
-                            conversation.changed();
-                        }
-                    }
-                }
-            }));
-            self::REDOCK.set(Some(tell));
+            self::REDOCK.set(Some(redock_steps(panel, stopped, chat, conversation)));
         }
         bodies
     }
+}
+
+fn redock_steps(
+    panel: Rc<Panel>,
+    stopped: async_channel::Receiver<()>,
+    chat: crate::platform::shell::chat::Chat,
+    conversation: crate::platform::chat_view::Conversation,
+) -> Sender<Redock> {
+    let (tell, steps) = async_channel::unbounded();
+    drop(spawn(async move {
+        let mut opening = 1;
+        let mut _stopped = stopped;
+        while let Ok(step) = steps.recv().await {
+            let now = Instant::now();
+            match step {
+                Redock::Arrive(tab) => {
+                    assert!(
+                        panel
+                            .end_opening(&TypingAsk::Hide {
+                                opening,
+                                restore: false,
+                            })
+                            .is_some()
+                    );
+                    opening += 1;
+                    (_, _stopped) = panel.begin_with_lease(opening, now, None, tab);
+                }
+                Redock::Admit => panel.finish(opening, TypingEvent::Activated(opening), now),
+                Redock::ShowRecovery => {
+                    chat.set_connected(kumochi_shell_core::threads::chat::Connected::Nothing);
+                    conversation.changed();
+                }
+            }
+        }
+    }));
+    tell
 }
 
 #[test]
@@ -2513,6 +2518,7 @@ fn typing_in_the_short_dock_returns_to_the_scrolled_away_composer() {
     );
 }
 
+#[derive(Clone, Copy)]
 enum OpeningPath {
     First,
     Reopen,
@@ -2554,8 +2560,10 @@ fn assert_focused_redock(
             .expect("start the arrival");
         items.extend(settle_recovery_panel(&mut core));
     }
-    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
-    items.extend(settle_recovery_panel(&mut core));
+    if task.is_none() {
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        items.extend(settle_recovery_panel(&mut core));
+    }
     redock.try_send(Redock::Admit).expect("admit the dock");
     let mut first_admitted = items.len();
     items.extend(settle_recovery_panel(&mut core));
@@ -2569,6 +2577,18 @@ fn assert_focused_redock(
     }
     items.extend(next_frame(&mut core));
     items.extend(settle_recovery_panel(&mut core));
+    if task.is_some() {
+        let task_tab = tab_node(&items, "Tasks");
+        assert!(
+            items[first_admitted..].iter().any(|item| matches!(
+                item,
+                MountItem::Command { id, command: Command::Focus } if *id == task_tab
+            )),
+            "Tasks takes the header focus on admission"
+        );
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        items.extend(settle_recovery_panel(&mut core));
+    }
     let admitted = &items[first_admitted..];
     let [(footer, end)] = recovery_scroll_chain(&items, &path)[..] else {
         panic!("the input is in the shared footer");
