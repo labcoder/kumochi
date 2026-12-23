@@ -12,7 +12,7 @@ use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, PeekEv
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::owner;
-use kumochi_shell_core::voice::reply::{Outcome, Writing, Written};
+use kumochi_shell_core::voice::reply::{Outcome, Reply, Writing, Written};
 
 use super::peek::Peek;
 use super::{Announcement, Next, Owed, Scenes, Shell};
@@ -54,6 +54,13 @@ impl Answered {
         (self.words.as_ref())
             .filter(|_| !self.closed && matches!(self.outcome, None | Some(Outcome::Said)))
             .map(|(words, written)| (Cow::Borrowed(&**words), *written))
+    }
+
+    /// The wake to ask for while words wait to be written, unless one is still to come.
+    fn wakes(&mut self, now: Instant) -> Option<Instant> {
+        let at = self.writing.next().filter(|_| self.outcome.is_none())?;
+        let due = self.wake.is_none_or(|wake| wake <= now);
+        due.then(|| *self.wake.insert(at))
     }
 }
 
@@ -111,10 +118,15 @@ impl Shell {
         let said = answer.words.is_some();
         let complete = answer.ended == Some(Phase::Done) && !runs.state_ended(answer.run);
         let words = shown.and_then(|shown| {
-            let from = newest(shown)?;
+            let part = newest(shown)?;
             let words = answer.words.take_if(|_| answer.outcome.is_some());
             Some(words.unwrap_or_else(|| {
-                (answer.writing).write((&shown.text, from), complete, now, plain)
+                let reply = Reply {
+                    text: &shown.text,
+                    part,
+                    whole: complete,
+                };
+                answer.writing.write(reply, now, plain)
             }))
         });
         let (outcome, left) = if pair.is_none() {
@@ -173,11 +185,8 @@ impl Shell {
                 (Some(_), None) => {}
             }
         }
-        let next = (answer.writing.next()).filter(|_| answer.outcome.is_none());
-        if let Some(at) = next.filter(|_| answer.wake.is_none_or(|wake| wake <= now)) {
-            answer.wake = Some(at);
-            self.owed.push(Owed::Next(Next::Wake(at)));
-        }
+        let wake = answer.wakes(now).map(Next::Wake);
+        self.owed.extend(wake.map(Owed::Next));
         self.hold.answered = Some(answer);
     }
 

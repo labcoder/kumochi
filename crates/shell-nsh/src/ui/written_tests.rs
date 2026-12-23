@@ -21,7 +21,7 @@ impl Component for Card {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let copy = signal(reply("", 0, false));
+        let copy = signal(reply("", (0, false)));
         let written = COPY.take().expect("one card");
         spawn(async move {
             while let Ok(next) = written.recv().await {
@@ -32,7 +32,7 @@ impl Component for Card {
     }
 }
 
-fn reply(words: &str, before: usize, whole: bool) -> PeekCopy {
+fn reply(words: &str, (before, whole): (usize, bool)) -> PeekCopy {
     PeekCopy {
         first: words.to_owned(),
         reply: Some(Written { before, whole }),
@@ -57,7 +57,7 @@ struct Mounted {
 }
 
 impl Mounted {
-    fn new(scale: f32, reduce_motion: bool) -> Self {
+    fn new((scale, reduce_motion): (f32, bool)) -> Self {
         let extent = Size::new(Points(340.0), Points(92.0));
         let mut core = Core::new(ApproxTextEngine, extent);
         core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
@@ -72,13 +72,13 @@ impl Mounted {
         COPY.set(Some(written));
         core.mount_root(&Root::new::<Card>(|| ()));
         let mut mounted = Self { core, copy };
-        mounted.write("", 0, false);
+        mounted.write("", (0, false));
         mounted
     }
 
     /// Writes `words` and lays them out as the engine does: layouts answer before the frame.
-    fn write(&mut self, words: &str, before: usize, whole: bool) -> Moved {
-        (self.copy.try_send(reply(words, before, whole))).expect("the card is mounted");
+    fn write(&mut self, words: &str, written: (usize, bool)) -> Moved {
+        (self.copy.try_send(reply(words, written))).expect("the card is mounted");
         let mut moved = Moved::default();
         loop {
             self.core.run_component_tasks();
@@ -137,28 +137,28 @@ fn rows(count: usize) -> String {
 /// jump; ease again at each word.
 #[test]
 fn the_text_rolls_up_as_each_line_fills() {
-    let mut card = Mounted::new(1.0, false);
+    let mut card = Mounted::new((1.0, false));
     for count in [1, 2] {
-        let moved = card.write(&rows(count), 0, false);
+        let moved = card.write(&rows(count), (0, false));
         assert_eq!(
             (&moved.eased[..], more(&moved)),
             (&[][..], false),
             "{count}"
         );
     }
-    let third = card.write(&rows(3), 0, false);
+    let third = card.write(&rows(3), (0, false));
     assert_eq!((&third.eased[..], more(&third)), (&[-20.0][..], true));
-    let same = card.write(&format!("{} on", rows(3)), 0, false);
+    let same = card.write(&format!("{} on", rows(3)), (0, false));
     assert_eq!((same.eased, same.set), (vec![], vec![]));
-    assert_eq!(card.write(&rows(5), 0, false).eased, [-60.0]);
+    assert_eq!(card.write(&rows(5), (0, false)).eased, [-60.0]);
 }
 
 /// Letting go of old lines moves the ones on the card with no roll. Mutation: ease there.
 #[test]
 fn letting_go_of_old_lines_moves_nothing_on_the_card() {
-    let mut card = Mounted::new(1.0, false);
-    let _ = card.write(&rows(6), 0, false);
-    let moved = card.write(&rows(3), 12, false);
+    let mut card = Mounted::new((1.0, false));
+    let _ = card.write(&rows(6), (0, false));
+    let moved = card.write(&rows(3), (12, false));
     assert_eq!((moved.eased, moved.set.last()), (vec![], Some(&-20.0)));
 }
 
@@ -166,13 +166,13 @@ fn letting_go_of_old_lines_moves_nothing_on_the_card() {
 /// the reply is. Mutations: ease; show the line as it's written.
 #[test]
 fn reduced_motion_shows_a_whole_line_at_a_time() {
-    let mut card = Mounted::new(1.0, true);
+    let mut card = Mounted::new((1.0, true));
     for (count, whole, want) in [
         (3, false, None),
         (4, false, Some(-20.0)),
         (4, true, Some(-40.0)),
     ] {
-        let moved = card.write(&rows(count), 0, whole);
+        let moved = card.write(&rows(count), (0, whole));
         assert_eq!(moved.eased, [0.0; 0], "{count}");
         let put = moved.set.last().copied().filter(|up| *up != 0.0);
         assert_eq!(put, want, "{count}, whole: {whole}");
@@ -188,8 +188,8 @@ fn a_reply_takes_the_lines_the_card_has_room_for() {
         (1.5, -60.0, false),
         (2.25, -135.0, false),
     ] {
-        let mut card = Mounted::new(scale, false);
-        let moved = card.write(&rows(4), 0, true);
+        let mut card = Mounted::new((scale, false));
+        let moved = card.write(&rows(4), (0, true));
         assert_eq!(
             (&moved.eased[..], more(&moved)),
             (&[up][..], rest),

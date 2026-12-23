@@ -12,6 +12,7 @@ use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::reply::Written;
 
+use super::reply::Answered;
 use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 use crate::words::with_catalog;
 
@@ -341,9 +342,11 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// Shows a hold's unspoken reply, or the `word` it came to, in the state's place. A new hold's
+    /// Shows a hold's unspoken reply, or the word it came to, in the state's place. A new hold's
     /// warning takes the card back.
-    pub(super) fn answer(self, word: Option<Text>, reply: Option<(Cow<'a, str>, Written)>) -> Self {
+    pub(super) fn answer(self, answered: Option<&'a Answered>) -> Self {
+        let word = answered.and_then(Answered::word);
+        let reply = answered.and_then(Answered::words);
         let warned = self.destructive || self.second == Some(Text::PeekTaskRunning);
         if warned || (word.is_none() && reply.is_none()) {
             return self;

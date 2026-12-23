@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::Phase;
 
-use super::{Outcome, WORD, Writing, Written, letters};
+use super::{Outcome, Reply, WORD, Writing, Written, letters};
 use crate::presence::wanted::Ending;
 use crate::strings::Text;
 
@@ -28,12 +28,18 @@ impl Run {
     }
 
     /// Writes `text` until nothing asks to go on, or for `time`.
-    fn write(&mut self, text: &str, whole: bool, time: Duration) {
+    fn write(&mut self, (text, whole): (&str, bool), time: Duration) {
         let start = self.now;
         loop {
-            let (window, at) = self
-                .writing
-                .write((text, 0), whole, self.now, str::to_owned);
+            let (window, at) = self.writing.write(
+                Reply {
+                    text,
+                    part: 0,
+                    whole,
+                },
+                self.now,
+                str::to_owned,
+            );
             (self.window, self.at) = (window, at);
             self.steps
                 .push(((self.now - start).as_secs_f32(), self.writing.letters()));
@@ -54,7 +60,7 @@ const FOREVER: Duration = Duration::from_secs(600);
 fn a_burst_is_written_out_evenly() {
     let text = "word ".repeat(40);
     let mut run = Run::new();
-    run.write(&text, true, FOREVER);
+    run.write((&text, true), FOREVER);
     assert_eq!(run.steps[0].1, 0);
     for pair in run.steps.windows(2) {
         assert!(pair[1].1 - pair[0].1 <= 2, "{pair:?}");
@@ -72,7 +78,7 @@ fn a_reply_far_ahead_is_caught_up_within_ten_seconds() {
     for words in [100, 800, 6000] {
         let text = "word ".repeat(words);
         let mut run = Run::new();
-        run.write(&text, true, FOREVER);
+        run.write((&text, true), FOREVER);
         let (end, written) = *run.steps.last().expect("steps");
         assert_eq!((written, run.at.whole), (words * 4, true));
         assert!(end <= 10.5, "{words} words took {end} s");
@@ -89,11 +95,11 @@ fn a_reply_far_ahead_is_caught_up_within_ten_seconds() {
 #[test]
 fn text_that_comes_late_is_written_from_when_it_comes() {
     let mut run = Run::new();
-    run.write("Yes, ", false, Duration::from_secs(5));
+    run.write(("Yes, ", false), Duration::from_secs(5));
     assert_eq!((run.writing.letters(), run.at.whole), (4, false));
     assert_eq!(run.writing.next(), None, "nothing to write");
     run.steps.clear();
-    run.write("Yes, at six in the evening.", true, FOREVER);
+    run.write(("Yes, at six in the evening.", true), FOREVER);
     assert!(run.steps.iter().all(|(at, n)| *at > 0.1 || *n < 10));
     assert_eq!((run.writing.letters(), run.at.whole), (22, true));
 }
@@ -103,14 +109,12 @@ fn text_that_comes_late_is_written_from_when_it_comes() {
 /// window; lose count of the letters let go.
 #[test]
 fn only_the_newest_words_are_handed_on() {
-    let blocks: String = (0..200)
-        .map(|n| format!("Block {n} of some words.\n\n"))
-        .collect();
+    let blocks = "A block of some words.\n\n".repeat(200);
     let solid = "雲".repeat(5000);
     let line = "word ".repeat(3000);
     for text in [&blocks, &solid, &line] {
         let mut run = Run::new();
-        run.write(text, true, FOREVER);
+        run.write((text, true), FOREVER);
         assert_eq!(run.writing.letters(), letters(text));
         assert_eq!(run.at.before + letters(&run.window), letters(text));
         assert!(run.at.whole && run.window.len() <= 2048);
@@ -128,7 +132,15 @@ fn newer_words_after_work_take_over() {
     let now = Instant::now();
     let write = |writing: &mut Writing, text: &str, part, ms| {
         let now = now + Duration::from_millis(ms);
-        writing.write((text, part), false, now, str::to_owned)
+        writing.write(
+            Reply {
+                text,
+                part,
+                whole: false,
+            },
+            now,
+            str::to_owned,
+        )
     };
     let _ = write(&mut writing, "Let me check.", 0, 0);
     let (words, at) = write(&mut writing, "Let me check.", 0, 200);
@@ -210,8 +222,7 @@ fn words_show_whole() {
     let mut seen = Vec::new();
     for _ in 0..40 {
         run.write(
-            "Rain until six.\n\nThen dry.",
-            true,
+            ("Rain until six.\n\nThen dry.", true),
             Duration::from_millis(50),
         );
         if seen.last() != Some(&run.window) {
@@ -227,6 +238,6 @@ fn words_show_whole() {
     assert_eq!(seen[..4], want);
     assert_eq!(seen[4..], ["Rain until six.\nThen dry."]);
     let mut run = Run::new();
-    run.write(&"雲".repeat(100), true, Duration::from_millis(500));
+    run.write((&"雲".repeat(100), true), Duration::from_millis(500));
     assert_eq!(letters(&run.window), run.writing.letters() + WORD);
 }

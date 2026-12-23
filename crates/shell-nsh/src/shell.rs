@@ -1978,7 +1978,6 @@ impl Shell {
         }
         let stops = self.chat.hold_stops();
         let local = self.chat.runs().answering_locally().map(str::to_owned);
-        let answered = self.hold.answered.as_ref();
         let key = copy::Key::project(
             view.facts.mood(now),
             view.notice.map(|row| row.title.as_str()),
@@ -1992,10 +1991,7 @@ impl Shell {
             self.attention.working(),
         )
         .answered_by(local.as_deref())
-        .answer(
-            answered.and_then(reply::Answered::word),
-            answered.and_then(reply::Answered::words),
-        )
+        .answer(self.hold.answered.as_ref())
         .glance_line(self.peek_drawing_notice(), self.answer_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());

@@ -43,6 +43,16 @@ pub struct Writing {
     due: Option<Instant>,
 }
 
+/// A reply as far as it has come.
+#[derive(Clone, Copy)]
+pub struct Reply<'a> {
+    pub text: &'a str,
+    /// The byte its newest words begin at.
+    pub part: usize,
+    /// No more of it will come.
+    pub whole: bool,
+}
+
 /// Where a reply's written words stand in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Written {
@@ -81,12 +91,10 @@ fn revealed(mut words: String, written: usize) -> String {
 }
 
 impl Writing {
-    /// Writes on in `text` from its byte `part`, `whole` once no more of it will come, and says the
-    /// newest words written. `plain` takes the marks out.
+    /// Writes on in the reply and says the newest words written. `plain` takes the marks out.
     pub fn write(
         &mut self,
-        (text, part): (&str, usize),
-        whole: bool,
+        Reply { text, part, whole }: Reply<'_>,
         now: Instant,
         plain: impl Fn(&str) -> String,
     ) -> (String, Written) {
@@ -109,7 +117,11 @@ impl Writing {
         let lines = words.lines().map(str::trim).filter(|line| !line.is_empty());
         let words = lines.collect::<Vec<_>>().join("\n");
         let here = self.before + letters(&words);
-        self.step(here, rest.len() - read, whole, now);
+        let mut due = now + CATCH_UP;
+        if whole {
+            due = *self.due.get_or_insert(due);
+        }
+        self.step(here, rest.len() - read, due, now);
         let written = Written {
             before: self.before,
             whole: whole && self.stepped.is_none() && read == rest.len(),
@@ -117,13 +129,7 @@ impl Writing {
         (revealed(words, self.letters() - self.before), written)
     }
 
-    fn step(&mut self, here: usize, unread: usize, whole: bool, now: Instant) {
-        let due = now + CATCH_UP;
-        let due = if whole {
-            *self.due.get_or_insert(due)
-        } else {
-            due
-        };
+    fn step(&mut self, here: usize, unread: usize, due: Instant, now: Instant) {
         let left = millis(due.saturating_duration_since(now).max(TICK));
         let past = millis(self.stepped.map_or(Duration::ZERO, |at| now - at));
         let behind = ((here + unread) * 1000).saturating_sub(self.thousandths);
