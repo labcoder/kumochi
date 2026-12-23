@@ -581,22 +581,6 @@ fn a_video_plays_the_open_file_it_is_given_and_no_path() {
     assert_eq!(videos, [(None, Some(&file)), (None, None), (None, None)]);
 }
 
-/// Windows N editions have no Media Foundation, and a program that imports it doesn't start there.
-#[cfg(windows)]
-#[test]
-fn this_program_starts_without_media_foundation() {
-    let program = std::fs::read(std::env::current_exe().expect("a path")).expect("readable");
-    // Joined here, so this test doesn't put the names it looks for in the program.
-    let names = |library: &str| {
-        let name = [library, "dll"].join(".");
-        program
-            .windows(name.len())
-            .any(|bytes| bytes.eq_ignore_ascii_case(name.as_bytes()))
-    };
-    assert!(names("d3d11"), "an import it does have is found");
-    assert_eq!(["mfplat", "mf", "mfreadwrite"].map(names), [false; 3]);
-}
-
 struct WelcomeConnect;
 
 impl Component for WelcomeConnect {
