@@ -1995,13 +1995,13 @@ fn key_offered() -> Coordinator {
 
 /// A run on `kind`'s route, tag 41, whose first round offers the provider-streamed draw.
 fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> Coordinator {
-    offered_with(kind, model, crate::context::tools(Origin::Task(T)))
+    offered_with(kind, model, None)
 }
 
 fn offered_with(
     kind: kumochi_protocol::message::ConnectionKind,
     model: &str,
-    tools: Vec<crate::context::ToolSchema>,
+    tools: Option<crate::context::ToolSchema>,
 ) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
@@ -2043,7 +2043,9 @@ fn offered_with(
     let Input::ContextBuilt(mut built) = super::built(key, vec![T]) else {
         panic!("a build");
     };
-    built.result.as_mut().expect("built").request.tools = tools;
+    if let Some(tool) = tools {
+        built.result.as_mut().expect("built").request.tools = vec![tool];
+    }
     built.snapshot = Some(RunSnapshot {
         origin: Origin::Task(T),
         assistant: AssistantName::new("Kumo").expect("name"),
@@ -5453,10 +5455,12 @@ fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
     assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
 }
 
-/// Key rounds retain closed records on failure. Local rounds dispatch only complete calls from
-/// a finished native round, so the same partial output must not reach either the store or shell.
+/// A local round whose draw painted closed steps and then failed, or was cut short at its length
+/// limit inside the next one, leaves exactly what a key round ending at the same place leaves: the
+/// closed steps shown and stored, the scene ended incomplete, no round stored and the run over.
+/// Progressive drawing is the shared provider path; only `ToolCallReady` waits for a clean end.
 #[test]
-fn a_failed_local_draw_round_does_not_keep_the_prefix_a_key_round_keeps() {
+fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
     use crate::connections::{
         anthropic::error::Failure as KeyFailure, local::Failure as LocalFailure,
     };
@@ -5488,14 +5492,7 @@ fn a_failed_local_draw_round_does_not_keep_the_prefix_a_key_round_keeps() {
         let stored_round = failed
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))));
-        if steps.is_empty() {
-            assert_eq!(
-                store.drawing_scenes().expect("durable scenes").scenes.len(),
-                0
-            );
-        } else {
-            assert_prefix(&store, steps);
-        }
+        assert_prefix(&store, steps);
         (
             shown,
             ends(&failed),
@@ -5528,12 +5525,12 @@ fn a_failed_local_draw_round_does_not_keep_the_prefix_a_key_round_keeps() {
             ConnectionKind::LocalChat,
             "local-model",
             args,
-            &[],
+            steps,
             EngineFailure::Local(local),
         );
         let shown = steps.iter().map(|&step| step.to_owned()).collect();
         assert_eq!(key, (shown, vec![false], false, true));
-        assert_eq!(local, (Vec::new(), Vec::new(), false, true));
+        assert_eq!(local, key);
     }
 }
 
@@ -5544,14 +5541,11 @@ fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() 
 
     let scratch = Scratch::new("provider-local-draw");
     let mut store = store(&scratch);
-    let tools = crate::context::window::Window::of(None)
+    let tool = crate::context::window::Window::of(None)
         .limits(Origin::Task(T))
-        .draw;
-    let mut core = offered_with(
-        ConnectionKind::LocalChat,
-        "local-model",
-        Vec::from_iter(tools),
-    );
+        .draw
+        .expect("a compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
     let args = r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"}]}"#;
     let opaque = Opaque::new(
         serde_json::to_vec(&json!({

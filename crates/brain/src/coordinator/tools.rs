@@ -288,8 +288,9 @@ impl Coordinator {
             && round >= rounds
             && (!current.tools.draws_only()
                 || current
-                    .route
-                    .is_some_and(|route| route.kind == ConnectionKind::LocalChat))
+                    .build
+                    .as_ref()
+                    .is_some_and(super::admission::Build::offers_small_draw))
         {
             return self.fail(run, Failure::Budget, effects);
         }
@@ -371,7 +372,7 @@ impl Coordinator {
         let calling = current.tools.calling();
         // A clean draw-only round ends the run: its says were the closing words.
         let closes = calling
-            && connection.kind != ConnectionKind::LocalChat
+            && !small_draw
             && current
                 .tools
                 .open

@@ -935,8 +935,8 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
   that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 
 **What it draws.** The compact offer creates diagrams and shapes or adds boxes and arrows; it
-cannot remove anything. Calls go through the draw validator after the native round finishes and
-return their results to the model. A run moved to a local model builds a fresh request with that
+cannot remove anything. Compact calls go through the draw validator after the native round finishes
+and return their results to the model. A run moved to a local model builds a fresh request with that
 server's context size and offers no cloud tools. A scene a local run drew in is `Author::Local` with
 the server's tag: only that server's runs get it on their `Drawings on screen` line, whoever draws
 in it later. Its steps are stored `protected`, so after a restart no model does.
