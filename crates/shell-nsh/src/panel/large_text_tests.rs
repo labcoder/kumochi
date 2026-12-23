@@ -31,6 +31,7 @@ use crate::platform::settings_view::{
 };
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
 use crate::platform::shell::connections::{Inline, Projection};
+use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
 
@@ -394,6 +395,16 @@ impl Page {
         !scrolls && !within(at, extent)
     }
 
+    /// What is wrong with the focus ring of `id`: hidden, or past a side of the window.
+    fn ring_fault(&mut self, id: NodeId) -> Option<String> {
+        let at = self.bounds(id)?;
+        let reach = px(RING_REACH);
+        ring_fault(&mut self.core, id).or_else(|| {
+            (at.left() < reach || at.right() + reach > self.extent.width)
+                .then(|| "past the window's side".to_owned())
+        })
+    }
+
     /// Every control Tab or an arrow key can reach whose focus ring isn't whole and outside it.
     fn hidden_rings(&mut self) -> Vec<String> {
         let words = self.texts();
@@ -410,7 +421,7 @@ impl Page {
             .collect::<Vec<_>>()
             .into_iter()
             .filter_map(|(id, at)| {
-                let fault = ring_fault(&mut self.core, id)?;
+                let fault = self.ring_fault(id)?;
                 let label = words
                     .iter()
                     .find(|(text, ..)| path_from_root(&self.items, *text).contains(&id))
@@ -746,7 +757,7 @@ fn every_settings_control_shows_its_focus_ring_outside_it() {
                 page.press(open);
                 let [_, body] = page.question(title);
                 if page.takes_focus(body)
-                    && let Some(fault) = ring_fault(&mut page.core, body)
+                    && let Some(fault) = page.ring_fault(body)
                 {
                     found.push(format!("{title} in {width} at {scale}×: its text: {fault}"));
                 }

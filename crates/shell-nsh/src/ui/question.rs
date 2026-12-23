@@ -50,9 +50,10 @@ pub(crate) fn question(
                 .bg(|| theme().background.opacity(0.6))
                 .child(
                     // At most the window's height, less a margin: the body scrolls and the
-                    // buttons stay in reach however the copy wraps.
+                    // buttons stay in reach however the copy wraps. Its own padding holds the
+                    // focus rings, so it is never wider than the window.
                     view()
-                        .max_w(px(460.0))
+                        .max_w(|| Length::from(window().width.min(px(460.0))))
                         .max_h(|| Length::from(window().height - px(32.0)))
                         .p(|| px(length(Size::PadPanel, 20.0)))
                         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
