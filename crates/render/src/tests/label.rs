@@ -8,8 +8,8 @@ use kumochi_shell_core::presenter::Stage;
 
 use super::{cache, empty_rect, fixture, label};
 use crate::{
-    BuildInput, Color, Cursor, Failure, FrameBuf, GeometryId, Label, LabelHalo, Mesh, RenderCache,
-    Shape, Sheet, Stager,
+    BuildInput, Color, Cursor, Failure, FrameBuf, GeometryId, Label, LabelHalo, Mesh, Placed,
+    RenderCache, Shape, Sheet, Stager,
     limits::{BATCH_TEXT_BYTES, MAX_LABELS},
     record,
     stage::{colour_glyphs, fixed, label_words, ring, unfixed},
@@ -175,6 +175,65 @@ fn the_inverse_ring_is_only_for_a_built_in_pair_that_passes_on_both_grounds() {
             (0x5d_66_66, dark)
         ]
     );
+}
+
+/// Mutation: the plate or the opacity left out of the rule, where a title, an arrow label or an
+/// emphasised row's cell takes an ink picked for a fill that isn't behind it.
+#[test]
+fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_track() {
+    let put = r#"{"step":{"id":"s","put":[
+        {"diagram":{"id":"g","title":"title"}},
+        {"node":{"id":"a","in":"g","label":"box","sub":"sub"}},
+        {"node":{"id":"b","in":"g","shape":"diamond","label":"diamond"}},
+        {"edge":{"id":"e","in":"g","from":"a","to":"b","label":"arrow"}},
+        {"shape":{"id":"f","kind":"rect","box":[0,0,80,40],"fill":"blue","label":"filled"}},
+        {"shape":{"id":"o","kind":"rect","box":[0,50,80,40],"label":"outline"}},
+        {"text":{"id":"t","at":[200,20],"text":"text"}},
+        {"callout":{"id":"c","target":[300,20],"text":"callout"}},
+        {"table":{"id":"w","cols":["column"]}},
+        {"row":{"id":"r","in":"w","cells":["row"],"emphasis":true}}]}}"#;
+    for (theme, inks) in [
+        (Theme::default(), [0xf3_f1_f8, 0x1d_1b_26]),
+        (Theme::light(), [0x1b_1a_2b, 0xfa_f9_ff]),
+    ] {
+        let view = fixture::overlay(theme, &[put]);
+        let staged = Stager::new().stage(&view);
+        let cache = super::render(&*staged);
+        let mut input = BuildInput::new();
+        assert_eq!(input.add(cache, Cursor::START), Ok(None));
+        let part = input.part(cache.id()).expect("part");
+        let mut filled = Vec::new();
+        let mut others = Vec::new();
+        for shape in part
+            .objects
+            .iter()
+            .flat_map(|object| input.shapes(object).expect("shapes"))
+        {
+            let Shape::Text { text, halo, .. } = *shape else {
+                continue;
+            };
+            let text = str::from_utf8(input.text(text).expect("label bytes")).expect("UTF-8");
+            let placed = Placed {
+                prim: 0,
+                cell: [0; 4],
+                label: Label { halo, ..ink() },
+            };
+            let words = label_words(&placed, part.halo);
+            if words[6] & 2 == 0 {
+                others.push(text);
+            } else {
+                assert_eq!(words[8..], inks, "{text}: the palette's two inks");
+                filled.push(text);
+            }
+        }
+        filled.sort_unstable();
+        others.sort_unstable();
+        assert_eq!(
+            filled,
+            ["box", "callout", "column", "diamond", "filled", "sub"]
+        );
+        assert_eq!(others, ["arrow", "outline", "row", "text", "title"]);
+    }
 }
 
 fn place(sheet: &mut Sheet, size: [u16; 2]) -> Result<[u16; 2], Failure> {
@@ -649,7 +708,7 @@ fn text_is_haloed(prims: Vec<Prim>, item: Item) -> bool {
     part.objects
         .iter()
         .flat_map(|object| input.shapes(object).expect("shapes"))
-        .any(|shape| matches!(shape, Shape::Text { halo, .. } if *halo != LabelHalo::Off))
+        .any(|shape| matches!(shape, Shape::Text { halo, .. } if halo.rings()))
 }
 
 #[test]

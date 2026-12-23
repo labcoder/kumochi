@@ -2,7 +2,9 @@
 //! each rect's corner pieces here, with the scene crate's own count at the scale it charged.
 
 use kumochi_scene::{
-    display::{OUTLINE_POINT_LIMIT, Paint, Prim, backs_its_labels, rect_corners},
+    display::{
+        OUTLINE_POINT_LIMIT, Paint, Prim, backs_its_labels, grounds_its_labels, rect_corners,
+    },
     geom::Rect,
     motion::SourceHalo,
     record::Align as Placed,
@@ -60,7 +62,9 @@ impl BuildInput {
         for (object, (_, paint_scale, prims, halo, plate)) in sources.iter().enumerate().skip(first)
         {
             let start = if object == first { start } else { 0 };
+            let plated = *plate < prims.len();
             let labels = match halo {
+                _ if !plated && grounds_its_labels(prims) => LabelHalo::Filled,
                 SourceHalo::Off => LabelHalo::Off,
                 _ if backs_its_labels(prims) => LabelHalo::Off,
                 SourceHalo::Page => LabelHalo::Page,

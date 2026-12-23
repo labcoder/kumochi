@@ -1646,7 +1646,7 @@ mod glass {
                     },
                     1,
                 ),
-                (filled, filled_cell, LabelHalo::Off, 2),
+                (filled, filled_cell, LabelHalo::Filled, 2),
             ]
             .map(|(item, cell, role, texels)| {
                 let object = &part.objects[usize::try_from(item.object).expect("object index")];

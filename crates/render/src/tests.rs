@@ -60,8 +60,8 @@ use kumochi_shell_core::presenter::{
 };
 
 use crate::{
-    BuildInput, Built, Color, Cursor, Failure, FrameBuf, GeometryId, Layer, Mesh, Record,
-    RenderCache, Shape, Sheet, Stager,
+    BuildInput, Built, Color, Cursor, Failure, FrameBuf, GeometryId, LabelHalo, Layer, Mesh,
+    Record, RenderCache, Shape, Sheet, Stager,
     limits::{
         BATCH_TEXT_BYTES, FIXED_CEILING_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS,
         LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, PAGE_BYTES, RECORDS, ROUND_POINTS, TESSELLATOR_BYTES,
@@ -865,6 +865,73 @@ fn assert_animated_late_label_plate(objects: &str, target: &str) {
         );
         assert_eq!(plate.layer, Layer::Plate);
     }
+}
+
+#[test]
+fn a_diagram_box_keeps_its_words_distinct_from_its_animated_fill() {
+    let view = fixture::view(
+        "s",
+        &[r##"{"id":"draw","put":[
+            {"diagram":{"id":"d","enter":"none"}},
+            {"node":{"id":"b","in":"d","label":"Readable","enter":"none"}},
+            {"anim":{"target":"b","track":"color","keys":[[0,"#0000ff"],[400,"#ff0000"]]}}
+        ]}"##
+            .to_owned()],
+        &mut GlobalBudget::default(),
+    );
+    let mut cache = Stager::new().stage(&view);
+    let frame = fixture::sample(&view);
+    let mut records = FrameBuf::new();
+    record(
+        &mut records,
+        SceneId(1),
+        None,
+        None,
+        None,
+        &frame,
+        &mut *cache,
+    )
+    .expect("records the box");
+    let [picture] = records.pictures() else {
+        panic!("one picture");
+    };
+    let mut input = BuildInput::new();
+    let mut mesh = Mesh::new();
+    build(&mut input, &mut mesh, render(&*cache)).expect("builds the box");
+    let box_record = records
+        .records(picture)
+        .iter()
+        .find(|record| record.color.is_some_and(|color| color.rgb == 0x00ff_0000))
+        .expect("the box uses the final red of its track");
+    let start = mesh
+        .range(box_record)
+        .expect("the box has fill geometry")
+        .start;
+    let index = mesh.indices()[usize::try_from(start).expect("an index")];
+    let vertex = mesh.vertices()[usize::try_from(index).expect("a vertex")];
+    let box_fill = mesh.pieces()[usize::try_from(vertex.piece).expect("a piece")];
+    assert_ne!(
+        box_fill.color.rgb, 0x00ff_0000,
+        "the box's own fill is not red"
+    );
+    assert_eq!(
+        (box_fill.layer, box_record.count),
+        (Layer::Ink, 2),
+        "one override reaches the fill and the words"
+    );
+    input
+        .add(render(&*cache), Cursor::START)
+        .expect("copies the box");
+    let part = input.part(render(&*cache).id()).expect("its part");
+    let object = &part.objects[usize::try_from(box_record.object).expect("an object")];
+    let Some([_, Shape::Text { halo, .. }]) = input.shapes(object) else {
+        panic!("a fill, then the words");
+    };
+    assert_eq!(
+        *halo,
+        LabelHalo::Filled,
+        "the words are drawn in an ink that reads on the red, not in it"
+    );
 }
 
 #[test]

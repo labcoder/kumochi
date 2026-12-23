@@ -1147,7 +1147,11 @@ On a known backing `Theme::shape_label` pairs the palette's inks with `theme.sur
 the `surface` token (raised surface) with `theme.fg`, and fixed `white` and `black` with
 each other. These pairs meet 4.5:1 in both built-in palettes for solid, unmodified paint.
 This is a local layout decision, not a check of glyph overhang, transformed or overlapping
-art, the desktop or sampled motion. Colour and opacity tracks still apply to the whole item.
+art, the desktop or sampled motion. Opacity tracks still apply to the whole item. A colour track
+recolours the whole item too, except words on its own fill: the NativeShell renderer picks their
+ink from the fill's colour in each frame, by the same pair (see [Words on a recoloured
+fill](render.md)). A tint under half opacity, such as an emphasised row's, is no such fill, and
+unfilled shapes, lines, plain text and plated labels take the track's colour.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
 (OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds

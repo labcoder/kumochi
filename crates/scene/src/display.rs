@@ -24,7 +24,7 @@ mod page;
 mod stroke;
 mod wide;
 pub use metrics::TextMetricsV1;
-pub use page::{LABEL_HALO, LabelCell, Shelf, backs_its_labels, label_cell};
+pub use page::{LABEL_HALO, LabelCell, Shelf, backs_its_labels, grounds_its_labels, label_cell};
 pub use wide::{ProfileMeasure, WIDE_LINE, WideMeasure};
 
 /// Text shaping parameters shared with painting.
