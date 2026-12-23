@@ -363,7 +363,7 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   the words may have written any of itself, and it applies only to the model `sent_on` names. The send
   says so (`SendWrote`): Claude Code's as its seed's first chunk is admitted, a ChatGPT or Anthropic key's as
   its upload ends or is cut. What the round says proves nothing: Claude Code can speak and stop before
-  anything is written to it. A summary's rewrite doesn't carry them, so it doesn't count. Words sent on
+  any of its seed is let through. A summary's rewrite doesn't carry them, so it doesn't count. Words sent on
   with a screenshot or an attached image follow the same rule. A turn refused, stopped, replaced or
   lost with nothing written stays local for good, and so does one whose mark couldn't be written or
   whose brain ended before it heard of the write. When the mark lands after the run ended, the
