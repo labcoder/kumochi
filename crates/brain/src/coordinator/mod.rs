@@ -1660,6 +1660,7 @@ impl Coordinator {
             Input::FellBack { run, stored: true } => self.fell_back(run, &mut effects)?,
             Input::FellBack { run, stored: false } => self.not_moved(run, &mut effects)?,
             Input::ShellLost => {
+                self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
