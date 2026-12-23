@@ -219,6 +219,9 @@ mod tests {
         use kumochi_shell_core::platform::presence::shown;
         use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 
+        // Windows can leave him where he was when he is raised; he then goes right behind the dock.
+        let dock = Window::shown_topmost();
+        let _dock = dock_under(dock.0);
         let (first, second) = (Window::top_level(), Window::top_level());
         let under = Window::top_level();
         // SAFETY: a plain read of this process's id.
