@@ -194,6 +194,7 @@ pub(super) struct Panel {
     closing: Cell<Option<Close>>,
     checking: Cell<Option<u64>>,
     ended: Cell<bool>,
+    pub(super) dismiss_available: Signal<bool>,
     dismissal: Signal<Option<dismiss::Picker>>,
     dismiss_button: Cell<Option<ElementRef>>,
 }
@@ -261,6 +262,7 @@ impl Panel {
             closing: Cell::default(),
             checking: Cell::default(),
             ended: Cell::default(),
+            dismiss_available: signal(false),
             dismissal: signal(None),
             dismiss_button: Cell::default(),
         })

@@ -40,7 +40,7 @@ impl Recipient {
         let choice = match runs.model_choice() {
             Choice::Unknown => return Self::Unknown,
             Choice::Found {
-                choice: SavedChoice::Chosen(own),
+                choice: SavedChoice::Chosen(own) | SavedChoice::Kept(own),
                 ..
             } => own,
             Choice::Missing

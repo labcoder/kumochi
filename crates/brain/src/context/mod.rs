@@ -73,6 +73,16 @@ pub(crate) struct PictureRecipient {
     pub(crate) model: ModelSlug,
 }
 
+impl Route {
+    /// The local server `tag` names.
+    pub(crate) const fn local(tag: ConnectionTag) -> Self {
+        Self {
+            kind: ConnectionKind::LocalChat,
+            tag,
+        }
+    }
+}
+
 #[cfg(test)]
 impl Route {
     /// `ChatGPT` on the sign-in `tag`.
