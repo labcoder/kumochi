@@ -108,6 +108,8 @@ pub(super) struct Scene {
     pub(super) drawn_at: Option<u32>,
     /// The run of its first step here, and when its ink stops waiting for that run's older drawings.
     pub(super) first: Option<(RunId, Instant)>,
+    /// Its scale limit since it first showed on this stage, which it keeps while it shows nothing.
+    pub(super) most: Option<f32>,
 }
 
 /// A prepared result, with the worker's full charge of its layout for when it becomes rest.
@@ -221,6 +223,7 @@ impl Scene {
         Self {
             drawn_at,
             first: None,
+            most: None,
             activation,
             retained,
             paint: rest.paint_work(),

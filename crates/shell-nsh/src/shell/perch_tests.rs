@@ -213,9 +213,9 @@ fn the_offer_follows_what_is_under_him_even_at_rest() {
     );
 }
 
-/// Mutation: keep the work area the window was first read in.
+/// Mutations: keep the work area the window was first read in, or that display's scale.
 #[test]
-fn an_offer_has_the_work_area_its_window_is_in_now() {
+fn an_offer_has_the_work_area_and_scale_its_window_is_in_now() {
     let mut desk = Desk::new(&[facts(HOST, 0)]);
     let watch = desk.named(1);
     let mut moved = facts(HOST, 0);
@@ -223,12 +223,16 @@ fn an_offer_has_the_work_area_its_window_is_in_now() {
         desk.perch.offer().expect("offered").area,
         moved.caption.work_area
     );
+    assert_eq!(desk.perch.offer().map(|offer| offer.scale()), Some(1.0));
     moved.caption.work_area.bottom -= 200;
+    moved.caption.monitor_dpi = 144;
+    moved.caption.layout_dpi = 144;
     desk.system.windows.replace(vec![moved]);
     desk.told(watch, HostChange::Moved);
     assert!(desk.perch.sample(desk.now), "the label may have to move");
     let offer = desk.perch.offer().expect("still offered");
     assert_eq!((offer.watch, offer.area), (watch, moved.caption.work_area));
+    assert!((offer.scale() - 1.5).abs() < f64::EPSILON);
 }
 
 /// Mutation: take him where the label can't be shown, once it has been elsewhere.

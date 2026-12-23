@@ -26,7 +26,7 @@ fn sheet() -> Sheet {
         floor: [720.0, 70.0],
         width: 64.0,
     };
-    Sheet::new(home, 1.0)
+    Sheet::new(home, 1.0, 1.0)
 }
 
 fn body(x: f64) -> Body {
@@ -154,6 +154,19 @@ fn a_release_is_told_once_as_a_landing_only_where_his_window_can_stand() {
     let (_, told) = rig.let_go();
     assert_eq!(told, [Told::Pull(PullInput::Up(BAR))], "home");
     assert_eq!(rig.windows.watches.get(), 0);
+}
+
+/// Mutations: ask as the label shows, or where he can't stand; ask for another seat's revision.
+#[test]
+fn the_app_he_lands_on_is_looked_up_for_that_seat() {
+    let mut rig = Rig::new();
+    let (_, seat) = rig.seated();
+    assert_eq!(rig.desk.unnamed, Some((HOST, seat.revision)));
+
+    let mut rig = Rig::new();
+    rig.windows.stuck.set(true);
+    rig.let_go();
+    assert_eq!(rig.desk.unnamed, None);
 }
 
 /// Mutations: leave his window to the pump; skip the stacking; follow a pose worked out before the

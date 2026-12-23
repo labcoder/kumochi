@@ -192,7 +192,7 @@ connection's tuning. Expiry is terminal but never releases an unconfirmed device
 
 `EventsChanged { thread }` (data tag 24) says a thread's stored events changed with no run frame,
 such as a held turn's picture marked sent, a stored turn that tied a task to its local model, an
-issue draft whose run is already over, or Kumo's note that a task was stopped. The
+issue draft whose run is already over, or Kumo's note that a task was stopped or deleted. The
 brain sends a picture's only on the hold's own connection, after queuing the write, so any page read
 that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
 tied task's, a draft's and a note's once it is stored. A draft whose run goes on is read when that run
@@ -1112,8 +1112,9 @@ replaces the first, and a hold that ends takes it along. A hold for an open task
 takes a name only once it has admitted the hold. The shell can't send one with words sooner, because the
 microphone starts after that.
 
-Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)), and nothing
-links one yet.
+Kumochi's shell sends both for a linked New draft ([custody](custody.md#a-new-tasks-link)).
+Only a double tap while Kumo sits on an app links one, and he can't be dropped on one while
+`PULL_ENABLED` is off.
 
 ### Repeating a message
 

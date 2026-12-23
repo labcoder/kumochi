@@ -195,8 +195,10 @@ to a panel, a dock move or a display change can re-place it, and a drawing that 
 screen takes the best stage at that moment. "On screen" means any scene the presenter holds,
 including one that hasn't painted yet. A reconnect counts as a cleared screen, so recovered
 drawings take the best stage. A drawing that replaces one still held takes the kept stage,
-which may be smaller than the best one, until the screen clears. The typing panel
-retains its accepted size when re-anchored, like Threads and Settings.
+which may be smaller than the best one, until the screen clears. So does one added beside a held
+drawing: after a panel closes, a second drawing can be drawn smaller than the freed room needs, and
+one that was made smaller while the panel was open stays that size until the stage next changes.
+The typing panel retains its accepted size when re-anchored, like Threads and Settings.
 A retained GPUI display observer refreshes the dock's scale and anchor,
 the drawing stage and a shown overlay's bounds after display changes. Existing views snap
 to the new stage; their scene clocks and prepared geometry stay intact. See
@@ -622,9 +624,11 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
   icon or Open command and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the
-  dock" shows that window on the asked tab instead. The double tap does nothing under a
-  fullscreen app; an unknown fullscreen state counts as clear. Esc restores the previous app
-  only for a peek click or a double tap, never for a tray ask.
+  dock" shows that window on the asked tab instead. A double tap while Kumo sits on an app
+  (`SeatedDoubleTap`) asks for the New task box, with the keyboard in it
+  ([kumo](kumo.md#the-seat)). The double tap does nothing under a fullscreen app; an unknown
+  fullscreen state counts as clear. Esc restores the previous app only for a peek click or a
+  double tap, never for a tray ask.
 - **Leaving.** A departure to another app closes the panel only after its activation. The tray's
   icon closes a wanted panel, and a tray click within 250 ms of a departure's close is that same
   gesture and does nothing. A fullscreen report closes the docked panel itself and leaves the

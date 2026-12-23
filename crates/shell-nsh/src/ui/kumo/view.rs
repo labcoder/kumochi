@@ -6,11 +6,11 @@ use std::rc::Rc;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::AppearanceSettings;
+use kumochi_protocol::message::{AppearanceSettings, ReplyMood};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{Action, KUMO_SILHOUETTE as SILHOUETTE};
-use kumochi_shell_core::presence::kumo::{Facts, Mood, Motion, Wake};
+use kumochi_shell_core::presence::kumo::{DONE, Facts, Mood, Motion, Run, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::TransformKind;
@@ -19,11 +19,12 @@ use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
     IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
-    cleanup, color, computed, effect, font_scale, idiom, layout_rtl, next_frame, os, px,
+    cleanup, color, computed, effect, font_scale, idiom, layout_rtl, lifecycle, next_frame, os, px,
     reduce_motion, shader, shaders_available, signal, spawn, timer, timer_until, untracked, view,
     when,
 };
 use nsh_core::geometry::{deg, percentage};
+use nsh_core::platform::Lifecycle;
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
@@ -515,8 +516,8 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
         .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
 }
 
-/// Welcome's own window shows: shown and not minimized, or a mount with no window to report.
-fn welcome_visible() -> Memo<bool> {
+/// The mount's own window shows: shown and not minimized, or a mount with no window to report.
+fn window_on_screen() -> Memo<bool> {
     computed(|| match window_state() {
         Some(state) => state.visible && !state.minimized,
         None => !os().is_desktop() || idiom() == Idiom::Terminal,
@@ -525,7 +526,7 @@ fn welcome_visible() -> Memo<bool> {
 
 /// Ready's Kumo, which leaves toward the dock once `leaving` says which way it lies.
 pub(crate) fn leaving_face(step: Welcome, leaving: impl Fn() -> Option<[i8; 2]> + 'static) -> View {
-    let [across, down, scale, opacity] = welcome_departure(leaving, welcome_visible());
+    let [across, down, scale, opacity] = welcome_departure(leaving, window_on_screen());
     view()
         .bind_translate_x(&across)
         .bind_translate_y(&down)
@@ -535,7 +536,7 @@ pub(crate) fn leaving_face(step: Welcome, leaving: impl Fn() -> Option<[i8; 2]> 
 }
 
 pub(crate) fn welcome_face(step: Welcome) -> View {
-    let visible = welcome_visible();
+    let visible = window_on_screen();
     let arrival = welcome_arrival(move || visible.get());
     let (float, blink, look) = welcome_idle(visible);
     let place = computed(move || Some(guide_place(step)));
@@ -852,13 +853,119 @@ fn quiet_place(size: f32) -> Place {
     }
 }
 
-pub(crate) fn about_face() -> View {
-    let place = quiet_place(160.0);
-    let placed = computed(move || Some(place));
-    let words = signal(super::words(&super::FrameState::IDLE));
-    view()
-        .items_center()
-        .child(face_box(place, plain(placed, words)))
+/// How About's Kumo rests between his moves: a smile, with Ready's blink.
+const SMILING: Facts = Facts {
+    reply_expression: Some(ReplyMood::Happy),
+    ..Facts::READY
+};
+/// How long he rests, which leaves room for one blink, and how long he stays excited.
+const BETWEEN_MOVES: Duration = Duration::from_secs(4);
+const EXCITED_FOR: Duration = Duration::from_secs(2);
+
+/// About's large Kumo, who smiles, blinks and hops now and then. He is mounted only while `shown`
+/// holds in a window on screen and the app isn't in the background (as when the display is off), so
+/// out of sight he costs nothing, and holds still under reduced motion.
+pub(crate) fn about_face(
+    shown: impl Fn() -> bool + Copy + 'static,
+    appearance: Signal<AppearanceSettings>,
+    heard: Signal<VoiceLevel>,
+) -> View {
+    let place = about_place();
+    let on_screen = window_on_screen();
+    let art = when(
+        move || on_screen.get() && lifecycle() != Lifecycle::Background && shown(),
+        move || {
+            let told = happy_moves();
+            live_art(
+                place,
+                move |shader| {
+                    // The plain Kumo can't ease into a move, so he keeps the one face.
+                    let told = if shader {
+                        told.get()
+                    } else {
+                        Told::only(SMILING)
+                    };
+                    Input::new(None, told, reduce_motion(), shader)
+                },
+                appearance,
+                (heard, VoiceLevel::default()),
+                || {},
+            )
+        },
+    );
+    let [left, top, width, height] = place.frame;
+    let art = view()
+        .absolute()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .child(art);
+    view().items_center().child(
+        view()
+            .w(px(ABOUT))
+            .h(px(ABOUT))
+            .accessibility_elements_hidden(true)
+            .child(art),
+    )
+}
+
+/// The square About lays Kumo out in, in points.
+const ABOUT: f32 = 160.0;
+
+/// Kumo where [`quiet_place`] puts him in About's square, in a box that reaches past it on every
+/// side: a hop's light would end in a straight edge at the square's.
+fn about_place() -> Place {
+    let [x, floor, unit, perch] = quiet_place(ABOUT).k;
+    let [half, rise, drop] = super::BOX;
+    Place {
+        frame: [
+            x - half * unit,
+            floor - rise * unit,
+            2.0 * half * unit,
+            (rise + drop) * unit,
+        ],
+        k: [half * unit, rise * unit, unit, perch],
+        reach: rise,
+        ..Place::default()
+    }
+}
+
+/// The smile, with an excited reply's two hops and a finished task's one taking turns over it while
+/// there is a shader to draw them.
+fn happy_moves() -> Signal<Told> {
+    let smiling = Told::only(SMILING);
+    let told = signal(smiling);
+    effect(move || {
+        if reduce_motion() || !shaders_available() {
+            told.set(smiling);
+            return;
+        }
+        // The effect owns the task, so it ends when motion is reduced or the mount goes.
+        spawn(async move {
+            loop {
+                timer(BETWEEN_MOVES).await;
+                told.set(Told::only(Facts {
+                    reply_expression: Some(ReplyMood::Excited),
+                    ..SMILING
+                }));
+                timer(EXCITED_FOR).await;
+                told.set(smiling);
+                timer(BETWEEN_MOVES).await;
+                let at = now();
+                told.set(Told {
+                    facts: Facts {
+                        run: Run::Done(at),
+                        ..SMILING
+                    },
+                    then: Some((at + DONE, SMILING)),
+                });
+                timer(DONE).await;
+            }
+        });
+    });
+    told
 }
 
 fn face_box(place: Place, art: impl IntoElement) -> View {

@@ -70,6 +70,15 @@ pub(crate) struct Offer {
     pub(crate) label: Label,
     /// The work area that window is in, where the label has to be to be read.
     pub(crate) area: PhysicalRect,
+    /// The DPI of that window's display.
+    pub(crate) dpi: u32,
+}
+
+impl Offer {
+    /// How many pixels make a point there.
+    pub(crate) fn scale(&self) -> f64 {
+        f64::from(self.dpi) / 96.0
+    }
 }
 
 /// What a look at the seat asks.
@@ -211,7 +220,7 @@ impl<H: Hosts> Perch<H> {
             .candidates
             .sample(Generation::new(carry.stamp), carry.at, now, |point| {
                 let target = seat_target(&hosts.at(point)?, point)?;
-                area = Some(target.work_area);
+                area = Some((target.work_area, target.monitor_dpi));
                 Some(target)
             });
         let before = carry.offer;
@@ -222,12 +231,13 @@ impl<H: Hosts> Perch<H> {
         }
         match sample {
             Sample::Arm(id, w, label) => match hosts.watch(id, w, &self.notices).zip(area) {
-                Some((watch, area)) => {
+                Some((watch, (area, dpi))) => {
                     carry.watch = Some((w, watch));
                     carry.offer = Some(Offer {
                         watch: w,
                         label,
                         area,
+                        dpi,
                     });
                 }
                 None => self.candidates.watch_failed(w),
@@ -240,7 +250,7 @@ impl<H: Hosts> Perch<H> {
             Sample::Same => {}
         }
         if let (Some(offer), Some(area)) = (&mut carry.offer, area) {
-            offer.area = area;
+            (offer.area, offer.dpi) = area;
         }
         carry.offer != before
     }

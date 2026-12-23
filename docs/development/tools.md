@@ -189,20 +189,24 @@ Screen mark coordinates never feed either fingerprint. Explicit ids and the scen
 duplicate and reuse checks still apply; a later change needs a new step id or no written id.
 Only the resulting ordinary v1 record is written, not a new record type.
 
-The local route, gated by `LOCAL_CHAT`, offers compact create and add as `draw`, whatever the
+The local route, gated by `LOCAL_CHAT`, offers compact creation as `draw`, whatever the
 model's context size, and never the full `records` tool. Only a complete compact call from
 a finished round runs. The adapter expands
 one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
-same checked records. Labels match exactly; numbered stages become ordinary steps. Empty lists
-are ignored; when both lists contain items, links win and the result says so. Adding a link
-already in the diagram writes nothing. A text shape merges only with one identical shape label
+same checked records. Labels match exactly; numbered stages become ordinary steps. A new drawing's
+stages start at 1; an addition's may start at any number and go on in order from there. Empty lists
+are ignored; when the links contain items they win, the shapes are never read and the result says
+so. The schema asks for each shape's color and position; the color `default` is none, and the reader
+still takes a shape without either. Adding a link already in the diagram writes nothing. A text shape merges only with one identical shape label
 at the same position.
 
-Links with no matching box names start a new drawing. A lone new box joins the only eligible
-diagram when there is one. Exact matches to live box names must all fit a single same-thread
-diagram from the same local server. If the names span diagrams or leave a tie, the tool explains
-which matched names need clarification. Admission still checks the target set and revisions
-captured by the build; stale targets are refused.
+Links with no matching box names start a new drawing. Additions are only to a diagram whose first
+step was committed by this answer. A lone new box can join its only eligible diagram. Exact box
+names must still fit a single same-thread diagram from the same local server; an earlier match
+that cannot be resolved within this answer is refused before any write. A separate diagram can
+use different names, or reuse names after the user dismisses the conflicting drawing. Ambiguity
+within this answer names the box labels that need clarification. Admission still checks the
+target set and revisions captured by the build; stale targets are refused.
 New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
 New overlays require room without evicting another drawing. Shapes create a separate overlay.
 Compact writes do not release an earlier cloud redraw's original before its successor paints.
@@ -212,8 +216,9 @@ after that drawing was confirmed.
 A refusal can reveal that something is taking up room, not whose drawing it is or what it contains.
 A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
 captured targets. Closing the waiting run or withdrawing its build drops the unexpanded call.
-The offer and active parser do not accept `redraw`. Omission never removes anything, and the model
-is instructed to say it cannot remove existing objects. The dormant replacement planner is
+The offer and active parser do not accept `redraw`. Omission never removes anything. When asked
+to change an earlier drawing, the model must say it cannot and offer a new drawing instead.
+The dormant replacement planner is
 exercised in tests only. Native history pairs the original compact call with its own result.
 Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
 `brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original

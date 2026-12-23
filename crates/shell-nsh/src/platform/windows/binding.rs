@@ -489,6 +489,14 @@ fn dock_parent(life: Life) -> Option<HWND> {
     owned(marker, parent).then_some(parent)
 }
 
+/// Where [`tell`] goes, for another thread.
+pub(super) fn natives() -> Option<Sender<NativeEvent>> {
+    NOTICES
+        .try_with(|notices| notices.get().cloned())
+        .ok()
+        .flatten()
+}
+
 /// Tells the pump `event`, once the root handed over where. A local already torn down, as the
 /// thread ends, means nobody is left to tell.
 pub(super) fn tell(event: NativeEvent) {

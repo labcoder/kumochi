@@ -26,7 +26,7 @@ macro_rules! texts {
 
         impl Text {
             #[cfg(test)]
-            const ALL: [Self; [$($id),*].len()] = [$(Self::$key),*];
+            const ALL: [Self; [$(Self::$key),*].len()] = [$(Self::$key),*];
 
             const fn id(self) -> &'static str {
                 match self {
@@ -552,8 +552,12 @@ texts! {
     AboutVersion => "about-version",
     AboutHelp => "about-help",
     AboutSource => "about-source",
+    AboutLicenses => "about-licenses",
     AboutLicense => "about-license",
     AboutNotices => "about-notices",
+    AboutParakeet => "about-parakeet",
+    AboutPhonon => "about-phonon",
+    AboutSupertonic => "about-supertonic",
     AboutOpenFailed => "about-open-failed",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
@@ -711,6 +715,7 @@ texts! {
     ScreenAccessGranted => "screen-access-granted",
     MarksSkipped => "marks-skipped",
     DrawingReplacementFailed => "error-drawing-replacement-failed",
+    DrawingNotReturned => "error-drawing-not-returned",
     SavedDrawingRejected => "saved-drawing-rejected",
     VoiceRestartRequired => "voice-restart-required",
     VoiceInstalledFailed => "voice-installed-failed",

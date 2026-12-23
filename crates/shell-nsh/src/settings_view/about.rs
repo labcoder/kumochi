@@ -1,17 +1,21 @@
-//! Settings → About: a large Kumo, the name and version, and where to read more.
+//! Settings → About: a large Kumo, the name and version, where to read more, and the licenses.
 
 use std::path::PathBuf;
 
 use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL};
 use kumochi_shell_core::strings::Text;
-use nsh_core::LiveRegion;
+use nsh_base::collapsible;
 use nsh_core::element::{
-    Accessible, IntoElement, ParentElement, Signal, Styled, open_url, px, signal, spawn, view, when,
+    Accessible, Element as _, IntoElement, ParentElement, Signal, Styled, computed, element_ref,
+    open_url, px, reduce_motion, signal, spawn, view, when,
 };
+use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
 use super::super::erase::Screen;
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action};
+use crate::ui::disclosure::trigger;
+use crate::ui::setting::large_text;
 use crate::ui::text::{caption, heading, muted};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
@@ -22,10 +26,20 @@ use crate::words::catalog;
 pub(crate) enum Document {
     License,
     Notices,
+    /// The speech models people can install, each under its own license.
+    Parakeet,
+    Phonon,
+    Supertonic,
 }
 
 impl Document {
-    pub(crate) const ALL: [Self; 2] = [Self::License, Self::Notices];
+    pub(crate) const ALL: [Self; DOCUMENTS.len()] = [
+        Self::License,
+        Self::Notices,
+        Self::Parakeet,
+        Self::Phonon,
+        Self::Supertonic,
+    ];
 
     /// The name the package gives it.
     fn shipped(self) -> &'static str {
@@ -46,6 +60,9 @@ impl Document {
         match self {
             Self::License => 0,
             Self::Notices => 1,
+            Self::Parakeet => 2,
+            Self::Phonon => 3,
+            Self::Supertonic => 4,
         }
     }
 
@@ -53,6 +70,9 @@ impl Document {
         match self {
             Self::License => Text::AboutLicense,
             Self::Notices => Text::AboutNotices,
+            Self::Parakeet => Text::AboutParakeet,
+            Self::Phonon => Text::AboutPhonon,
+            Self::Supertonic => Text::AboutSupertonic,
         }
     }
 }
@@ -60,7 +80,7 @@ impl Document {
 /// What About shows: the documents this build can open, and whether the last one failed to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AboutDisplay {
-    pub(crate) shipped: [bool; 2],
+    pub(crate) shipped: [bool; Document::ALL.len()],
     pub(crate) failed: bool,
 }
 
@@ -72,11 +92,16 @@ impl AboutDisplay {
 
 pub(super) fn content(
     screen: Signal<Screen>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    kumo: impl IntoElement,
     open: impl Fn(Document) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    let label = |text| catalog().get(text);
-    let about = screen.with(|screen| screen.about);
+    let found = computed(move || {
+        let about = screen.with(|screen| screen.about);
+        Document::ALL.map(|document| about.offers(document))
+    });
+    let failed = computed(move || screen.with(|screen| screen.about.failed));
     let link_failed = signal(false);
     let web = move |label: Text, url: &'static str| {
         action(
@@ -94,27 +119,11 @@ pub(super) fn content(
             },
         )
     };
-    let documents = Document::ALL
-        .into_iter()
-        .filter(|document| about.offers(*document))
-        .map(move |document| {
-            let open = open.clone();
-            action(
-                label(document.label()),
-                Kind::Link,
-                || false,
-                move || {
-                    open(document);
-                },
-            )
-        });
     view()
         .items_center()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .pt(px(24.0))
-        // shortcut: Kumo rests here with the plain face; cycle the idle and happy moves once the
-        // Kumo system draws on the GPU (OSC-925).
-        .child(crate::ui::kumo::view::about_face())
+        .child(kumo)
         .child(heading(
             DISPLAY_NAME,
             Size::TextHeading,
@@ -129,17 +138,72 @@ pub(super) fn content(
                 .justify_center()
                 .gap(px(8.0))
                 .child(web(Text::AboutHelp, HELP_URL))
-                .child(web(Text::AboutSource, SOURCE_URL))
-                .children(documents),
+                .child(web(Text::AboutSource, SOURCE_URL)),
         )
+        .child(when(
+            move || visible() && found.get().contains(&true),
+            move || licenses(found.get(), open.clone()),
+        ))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(when(
-                    move || about.failed || link_failed.get(),
+                    move || failed.get() || link_failed.get(),
                     move || caption(strings.get(Text::AboutOpenFailed)),
                 )),
         )
+}
+
+/// The licenses and notices the platform `found`, closed until asked for. Each Settings visit
+/// mounts it again, so it never opens by itself.
+fn licenses(
+    found: [bool; Document::ALL.len()],
+    open_document: impl Fn(Document) + Clone + 'static,
+) -> impl IntoElement {
+    let open = signal(false);
+    let section = element_ref();
+    let links = Document::ALL
+        .into_iter()
+        .zip(found)
+        .filter(|(_, found)| *found)
+        .map(|(document, _)| {
+            let open_document = open_document.clone();
+            action(
+                catalog().get(document.label()),
+                Kind::Link,
+                || false,
+                move || open_document(document),
+            )
+        });
+    // The gap above keeps the line's focus ring in view when the page scrolls to it.
+    view().element_ref(&section).w_full().pt(px(4.0)).child(
+        collapsible()
+            .items_center()
+            .open(open)
+            .content(
+                view()
+                    .items_center()
+                    .text_center()
+                    .pt(px(4.0))
+                    .gap(|| px(if large_text() { 8.0 } else { 0.0 }))
+                    .children(links),
+            )
+            .child(trigger(
+                catalog().get(Text::AboutLicenses),
+                open,
+                move || {
+                    open.update(|open| *open = !*open);
+                    // At large text the list opens below what shows of the page.
+                    if open.get_untracked() {
+                        section.reveal(
+                            RevealOptions::default()
+                                .vertical(ScrollAlignment::Nearest)
+                                .animated(!reduce_motion()),
+                        );
+                    }
+                },
+            )),
+    )
 }
 
 #[cfg(test)]
@@ -161,5 +225,8 @@ mod tests {
         }
         assert_eq!(Document::Notices.shipped(), "third-party.txt");
         assert_eq!(Document::License.shipped(), "LICENSE.txt");
+        assert_eq!(Document::Parakeet.shipped(), "parakeet-license.txt");
+        assert_eq!(Document::Phonon.shipped(), "phonon-license.txt");
+        assert_eq!(Document::Supertonic.shipped(), "supertonic-license.txt");
     }
 }
