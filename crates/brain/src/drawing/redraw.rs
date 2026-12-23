@@ -48,8 +48,7 @@ impl Drawing {
                 .open_call(step.run, &step.call)
                 .is_some_and(|at| self.calls[at].redraw == Some(RedrawPolicy::Cloud))
             || self.queue.iter().any(|job| {
-                matches!(job, Job::Record { run, call, record, .. }
-                    if *run == step.run && call == &step.call && matches!(**record, Record::Step(_)))
+                matches!(job, Job::Record { record, .. } if matches!(**record, Record::Step(_)))
             })
         {
             return;

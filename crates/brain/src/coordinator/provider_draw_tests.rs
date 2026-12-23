@@ -5935,6 +5935,38 @@ fn a_cloud_redraw_with_an_already_queued_step_uses_the_same_write_visual_handoff
 }
 
 #[test]
+fn a_queued_companion_keeps_the_cloud_redraw_visual_handoff() {
+    let scratch = Scratch::new("cloud-redraw-queued-companion");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let old = painted_original(&mut core, &mut store, PREFIX);
+    let steps = [circle_record("s1", 0, 1)];
+    let (_, mut effects) = call(
+        &mut core,
+        "redraw",
+        cloud_overlay("successor", "clear", &steps).as_bytes(),
+    );
+    let (_, companion) = call(
+        &mut core,
+        "companion",
+        cloud_overlay("companion", "keep", &steps).as_bytes(),
+    );
+    effects.extend(companion);
+    let effects = super::settle(&mut core, &mut store, effects);
+    let [new, _] = saved_scene_ids(&store)[..] else {
+        panic!("the successor and its companion are saved");
+    };
+    let retired: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::RetireScenes { scenes, successor } => Some((scenes.as_slice(), *successor)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retired, [([old].as_slice(), Some(new))]);
+}
+
+#[test]
 fn a_local_redraw_does_not_hold_a_public_original_for_first_paint() {
     use crate::drawing::Input as DrawInput;
     use kumochi_protocol::message::ConnectionKind::LocalChat;

@@ -2845,6 +2845,9 @@ the successor clears only originals that still match those pins; a changed or di
 original does not cancel the successor. `StepReady` does not authorize deletion. Before the
 clear is submitted, a shell refusal or Stop clears only the successor. Disconnect forgets
 the hold and deletes neither drawing, including when the first write is still in flight.
+Both drawings can overlap after reconnecting. The extra saved drawing occupies a stage slot,
+so adding a kept drawing can evict another task's drawing. PR 2 (OSC-1906) must prevent that
+extra eviction without deleting either saved drawing.
 Provider failure alone does not clear a saved drawing. A hidden host may not paint until it
 is visible again, so elapsed time alone leaves both drawings saved.
 
@@ -2857,9 +2860,10 @@ A refusal before paint then reports the loss through the existing replacement no
 If the process stops before the old clear commits, recovery may show both.
 
 Four occupied slots, a redraw that fits only when its prior drawings leave, a redraw with another
-step already queued, and a replacement that must retire an unpainted speech-start step still use
-the same-write replacement below. A Stop cut can drop that step's objects while its promised
-speech frames still need the retirement marker, so that redraw also uses the same-write path.
+step already queued (including from a companion call), and a replacement that must retire an
+unpainted speech-start step still use the same-write replacement below. A Stop cut can drop that
+step's objects while its promised speech frames still need the retirement marker, so that redraw
+also uses the same-write path.
 So do local draws, redraws replacing a local drawing, and Claude Code's MCP draws. That preserves
 the visual handoff, speech promise's ordering and full-stage redraws. On those paths, or after
 another write ends the hold, failure before paint can still lose the old drawing. The visual
