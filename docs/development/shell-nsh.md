@@ -2009,7 +2009,8 @@ off). The first two open Settings › Connections through the header's navigatio
 box's own picker, as the plan card's does, in Kumo's chat and in a task.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message a
 newer one replaced before it was sent (`Replaced`) and no recorded cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
-have shown; its delivery line still says Not sent. The cause never offers a resend. A message whose screenshot left
+have shown; its delivery line says Not sent. Not sent and Not delivered go, with their cause, once
+a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
 monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
@@ -2274,7 +2275,8 @@ flowchart LR
   as the conversation.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
-  ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Labels are
+  ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title
+  plates and text paint after the chart's strokes, without changing the layout. Labels are
   sized and broken by `WideMeasure`, whose advances are at least Segoe UI's, so the text the worker
   sets fits its box. The layout runs in the shell, on the diagram's thread and outside the worker's
   deadline, so the whole chart, not each group, is held to 48 nodes and 96 links before it starts,
@@ -2460,9 +2462,16 @@ sequenceDiagram
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why.
-- **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
-  line above the conversation explains why Send can't be pressed. Both are polite live regions;
-  editing clears a refusal, and Send's accessible name carries the offline reason too.
+- **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
+  that a lost hold's words came back while the draft is those words untouched
+  (`Composer::given_back`), so it goes as they are edited, sent or cleared. With Chat open there is
+  no peek, so it says what the peek would. "Press Send again to send it to …" shows in its place
+  while it stands, since it answers a press and says what to do next. Otherwise, while offline, a line above the conversation
+  explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
+  Send's accessible name carries the offline reason too. The unsent item's line beside Restore is
+  one as well. Their texts stay mounted and only change, as a platform announces a changed text,
+  not a new one. What is said of words that came back or wait is announced as it comes up and not
+  again when the box returns to that conversation (`said_once`).
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an

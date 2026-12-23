@@ -150,8 +150,8 @@ pub(crate) fn screen_capturer() -> Result<Box<dyn Capturer>, Failure> {
     }))
 }
 
-/// The bounds and DPI of the last captured display when it still has exactly `bounds` and the
-/// arrangement still maps.
+/// The bounds and DPI of the last captured display when it still has exactly `bounds`, still
+/// maps and isn't mirrored.
 pub(crate) fn display_at(bounds: PhysicalRect) -> Option<(PhysicalRect, u32)> {
     let (id, captured) = (*CAPTURED.lock().ok()?)?;
     if captured != bounds {

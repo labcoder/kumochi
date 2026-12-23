@@ -44,6 +44,34 @@ fn a_chart_keeps_its_boxes_labels_and_arrows() {
     assert!(width > height, "it runs left to right: {width} by {height}");
 }
 
+#[test]
+fn the_group_title_and_its_plate_follow_the_entering_arrow_in_svg() {
+    let svg = drawn("flowchart TB\nsubgraph g [While Kumo answers]\nB[Draw]\nend\nA[Write] --> B");
+    let svg = Document::parse(&svg).unwrap();
+    let title = named(&svg, "text")
+        .into_iter()
+        .find(|node| node.text() == Some("While Kumo answers"))
+        .expect("group title");
+    let plate = title.prev_sibling_element().expect("title plate");
+    assert!(plate.has_tag_name("rect"));
+    assert_eq!(
+        plate.attribute("fill"),
+        Some(format!("#{:06x}", Theme::light().surface.get()).as_str())
+    );
+    assert_eq!(plate.attribute("fill-opacity"), Some("1"));
+    assert_eq!(plate.attribute("stroke"), None);
+    let outline = named(&svg, "rect")
+        .into_iter()
+        .find(|node| node.attribute("fill") == Some("none"))
+        .expect("group frame");
+    let arrow = named(&svg, "polyline")[0];
+    let paint_order: Vec<_> = svg
+        .descendants()
+        .filter(|node| [outline, arrow, plate, title].contains(node))
+        .collect();
+    assert_eq!(paint_order, [outline, arrow, plate, title]);
+}
+
 fn view_box(svg: &Document<'_>) -> [f32; 4] {
     let sides = svg.root_element().attribute("viewBox").expect("a size");
     let sides: Vec<f32> = sides.split(' ').map(|side| side.parse().unwrap()).collect();

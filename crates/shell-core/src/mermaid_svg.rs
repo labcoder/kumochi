@@ -31,32 +31,45 @@ const BASELINE: f32 = 1.165;
 /// diagram, one over a limit, one that draws nothing, and once `cancel` is cancelled.
 pub fn to_svg(source: &str, theme: &Theme, cancel: &Cancel) -> Option<String> {
     let source = Source::try_from(source.to_owned()).ok()?;
-    let items = laid_out(source, theme, cancel)?.resting().ok()?;
-    let (mut body, mut bounds) = (String::new(), None::<Rect>);
+    let layout = laid_out(source, theme, cancel)?;
+    let items = layout.resting().ok()?;
+    let (mut body, mut titles, mut bounds) = (String::new(), String::new(), None::<Rect>);
     for (place, item) in items.iter().filter(|(_, i)| !i.primitives.is_empty()) {
         let at = place.bounds(item.bounds);
         bounds = Some(bounds.map_or(at, |bounds| bounds.union(at)));
-        let Affine(matrix) = place;
-        let matrix = matrix.map(|part| part.to_string()).join(" ");
-        let opacity = item.opacity;
-        write!(
-            body,
-            r#"<g transform="matrix({matrix})" opacity="{opacity}">"#
-        )
-        .ok()?;
-        for prim in item.primitives.iter() {
-            shape(&mut body, prim).ok()?;
+        if let Some(start) = layout.group_title_start(item.handle) {
+            let (frame, title) = item.primitives.split_at(start);
+            paint(&mut body, *place, item.opacity, frame).ok()?;
+            paint(&mut titles, *place, item.opacity, title).ok()?;
+        } else {
+            paint(&mut body, *place, item.opacity, &item.primitives).ok()?;
         }
-        body.push_str("</g>");
     }
     let Rect { origin, size } = bounds?;
     Some(format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" font-family="sans-serif">{body}</svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" font-family="sans-serif">{body}{titles}</svg>"#,
         origin.x - MARGIN,
         origin.y - MARGIN,
         size.x + 2.0 * MARGIN,
         size.y + 2.0 * MARGIN,
     ))
+}
+
+fn paint(
+    out: &mut String,
+    Affine(matrix): Affine,
+    opacity: f32,
+    primitives: &[Prim],
+) -> fmt::Result {
+    let matrix = matrix.map(|part| part.to_string()).join(" ");
+    write!(
+        out,
+        r#"<g transform="matrix({matrix})" opacity="{opacity}">"#
+    )?;
+    for primitive in primitives {
+        shape(out, primitive)?;
+    }
+    out.write_str("</g>")
 }
 
 /// The chart alone in a scene of its own. It asks for no paint cap, which is the GPU painter's: the
