@@ -8,6 +8,7 @@
 
 mod gpu;
 mod phonon;
+mod supertonic;
 #[cfg(test)]
 mod tests;
 
@@ -20,8 +21,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 
-use super::gpu::Resident;
-use super::{LoadEvent, Reports};
+use super::{LoadEvent, Reports, gpu as gpu_voice, supertonic as cpu_voice};
 use kumochi_audio::Resampler;
 use kumochi_protocol::message::{MAX_SEGMENT_SECONDS, SpokenLanguage};
 
@@ -90,7 +90,9 @@ pub(crate) struct Speak {
     pub text: String,
     pub language: SpokenLanguage,
     pub out: mpsc::Sender<TtsEvent>,
-    pub gpu: Option<Arc<Resident>>,
+    pub gpu: Option<Arc<gpu_voice::Resident>>,
+    /// The voice for what Phonon can't speak, or `None` while it isn't ready.
+    pub supertonic: Option<Arc<cpu_voice::Resident>>,
 }
 
 impl Speak {
@@ -322,10 +324,9 @@ impl Owner {
                         }
                     }
                 }
-                Next::Speak(speak) => match &engine {
-                    Some((_, loaded)) => self.speak(loaded, &speak),
-                    None => speak.fail(TtsError::NotLoaded),
-                },
+                Next::Speak(speak) => {
+                    self.speak(engine.as_ref().map(|(_, loaded)| loaded), &speak);
+                }
             }
         }
     }
@@ -378,7 +379,7 @@ impl Owner {
     }
 
     /// Returning drops the stream, which stops and joins Phonon's workers on this thread.
-    fn speak<E: Engine>(&mut self, engine: &E, speak: &Speak) {
+    fn speak<E: Engine>(&mut self, engine: Option<&E>, speak: &Speak) {
         let mine = speak.generation;
         if self.moved(mine) {
             return;
@@ -405,13 +406,22 @@ impl Owner {
             }
             failure
         } else if speak.language != SpokenLanguage::English {
-            // shortcut: Phonon speaks only English; a CPU voice for the others replaces this.
-            Some(TtsError::Language)
-        } else {
+            match &speak.supertonic {
+                Some(voice) => {
+                    let text = crate::voice_gpu::text::spelled(speak.language, &speak.text);
+                    let (runtime, generation) = (self.runtime.clone(), self.generation.clone());
+                    let stream = supertonic::frames(voice, &text, speak, runtime, generation);
+                    self.synthesize(speak, (voice.rate, 1.0), stream)
+                }
+                None => Some(TtsError::Language),
+            }
+        } else if let Some(engine) = engine {
             match engine.stream(&speak.text) {
                 Ok(stream) => self.synthesize(speak, engine.format(), stream),
                 Err(error) => Some(error),
             }
+        } else {
+            Some(TtsError::NotLoaded)
         };
         if let Some(error) = failure {
             self.deliver(&speak.out, mine, failed(speak.segment, error));

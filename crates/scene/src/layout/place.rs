@@ -1,8 +1,11 @@
 //! Canvas extents and presentation transforms, computed only at lifecycle transitions.
-use super::{LayoutState, PrepareError};
+use super::{LayoutState, PrepareError, state::Placed as Object};
 use crate::{
     display::{Item, Prim},
     geom::{Affine, Rect, Vec2},
+    motion::entrance_envelope,
+    record::Enter,
+    state::work,
 };
 
 const CONTENT_PADDING: f32 = 24.0;
@@ -232,19 +235,97 @@ impl LayoutState {
         }
     }
 
+    /// The part of `card`, the card of the whole fit extent at `scale`, that holds what is drawn
+    /// with its pad, and everywhere its ink can reach: a declared canvas sizes the fit, but its
+    /// empty edges get no card.
+    pub(crate) fn drawn_card(&self, card: CardRect, scale: f32) -> CardRect {
+        let drawn = self.content.zip(self.reach);
+        let Some((content, reach)) = drawn.filter(|_| self.declared_canvas) else {
+            return card;
+        };
+        let content = content.union(grown(reach, -CARD_PAD / scale));
+        let (extent, to) = (self.fit_extent(), card.0.max());
+        let before = (content.origin - extent.origin) * scale;
+        let after = (extent.max() - content.max()) * scale;
+        let axis = |from: f32, size: f32, to: f32, before: f32, after: f32| {
+            if before <= 0.0 && after <= 0.0 {
+                return (from, size);
+            }
+            let from = from + before.max(0.0);
+            (from, inside_span(from, to - after.max(0.0)))
+        };
+        let Rect { origin, size } = card.0;
+        let (x, width) = axis(origin.x, size.x, to.x, before.x, after.x);
+        let (y, height) = axis(origin.y, size.y, to.y, before.y, after.y);
+        CardRect(Rect {
+            origin: Vec2::new(x, y),
+            size: Vec2::new(width, height),
+        })
+    }
+
     pub(super) fn grow_content(&mut self) -> Result<(), PrepareError> {
         for object in self
             .objects
             .values()
             .filter(|object| !object.item.primitives.is_empty())
         {
-            let bounds = self
-                .resting_transform(object.item.handle)?
-                .bounds(local_bounds(&object.item)?);
+            let (handle, local) = (object.item.handle, local_bounds(&object.item)?);
+            let bounds = self.resting_transform(handle)?.bounds(local);
+            let ink = object.item.primitives.iter().map(Prim::reach);
+            let ink = grown(local, ink.fold(0.0, f32::max));
+            let ink = self.lineage(handle)?.into_iter().fold(ink, swept);
             self.content = Some(self.content.map_or(bounds, |content| content.union(bounds)));
+            self.reach = Some(self.reach.map_or(ink, |reach| reach.union(ink)));
         }
         Ok(())
     }
+}
+
+fn grown(rect: Rect, by: f32) -> Rect {
+    Rect {
+        origin: rect.origin - Vec2::new(by, by),
+        size: rect.size + Vec2::new(by, by) * 2.0,
+    }
+}
+
+/// Everywhere `ink`, in `object`'s own space, can paint in its parent's: at each size and place
+/// its entrance gives it, then at each pose its tracks and glides do.
+fn swept(ink: Rect, object: &Object) -> Rect {
+    let enter = work::entrance(&object.source).unwrap_or(Enter::None);
+    let (least, most, offset) = entrance_envelope(enter);
+    let pivot = object.item.bounds.center();
+    let ink = [(least, 0.0), (most, 0.0), (most, offset)]
+        .map(|(scale, y)| Affine::pose(scale, 0.0, pivot - pivot * scale + Vec2::new(0.0, y)))
+        .map(|entering| entering.bounds(ink));
+    let ink = ink[0].union(ink[1]).union(ink[2]);
+    let span = |property, axis: usize, rest: f32| {
+        let motion = object.motion.as_ref().and_then(|all| all.get(property));
+        motion.map_or([rest; 2], |all| {
+            [all.min[axis].min(rest), all.max[axis].max(rest)]
+        })
+    };
+    let rest = object.rest;
+    let scales = span("scale", 0, rest.scale);
+    let [from, to] = span("rotate", 0, rest.rotate);
+    // Sampled at least every 15 degrees, with a bulge that keeps each arc inside its samples.
+    let turn = (to - from).min(360.0) / 24.0;
+    let bulge = (turn * 0.5).to_radians().cos().recip();
+    let samples = if turn > 0.0 { 24_u8 } else { 0 };
+    let posed = (0..=samples).fold(None, |posed: Option<Rect>, sample| {
+        let angle = (from + turn * f32::from(sample)).to_radians();
+        let [least, most] = [scales[0], scales[1] * bulge]
+            .map(|scale| Affine::pose(scale, angle, Vec2::default()).bounds(ink));
+        let both = least.union(most);
+        Some(posed.map_or(both, |posed| posed.union(both)))
+    });
+    let posed = posed.unwrap_or(ink);
+    let (x, y) = (span("x", 0, rest.x), span("y", 0, rest.y));
+    let (across, down) = (span("pos", 0, rest.pos.x), span("pos", 1, rest.pos.y));
+    let [low, high] = [0, 1].map(|end| Vec2::new(across[end] + x[end], down[end] + y[end]));
+    object.item.transform.bounds(Rect {
+        origin: posed.origin + low,
+        size: posed.size + (high - low),
+    })
 }
 
 pub(super) fn local_bounds(item: &Item) -> Result<Rect, PrepareError> {

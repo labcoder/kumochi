@@ -138,14 +138,19 @@ fn install_input(
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None, None),
-        [heard, tts, Reports::new().1],
+        (Some(stt), None, None, None),
+        [heard, tts, Reports::new().1, Reports::new().1],
         Arc::<super::voice::HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent, Durable::Absent],
-        [Ok(true); 3],
-        [true, false, false],
+        [
+            Durable::Installed,
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Absent,
+        ],
+        [Ok(true); 4],
+        [true, false, false, false],
         &[],
         true,
     );

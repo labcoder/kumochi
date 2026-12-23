@@ -380,8 +380,8 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// `thread` holds a new line: the default model's in Kumo's conversation, or that older turns
-    /// were left out.
+    /// `thread` holds a new line: the default model's or a stopped task's in Kumo's conversation,
+    /// or that older turns were left out.
     LineNoted {
         /// The conversation it landed in.
         thread: ThreadId,
@@ -1826,11 +1826,18 @@ impl Coordinator {
                         then,
                         Some(
                             crate::dispatch::Then::Created { .. }
-                                | crate::dispatch::Then::IssueDrafted
+                                | crate::dispatch::Then::IssueDrafted(_)
                         )
                     );
                     if refresh {
                         effects.push(Effect::Control(ControlToShell::ThreadsChanged));
+                    }
+                    // A run still going has its page read again as it ends; read sooner, the card
+                    // would stand above live text that came before it.
+                    if let Some(crate::dispatch::Then::IssueDrafted(thread)) = then
+                        && self.current(key.run).is_err()
+                    {
+                        effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
                     }
                     match self.call_committed(&key, then, &mut effects) {
                         Err(Stale) if refresh => {}

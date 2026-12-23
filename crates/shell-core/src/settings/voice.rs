@@ -1,5 +1,7 @@
 use kumochi_protocol::message::{ErrorKey, PartState, SttUnload, UserError, VoiceView};
-use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
+use kumochi_protocol::voice::VoicePart::{
+    self, SpeechInput, SpokenReplies, SpokenRepliesGpu, SpokenRepliesMultilingual,
+};
 
 use super::{Pending, Settings, SettingsOp, Slot, VoiceModels};
 use crate::link::output::Denied;
@@ -33,8 +35,13 @@ impl VoiceIntent {
 
     pub fn label(self) -> Text {
         match (self.part, self.action) {
-            (SpokenReplies | SpokenRepliesGpu, VoiceAction::Install) => Text::SpokenRepliesInstall,
-            (SpokenReplies | SpokenRepliesGpu, VoiceAction::Retry) => Text::SpokenRepliesRetry,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                VoiceAction::Install,
+            ) => Text::SpokenRepliesInstall,
+            (SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual, VoiceAction::Retry) => {
+                Text::SpokenRepliesRetry
+            }
             (SpeechInput, VoiceAction::Install) => Text::VoiceInstallModel,
             (SpeechInput, VoiceAction::Retry) => Text::VoiceRetryModel,
             (_, VoiceAction::Reload) => Text::VoiceLoadModel,
@@ -62,6 +69,7 @@ pub(super) const fn part_index(part: VoicePart) -> usize {
         SpeechInput => 0,
         SpokenReplies => 1,
         SpokenRepliesGpu => 2,
+        SpokenRepliesMultilingual => 3,
     }
 }
 
@@ -284,7 +292,7 @@ impl Settings {
         match part {
             SpeechInput => Some(view.speech_input),
             SpokenReplies => Some(view.spoken_replies),
-            SpokenRepliesGpu => None,
+            SpokenRepliesGpu | SpokenRepliesMultilingual => None,
         }
     }
 
@@ -437,18 +445,23 @@ impl Settings {
                     installed: false, ..
                 }),
             ) => Text::VoiceNotInstalledFailed,
-            (SpokenReplies | SpokenRepliesGpu, None) => Text::SpokenRepliesUnknown,
-            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Verifying)) => {
-                Text::SpokenRepliesVerifying
-            }
-            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Downloading { .. })) => {
-                Text::SpokenRepliesDownloading
-            }
-            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Loading)) => {
-                Text::SpokenRepliesLoading
+            (SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual, None) => {
+                Text::SpokenRepliesUnknown
             }
             (
-                SpokenReplies | SpokenRepliesGpu,
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                Some(PartState::Verifying),
+            ) => Text::SpokenRepliesVerifying,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                Some(PartState::Downloading { .. }),
+            ) => Text::SpokenRepliesDownloading,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                Some(PartState::Loading),
+            ) => Text::SpokenRepliesLoading,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
                 Some(
                     PartState::Unavailable
                     | PartState::Failed {
@@ -458,13 +471,13 @@ impl Settings {
                 ),
             ) => Text::SpokenRepliesRestartRequired,
             (
-                SpokenReplies | SpokenRepliesGpu,
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
                 Some(PartState::Failed {
                     installed: true, ..
                 }),
             ) => Text::SpokenRepliesInstalledFailed,
             (
-                SpokenReplies | SpokenRepliesGpu,
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
                 Some(PartState::Failed {
                     installed: false, ..
                 }),

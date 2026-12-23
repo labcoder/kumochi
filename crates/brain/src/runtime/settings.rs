@@ -133,15 +133,7 @@ impl Brain {
     }
 
     pub(super) fn hold_consent_pending(&self) -> bool {
-        let activates_talk_back = |write| {
-            matches!(
-                write,
-                VoiceWrite::Activate {
-                    part: VoicePart::SpokenReplies,
-                    ..
-                }
-            ) && self.config.implicit_talk_back()
-        };
+        let activates_talk_back = |write| matches!(write, VoiceWrite::Activate { part, .. } if self.config.turns_on_talk_back(part));
         self.config_write.as_ref().is_some_and(|write| {
             write
                 .op
@@ -586,11 +578,8 @@ impl Brain {
                 let show_screen = self.config.view().show_screen;
                 let first_spoken_install = matches!(
                     voice,
-                    Some(VoiceWrite::Activate {
-                        part: VoicePart::SpokenReplies,
-                        ..
-                    })
-                ) && self.config.implicit_talk_back();
+                    Some(VoiceWrite::Activate { part, .. }) if self.config.turns_on_talk_back(part)
+                );
                 let model_before = self.config.view().default_model.clone();
                 self.config.commit(pending);
                 if let Some(choice) = noted_default(

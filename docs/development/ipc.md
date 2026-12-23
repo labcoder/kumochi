@@ -191,10 +191,13 @@ The default 10-second startup and 2-second final-PCM drain bounds can be shorten
 connection's tuning. Expiry is terminal but never releases an unconfirmed device owner.
 
 `EventsChanged { thread }` (data tag 24) says a thread's stored events changed with no run frame,
-such as a held turn's picture marked sent, or that a stored turn tied a task to its local model. The
+such as a held turn's picture marked sent, a stored turn that tied a task to its local model, an
+issue draft whose run is already over, or Kumo's note that a task was stopped. The
 brain sends a picture's only on the hold's own connection, after queuing the write, so any page read
 that follows it waits for that write attempt to finish, which doesn't prove it succeeded. It sends a
-tied task's once the turn is stored. The shell gives it to both the panel and the chat; each rereads
+tied task's, a draft's and a note's once it is stored. A draft whose run goes on is read when that run
+ends, so its card never shows above live text that came before it. The shell gives it to both the panel
+and the chat; each rereads
 its newest page only if that thread is open, replacing
 its cached rows so older ones reload through pagination, or, where a window holds rows already read,
 updating them page by page and dropping any the store took away, and the frame's credit comes back once.

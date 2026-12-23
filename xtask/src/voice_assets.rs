@@ -136,10 +136,10 @@ fn link(
     bins: &[PathBuf],
 ) -> Result<Vec<PathBuf>> {
     let mut plan = Vec::new();
-    // The dormant GPU part has no S5 copy, and its natives come out of its own archive.
+    // The dormant parts have no S5 copy, and the GPU part's natives come out of its own archive.
     for file in MODEL_FILES
         .iter()
-        .filter(|file| file.part != VoicePart::SpokenRepliesGpu)
+        .filter(|file| matches!(file.part, VoicePart::SpeechInput | VoicePart::SpokenReplies))
     {
         let source = models.join(s5_path(file)?);
         verify(&source, file.bytes, file.sha256)?;
@@ -352,7 +352,7 @@ mod tests {
     fn every_manifest_file_has_exactly_one_s5_path() {
         let linked = MODEL_FILES
             .iter()
-            .filter(|file| file.part != VoicePart::SpokenRepliesGpu)
+            .filter(|file| matches!(file.part, VoicePart::SpeechInput | VoicePart::SpokenReplies))
             .collect::<Vec<_>>();
         for file in &linked {
             let matches = S5_LAYOUT

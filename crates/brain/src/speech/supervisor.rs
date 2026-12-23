@@ -3,19 +3,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kumochi_protocol::message::MAX_TRANSCRIPT_BYTES;
+use kumochi_protocol::message::{MAX_TRANSCRIPT_BYTES, SpokenLanguage};
 use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::wire::{
     MAX_PCM_BYTES, MAX_SPOKEN_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
-    VoiceLanguage, check_audio, check_speech, check_text,
+    check_audio, check_speech, check_text,
 };
 use crate::platform::Job;
 use crate::supervise::{self, Completion, Dispatch, Exit, Generation, Handle, Kind, Retirement};
 
 /// The speech worker's kind for the shared supervisor.
-pub(super) struct Speech;
+pub(crate) struct Speech;
 
 impl Kind for Speech {
     const ARG: &'static str = crate::SPEECH_WORKER;
@@ -68,6 +68,18 @@ impl SpeechSupervisor {
         Self::with_deadlines(exe, jobs, DEADLINES)
     }
 
+    /// Starts the worker in `limit`, a job of its own nested in `jobs`.
+    pub(crate) fn start_owned(
+        exe: PathBuf,
+        jobs: Arc<Job>,
+        limit: Arc<Job>,
+    ) -> io::Result<SpeechHandle> {
+        Ok(SpeechHandle {
+            inner: supervise::start_with_limit::<Speech>(exe, jobs, None, Some(limit))?,
+            deadlines: DEADLINES,
+        })
+    }
+
     #[cfg(speech_leaf_fixture)]
     pub(crate) fn start_once(exe: PathBuf, job: Arc<Job>) -> io::Result<SpeechHandle> {
         Ok(SpeechHandle {
@@ -101,6 +113,14 @@ pub struct SpeechHandle {
 }
 
 impl SpeechHandle {
+    /// A handle whose requests the test answers.
+    #[cfg(test)]
+    pub(crate) fn detached() -> (Self, supervise::Played<Speech>) {
+        let (inner, requests) = supervise::detached();
+        let deadlines = DEADLINES;
+        (Self { inner, deadlines }, requests)
+    }
+
     /// Stages the natives from `natives` and loads Parakeet from `models`, replacing any model.
     /// Returns the generation of the worker that holds the model, which its loss names.
     ///
@@ -184,39 +204,41 @@ impl SpeechHandle {
         )
     }
 
-    /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked before anything is
-    /// sent. Dropping this doesn't stop a synthesis that began; the next request waits for it.
+    /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked, and the request
+    /// submitted, before this returns. Dropping the future doesn't stop a synthesis that began; the
+    /// next request waits for it.
     ///
     /// # Errors
     /// Returns `WorkerLost`, `ExitUnconfirmed`, `NotLoaded`, or the native failure, which is
     /// `Input` for text that's empty, too long or holds a NUL.
-    pub async fn speak(
+    pub fn speak(
         &self,
         text: String,
-        language: VoiceLanguage,
-    ) -> Result<(u32, Vec<i16>), SpeechError> {
-        check_text(&text)?;
+        language: SpokenLanguage,
+    ) -> impl Future<Output = Result<(u32, Vec<i16>), SpeechError>> + '_ {
         let until = Instant::now() + self.deadlines.speak;
-        match self
-            .send(SpeechRequest::Speak { text, language }, until)
-            .await?
-            .0
-        {
-            SpeechReply::Spoken { rate, pcm } => {
-                let (samples, odd) = pcm.as_chunks::<2>();
-                check_speech(rate, samples.len())?;
-                if !odd.is_empty() {
-                    return Err(SpeechError::Native(NativeError::Synthesis));
+        let submitted = check_text(&text).map(|()| {
+            self.inner
+                .submit(SpeechRequest::Speak { text, language }, until)
+        });
+        async move {
+            match submitted?.await.map_err(SpeechError::from)?.0 {
+                SpeechReply::Spoken { rate, pcm } => {
+                    let (samples, odd) = pcm.as_chunks::<2>();
+                    check_speech(rate, samples.len())?;
+                    if !odd.is_empty() {
+                        return Err(SpeechError::Native(NativeError::Synthesis));
+                    }
+                    Ok((
+                        rate,
+                        samples
+                            .iter()
+                            .map(|sample| i16::from_le_bytes(*sample))
+                            .collect(),
+                    ))
                 }
-                Ok((
-                    rate,
-                    samples
-                        .iter()
-                        .map(|sample| i16::from_le_bytes(*sample))
-                        .collect(),
-                ))
+                other => Err(refusal(&other)),
             }
-            other => Err(refusal(&other)),
         }
     }
 
@@ -272,6 +294,10 @@ impl SpeechHandle {
     /// generation that ended.
     pub fn lost(&self) -> broadcast::Receiver<Generation> {
         self.inner.lost()
+    }
+
+    pub(crate) fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        self.inner.ended()
     }
 
     pub(crate) fn exits(&self) -> broadcast::Receiver<Exit> {
