@@ -11,7 +11,10 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetShellWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GW_ENABLEDPOPUP, GetClassNameW, GetShellWindow, GetWindow,
+};
 use windows::core::PWSTR;
 
 pub(super) fn event_clock() -> u32 {
@@ -38,6 +41,21 @@ pub(super) fn taskbar(window: HWND) -> bool {
     ]
     .iter()
     .any(|name| name.encode_utf16().eq(class.iter().copied()))
+}
+
+/// Whether a dialog over `panel` keeps input from it.
+pub(super) fn blocked(panel: HWND) -> bool {
+    // SAFETY: a plain query of a window's state.
+    !unsafe { IsWindowEnabled(panel) }.as_bool()
+}
+
+/// The window that takes input for `panel`: the dialog open over it, or itself.
+pub(super) fn unblocked(panel: HWND) -> HWND {
+    if !blocked(panel) {
+        return panel;
+    }
+    // SAFETY: a plain query of the windows `panel` owns.
+    unsafe { GetWindow(panel, GW_ENABLEDPOPUP) }.unwrap_or(panel)
 }
 
 pub(super) fn owns(panel: HWND, front: HWND) -> Option<bool> {

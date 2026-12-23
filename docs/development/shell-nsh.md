@@ -3421,6 +3421,15 @@ can take foreground before it requests the context menu, so the adapter distingu
 from a switch to another app. When Chat owns the menu, Escape dismisses the menu and leaves
 the field in front. A click into another app still closes the panel.
 
+Nor is a front Windows gives away itself. The file window downloads an online-only file before it
+answers, and Windows shows that download in a window of Kumochi's process that no window owns. As it
+goes, about a second after a finished download's answer or with the file window still open after a
+stopped or failed one, Windows puts another app in front. So the Windows adapter keeps Kumochi's window
+last in front while a dialog blocked the panel (`Continuity::dialog`). If another app is in front once
+that window has gone, the panel, or the dialog still open over it, takes the front back, once. An app
+the user switches to while the window is up is a departure and closes the panel, so a download that
+never ends can't hold it.
+
 `presence::wanted::Surfaces` issues one opening ticket and distinguishes a request, a confirmed
 show and a confirmed activation. The native panel starts no work until a dock is placed.
 Native requests and their replies carry that ticket. Callbacks from the mounted field belong
@@ -4676,6 +4685,10 @@ while it waits. Quitting doesn't wait for the thread. The picked file isn't adde
 only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
+
+The file window fetches an online-only file itself and answers only once its content is on the
+device; a stopped or failed download returns to the file window with no path. `picked::open`'s refusal
+of a file that isn't here is for one that changed since, or that a system hands over unfetched.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
