@@ -169,16 +169,22 @@ pub fn draw_in_worker(
             Ok(child) => child,
             Err(error) => {
                 worker.slot.free();
-                if stop.left().is_none() {
-                    return Err(stop.stopped());
-                }
-                tracing::warn!(kind = ?error.kind(), "the drawing worker didn't start");
-                return Err(DrawError::Unavailable);
+                return Err(unstarted(&error, &stop));
             }
         };
     let drawn = exchange(stdin, stdout, &end, svg.source(), fit, &stop);
     retire(worker.slot, end);
     drawn
+}
+
+/// Why a start failed: `stop`, only when it gave up waiting. A failure of its own stays one however
+/// late it comes, since a drawing that ran out of time is tried again.
+fn unstarted(error: &io::Error, stop: &Stop) -> DrawError {
+    if error.kind() == io::ErrorKind::Interrupted && stop.left().is_none() {
+        return stop.stopped();
+    }
+    tracing::warn!(kind = ?error.kind(), "the drawing worker didn't start");
+    DrawError::Unavailable
 }
 
 /// Starts a real worker in `worker` and sends it nothing, so it waits on its first read until it's
@@ -224,7 +230,7 @@ impl Exit for contained::Ender {
 }
 
 /// Sends `svg` and reads its picture, which counts only once the worker has exited by itself, with
-/// success, before `stop`.
+/// success, before `stop`. A whole refusal counts even if the worker then lingers.
 fn exchange(
     stdin: impl Write + Send,
     stdout: impl Read,
@@ -250,16 +256,17 @@ fn exchange(
         if !end.ended_within(left.min(LOOK)) {
             continue;
         }
-        if stop.left().is_none() {
-            break;
+        if !end.succeeded() {
+            return Err(DrawError::Lost);
         }
-        return if end.succeeded() {
-            reply.map_err(DrawError::from)
-        } else {
-            Err(DrawError::Lost)
-        };
+        if stop.left().is_some() {
+            return reply.map_err(DrawError::from);
+        }
     }
-    Err(stop.stopped())
+    match reply {
+        Err(refusal) if !stop.cancel.cancelled() => Err(refusal.into()),
+        _ => Err(stop.stopped()),
+    }
 }
 
 /// Ends the worker if it still runs, and frees `slot` once its process has exited: now, or from a

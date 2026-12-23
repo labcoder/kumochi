@@ -1,25 +1,29 @@
 //! The line that says a model on this computer took a turn its cloud model couldn't, and why.
 
-use kumochi_protocol::message::{
-    ConnectionKind, EventId, FallbackReason, ModelName, PageEventKind, RunId,
-};
+use kumochi_protocol::message::{ConnectionKind, EventId, FallbackReason, PageEventKind};
 
 use super::Threads;
 use crate::strings::{Strings, Text};
 
-/// What stopped `from`, then the `model` the turn moved to, whether or not it got to answer: the
-/// person may have stopped it first. The brain stores one reason for several causes, so a sentence
-/// has to be true of them all. A reason `from` has no sentence of its own for reads as it not
-/// having been available, which is true of every one.
+/// The line of a `FellBack` event, and none for any other: what stopped `from`, then the `model` the
+/// turn moved to, whether or not it got to answer, since the person may have stopped it first. The
+/// brain stores one reason for several causes, so a sentence has to be true of them all. A reason
+/// `from` has no sentence of its own for reads as it not having been available, which is true of
+/// every one. A turn that went without its screenshot says so, whether or not the cloud model had it.
 #[must_use]
-pub fn fell_back_line(
-    strings: &Strings,
-    why: FallbackReason,
-    from: ConnectionKind,
-    model: &ModelName,
-) -> String {
+pub fn fell_back_line(strings: &Strings, kind: &PageEventKind) -> Option<String> {
+    let PageEventKind::FellBack {
+        why,
+        from,
+        model,
+        without_screen,
+    } = kind
+    else {
+        return None;
+    };
+    let from = *from;
     let named = |text| strings.with_provider(text, provider(from));
-    let why = match (why, from) {
+    let why = match (*why, from) {
         (FallbackReason::SignedOut, ConnectionKind::ChatGpt) => {
             strings.get(Text::FellBackSignInUnusable)
         }
@@ -46,7 +50,12 @@ pub fn fell_back_line(
         (FallbackReason::NotWorking, _) => named(Text::FellBackNotWorking),
         _ => named(Text::FellBackUnavailable),
     };
-    strings.fell_back(&why, model.as_str())
+    let text = if *without_screen {
+        Text::ChatFellBackNoScreen
+    } else {
+        Text::ChatFellBack
+    };
+    Some(strings.fell_back(text, &why, model.as_str()))
 }
 
 const fn provider(connection: ConnectionKind) -> Text {
@@ -65,14 +74,8 @@ impl Threads {
         let run = (self.events.iter())
             .find(|kept| kept.id == event)
             .and_then(|kept| kept.run);
-        run.is_some_and(|run| self.moved(run))
-    }
-
-    /// Whether the history says the model on this computer took `run` instead of its cloud model.
-    #[must_use]
-    pub fn moved(&self, run: RunId) -> bool {
-        (self.events.iter()).any(|kept| {
-            kept.run == Some(run) && matches!(kept.kind, PageEventKind::FellBack { .. })
-        })
+        run.is_some()
+            && (self.events.iter())
+                .any(|kept| kept.run == run && matches!(kept.kind, PageEventKind::FellBack { .. }))
     }
 }

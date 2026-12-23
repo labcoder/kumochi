@@ -1183,7 +1183,7 @@ impl Shell {
         let next = match wait {
             Wait::Until(at) if now >= at => Wait::Slow,
             Wait::Until(_) | Wait::Slow => return,
-            _ if m.threads.moved(run) => Wait::Until(due),
+            _ if m.runs.answering_locally().is_some() => Wait::Until(due),
             Wait::Cloud => return,
             Wait::Unread(default) => match m.sent_here(live.thread, default) {
                 Some(true) => Wait::Until(due),
@@ -1467,6 +1467,9 @@ impl Shell {
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
+            }
+            LinkEvent::MovedToLocal { run, model, .. } => {
+                m.runs.moved_to_local(*run, model.clone());
             }
             LinkEvent::LinkPreview {
                 generation,

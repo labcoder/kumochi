@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use kumochi_protocol::constants::CONFIG_FILE;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    ConnectionKind, DataToBrain, ErrorKey, LocalModelId, Phase, RunId, ScreenChoice, ThreadId,
+    ConnectionKind, DataToBrain, ErrorKey, LocalModelId, Phase, RepeatHow, RunId, ScreenChoice,
+    ThreadId,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -20,7 +21,7 @@ use crate::connections::local::tests::read_request;
 use crate::coordinator::{Availability, EraseKey, Input};
 use crate::runtime::account::Event;
 use crate::runtime::{Brain, Ended};
-use crate::store::Store;
+use crate::store::{Failure, RunEnd, Store};
 use crate::tap::Tap;
 use crate::test_support::{self, Scratch};
 
@@ -328,11 +329,17 @@ async fn checked(brain: &mut Brain) {
 
 /// Sends `text` as turn `turn` of the task and runs `brain` until its answer is stored.
 async fn answered(brain: &mut Brain, scratch: &Scratch, turn: u32, text: &str) {
-    brain.offline(Input::Turn {
+    let turn = Input::Turn {
         turn,
         thread: Some(TASK),
         text: text.into(),
-    });
+    };
+    taken(brain, scratch, turn).await;
+}
+
+/// Runs `brain` until the turn `input` sends has its answer stored.
+async fn taken(brain: &mut Brain, scratch: &Scratch, input: Input) {
+    brain.offline(input);
     let done = count(scratch, "SELECT count(*) FROM runs WHERE state = 'done'");
     timeout(PATIENCE, async {
         while count(scratch, "SELECT count(*) FROM runs WHERE state = 'done'") == done {
@@ -904,6 +911,43 @@ async fn the_saved_server_is_the_default_only_with_no_account() {
         assert_eq!(brain.default_choice(), expected, "{signed_in}");
         brain.close().await;
     }
+}
+
+/// A message a cloud model may have read, such as one that ended in a gateway's page, never moves by
+/// itself. With the model on this computer as the default, asking again sends it there.
+#[tokio::test]
+async fn a_message_that_never_moved_is_asked_again_on_this_computer_by_the_person() {
+    let scratch = Scratch::new("local-turn-again");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    let (main, event) = {
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recover");
+        let main = store.main_thread().expect("main");
+        store
+            .begin_turn(main, None, RunId(1), "what the gateway got")
+            .expect("turn");
+        let end = RunEnd::Failed(Failure::Engine);
+        store.end_run(main, RunId(1), &[], end).expect("ended");
+        let (rows, _) = store.pages().events_page(main, None, 1).expect("page");
+        (main, rows[0].id)
+    };
+    let (mut brain, asked) = on_ollama(&scratch, 4_096).await;
+    let again = Input::Repeat {
+        turn: 1,
+        thread: main,
+        event,
+        how: RepeatHow::AskAgain,
+        working: None,
+        sent_on: None,
+    };
+    taken(&mut brain, &scratch, again).await;
+    let sent = turns(&asked);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("what the gateway got"));
+    let local = "SELECT count(*) FROM runs WHERE id = 2 AND repeats IS NOT NULL
+        AND local_tag IS NOT NULL AND cloud = 0";
+    assert_eq!(count(&scratch, local), 1);
+    brain.close().await;
 }
 
 /// Kumo's chat and a new task, neither with a choice of its own, are answered by the local model
