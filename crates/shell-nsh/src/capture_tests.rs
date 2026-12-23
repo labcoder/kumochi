@@ -106,7 +106,7 @@ fn excluding(shell: &mut Shell, base: u64, now: Instant) -> Vec<Out> {
     let snapshots = asks(shell);
     assert_eq!(
         ops(&snapshots).len(),
-        7,
+        8,
         "every window slot's snapshot; the drawing slot's is answered in place"
     );
     read(shell, snapshots, base, now);

@@ -1,4 +1,4 @@
-//! The capture exclusion's windows on the UI thread: the dock, proxy, panel and pop-out, each
+//! The capture exclusion's windows on the UI thread: the dock, proxy, panel, pop-out and Kumo, each
 //! read at every ask with its destruction witness, and the affinity each receipt read, kept here
 //! under the serial the engine holds. Every other slot has no window in this shell.
 
@@ -14,7 +14,13 @@ use super::dock::PROXY;
 use crate::platform::capture::{Held, Op, Reply};
 
 /// The slots with windows here, in the order `HELD` keeps their receipts.
-const SLOTS: [Slot; 4] = [Slot::Dock, Slot::Proxy, Slot::Text, Slot::Threads];
+const SLOTS: [Slot; 5] = [
+    Slot::Dock,
+    Slot::Proxy,
+    Slot::Text,
+    Slot::Threads,
+    Slot::Kumo,
+];
 
 thread_local! {
     /// Each window's receipt: its serial and the affinity it read.
@@ -30,6 +36,7 @@ fn window(slot: Slot) -> Option<(HWND, Rc<Cell<bool>>)> {
         Slot::Proxy => PROXY.with_borrow(Clone::clone),
         Slot::Text => binding::witnessed(Kind::Panel),
         Slot::Threads => binding::witnessed(Kind::Window),
+        Slot::Kumo => binding::witnessed(Kind::Kumo),
         Slot::Status | Slot::Settings | Slot::Drawing | Slot::Onboarding => None,
     }
 }

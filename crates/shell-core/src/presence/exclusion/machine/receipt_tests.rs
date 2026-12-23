@@ -115,6 +115,7 @@ fn an_exclude_unanswered_at_the_bound_restores_every_receipt_held() {
                 Slot::Settings,
                 Slot::Drawing,
                 Slot::Onboarding,
+                Slot::Kumo,
             ]
         ),
         "the unanswered exclude and the ones never asked hold receipts too"
@@ -507,7 +508,7 @@ struct Recorder {
     snapshot_fails: Option<Slot>,
     exclude_fails: Option<Slot>,
     restore_fails: Vec<Slot>,
-    gone: [Rc<Cell<bool>>; 8],
+    gone: [Rc<Cell<bool>>; 9],
 }
 
 impl Recorder {
@@ -566,16 +567,16 @@ fn the_driver_acquires_and_cleans_up_with_the_same_calls_in_the_same_order() {
     assert!(owner.live(key.generation()), "a clean acquire is granted");
     assert_eq!(
         surfaces.take(),
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 X6 X7"
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 X7 X8"
     );
     assert_eq!(owner.cleanup(&mut surfaces), Ok(()));
-    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7");
+    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7 R8");
     assert_eq!(owner.stand(), Stand::Idle);
 }
 
 #[test]
 fn the_driver_stops_at_a_failed_snapshot_and_rolls_back_a_failed_exclude() {
-    const SNAPSHOT_FAILS: [&str; 8] = [
+    const SNAPSHOT_FAILS: [&str; 9] = [
         "S0",
         "S0 S1",
         "S0 S1 S2",
@@ -584,16 +585,18 @@ fn the_driver_stops_at_a_failed_snapshot_and_rolls_back_a_failed_exclude() {
         "S0 S1 S2 S3 S4 S5",
         "S0 S1 S2 S3 S4 S5 S6",
         "S0 S1 S2 S3 S4 S5 S6 S7",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8",
     ];
-    const EXCLUDE_FAILS: [&str; 8] = [
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 X6 R0 R1 R2 R3 R4 R5 R6 R7",
-        "S0 S1 S2 S3 S4 S5 S6 S7 X0 X1 X2 X3 X4 X5 X6 X7 R0 R1 R2 R3 R4 R5 R6 R7",
+    const EXCLUDE_FAILS: [&str; 9] = [
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 X7 R0 R1 R2 R3 R4 R5 R6 R7 R8",
+        "S0 S1 S2 S3 S4 S5 S6 S7 S8 X0 X1 X2 X3 X4 X5 X6 X7 X8 R0 R1 R2 R3 R4 R5 R6 R7 R8",
     ];
     for (slot, (snapshot, exclude)) in SLOTS
         .into_iter()
@@ -637,7 +640,7 @@ fn the_driver_keeps_a_failed_restore_as_debt_and_retries_only_it() {
     surfaces.take();
     surfaces.restore_fails = vec![Slot::Proxy, Slot::Drawing];
     assert_eq!(owner.cleanup(&mut surfaces), Err(Error::Surface));
-    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7");
+    assert_eq!(surfaces.take(), "R0 R1 R2 R3 R4 R5 R6 R7 R8");
     assert_eq!(owner.stand(), Stand::Debt);
     assert_eq!(
         owner.acquire(10, TURN, Instant::now(), &mut surfaces),
@@ -672,6 +675,6 @@ fn the_driver_covers_a_reopened_slot_and_settles_a_gone_receipt_without_a_restor
     );
     // The synchronous machine also restored the gone receipt here; both adapters answered that
     // call before any native call, so the core settles it instead.
-    assert_eq!(surfaces.take(), "S6 R0 R1 R2 R3 R4 R5 R7");
+    assert_eq!(surfaces.take(), "S6 R0 R1 R2 R3 R4 R5 R7 R8");
     assert_eq!(owner.stand(), Stand::Idle);
 }
