@@ -15,8 +15,8 @@ use nsh_core::desktop::{WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
     Accessible, FontWeight, IntoElement, Memo, ParentElement, Signal, Styled, View, cleanup,
-    computed, effect, native, next_frame, point, px, run_on_main_thread, signal, size, spawn, text,
-    untracked, view, when,
+    computed, effect, native, next_frame, point, px, relative, run_on_main_thread, signal, size,
+    spawn, text, untracked, view, when,
 };
 use nsh_core::shader::Shader;
 
@@ -360,7 +360,7 @@ fn label(
 /// `name` on its own ground, in the middle of its row.
 fn row(name: nsh_core::element::Text) -> View {
     let ground = view()
-        .max_w_full()
+        .max_w(relative(1.0))
         .px(px(12.0))
         .py(px(5.0))
         .rounded(px(8.0))

@@ -370,6 +370,8 @@ impl fmt::Debug for NativeEvent {
             Self::Pointer(_) => "Pointer",
             Self::GrabKumo(..) => "GrabKumo",
             Self::Pull(..) => "Pull",
+            Self::KumoOffer(..) => "KumoOffer",
+            Self::Perched(_) => "Perched",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
             Self::Front(..) => "Front",

@@ -11,7 +11,7 @@ use kumochi_shell_core::platform::host::{self, HostFacts, HostId, HostWatch, Rea
 use kumochi_shell_core::presence::kumo::Body;
 use nsh_core::time::now;
 
-use super::perch::{Hosts, Look, Notices, Offer, Perch};
+use super::perch::{Hosts, Look, Notices, Perch};
 use super::pointer::PullInput;
 use super::{DockGeometry, NativeEvent};
 use crate::platform::{Dock as _, Os};
