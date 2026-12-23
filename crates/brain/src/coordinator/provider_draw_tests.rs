@@ -5523,6 +5523,63 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
 /// reason, and its round still ends with the stopped result for the model, whether the shell's
 /// failure lands before or after the provider finishes the arguments.
 #[test]
+fn a_cloud_replacement_refused_before_first_paint_keeps_the_original_saved_diagram() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-late-refusal");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let original = format!("{PREFIX}{END}");
+    let (dispatch, effects) = call(&mut core, "original", original.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    drain(&mut core, &mut store, effects);
+    assert_prefix(&store, &["s1"]);
+    let old = store.drawing_scenes().expect("original is durable").scenes[0].scene;
+    core.handle(Input::Drawing(DrawInput::StepShown {
+        run: R,
+        scene: old,
+        index: 0,
+    }))
+    .expect("first drawing painted");
+
+    let successor = format!("{}{END}", PREFIX.replace("diagram", "successor"));
+    let (dispatch, effects) = call(&mut core, "replacement", successor.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    let effects = drain(&mut core, &mut store, effects);
+    let new = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Data(DataToShell::SceneBegin { scene, .. }) => Some(*scene),
+            _ => None,
+        })
+        .expect("a distinct successor reached the shell");
+    assert_ne!(new, old);
+
+    for effect in core
+        .handle(Input::Drawing(DrawInput::SceneFailed { scene: new }))
+        .expect("shell refused before first paint")
+    {
+        if let Effect::Store(StoreOp::ClearScenes { scenes }) = effect {
+            store
+                .clear_scenes(&scenes)
+                .expect("persist the refusal clear");
+        }
+    }
+    let ids: Vec<_> = store
+        .drawing_scenes()
+        .expect("read durable recovery")
+        .scenes
+        .iter()
+        .map(|scene| scene.scene)
+        .collect();
+    assert_eq!(
+        ids,
+        [old],
+        "the refused successor must not cost the prior drawing"
+    );
+}
+
+#[test]
 fn a_shell_preparation_failure_mid_stream_logs_its_reason_and_keeps_the_run() {
     use kumochi_protocol::message::SceneFailure;
 
