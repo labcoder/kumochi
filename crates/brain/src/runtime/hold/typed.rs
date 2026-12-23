@@ -446,7 +446,7 @@ impl Brain {
     }
 
     /// After the read and again at hand-over: a stop or lapse meanwhile, the offer and gate again,
-    /// the read choice as the offer's own, and its sign-in.
+    /// the read choice as the offer's own and the one its words were sent on to, and its sign-in.
     fn typed_recipient(
         &self,
         typed: &TypedTurn,
@@ -466,7 +466,11 @@ impl Brain {
                 .is_some_and(|choice| choice.connection == *connection && choice.model == *slug),
             _ => false,
         };
-        if !offered {
+        let sent_on = typed.sent_on.as_ref().is_none_or(|to| {
+            choice
+                .is_some_and(|choice| choice.connection == to.connection && choice.model == to.slug)
+        });
+        if !offered || !sent_on {
             return Err(NoScreen::OtherModel);
         }
         self.coordinator
