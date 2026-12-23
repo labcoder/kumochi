@@ -1,16 +1,25 @@
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::windows::io::AsRawHandle as _;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::CloudFilters::{
+    CF_CONVERT_FLAG_DEHYDRATE, CF_CONVERT_FLAG_MARK_IN_SYNC, CF_CONVERT_FLAG_NONE,
+    CF_CONVERT_FLAGS, CF_HYDRATION_POLICY, CF_HYDRATION_POLICY_FULL,
+    CF_HYDRATION_POLICY_MODIFIER_NONE, CF_POPULATION_POLICY, CF_POPULATION_POLICY_ALWAYS_FULL,
+    CF_POPULATION_POLICY_MODIFIER_NONE, CF_REGISTER_FLAG_NONE, CF_SYNC_POLICIES,
+    CF_SYNC_REGISTRATION, CfConvertToPlaceholder, CfRegisterSyncRoot, CfUnregisterSyncRoot,
+};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAG_BACKUP_SEMANTICS,
     SetFileAttributesW,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, w};
 
 use super::{cancel, check, open, options, refuse, unread};
 use crate::attach::{SealError, Unread};
@@ -157,31 +166,105 @@ fn a_blocked_read_is_cancelled() {
     drop(writer);
 }
 
-/// Run by hand in a cloud-synced folder, with two files holding `abc`: `SYNCED_HERE` names one
-/// whose content is on the device, and `SYNCED_AWAY` one that is online only.
+/// A folder Windows syncs for a provider that never connects, so nothing could fetch a file's
+/// content. Dropping it ends the sync and takes the files out of it.
+struct Synced(scratch::Scratch);
+
+impl Synced {
+    fn new(dir: scratch::Scratch) -> Self {
+        let registration = CF_SYNC_REGISTRATION {
+            StructSize: size(&CF_SYNC_REGISTRATION::default()),
+            ProviderName: w!("Kumochi tests"),
+            ProviderVersion: w!("1"),
+            ..Default::default()
+        };
+        let policies = CF_SYNC_POLICIES {
+            StructSize: size(&CF_SYNC_POLICIES::default()),
+            Hydration: CF_HYDRATION_POLICY {
+                Primary: CF_HYDRATION_POLICY_FULL,
+                Modifier: CF_HYDRATION_POLICY_MODIFIER_NONE,
+            },
+            Population: CF_POPULATION_POLICY {
+                Primary: CF_POPULATION_POLICY_ALWAYS_FULL,
+                Modifier: CF_POPULATION_POLICY_MODIFIER_NONE,
+            },
+            ..Default::default()
+        };
+        // SAFETY: the path and both structs, with their true sizes, outlive the call.
+        unsafe {
+            CfRegisterSyncRoot(
+                &HSTRING::from(dir.path()),
+                &raw const registration,
+                &raw const policies,
+                CF_REGISTER_FLAG_NONE,
+            )
+        }
+        .expect("the folder syncs");
+        Self(dir)
+    }
+
+    /// A synced file of `bytes`, whose content `flags` can take off this device.
+    fn file(&self, name: &str, bytes: &[u8], flags: CF_CONVERT_FLAGS) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).expect("written");
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("opened alone");
+        // SAFETY: the handle is the open file's, borrowed for the call, which waits.
+        unsafe {
+            CfConvertToPlaceholder(
+                HANDLE(file.as_raw_handle()),
+                None,
+                0,
+                CF_CONVERT_FLAG_MARK_IN_SYNC | flags,
+                None,
+                None,
+            )
+        }
+        .expect("a synced file");
+        path
+    }
+}
+
+impl Drop for Synced {
+    fn drop(&mut self) {
+        // SAFETY: the path outlives the call.
+        unsafe { CfUnregisterSyncRoot(&HSTRING::from(self.0.path())) }.ok();
+    }
+}
+
+fn size<T>(of: &T) -> u32 {
+    u32::try_from(size_of_val(of)).expect("a small struct")
+}
+
+/// Windows' own placeholders, as `OneDrive` makes them: one whose content is on the device is read,
+/// and an online-only one is refused without being fetched.
 #[test]
-#[ignore = "needs a cloud-synced folder: SYNCED_HERE=<file> SYNCED_AWAY=<file> cargo test -p \
-            kumochi-shell-core -- --ignored --exact \
-            platform::windows::picked::tests::a_synced_file_opens_only_when_its_content_is_here"]
 fn a_synced_file_opens_only_when_its_content_is_here() {
-    let named = |name| PathBuf::from(std::env::var_os(name).expect(name));
-    let (here, away) = (named("SYNCED_HERE"), named("SYNCED_AWAY"));
-    let attributes = |path| {
+    let synced = Synced::new(scratch::dir("picked-synced"));
+    let content = vec![7_u8; 64 * 1024];
+    let here = synced.file("here.png", &content, CF_CONVERT_FLAG_NONE);
+    let away = synced.file("away.png", &content, CF_CONVERT_FLAG_DEHYDRATE);
+    let attributes = |path: &Path| {
         std::fs::symlink_metadata(path)
             .expect("listed")
             .file_attributes()
     };
     let before = attributes(&away);
-    let here_has = attributes(&here);
     writeln!(
         std::io::stderr(),
-        "attributes: here {here_has:#010x}, away {before:#010x}"
+        "attributes: here {:#010x}, away {before:#010x}",
+        attributes(&here)
     )
     .expect("stderr");
+    assert_ne!(before & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0, 0);
     let (mut file, len) = open(&here).expect("a file on the device opens");
     let mut read = Vec::new();
     file.read_to_end(&mut read).expect("read");
-    assert_eq!((len, read.as_slice()), (3, &b"abc"[..]));
+    assert!(len == 64 * 1024 && read == content);
     refused(open(&away), Unread::NotHere, "an online-only file");
     assert_eq!(
         attributes(&away),
