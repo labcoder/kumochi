@@ -1,3 +1,5 @@
+// Modified for Kumochi: a changed text in a live region is announced
+// (docs/development/shell-nsh.md).
 //! Accessibility: roles, labels, values and states of views for VoiceOver
 //! (`NSAccessibility`), from the views' `ViewProps` and text.
 //!
@@ -609,6 +611,17 @@ struct Spec {
     grouped: bool,
 }
 
+impl Spec {
+    /// What VoiceOver reads of it: its label, which is its value where the
+    /// role reads that ([`Ax::reads_value`]).
+    fn read(&self) -> Option<&str> {
+        match &self.value {
+            Value::Text(text) if self.role.reads_value() => Some(text),
+            _ => self.label.as_deref(),
+        }
+    }
+}
+
 /// The alerts to read once the batch being applied is in, what was
 /// announced while it was applied, and what the alerts it deleted read.
 #[derive(Default)]
@@ -713,6 +726,17 @@ fn is_shown(view: &NshView) -> bool {
         at = v.parent_view();
     }
     true
+}
+
+/// Whether a change in `view` is read out: it is shown ([`is_shown`]), in
+/// AppKit too, in a window on the screen, which may be covered and needs no
+/// focus. A window ordered out, in the Dock or of a hidden app is off the
+/// screen, though its views stay mounted and go on changing.
+fn is_on_screen(view: &NshView) -> bool {
+    let ns = view.ns();
+    is_shown(view)
+        && !ns.isHiddenOrHasHiddenAncestor()
+        && ns.window().is_some_and(|window| window.isVisible())
 }
 
 /// `view` or the nearest view around it that is an alert.
@@ -950,13 +974,15 @@ pub(crate) fn text_changed(view: &NshView) {
             old => old.is_none(),
         }
     };
-    let changed = update(view);
+    let read = update(view);
     // Inside an alert: the alert is read whole, a new text too (content
     // added to an alert that was there).
     if let Some(alert) = alert_around(view) {
         read_when_applied(alert);
-    } else if changed && !first {
-        announce_live(view);
+    } else if let Some(read) = read
+        && !first
+    {
+        announce_live(view, &read);
     }
 }
 
@@ -1027,9 +1053,9 @@ pub(crate) fn announce(element: &NSView, text: &str, priority: NSAccessibilityPr
     }
 }
 
-/// Brings what AppKit knows of the view up to date; true if its label
-/// changed.
-fn update(view: &NshView) -> bool {
+/// Brings what AppKit knows of the view up to date; what VoiceOver now
+/// reads of it, if that changed.
+fn update(view: &NshView) -> Option<String> {
     let (spec, old, live) = {
         let mut s = view.state_mut();
         let s = &mut *s;
@@ -1049,7 +1075,7 @@ fn update(view: &NshView) -> bool {
             spec.role = Ax::Generic;
         }
         if s.access().and_then(|acc| acc.spec.as_deref()) == Some(&spec) {
-            return false;
+            return None;
         }
         let live_region = a.live_region;
         let old = s.access.as_deref_mut().and_then(|acc| acc.spec.take());
@@ -1066,23 +1092,24 @@ fn update(view: &NshView) -> bool {
     if spec.role == Ax::Alert {
         ANY_ALERT.set(true);
     }
-    let label_changed = old.is_some_and(|o| o.label != spec.label);
+    let read = old
+        .is_some_and(|o| o.read() != spec.read())
+        .then(|| spec.read().unwrap_or_default().to_owned());
     let is_text = view.state().text.is_some();
-    let label = spec.label.clone();
     view.state_mut().access_mut().spec = Some(Box::new(spec));
     if appeared {
         read_when_applied(view.clone());
-    } else if label_changed && !is_text {
+    } else if let Some(read) = &read
+        && !is_text
+    {
         // A label changed in an alert: the alert is read whole.
         if let Some(alert) = alert_around(view) {
             read_when_applied(alert);
-        } else if live != LiveRegion::None
-            && let Some(label) = &label
-        {
-            announce(view.ns(), label, priority(live));
+        } else {
+            announce_change(view, read, live);
         }
     }
-    label_changed
+    read
 }
 
 /// Views with press handlers are buttons.
@@ -1679,23 +1706,25 @@ fn priority(live: LiveRegion) -> NSAccessibilityPriorityLevel {
     }
 }
 
-/// A text view's text changed: announces it if it is in a live region.
-fn announce_live(view: &NshView) {
+/// A text view now reads `read`: announces it if it is in a live region.
+fn announce_live(view: &NshView, read: &str) {
     let mut at = Some(view.clone());
     while let Some(v) = at {
         let live = v.state().props().accessibility.live_region;
         if live != LiveRegion::None {
-            let text = view
-                .state()
-                .text
-                .as_ref()
-                .map(|t| spoken(&t.text).into_owned());
-            if let Some(text) = text {
-                announce(view.ns(), &text, priority(live));
-            }
+            announce_change(view, read, live);
             return;
         }
         at = v.parent_view();
+    }
+}
+
+/// `view` now reads `read`: announces it if `live` asks for that and the
+/// user can come to it ([`is_on_screen`]). Two windows can show the same
+/// state, and only the one on the screen says it.
+fn announce_change(view: &NshView, read: &str, live: LiveRegion) {
+    if live != LiveRegion::None && !read.trim().is_empty() && is_on_screen(view) {
+        announce(view.ns(), read, priority(live));
     }
 }
 
