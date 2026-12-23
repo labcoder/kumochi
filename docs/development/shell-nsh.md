@@ -3433,6 +3433,16 @@ can take foreground before it requests the context menu, so the adapter distingu
 from a switch to another app. When Chat owns the menu, Escape dismisses the menu and leaves
 the field in front. A click into another app still closes the panel.
 
+Nor is a front Windows gives away itself. When the file window downloads an online-only file, Windows
+shows the download in a window of Kumochi's process that nothing owns, and puts another app in front as
+that window goes. On Windows Server 2025 that was about a second after a finished download's answer,
+and with the file window still open after a stopped or failed one. So the Windows adapter remembers
+Kumochi's window in front while a dialog blocks the panel (`Continuity::dialog`). If it has gone when
+the watch first sees another app in front, the panel, or the dialog still open over it, tries once to
+take the front back; a refusal is a departure. While that window shows, another app in front is the
+user's switch and closes the panel, so a download that never ends can't hold it. Known limit: a switch
+in the 80 ms between two looks in which that window also goes reads as Windows' own.
+
 `presence::wanted::Surfaces` issues one opening ticket and distinguishes a request, a confirmed
 show and a confirmed activation. The native panel starts no work until a dock is placed.
 Native requests and their replies carry that ticket. Callbacks from the mounted field belong
@@ -4696,6 +4706,11 @@ while it waits. Quitting doesn't wait for the thread. The picked file isn't adde
 only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
+
+In the runs on Windows Server 2025 and with OneDrive on Windows 11, the file window fetched an
+online-only file itself and answered once it was on the device; in the former a stopped or failed
+download gave no path. That isn't promised for every provider, so `picked::open` still refuses a file
+whose content isn't here.
 
 Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
 tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
