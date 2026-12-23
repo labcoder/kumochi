@@ -3,6 +3,8 @@
 //! pump's `ScreenShown`, and a press hands back the offer it was drawn for. Pressing takes no
 //! picture; Send does. Nothing here shows while typed messages can't include the screen.
 
+use std::rc::Rc;
+
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
@@ -25,12 +27,12 @@ use crate::words::catalog;
 /// and so does its note.
 pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     let (composer, admitted) = (attaching.composer, attaching.admitted);
-    let (field, compose) = (attaching.field, attaching.compose.clone());
+    let (field, compose) = (attaching.field, Rc::clone(&attaching.compose));
     let press = move || composer.with(|c| c.screen.as_ref().and_then(asked));
     when(
         move || composer.with(|c| c.screen.is_some()),
         move || {
-            let compose = compose.clone();
+            let compose = Rc::clone(&compose);
             glyph_button(
                 move || composer.with(button_name).into(),
                 glyph::screen,
@@ -52,14 +54,14 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
 /// What the picture's row says of the screen.
 pub(crate) fn screen_row(attaching: &Attaching) -> [impl IntoElement; 2] {
     let (composer, field) = (attaching.composer, attaching.field);
-    let compose = attaching.compose.clone();
+    let compose = Rc::clone(&attaching.compose);
     let holds = move || composer.with(included);
     let chip = element_ref();
     keep_focus(chip, holds, move || field.focus());
     let gone = move || composer.with(gone);
     [
         when(holds, move || {
-            let compose = compose.clone();
+            let compose = Rc::clone(&compose);
             screen_chip(
                 move || composer.with(said),
                 move || {
