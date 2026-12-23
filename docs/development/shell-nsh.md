@@ -2088,8 +2088,38 @@ brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voic
 segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
 finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
 session's frontier and the run's one deadline, and asks to be woken at it. A run with no
-`ReplySpeech` streams as before. Not yet: while Kumochi speaks a reply, a screen reader still hears its paced
-reveals, so it can hear the reply twice (OSC-1410).
+`ReplySpeech` streams as before. The regular Windows and macOS NativeShell builds pace queued
+spoken replies when Talk back and playback are available; they do not need step-by-step drawing
+narration. While speech paces a reply, the live row starts with just its speaker's name instead
+of adding each audible reveal. The stored parts before work rows use the same rule. A segment
+that completes with no audio presented had no sound, so the voice
+will never say it: its own delivered text joins the name then, and stays there when later
+segments play or an ordinary gap passes. A segment with any presented audio adds nothing, and a
+bits-only frontier update still refreshes the name even when the revealed text does not move.
+Each stored part observes its own shown text, cut and clipped unspoken ranges together. Later
+speech that leaves those inputs alone neither reparses the part nor rebuilds its name.
+The name is the drawn text, not the Markdown source: a stored rich part maps its unspoken ranges
+against the rendered answer's plain text. It keeps the mapped offsets (including misses) beside
+that text until the source changes or pacing opens. Ranges that share an edge reuse it. The
+written reading wins; only a range it cannot map needs the streaming reading that closes open
+syntax. The prefix readers reuse settled Markdown blocks and omit the finished-diagram wrapper,
+which writes the same plain text as its code block. A range whose mapping is ambiguous (an
+image's alt text, a table) is left out rather than read as source.
+
+The first name read still fills the cache synchronously. On optimized Linux cloud probes with
+the full plain text already cached, `RichPart::name` first mapped all 31 silent lines of a
+32,760-byte reply in 58.85 ms (median), down from 879 ms on the old path. The first read of all
+three lines of a 4 KiB reply took 3.17 ms. These one-time costs exceed the original 8 ms and
+2 ms goals and are accepted as such. Adding the last line to already-mapped ranges took
+2.49 ms and 1.41 ms respectively; rereading the same ranges took 14.6 µs and 4.7 µs. These
+are stored-name timings, not native UI Automation or live announcement timings.
+
+For a silent drawing line added without a segment, the brain names the exact byte range with
+`ReplyUnsegmented`. Shell-core merges it
+with the skipped-segment ranges once it is visible, then clips to the retained part and rounds
+both edges inward to UTF-8 boundaries. No hint means no guessed range, and a hint cannot advance
+reveal. Once the run ends or pacing opens (a mute, a stop or a fail-open), the name follows
+the whole text again.
 
 A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 [chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose
@@ -4850,7 +4880,12 @@ instead of shrinking to its text; code can use the full width. CoreText takes th
 preparation path for the open block.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
-Completion and privacy retirement bypass that timer.
+Completion and privacy retirement bypass that timer. A paced reveal does not add audible words to
+the name. Silent words stay in the name across later audible segments and ordinary gaps; an
+opened run names the whole text. The live row exposes the reply on one grouped Text (Windows
+UIA Name, macOS `AXValue`); its append copy is hidden from accessibility. A stored part exposes
+its name on the Group (Windows UIA Name, macOS `AXLabel`). Windows batches name property changes.
+Real screen-reader behavior isn't verified by the tests.
 
 The writing row has one selectable area across its texts. The Windows single-text append
 identity `nsh:append:` includes the conversation lifetime, thread, run, part and start. Rewriting the body,

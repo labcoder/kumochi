@@ -16,6 +16,7 @@ use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
+use kumochi_shell_core::speaker::SEGMENT_WORDS;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
@@ -997,6 +998,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::ReplyMood { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
+            | DataToShell::ReplyUnsegmented { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
@@ -1029,7 +1031,7 @@ impl Shell {
         }
         let current = m.runs.shown().map(paced);
         let published = std::mem::replace(&mut m.published, current);
-        if current.map(|(rows, _)| rows) != published.map(|(rows, _)| rows) {
+        if current.map(|paced| paced.rows) != published.map(|paced| paced.rows) {
             m.refresh();
         } else if current != published {
             m.changed |= m.visit.is_some();
@@ -1393,7 +1395,8 @@ impl Shell {
             | DataToShell::RunEnd { .. }
             | DataToShell::ReplyMood { .. }
             | DataToShell::ReplySpeech { .. }
-            | DataToShell::ReplySegment { .. } => {
+            | DataToShell::ReplySegment { .. }
+            | DataToShell::ReplyUnsegmented { .. } => {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len().min(s.pacing.revealed()), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);
@@ -1457,11 +1460,22 @@ impl Shell {
     }
 }
 
-/// The live reply's rows and how far it is revealed.
-type Paced = ((u32, Option<usize>), usize);
+/// The live reply's rows, how far it is revealed, and what its accessible name depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paced {
+    rows: (u32, Option<usize>),
+    revealed: usize,
+    /// The unspoken bits and the announced segment ends, so a skip-only change refreshes the
+    /// name even when the visible text does not move.
+    name: ([u64; SEGMENT_WORDS], usize),
+}
 
 fn paced(shown: &Shown) -> Paced {
-    (rows(shown), shown.pacing.revealed())
+    Paced {
+        rows: rows(shown),
+        revealed: shown.pacing.revealed(),
+        name: shown.pacing.name_state(),
+    }
 }
 
 /// What the turn's rows show: its work, and while paced, how many of its parts show text or the

@@ -386,6 +386,7 @@ fn an_answered_hold_waits_only_on_speech_its_run_may_still_play() {
         finished: None,
         silent: false,
         heard: false,
+        unspoken: [0; crate::speaker::SEGMENT_WORDS],
     };
     let stopped = Frontier {
         silent: true,
