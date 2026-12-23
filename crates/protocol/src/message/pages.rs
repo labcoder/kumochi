@@ -869,7 +869,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[17][..], &[17, 0xac, 0x02, 7]] {
+        for bytes in [&[18][..], &[18, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)

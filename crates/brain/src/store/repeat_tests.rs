@@ -8,11 +8,11 @@ use kumochi_protocol::message::{
 use rusqlite::{Connection, OptionalExtension as _};
 
 use super::context::Snapshot;
-use super::threads::{Claim, LocalClaim};
+use super::threads::{Claim, LocalBind, LocalClaim, Reader};
 use super::{
     Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, UnsentScreen, schema,
 };
-use crate::context::Body;
+use crate::context::{Body, ConnectionTag};
 use crate::test_support::Scratch;
 
 const WORDS: &str = "What changed in the release notes?";
@@ -581,6 +581,211 @@ fn a_replaced_unsent_message_reads_not_sent_until_a_later_turn_may_have_carried_
             screen: None,
         }
     );
+}
+
+/// Whatever the cause, a message recorded as not sent or not accepted stops saying so once a later
+/// turn of its thread may have delivered it as history. The newest message keeps its record, and
+/// so does one followed only by turns that delivered no more than it did, or repeated. Any other
+/// delivery keeps its record for good. Mutations: apply the later-turn check to replaced messages
+/// alone, to not sent alone or to every delivery; count a rejected turn as a delivery, or as unsent.
+#[test]
+fn an_undelivered_message_reads_so_only_until_a_later_turn_may_have_carried_it() {
+    let scratch = Scratch::new("not-sent-carried");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let turn = |store: &mut Store, thread, end| {
+        let (_, run) = next(store);
+        store.begin_turn(thread, None, run, "more").expect("turn");
+        store.end_run(thread, run, &[], end).expect("ended");
+        newest(store, thread)
+    };
+    let kind = |store: &Store, thread, event| {
+        let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+        let row = rows.into_iter().find(|row| row.id == event);
+        row.expect("the message").kind
+    };
+    for cause in [
+        HistoryFailureCause::ChatGptSignIn,
+        HistoryFailureCause::ChatGptUsageLimit,
+        HistoryFailureCause::AnthropicKeyRejected,
+        HistoryFailureCause::AnthropicCredit,
+        HistoryFailureCause::ClaudeCodeSignedOut,
+        HistoryFailureCause::LiveBudgetSpent,
+        HistoryFailureCause::Refused,
+        HistoryFailureCause::AnthropicRetention,
+    ] {
+        for delivery in [
+            DeliveryProof::NotSent,
+            DeliveryProof::NotAccepted,
+            DeliveryProof::PartialAnswer,
+            DeliveryProof::Unproven,
+        ] {
+            let recorded = HistoryFailure { cause, delivery };
+            let end = || RunEnd::Failed(Failure::Connection(recorded));
+            let said = PageEventKind::ConnectionFailed {
+                failure: recorded,
+                screen: None,
+            };
+            let (thread, _) = ended(&mut store, None, None, RunEnd::Done);
+            let event = turn(&mut store, thread, end());
+            assert_eq!(kind(&store, thread, event), said, "the newest");
+            let (rejected, answered) = match delivery {
+                DeliveryProof::NotSent => (PageEventKind::User, PageEventKind::User),
+                DeliveryProof::NotAccepted => (said.clone(), PageEventKind::User),
+                DeliveryProof::PartialAnswer | DeliveryProof::Unproven => {
+                    (said.clone(), said.clone())
+                }
+            };
+            for (end, expected) in [
+                (failure(DeliveryProof::NotSent), said),
+                (failure(DeliveryProof::NotAccepted), rejected),
+                (RunEnd::Done, answered),
+            ] {
+                turn(&mut store, thread, end);
+                assert_eq!(
+                    kind(&store, thread, event),
+                    expected,
+                    "{recorded:?}, {end:?}"
+                );
+            }
+        }
+        let failure = HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        };
+        let end = RunEnd::Failed(Failure::Connection(failure));
+        let (thread, event) = ended(&mut store, None, None, end);
+        drop(store);
+        store = Store::open(&scratch.db()).expect("reopened");
+        let said = PageEventKind::ConnectionFailed {
+            failure,
+            screen: None,
+        };
+        assert_eq!(kind(&store, thread, event), said, "the newest, reopened");
+        let how = RepeatHow::TryAgain;
+        assert_eq!(repeat(&mut store, thread, event, how), Begun::Stored);
+        assert_eq!(
+            kind(&store, thread, event),
+            PageEventKind::Repeated {
+                how,
+                failure: Some(failure),
+                screen: None,
+            }
+        );
+    }
+}
+
+/// A later turn takes the mark off a message only when its model is given that message: a cloud
+/// turn never does for words that stayed on this computer, sent on or not, and another local server
+/// never does for this one's. Words that did reach a cloud model are the cloud's from then on. The
+/// same models may be sent it again while it's the newest, and never by Try again once a provider
+/// turned it down. Mutations: count every later turn; count every local server; leave out words
+/// sent on; count a local message as one a cloud turn read; repeat a local message for no one.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table, read top to bottom")]
+fn only_a_turn_whose_model_could_read_a_message_takes_its_mark() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, LocalModelId, ModelChoice, ModelSlug, ScreenRecipient,
+    };
+
+    let luna = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("slug"),
+    };
+    let model = LocalModelId::new("m").expect("id");
+    let default = ModelChoice {
+        model: ModelSlug::new("local-m").expect("slug"),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let (one, two) = (ConnectionTag(7), ConnectionTag(9));
+    let on = |tag| {
+        Claim::Local(LocalClaim {
+            tag,
+            endpoint: "127.0.0.1:1",
+            model: &model,
+            slug: &default.model,
+            default: Some(&default),
+        })
+    };
+    let readers = [Reader::Cloud, Reader::Local(one), Reader::Local(two)];
+    for (name, claim, reached, read_by) in [
+        ("cloud", Claim::Cloud, false, [true, true, true]),
+        ("local", on(one), false, [false, true, false]),
+        ("sent on", Claim::SentOn(&luna), false, [false, true, true]),
+        ("reached", Claim::SentOn(&luna), true, [true, true, true]),
+    ] {
+        for (at, end, tries) in [
+            (
+                "replaced",
+                RunEnd::Interrupted(Interruption::ReplacedUnsent),
+                Begun::Stored,
+            ),
+            ("not sent", failure(DeliveryProof::NotSent), Begun::Stored),
+            (
+                "not accepted",
+                failure(DeliveryProof::NotAccepted),
+                Begun::Unrepeatable,
+            ),
+        ] {
+            for (reader, read) in readers.into_iter().zip(read_by) {
+                let scratch = Scratch::new("mark-by-reader");
+                let mut store = Store::open(&scratch.db()).expect("store");
+                store.recover().expect("recover");
+                let main = store.main_thread().expect("main");
+                let begin = |store: &mut Store, run, text, claim| {
+                    let begun =
+                        store.begin_routed_turn((main, None), RunId(run), text, None, None, claim);
+                    assert_eq!(begun.expect("stored"), LocalBind::Bound);
+                };
+                let undelivered = |store: &mut Store, run| {
+                    begin(store, run, WORDS, claim);
+                    if reached {
+                        store.reached_cloud(RunId(run), &luna).expect("marked");
+                    }
+                    store.end_run(main, RunId(run), &[], end).expect("ended");
+                    newest(store, main)
+                };
+                let event = undelivered(&mut store, 1);
+                let marked = |store: &Store| {
+                    let (rows, _) = store.pages().events_page(main, None, 10).expect("page");
+                    let row = rows.into_iter().find(|row| row.id == event);
+                    row.expect("the message").kind != PageEventKind::User
+                };
+                assert!(marked(&store), "{name} {at}: the newest");
+                let later = match reader {
+                    Reader::Local(tag) => on(tag),
+                    _ => Claim::Cloud,
+                };
+                begin(&mut store, 2, "more", later);
+                store
+                    .end_run(main, RunId(2), &[], RunEnd::Done)
+                    .expect("ended");
+                let snapshot = Snapshot::begin(&store.conn).expect("read");
+                let given = snapshot
+                    .conversation(main, reader, None, 1024)
+                    .expect("read");
+                let given = (given.iter())
+                    .any(|item| matches!(&item.body, Body::User(text) if text == WORDS));
+                assert_eq!(
+                    (given, marked(&store)),
+                    (read, !read),
+                    "{name} {at} {reader:?}"
+                );
+                drop(snapshot);
+
+                let event = undelivered(&mut store, 3);
+                let how = RepeatHow::TryAgain;
+                let again = store.begin_repeat(main, RunId(4), event, how, later, None);
+                let expected = match (name, read) {
+                    _ if tries == Begun::Unrepeatable => tries,
+                    (_, true) => Begun::Stored,
+                    ("sent on", false) => Begun::Unasked,
+                    (_, false) => Begun::Unrepeatable,
+                };
+                assert_eq!(again.expect("answered"), expected, "{name} {at} {reader:?}");
+            }
+        }
+    }
 }
 
 /// Words sent on to a cloud model that never got them are repeated for a cloud model only when

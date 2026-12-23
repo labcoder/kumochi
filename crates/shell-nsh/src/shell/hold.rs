@@ -622,7 +622,8 @@ impl Shell {
         });
         if let Some(words) = kept {
             let to = Reader::of(&self.chat.runs(), &self.prefs);
-            self.chat.hold_home(target, words, &to);
+            let says = self.hold.state.lost.unwrap_or(Text::HoldLostRestored);
+            self.chat.hold_home(target, words, &to, says);
         }
         self.apply_hold(steps, Instant::now());
     }

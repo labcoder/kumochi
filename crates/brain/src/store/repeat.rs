@@ -144,8 +144,8 @@ fn repeatable(
     let row = conn
         .query_row(
             concat!(
-                "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed', ",
-                super::history_failure::shown_reason!(),
+                "SELECT e.text, r.screen, r.state = 'active', r.reason, ",
+                super::history_failure::shown_failed!(),
                 ", r.cloud = 1 OR (?3 IS NOT NULL AND (r.local_tag IS ?3 OR r.sent_on IS NOT NULL)),
                 r.sent_on IS NOT NULL OR (?3 IS NULL AND ",
                 fell_back!(),
@@ -158,13 +158,12 @@ fn repeatable(
             ),
             params![thread, event, tag],
             |row| {
-                let reason = row.get_ref(4)?.as_bytes_or_null()?;
-                let failed = row.get::<_, bool>(3)? || reason.is_some();
                 let (_, failure) = super::pages::user_facts(
                     row.get_ref(1)?.as_str_or_null()?,
                     row.get(2)?,
-                    reason,
+                    row.get_ref(3)?.as_bytes_or_null()?,
                 );
+                let failed: bool = row.get(4)?;
                 let readable = match (row.get(5)?, row.get(6)?) {
                     (true, _) => Readable::Yes,
                     (false, true) => Readable::IfAsked,

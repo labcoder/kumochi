@@ -355,6 +355,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             chip: kumo_checking(),
             slot: Some(kumo_box(&shell)),
             held: None,
+            given_back: None,
             image: None,
         })
     );
@@ -792,6 +793,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             chip: kumo_checking(),
             slot: Some(kumo_box(&chat.shell)),
             held: None,
+            given_back: None,
             image: None,
         }),
         "the box still shows Send, and Esc would stop the task"
@@ -845,6 +847,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         chip: ChipShown::default(),
         slot: None,
         held: None,
+        given_back: None,
         image: None,
     }))];
     for next in carried {
@@ -2915,6 +2918,52 @@ next"
             }],
             "only for the model the line named"
         );
+    }
+
+    /// Words held for the local model that a lost brain gives back say so, and are still its own:
+    /// the cloud default that came with the next pair gets them only under its line, and the box
+    /// says they came back unsent until they go. Mutation: bring them home as anyone's.
+    #[test]
+    fn a_lost_holds_words_for_the_local_model_stay_its_own() {
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let mut opened = offered(here);
+        let _ = opened.field();
+        hold_tests::thinking_in_chat(&mut opened.shell);
+        super::boxed::held_words(&mut opened, "mine");
+        drop(opened.box_told());
+        let _ = opened
+            .shell
+            .apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = opened.box_told();
+        let [BoxTold::Fill(write)] = told.as_slice() else {
+            panic!("the words come home as one fill: {told:?}");
+        };
+        assert_eq!(write.words.as_str(), "mine");
+        let field = opened.apply(write);
+        let _ = opened.shell.apply(LinkEvent::Connected(session(2)));
+        let cloud = defaulting(choice("gpt-a", High, ChatGpt));
+        for mut event in [cloud, catalog(ChatGpt, &[("gpt-a", "Luna", &[High])])] {
+            if let LinkEvent::Settings { generation, .. } | LinkEvent::Data { generation, .. } =
+                &mut event
+            {
+                *generation = 2;
+            }
+            let _ = opened.shell.apply(event);
+        }
+        drop(opened.step());
+        answer_selected_model(&mut opened, KUMO, found(SavedChoice::Inherit, 0));
+        let lost = (Some(Text::HoldLostRestored), None);
+        assert_eq!(opened.shell.box_says_for_tests(), lost);
+        let told = opened.boxed(BoxInput::Press {
+            source: field,
+            words: "mine".into(),
+            seen: Seen::default(),
+        });
+        let (_, model) = reminded(&told);
+        assert_eq!(model, "Luna");
+        assert_eq!(opened.turns(), [], "nothing goes on the first press");
+        drop(opened.step());
+        assert_eq!(opened.shell.box_says_for_tests(), lost, "still unsent");
     }
 
     /// A press under the line, like any press, sends only the image its box showed: one that came

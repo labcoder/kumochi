@@ -475,6 +475,10 @@ fn saved_failure_marks_only_its_user_event_and_preserves_partial_history() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one history written, reopened and read back"
+)]
 fn connection_failure_survives_reopen_on_its_user_event_only() {
     use kumochi_protocol::message::{
         DeliveryProof, HeldScreen, HistoryFailure, HistoryFailureCause,
@@ -554,10 +558,15 @@ fn connection_failure_survives_reopen_on_its_user_event_only() {
     assert_eq!(rows[0].text, "partial answer");
     for (row, (run, text, screen, failure)) in rows[1..4].iter().zip(turns.into_iter().rev()) {
         assert_eq!(row.run, Some(run));
-        assert_eq!(
-            row.kind,
+        // The turn that broke off carried the two before it as history.
+        let kind = if failure == broke_off {
             PageEventKind::ConnectionFailed { failure, screen }
-        );
+        } else {
+            screen.map_or(PageEventKind::User, |screen| PageEventKind::HeldTurn {
+                screen,
+            })
+        };
+        assert_eq!(row.kind, kind);
         assert_eq!(row.text, text);
     }
     assert_eq!(rows[4].run, Some(RunId(1)));
@@ -1632,7 +1641,8 @@ const EVENT_KINDS: [EventKind; 11] = [
 #[test]
 fn every_written_kind_is_shown_or_hidden_once_and_shown_kinds_quote_as_plain_words() {
     // The kinds written as raw strings: issue drafts and actions (actions.rs), the deleted
-    // task's note and the left-out line (mod.rs) and the model line (threads.rs); each is shown.
+    // task's note and the left-out line (mod.rs), and the model and fell-back lines (threads.rs);
+    // each is shown.
     let raw = [
         ("draft", true),
         ("action", true),
@@ -1640,6 +1650,7 @@ fn every_written_kind_is_shown_or_hidden_once_and_shown_kinds_quote_as_plain_wor
         ("model_changed", true),
         ("task_stopped", true),
         ("turns_left_out", true),
+        ("fell_back", true),
     ];
     let mut shown: Vec<&str> = EVENT_KINDS
         .map(|kind| (kind.as_str(), shown_on_a_page(kind)))

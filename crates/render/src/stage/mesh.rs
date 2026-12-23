@@ -86,17 +86,19 @@ pub struct Piece {
     /// The return leg of a closed line of two points, drawn over its outward leg: skip it when
     /// the line is drawn whole and undashed, as main draws that leg once.
     pub retrace: bool,
-    /// Ink, or a halo under it, which a colour track fades but doesn't recolour.
+    /// Ink or a backing whose own colour a track fades but doesn't replace.
     pub layer: Layer,
 }
 
-/// What a piece paints: the drawing's ink, or the halo under ink with no backing.
+/// What a piece paints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     /// The drawing's own ink.
     Ink,
     /// The halo under ink with no backing.
     Halo,
+    /// The surface backing under a late label.
+    Plate,
 }
 
 /// How a stroke's joins and ends are drawn: the scene's, or a hold's pointer path's round ones.
@@ -356,7 +358,7 @@ impl Mesh {
                 segments,
             };
             let first = index(self.indices.len())?;
-            self.fill(rounded.points(), card.color)?;
+            self.fill(rounded.points(), card.color, Layer::Ink)?;
             let inset = BACKING_LINE.min(width.min(height) * 0.5);
             if inset > 0.0 {
                 let inner = Rounded {
@@ -557,8 +559,8 @@ impl Mesh {
                     radius,
                     segments,
                 };
-                if let Some(color) = fill {
-                    self.fill(outer.points(), color)?;
+                if let Some((color, layer)) = fill {
+                    self.fill(outer.points(), color, layer)?;
                 }
                 if let Some((color, width, _)) = border {
                     let [x, y, w, h] = rect;
@@ -576,7 +578,7 @@ impl Mesh {
             }
             Shape::Fill { points, color } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                self.fill(points.iter().copied(), color)
+                self.fill(points.iter().copied(), color, Layer::Ink)
             }
             Shape::Line {
                 points,
@@ -738,6 +740,7 @@ impl Mesh {
         &mut self,
         points: impl Iterator<Item = [f32; 2]> + Clone,
         color: Color,
+        layer: Layer,
     ) -> Result<(), Failure> {
         let piece = self.piece(Piece {
             color,
@@ -745,7 +748,7 @@ impl Mesh {
             revealed: false,
             length: 0.0,
             retrace: false,
-            layer: Layer::Ink,
+            layer,
         })?;
         let mut sink = Sink::new(
             &mut self.vertices,

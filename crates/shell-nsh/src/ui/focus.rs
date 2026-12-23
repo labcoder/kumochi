@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use nsh_core::element::{ElementRef, effect, request_animation_frame, stored, use_context};
+use nsh_core::element::{ElementRef, Owner, effect, request_animation_frame, stored, use_context};
 
 /// The control that takes the focus when the part it was in goes away and nothing nearer does: the
 /// Tasks tab, provided where a host mounts its header.
@@ -29,8 +29,9 @@ pub(crate) fn home() -> impl Fn() + Clone + 'static {
 ///
 /// `part` is the ref of the view that goes (or of a view above what goes), and `shown` is the
 /// condition that mounts it. The focus is read when `shown` turns false, before the commit that
-/// removes the part, since the part's own focus-out comes after it. The handoff waits a frame, as
-/// the part is gone by then.
+/// removes the part, since the part's own focus-out comes after it. The part's owner keeps the
+/// handoff alive across a visibility change before the next frame. If the part never went or
+/// regained focus on its own, there is nothing to hand off.
 pub(crate) fn keep_focus(
     part: ElementRef,
     shown: impl Fn() -> bool + 'static,
@@ -43,12 +44,22 @@ pub(crate) fn keep_focus(
     part.on_focus_out(move || {
         inside.replace(false);
     });
+    let owner = Owner::current();
     let was = stored(false);
+    let pending = stored(false);
     effect(move || {
         let now = shown();
-        if was.replace(now) && !now && inside.get() {
+        if was.replace(now) && !now && inside.get() && !pending.replace(true) {
+            let old = part.node();
             let heir = heir.clone();
-            drop(request_animation_frame(move |_| heir()));
+            owner.run(|| {
+                drop(request_animation_frame(move |_| {
+                    pending.replace(false);
+                    if !was.get() || (part.node() != old && !inside.get()) {
+                        heir();
+                    }
+                }));
+            });
         }
     });
 }

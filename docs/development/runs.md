@@ -11,6 +11,10 @@ It retains a UTF-8 prefix up to the history page's text budget, marks further te
 and discards the private preview on pair or profile retirement. The compact presence
 preview still shows its bounded tail. Neither mode holds a second copy of the run history.
 
+`Runs::output_fenced` is the same test for accepting more preview text, offering Stop and
+ending a writing row locally. Stopping a named run advances the fence before sending Stop.
+Its two late endings release bookkeeping; they cannot reopen that run's output.
+
 ## Clearing Kumo’s chat
 
 The confirmation belongs to Settings → Privacy. After confirmation,
@@ -684,7 +688,9 @@ sequenceDiagram
   newer message and a lost shell end the run during the move as at any other time.
 - **Limits.** A gateway's error page or an empty 5xx isn't a `Whole` refusal, since a gateway can
   fail after the model behind it began to answer, so that message doesn't move. Claude Code reports a
-  used-up plan and a lost connection alike, so nothing moves once its question went in.
+  used-up plan and a lost connection alike, so nothing moves once its question went in. An Anthropic
+  401 retires its key without waiting for its body, so a message whose 401 came in pieces ends with
+  the key's notice, and the next one moves.
 
 ### Connection facts
 
