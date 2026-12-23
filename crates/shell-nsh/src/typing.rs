@@ -945,7 +945,7 @@ fn notice_rows(
             warning.reveal(RevealOptions::default().animated(false));
         }
     });
-    let (shown, live) = notice_content(*state, reminder);
+    let (shown, live) = notice_content(state, reminder);
     let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
         key,
         modifiers: Modifiers::default(),
@@ -1021,15 +1021,15 @@ fn notice_rows(
 }
 
 fn notice_content(
-    state: BoxState,
+    state: &BoxState,
     reminder: Memo<Option<String>>,
-) -> (Memo<Option<Said>>, impl Fn() -> LiveRegion) {
+) -> (Memo<Option<Said>>, impl Fn() -> LiveRegion + use<>) {
     let BoxState {
         composer,
         refusal,
         editor,
         ..
-    } = state;
+    } = *state;
     // "Press Send again" ends this line in custody, but comes a step before the projection that
     // says so.
     let given_back = computed(move || {
