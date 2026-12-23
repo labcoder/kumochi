@@ -28,8 +28,10 @@ use objc2_core_graphics::{
 use objc2_foundation::NSNotificationCenter;
 
 use super::desktop::Observer;
-use crate::input::shortcut;
-use crate::platform::delivery::{Deliver, Refusal};
+use kumochi_protocol::message::ShortcutChord;
+
+use crate::input::shortcut::{self, Wants};
+use crate::platform::delivery::{Deliver, EventTime, Refusal};
 use crate::platform::mac_focused::{self, Focused, Seen};
 use crate::platform::mac_keys::{self, Flags, Raw};
 
@@ -185,16 +187,17 @@ struct Tap {
     source: OnceCell<CFRetained<CFRunLoopSource>>,
     timer: OnceCell<CFRetained<CFRunLoopTimer>>,
     observers: RefCell<Vec<Observer>>,
-    /// A focused shortcut editor's attempt, while one reads the keys.
+    /// What else reads the keys: a focused shortcut editor's attempt, or the saved custom chord.
     scope: RefCell<Option<Scope>>,
 }
 
-/// A focused shortcut editor reading the keys while `front` says its window is key.
+/// A focused shortcut editor reading the keys while `front` says its window is key, or the saved
+/// custom chord reading them from any app.
 struct Scope {
     focused: Focused,
     front: Box<dyn Fn() -> bool>,
-    tell: Box<dyn Fn(shortcut::Event, Instant) -> Option<Instant>>,
-    deadline: Option<Instant>,
+    tell: Box<dyn Fn(shortcut::Event, EventTime) -> Wants>,
+    wants: Wants,
 }
 
 impl Scope {
@@ -206,6 +209,65 @@ impl Scope {
             stamp,
             now,
         }
+    }
+
+    /// Tells what `raw`, stamped `stamp` and heard at `at`, means, at the time it happened.
+    fn read(&mut self, raw: Raw, stamp: Option<u64>, at: Instant) {
+        let seen = self.seen(stamp);
+        let event = if self.focused.live {
+            self.focused.hear(raw, seen, self.wants, key_down)
+        } else {
+            self.focused.read(raw, seen, keyboard_neutral, key_down)
+        };
+        if let Some(event) = event {
+            self.tell(event, seen, at);
+        }
+    }
+
+    fn fire(&mut self, now: Instant) {
+        let Some(due) = self.deadline().filter(|&due| due <= now) else {
+            return;
+        };
+        let flags = || Flags(CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0);
+        let seen = self.seen(None);
+        match self.focused.deadline(due, seen, flags, key_down) {
+            Some(proof) => self.tell(proof, seen, now),
+            None => self.wants = Wants::Keys(None),
+        }
+    }
+
+    /// Proves the keys neutral for the saved chord, if it waits for that.
+    fn rearm(&mut self, at: Instant) {
+        if self.focused.live && self.wants == Wants::Neutral {
+            let seen = self.seen(None);
+            if let Some(event) = self.focused.rearm(seen, keyboard_neutral) {
+                self.tell(event, seen, at);
+            }
+        }
+    }
+
+    fn tell(&mut self, event: shortcut::Event, seen: Seen, at: Instant) {
+        let age = seen
+            .stamp
+            .and_then(|stamp| mac_focused::age(stamp, seen.now));
+        let mut time = EventTime::new(age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
+        time.queued_press = seen.stamp;
+        self.wants = (self.tell)(event, time);
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        match self.wants {
+            Wants::Keys(due) => due,
+            Wants::Neutral | Wants::Chord => None,
+        }
+    }
+
+    /// When the timer fires next for this reader: at its deadline, and while the saved chord's
+    /// keys are down, at the next grant tick if that comes first.
+    fn next_fire(&self, now: Instant) -> Option<Instant> {
+        let tick = (self.focused.live && matches!(self.wants, Wants::Keys(_)))
+            .then(|| now + mac_keys::TICK);
+        self.deadline().into_iter().chain(tick).min()
     }
 }
 
@@ -293,15 +355,16 @@ impl MacKeys {
         self.tap.hear(Raw::Lifecycle, None);
     }
 
-    /// A claimed plain Esc, instead of ordinary delivery, while the keys are heard: the focused
-    /// attempt is retired with `Uncertain`, the live deadline disarmed, and `cancel` runs with
-    /// the time it happened. The flags last seen are kept, as a lifecycle event preserves them.
+    /// A claimed plain Esc, instead of ordinary delivery, while the keys are heard: a focused
+    /// attempt or the custom chord hears `Uncertain`, the live deadline is disarmed, and `cancel`
+    /// runs with the time it happened. The flags last seen are kept, as a lifecycle event preserves them.
     /// `cancel` runs once even when the keys are already lost, which changes nothing else.
     pub fn on_claimed_plain_escape(&self, cancel: impl FnOnce(Instant)) {
         let at = Instant::now();
         if !self.tap.gone.get() {
             self.tap.deadline.set(None);
-            self.tap.read_focused(Raw::Lifecycle, None, at);
+            self.tap
+                .scoped(|scope| scope.read(Raw::Lifecycle, None, at));
             self.tap.schedule();
         }
         cancel(at);
@@ -315,10 +378,12 @@ impl MacKeys {
     }
 
     /// Reads the keys for a focused shortcut editor while `front` says its window is key: each
-    /// observation goes to `tell`, from `Neutral` once every key is up. The callback gets no
-    /// typed text. False, starting nothing, when the keys can't be read.
+    /// observation goes to `tell`, from `Neutral` once every key is up. A practised `chord`'s keys
+    /// may go up or down together. The callback gets no typed text. False, starting nothing, when
+    /// the keys can't be read.
     pub fn focus_shortcut(
         &self,
+        chord: Option<ShortcutChord>,
         front: impl Fn() -> bool + 'static,
         tell: impl Fn(shortcut::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
@@ -328,16 +393,39 @@ impl MacKeys {
         let (focused, told) = Focused::start(keyboard_ticks(), keyboard_neutral);
         let deadline = told.and_then(|event| tell(event, Instant::now()));
         self.tap.scope.replace(Some(Scope {
-            focused,
+            focused: focused.practising(chord),
             front: Box::new(front),
-            tell: Box::new(tell),
-            deadline,
+            tell: Box::new(move |event, at| Wants::Keys(tell(event, at.instant))),
+            wants: Wants::Keys(deadline),
         }));
         self.tap.schedule();
         true
     }
 
-    /// Ends any focused attempt, then the gesture with a `Reset`.
+    /// Reads the keys for the saved custom `chord` from any app until the next reset, telling
+    /// `tell` only of its own keys and of what ends its gesture. It starts, and starts over after
+    /// any doubt, once every key is up. False, starting nothing, when the keys are lost.
+    pub fn listen_shortcut(
+        &self,
+        chord: ShortcutChord,
+        tell: impl Fn(shortcut::Event, EventTime) -> Wants + 'static,
+    ) -> bool {
+        if self.tap.gone.get() {
+            return false;
+        }
+        let mut scope = Scope {
+            focused: Focused::live(chord),
+            front: Box::new(|| true),
+            tell: Box::new(tell),
+            wants: Wants::Neutral,
+        };
+        scope.rearm(Instant::now());
+        self.tap.scope.replace(Some(scope));
+        self.tap.schedule();
+        true
+    }
+
+    /// Ends any focused attempt or custom chord's reading, then the gesture with a `Reset`.
     pub fn reset_shortcut(&self) {
         self.tap.scope.take();
         self.reset();
@@ -473,7 +561,7 @@ impl Tap {
             return;
         }
         let at = Instant::now();
-        self.read_focused(raw, stamp, at);
+        self.scoped(|scope| scope.read(raw, stamp, at));
         let (events, flags) = mac_keys::TALK.decode(self.prev.get(), raw, secure_input());
         self.prev.set(flags);
         let queued = stamp;
@@ -486,51 +574,31 @@ impl Tap {
             let time = mac_keys::TALK.event_time(event, at, flags, queued, read);
             self.deadline.set((self.deliver)(event, time));
         }
+        // After the deliveries, so a `Reset` among them can't end what the proof just armed.
+        self.scoped(|scope| scope.rearm(Instant::now()));
         self.schedule();
     }
 
-    /// Tells a focused editor what `raw`, stamped `stamp`, means to it, at the time it happened.
-    fn read_focused(&self, raw: Raw, stamp: Option<u64>, at: Instant) {
-        let mut scope = self.scope.borrow_mut();
-        let Some(scope) = scope.as_mut() else {
+    /// Runs `then` on the other reader of the keys, if any. It is put back only while the keys are
+    /// heard: telling it may have lost them.
+    fn scoped(&self, then: impl FnOnce(&mut Scope)) {
+        let Some(mut scope) = self.scope.take() else {
             return;
         };
-        let seen = scope.seen(stamp);
-        if let Some(event) = scope.focused.read(raw, seen, keyboard_neutral, key_down) {
-            let age = stamp.and_then(|stamp| mac_focused::age(stamp, seen.now));
-            scope.deadline =
-                (scope.tell)(event, age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
+        then(&mut scope);
+        if !self.gone.get() {
+            self.scope.replace(Some(scope));
         }
     }
 
-    fn fire_focused(&self, now: Instant) {
-        let mut scope = self.scope.borrow_mut();
-        let Some(scope) = scope.as_mut() else {
-            return;
-        };
-        let Some(due) = scope.deadline.filter(|&due| due <= now) else {
-            return;
-        };
-        let flags = || Flags(CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0);
-        let seen = scope.seen(None);
-        scope.deadline = scope
-            .focused
-            .deadline(due, seen, flags, key_down)
-            .and_then(|proof| (scope.tell)(proof, now));
-    }
-
-    /// Sets the timer for the next live or focused deadline, or the live grant tick.
+    /// Sets the timer for the next deadline of either reader, or the next grant tick.
     fn schedule(&self) {
         let now = Instant::now();
-        let focused = self
-            .scope
-            .borrow()
-            .as_ref()
-            .and_then(|scope| scope.deadline);
+        let scoped = (self.scope.borrow().as_ref()).and_then(|scope| scope.next_fire(now));
         let date = mac_keys::TALK
             .next_fire(self.deadline.get(), self.prev.get(), now)
             .into_iter()
-            .chain(focused)
+            .chain(scoped)
             .min()
             .map_or(NEVER, |at| {
                 CFAbsoluteTimeGetCurrent() + at.saturating_duration_since(now).as_secs_f64()
@@ -546,7 +614,10 @@ impl Tap {
             return;
         }
         let now = Instant::now();
-        self.fire_focused(now);
+        self.scoped(|scope| {
+            scope.fire(now);
+            scope.rearm(now);
+        });
         if self.deadline.get().is_some_and(|due| due <= now) {
             self.hear(Raw::Deadline, None);
         } else {

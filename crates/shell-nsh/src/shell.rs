@@ -26,7 +26,7 @@ use kumochi_shell_core::chat_notice::Source;
 pub(crate) use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
+use kumochi_shell_core::input::shortcut::binding::Listener;
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, Refusal as LinkRefusal, Session, batch, policy,
@@ -2082,10 +2082,7 @@ impl Shell {
     fn shortcut_current(&self, lease: ShortcutLease) -> bool {
         lease.current()
             && self.session.as_ref().is_some_and(Session::open)
-            && self
-                .prefs
-                .shortcut
-                .current(lease.serial, ShortcutTarget::Default)
+            && self.prefs.shortcut.live(lease.serial)
     }
 
     fn shortcut_heard(&mut self, event: ShortcutEvent) {
@@ -2119,9 +2116,7 @@ impl Shell {
     fn publish_shortcut(&mut self) {
         if self.inert() || self.quit {
             self.prefs.shortcut.disconnected();
-        } else if !self.keys.heard()
-            && self.prefs.shortcut.route().target == ShortcutTarget::Default
-        {
+        } else if !self.keys.heard() && self.prefs.shortcut.route().target.live() {
             let serial = self.prefs.shortcut.route().serial;
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);

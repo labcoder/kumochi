@@ -114,13 +114,14 @@ conflict with Task Manager. This also rules out the Ctrl+left Alt+Shift+Win alia
 refuses Shift+Win+F23, left Alt+F4 and Win+Ctrl+F4, including their sided variants and supersets.
 
 The settings snapshot distinguishes an override that passed storage validation, a missing
-override and an invalid field. A stored custom chord does not authorize recognition.
-Missing or reset means left Ctrl+left Alt. An invalid field falls back to that default without
+override and an invalid field. A stored custom chord is the live one only once the shell's keys
+have checked it ([input.md](input.md#shortcut-capture-practice-and-binding)).
+Missing or reset means the platform's default. An invalid field falls back to that default, as does
+a function key this platform's keyboards can't send (F21 to F24 on the Mac), without
 rewriting the field; unrelated saves preserve it and other unknown settings. A wholly unreadable
 file keeps the existing read-only defaults. A paired `SetShortcut` save or reset uses the
-existing atomic write and ordered answer. This is storage and wire only: the live chord is
-still left Ctrl+left Alt. No editor sends this operation yet, and nothing installs the stored
-chord or projects its modifiers onto an Escape registration.
+existing atomic write and ordered answer. NativeShell's shortcut editor sends it. Nothing projects
+the chord's modifiers onto an Escape registration.
 
 ## Shell editor
 

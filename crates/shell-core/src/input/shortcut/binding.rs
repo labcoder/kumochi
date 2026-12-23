@@ -3,6 +3,7 @@
 use kumochi_protocol::message::{ShortcutChord, ShortcutView};
 
 use super::{Practiced, capture::Outcome};
+use crate::platform::LAST_FUNCTION;
 
 /// What the current editor asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,9 +20,19 @@ pub enum Action {
 pub enum Target {
     Off,
     Default,
+    /// The saved custom chord, heard from any window.
+    Custom(ShortcutChord),
     Capture(u64),
     Practice(u64, ShortcutChord),
     Check(u64, ShortcutChord),
+}
+
+impl Target {
+    /// Whether this route talks and opens Chat, rather than editing or nothing.
+    #[must_use]
+    pub fn live(self) -> bool {
+        matches!(self, Self::Default | Self::Custom(_))
+    }
 }
 
 /// Changes only when the binding owner retires the last route.
@@ -80,8 +91,10 @@ enum Stage {
 }
 
 /// A Settings reply alone is never a native input lease.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Binding {
+    /// The saved chord, or the default, kept while an edit or a lost pair suspends it.
+    named: ShortcutChord,
     committed: Option<(u64, ShortcutView)>,
     stage: Stage,
     serial: u64,
@@ -90,18 +103,32 @@ pub struct Binding {
     feedback: Option<Feedback>,
 }
 
+impl Default for Binding {
+    fn default() -> Self {
+        Self {
+            named: super::DEFAULT,
+            committed: None,
+            stage: Stage::Idle,
+            serial: 0,
+            checked: false,
+            unconfirmed: false,
+            feedback: None,
+        }
+    }
+}
+
 impl Binding {
     /// A view from the currently paired Settings stream. The shortcut's own write settles
     /// separately; an unrelated view cannot resolve it.
     pub fn authoritative(&mut self, pair: u64, view: ShortcutView) {
-        let view = platform_view(view);
+        let view = platform_view(view, LAST_FUNCTION);
         if self.committed == Some((pair, view))
             || self.committed.is_some_and(|(old, _)| old > pair)
             || matches!(self.stage, Stage::Writing(write) if write.pair == pair)
         {
             return;
         }
-        self.committed = Some((pair, view));
+        self.commit(pair, view);
         self.unconfirmed = false;
         self.move_to(Stage::Idle, None);
     }
@@ -115,6 +142,16 @@ impl Binding {
     #[must_use]
     pub fn stored(&self) -> Option<ShortcutView> {
         self.committed.map(|(_, view)| view)
+    }
+
+    /// The chord that talks and opens Chat, for every hint that names it. An edit or a lost pair
+    /// keeps it, and there is none while no chord can be heard.
+    #[must_use]
+    pub fn named(&self) -> Option<ShortcutChord> {
+        let off = matches!(self.stage, Stage::Blocked)
+            || self.unconfirmed
+            || self.stored() == Some(ShortcutView::Unverified);
+        (!off).then_some(self.named)
     }
 
     #[must_use]
@@ -138,15 +175,11 @@ impl Binding {
     #[must_use]
     pub fn route(&self) -> Route {
         let target = match self.stage {
-            Stage::Idle
-                if !self.unconfirmed
-                    && matches!(
-                        self.stored(),
-                        Some(ShortcutView::Default | ShortcutView::Invalid)
-                    ) =>
-            {
-                Target::Default
-            }
+            Stage::Idle if !self.unconfirmed => match self.chord() {
+                Some(super::DEFAULT) => Target::Default,
+                Some(chord) => Target::Custom(chord),
+                None => Target::Off,
+            },
             Stage::Capture(owner) => Target::Capture(owner),
             Stage::Practice(owner) => self
                 .chord()
@@ -164,6 +197,12 @@ impl Binding {
     #[must_use]
     pub fn current(&self, serial: u64, target: Target) -> bool {
         self.checked && self.route() == (Route { serial, target })
+    }
+
+    /// Whether the live route `serial` is the current one and its listener checked it.
+    #[must_use]
+    pub fn live(&self, serial: u64) -> bool {
+        self.checked && serial == self.serial && self.route().target.live()
     }
 
     pub fn act(&mut self, owner: u64, action: Action) {
@@ -214,7 +253,7 @@ impl Binding {
             return None;
         }
         if listener == Listener::Unavailable {
-            let feedback = if self.route().target == Target::Default {
+            let feedback = if self.route().target.live() {
                 self.feedback.or(Some(Feedback::ListenerUnavailable))
             } else {
                 Some(Feedback::ListenerUnavailable)
@@ -281,7 +320,7 @@ impl Binding {
         }
         let failed = answer.is_err();
         let view = match answer {
-            Ok(view) | Err(view) => platform_view(view),
+            Ok(view) | Err(view) => platform_view(view, LAST_FUNCTION),
         };
         let expected = if failed {
             self.stored().unwrap_or(ShortcutView::Unverified)
@@ -290,7 +329,7 @@ impl Binding {
                 .value
                 .map_or(ShortcutView::Default, ShortcutView::Custom)
         };
-        self.committed = Some((pair, view));
+        self.commit(pair, view);
         self.unconfirmed = view == ShortcutView::Unverified || expected != view;
         self.move_to(
             if self.unconfirmed {
@@ -310,6 +349,11 @@ impl Binding {
         }
     }
 
+    fn commit(&mut self, pair: u64, view: ShortcutView) {
+        self.committed = Some((pair, view));
+        self.named = self.chord().unwrap_or(self.named);
+    }
+
     fn move_to(&mut self, stage: Stage, feedback: Option<Feedback>) {
         self.serial += 1;
         self.checked = false;
@@ -319,10 +363,14 @@ impl Binding {
 }
 
 /// `view` as this platform reads it: a custom chord equal to its default, as a profile from before
-/// the default changed may hold, is the default, heard outside Settings like it.
-fn platform_view(view: ShortcutView) -> ShortcutView {
+/// the default changed may hold, is the default, heard outside Settings like it. One whose function
+/// key is past `last`, as a profile from another system may hold, can't be pressed here.
+fn platform_view(view: ShortcutView, last: u8) -> ShortcutView {
     match view {
         ShortcutView::Custom(chord) if chord == super::DEFAULT => ShortcutView::Default,
+        ShortcutView::Custom(chord) if chord.function().is_some_and(|n| n > last) => {
+            ShortcutView::Invalid
+        }
         view => view,
     }
 }
