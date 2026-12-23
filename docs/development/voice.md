@@ -782,19 +782,21 @@ install is committed and the worker is ready; otherwise CPU. That choice lasts f
 even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
 any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
 there for the reply. A voice that sends no PCM within 3 seconds of a request (a guess) counts as
-failed, so a card busy with something else costs a short wait, not the answer. Once any audio was
-forwarded, a failure ends the reply's speech rather than changing voices. Either failure retires the
-worker. A later reply can take the CPU route, or use a new GPU worker after the installer's bounded
-reload. A memory refusal leaves the GPU unavailable until a later load; ordinary replies never retry
-the load. Each Speak's end says whether the GPU is at its memory budget. If it is and no other Speak
-starts within 10 seconds (a guess), the voice unloads the same way, as a load failure with no
-reload. The wait lets a reply finish; a longer pause inside one ends its speech. Only `voice::gpu` keeps the voice
-alive: the pump holds it weakly between Speaks, so a stopped or finished reply never keeps a
-retired voice, or its container, from being deleted. Removing or repairing the part waits
-for the owning job to confirm the worker has exited. Elsewhere the worker entry refuses before
-dispatching, and on Windows for
-another processor a load gets `Unsupported`. The worker and the brain share the request, reply
-and content-free error types in `platform::voice_wire`.
+failed, so a card busy with something else costs a short wait, not the answer. So does a Speak with
+words that ends without a sound. Once any audio was forwarded, a failure, including speech cut at
+its length limit, ends the reply's speech rather than changing voices. Either failure retires the
+worker; a Stop doesn't. A later reply can take the CPU route, or use a new GPU worker after the
+installer's bounded reload. A memory refusal leaves the GPU unavailable until a later load; ordinary
+replies never retry the load. Each Speak's end says whether the GPU is at its memory budget. If it
+is and no other Speak starts within 10 seconds (a guess), the voice unloads the same way, as a load
+failure with no reload. One lock admits a Speak or retires the voice, so an unload never lands on a
+Speak that has started. The wait lets a reply finish; a longer pause inside one ends its speech.
+Only `voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
+finished reply never keeps a retired voice, or its container, from being deleted. Removing or
+repairing the part waits for the owning job to confirm the worker has exited. Elsewhere the worker
+entry refuses before dispatching, and on Windows for another processor a load gets `Unsupported`.
+The worker and the brain share the request, reply and content-free error types in
+`platform::voice_wire`.
 
 ```mermaid
 flowchart LR

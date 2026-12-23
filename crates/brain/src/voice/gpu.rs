@@ -1,6 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
@@ -37,46 +36,73 @@ pub(crate) struct Resident {
     voice: GpuVoiceHandle,
     loaded: Generation,
     ended: watch::Receiver<Option<Generation>>,
-    retired: AtomicBool,
-    seq: AtomicU64,
+    admission: Mutex<Admission>,
     commands: mpsc::WeakUnboundedSender<Command>,
+}
+
+/// Whether the voice still takes a Speak, and which number the next one gets. One lock holds both,
+/// so a voice is retired either before a Speak is sent or after it, never while it's being sent.
+#[derive(Default)]
+struct Admission {
+    next: u64,
+    retired: bool,
 }
 
 impl Resident {
     pub(crate) fn usable(&self) -> bool {
-        !self.retired.load(Ordering::Acquire)
-            && self.ended.borrow().is_none_or(|end| end < self.loaded)
+        self.takes_speaks(&self.admission())
+    }
+
+    fn takes_speaks(&self, admission: &Admission) -> bool {
+        !admission.retired && self.ended.borrow().is_none_or(|end| end < self.loaded)
+    }
+
+    fn admission(&self) -> MutexGuard<'_, Admission> {
+        self.admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn speak(&self, text: String) -> Result<Speech, GpuVoiceError> {
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let mut admission = self.admission();
+        if !self.takes_speaks(&admission) {
+            return Err(GpuVoiceError::WorkerLost);
+        }
+        let seq = admission.next;
+        admission.next += 1;
         self.voice.speak_prepared(seq, Lang::English, text)
     }
 
     pub(crate) fn lost(&self) {
-        self.end(LoadEvent::Lost);
+        self.end(self.admission(), LoadEvent::Lost);
     }
 
     /// Unloads the voice, with no automatic reload, unless another Speak starts first. That
     /// Speak's own end decides again.
     pub(crate) fn give_way_when_idle(self: &Arc<Self>) {
-        let spoken = self.seq.load(Ordering::Relaxed);
+        let next = self.admission().next;
         let resident = Arc::downgrade(self);
         drop(tokio::spawn(async move {
             tokio::time::sleep(GIVE_WAY_AFTER).await;
-            if let Some(resident) = resident.upgrade()
-                && resident.seq.load(Ordering::Relaxed) == spoken
-            {
-                tracing::info!("the GPU is short of memory; its voice unloads");
-                resident.end(LoadEvent::Failed);
+            if let Some(resident) = resident.upgrade() {
+                resident.give_way(next);
             }
         }));
     }
 
-    fn end(&self, event: LoadEvent) {
-        if !self.retired.swap(true, Ordering::AcqRel)
+    /// Unloads the voice if the Speak numbered `next` hasn't started.
+    fn give_way(&self, next: u64) {
+        let admission = self.admission();
+        if admission.next == next {
+            self.end(admission, LoadEvent::Failed);
+        }
+    }
+
+    fn end(&self, mut admission: MutexGuard<'_, Admission>, event: LoadEvent) {
+        if !std::mem::replace(&mut admission.retired, true)
             && let Some(commands) = self.commands.upgrade()
         {
+            tracing::info!(?event, "the GPU voice is retired");
             commands.send(Command::Stop(self.ask, event)).ok();
         }
     }
@@ -136,7 +162,7 @@ impl Gpu {
 fn retire(ready: &watch::Sender<Option<Arc<Resident>>>, ask: u64) {
     ready.send_if_modified(|current| {
         if let Some(voice) = current.as_ref().filter(|voice| voice.ask == ask) {
-            voice.retired.store(true, Ordering::Release);
+            voice.admission().retired = true;
             *current = None;
             true
         } else {
@@ -209,8 +235,7 @@ async fn run(
                             ended: voice.ended(),
                             voice,
                             loaded,
-                            retired: AtomicBool::new(false),
-                            seq: AtomicU64::new(0),
+                            admission: Mutex::default(),
                             commands: commands.clone(),
                         });
                         track_loss(&resident);
