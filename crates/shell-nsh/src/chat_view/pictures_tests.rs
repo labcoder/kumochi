@@ -31,6 +31,10 @@ use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
 
+#[cfg(windows)]
+#[path = "pictures_worker_tests.rs"]
+mod worker;
+
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
 const CHART: &str = "flowchart LR\nA --> B";
 const MAIN: ThreadId = ThreadId(1);

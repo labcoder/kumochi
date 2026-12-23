@@ -2326,6 +2326,9 @@ flowchart LR
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
   of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
+- **Chat with the real worker** is checked on Windows by two ignored tests, which CI runs after
+  building `kumochid` (`pictures_worker_tests.rs`). An answer's SVG and chart become pictures, and
+  inside a job that restricts the desktop, where Windows refuses the worker's start, both stay code.
 - **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
   a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
   view takes the old rows down at once, without waiting for a frame. What a cancelled drawing still
