@@ -17,7 +17,7 @@ use crate::context::{
     Built, ConnectionTag, InputItem, ModelRequest, Origin, Role, RunSnapshot, Screen,
 };
 use crate::coordinator::{
-    Availability, CompactBuilt, ContextBuilt, HoldKey, HoldSnapshot, JobAsk, LocalArrival,
+    Availability, CompactBuilt, ContextBuilt, HoldKey, HoldSnapshot, JobAsk, LeaseId, LocalArrival,
     PictureOrigin, Ready, TypedKey, Unbuilt, model_unavailable,
 };
 use crate::engines::{EngineFailure, Finish, TurnEvent};
@@ -778,6 +778,28 @@ enum Picture {
     Refused,
 }
 
+/// Lets run 10's screenshot go with its first request.
+fn let_go(core: &mut Coordinator) -> LeaseId {
+    let key = SendKey::Build(engine_key(core, R));
+    let asked = core
+        .handle(Input::SendReady { key, hold: None })
+        .expect("current");
+    let [Effect::Store(StoreOp::GrantScreen { lease }), ..] = asked[..] else {
+        panic!("the picture's own authorization: {asked:?}");
+    };
+    let result = Ok(());
+    let granted = core
+        .handle(Input::ScreenGrantStored { lease, result })
+        .expect("current");
+    granted
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(*lease),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no grant: {granted:?}"))
+}
+
 /// A screenshot stays behind when its spoken message moves, and history says only what's known of
 /// it: one never let go, or let go for a send that wrote nothing, is recorded as unsent once, in
 /// whichever order that send and its failure arrive, and one a refused request carried is recorded
@@ -813,26 +835,7 @@ fn a_spoken_message_leaves_its_screenshot_behind() {
                     .expect("never stale"),
             );
         } else {
-            let key = SendKey::Build(engine_key(&core, R));
-            let asked = core
-                .handle(Input::SendReady { key, hold: None })
-                .expect("current");
-            let [Effect::Store(StoreOp::GrantScreen { lease }), ..] = asked[..] else {
-                panic!("the picture's own authorization: {asked:?}");
-            };
-            let granted = core
-                .handle(Input::ScreenGrantStored {
-                    lease,
-                    result: Ok(()),
-                })
-                .expect("current");
-            let lease = granted
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::Grant(lease) => Some(*lease),
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("no grant: {granted:?}"));
+            let lease = let_go(&mut core);
             assert!(core.current.live().expect("live").exposed());
             if sent == Picture::UnsentFirst {
                 let unsent = Input::SendUnsent { lease };
