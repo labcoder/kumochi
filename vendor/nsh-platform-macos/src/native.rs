@@ -1645,17 +1645,16 @@ impl VideoHost {
         };
         let source = source.unwrap_or("an open file");
         // What `playerWithURL:` makes, step by step.
-        // SAFETY: AVFoundation's documented API.
-        let player: Option<Retained<AnyObject>> = unsafe {
-            (|| {
-                let asset: Retained<AnyObject> = asset?;
-                let item: Retained<AnyObject> =
-                    msg_send![class(c"AVPlayerItem")?, playerItemWithAsset: &*asset];
-                let player: Retained<AnyObject> =
-                    msg_send![class(c"AVPlayer")?, playerWithPlayerItem: &*item];
-                Some(player)
-            })()
-        };
+        let player: Option<Retained<AnyObject>> = (|| {
+            let asset: Retained<AnyObject> = asset?;
+            let class_of_item = class(c"AVPlayerItem")?;
+            // SAFETY: AVPlayerItem's documented constructor.
+            let item: Retained<AnyObject> =
+                unsafe { msg_send![class_of_item, playerItemWithAsset: &*asset] };
+            let class_of_player = class(c"AVPlayer")?;
+            // SAFETY: AVPlayer's documented constructor.
+            Some(unsafe { msg_send![class_of_player, playerWithPlayerItem: &*item] })
+        })();
         let Some(player) = player else {
             self.status.failed.set(true);
             let message = format!("{source}: AVFoundation could not open it");

@@ -9024,7 +9024,7 @@ index 288b9f3..d590994 100644
      surface.stop();
      window.close();
 diff --git a/src/native.rs b/src/native.rs
-index 0ffb955..237ba8c 100644
+index 0ffb955..4179dfd 100644
 --- a/src/native.rs
 +++ b/src/native.rs
 @@ -1,3 +1,4 @@
@@ -9093,7 +9093,7 @@ index 0ffb955..237ba8c 100644
          }
          if reopened || p.poster != old.poster {
              self.set_poster(surface, p.poster.as_deref(), p.resize_mode);
-@@ -1604,37 +1612,47 @@ impl VideoHost {
+@@ -1604,40 +1612,49 @@ impl VideoHost {
          }
      }
  
@@ -9145,24 +9145,34 @@ index 0ffb955..237ba8c 100644
          };
 +        let source = source.unwrap_or("an open file");
          // What `playerWithURL:` makes, step by step.
-         // SAFETY: AVFoundation's documented API.
-         let player: Option<Retained<AnyObject>> = unsafe {
-             (|| {
+-        // SAFETY: AVFoundation's documented API.
+-        let player: Option<Retained<AnyObject>> = unsafe {
+-            (|| {
 -                let asset: Retained<AnyObject> = msg_send![
 -                    class(c"AVURLAsset")?,
 -                    URLAssetWithURL: &*url,
 -                    options: std::ptr::null::<AnyObject>()
 -                ];
-+                let asset: Retained<AnyObject> = asset?;
-                 let item: Retained<AnyObject> =
-                     msg_send![class(c"AVPlayerItem")?, playerItemWithAsset: &*asset];
+-                let item: Retained<AnyObject> =
+-                    msg_send![class(c"AVPlayerItem")?, playerItemWithAsset: &*asset];
 -                let player: Retained<AnyObject> = msg_send![cls, playerWithPlayerItem: &*item];
-+                let player: Retained<AnyObject> =
-+                    msg_send![class(c"AVPlayer")?, playerWithPlayerItem: &*item];
-                 Some(player)
-             })()
-         };
-@@ -1699,6 +1717,9 @@ impl VideoHost {
+-                Some(player)
+-            })()
+-        };
++        let player: Option<Retained<AnyObject>> = (|| {
++            let asset: Retained<AnyObject> = asset?;
++            let class_of_item = class(c"AVPlayerItem")?;
++            // SAFETY: AVPlayerItem's documented constructor.
++            let item: Retained<AnyObject> =
++                unsafe { msg_send![class_of_item, playerItemWithAsset: &*asset] };
++            let class_of_player = class(c"AVPlayer")?;
++            // SAFETY: AVPlayer's documented constructor.
++            Some(unsafe { msg_send![class_of_player, playerWithPlayerItem: &*item] })
++        })();
+         let Some(player) = player else {
+             self.status.failed.set(true);
+             let message = format!("{source}: AVFoundation could not open it");
+@@ -1699,6 +1716,9 @@ impl VideoHost {
              // SAFETY: AVPlayer's documented API.
              let _: () = unsafe { msg_send![&player, pause] };
          }
