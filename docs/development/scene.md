@@ -765,6 +765,8 @@ remaining property rules. Admission expands bounded Mermaid sources before check
 the executable candidate; callers still submit and persist the original typed step.
 
 Ids, including dropped or removed ids, stay reserved for the scene's lifetime.
+`SceneState::reserved_ids` exposes both ID sets for callers allocating fresh IDs, including IDs
+created by Mermaid compilation even when its step was dropped.
 An identical typed step id is a no-op even after its step was dropped; a conflicting
 payload is an error. The 64-step cap counts all lifetime commits, not just kept
 steps. Rejecting admission consumes neither ids, revisions nor global generations.

@@ -180,7 +180,8 @@ exactly, and numbered stages become ordinary steps. Empty lists are ignored; whe
 contain items, links win and the result says so. Adding a link already in the diagram writes
 nothing. A text shape is merged only when it repeats exactly one shape label at the same position.
 The adapter uses the current scene's live objects for additions, so existing boxes and links
-keep their IDs. Local models often can't change or remove part of a drawing correctly. The small
+keep their IDs. New IDs skip the scene's lifetime reservations, even from compiled Mermaid steps
+that Stop dropped. Local models often can't change or remove part of a drawing correctly. The small
 form does not remove anything in place. An explicit `redraw: true` takes a nonempty final diagram
 in one stage and plans a fresh scene rather than deleting any old objects. If the list already
 includes every current box and arrow, it is just an addition. A redraw that would lose styling

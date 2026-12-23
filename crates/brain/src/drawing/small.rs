@@ -185,12 +185,12 @@ impl<'a> Graph<'a> {
         if scene.header().surface != Surface::Overlay || scene.is_cleared() {
             return Err(SmallError::AddTarget);
         }
+        ids.taken.extend(scene.reserved_ids().map(WireId::as_str));
         let mut graph = Self::default();
         for event in scene.recovery_log() {
             let SceneEvent::Step { revision, step } = event else {
                 continue;
             };
-            ids.taken.insert(step.id.as_str());
             let kept = scene.step(revision - 1).is_some();
             if kept
                 && step
@@ -202,7 +202,6 @@ impl<'a> Graph<'a> {
             }
             for op in &*step.put {
                 if let Some(id) = authored_id(op) {
-                    ids.taken.insert(id.as_str());
                     if !kept || scene.handle(id).is_none() {
                         continue;
                     }

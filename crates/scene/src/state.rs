@@ -383,6 +383,11 @@ impl SceneState {
             .map(|(id, object)| (id, object.handle, object.kind.name()))
     }
 
+    /// Returns lifetime object and step IDs, including compiled, removed and cut objects.
+    pub fn reserved_ids(&self) -> impl Iterator<Item = &WireId> {
+        self.reserved.iter().chain(self.step_ids.keys())
+    }
+
     /// Returns logical work still charged, including pending removals.
     pub fn usage(&self) -> Usage {
         self.usage
