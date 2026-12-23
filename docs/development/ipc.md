@@ -1070,8 +1070,8 @@ new task was started from. `AppName` is 1 to 64 characters on one line, with no 
 invisible character except the joiners U+200C and U+200D, checked on both sides; its `Debug` prints only a length.
 
 - The brain keeps the name for the next typed turn on that pair and stores it only when that turn is
-  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). Any other turn drops it, and
-  so does a refused one or the pair's end.
+  `turn` and starts a task ([store](store.md#the-app-a-task-is-linked-to)). The next typed turn or the
+  pair's end drops it, so a refused turn's name waits in memory until then and links nothing.
 - The shell writes it directly before the turn's submit frame, after any upload, in one step. An
   upload can be cancelled and its turn's number used again, so a name sent before the upload could
   reach a later turn that has no link.
