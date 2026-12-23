@@ -22,6 +22,7 @@ use super::hold::tests as hold_tests;
 use super::*;
 use crate::platform::backstop::Limit;
 use crate::platform::shortcut::names::{CTRL, DEFAULT, LEFT_CTRL, TALK};
+use crate::platform::shortcut::tests::escape_line;
 use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
@@ -3565,7 +3566,10 @@ fn a_saved_custom_shortcut_is_live_and_named_in_the_peek() {
     let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
     let (peek, section) = first_light_peek(WIRED, None, ShortcutView::Custom(chord));
     assert_eq!(section.route.target, ShortcutTarget::Custom(chord));
-    assert_eq!(section.description(), format!("{LEFT_CTRL} + F6"));
+    assert_eq!(
+        section.description(),
+        format!("{LEFT_CTRL} + F6{}", escape_line(1))
+    );
     assert_eq!(
         peek.hint.expect("the hint at rest").sentence(),
         format!("Double tap {CTRL} + F6 to write")

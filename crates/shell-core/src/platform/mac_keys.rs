@@ -129,6 +129,21 @@ impl std::fmt::Debug for Raw {
     }
 }
 
+/// The Carbon modifiers of `chord`'s keys, which don't tell the sides apart.
+pub(crate) const fn carbon(chord: ShortcutChord) -> u32 {
+    let mut carbon = 0;
+    let mut row = 0;
+    while row < SIDED.len() {
+        if let (.., mask, Some(modifier)) = SIDED[row]
+            && chord.modifiers() & modifier.bit() != 0
+        {
+            carbon |= mask;
+        }
+        row += 1;
+    }
+    carbon
+}
+
 impl Chord {
     /// `chord`'s two keys, when it is two modifiers alone, as the gesture's chord is; else none.
     pub(crate) const fn of(chord: ShortcutChord) -> Option<Self> {
@@ -136,24 +151,25 @@ impl Chord {
             return None;
         }
         let mut keys = [(0, 0); 2];
-        let mut carbon = 0;
         let mut found = 0;
         let mut row = 0;
         while row < SIDED.len() {
-            if let (keycode, bit, mask, Some(modifier)) = SIDED[row]
+            if let (keycode, bit, _, Some(modifier)) = SIDED[row]
                 && chord.modifiers() & modifier.bit() != 0
             {
                 if found == keys.len() {
                     return None;
                 }
                 keys[found] = (keycode, bit);
-                carbon |= mask;
                 found += 1;
             }
             row += 1;
         }
         if found == keys.len() {
-            Some(Self { keys, carbon })
+            Some(Self {
+                keys,
+                carbon: carbon(chord),
+            })
         } else {
             None
         }

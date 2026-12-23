@@ -1,5 +1,5 @@
-//! The brain's side of a hold's screen work: one frame in the worker, from its capture through its
-//! walk to its image, or its release.
+//! The brain's side of a hold's or typed turn's screen work: one frame in the worker, from its
+//! capture through its walk to its image, or its release.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

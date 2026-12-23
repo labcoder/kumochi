@@ -224,8 +224,9 @@ fn deleted(
 /// Deletes `part`'s folder under `models`, and says whether it's still there. Every folder from the
 /// volume root down to `models` is held while the part's folder is deleted through handles that
 /// never follow a reparse point, so a junction on the way, or a folder someone else could change,
-/// deletes nothing. A folder that's already gone counts as deleted. It blocks, holding
-/// `_profile`, the profile lock's clone, until it ends, so a restart's next brain waits for it.
+/// deletes nothing. A folder that's already gone counts as deleted. The GPU part is gone only once
+/// its worker's container is too. It blocks, holding `_profile`, the profile lock's clone, until
+/// it ends, so a restart's next brain waits for it.
 pub(super) fn delete(
     models: &Path,
     part: VoicePart,
@@ -238,13 +239,20 @@ pub(super) fn delete(
         Err(Untrusted::Missing) => Ok(()),
         Err(error) => Err(error),
     };
+    after_delete(part, deleted, crate::voice_gpu::forget_container)
+}
+
+/// What deleting `part`'s folder left, once `forget_container` has had its turn.
+pub(super) fn after_delete(
+    part: VoicePart,
+    deleted: Result<(), Untrusted>,
+    forget_container: impl FnOnce() -> std::io::Result<()>,
+) -> Folder {
     match deleted {
-        Ok(()) => {
-            if part == VoicePart::SpokenRepliesGpu {
-                crate::voice_gpu::forget_container();
-            }
-            Folder::Missing
+        Ok(()) if part == VoicePart::SpokenRepliesGpu && forget_container().is_err() => {
+            Folder::Refused(ErrorKey::VoiceStorage)
         }
+        Ok(()) => Folder::Missing,
         Err(error) => {
             tracing::warn!(?part, ?error, "a removed voice part wasn't deleted");
             Folder::Refused(if error.is_unsupported() {
@@ -303,6 +311,13 @@ impl Brain {
         self.voice
             .as_ref()
             .is_some_and(|voice| voice.deletes[installer::index(part)].is_some())
+    }
+
+    /// Whether the GPU voice's container, if there is one, was left by a folder deleted outside
+    /// Kumochi. A removal still owed deletes its own container and has to hear the result.
+    pub(crate) fn gpu_container_unowned(&self, models: &Path) -> bool {
+        let part = VoicePart::SpokenRepliesGpu;
+        !self.config.removing().contains(&part) && !models.join(part.dir()).exists()
     }
 
     /// Starts voice at brain start, with no network: installed parts with complete files load

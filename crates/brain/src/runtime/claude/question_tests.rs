@@ -2371,7 +2371,8 @@ async fn run_brain<T>(brain: &mut Brain, mut done: impl FnMut(Input) -> Option<T
     .expect("in time")
 }
 
-/// Runs `brain`'s Claude Code core and grants every ask until `done` holds.
+/// Runs `brain`'s Claude Code core until `done` holds. The coordinator answers its current run's
+/// asks; any other ask is granted.
 async fn drive_until(brain: &mut Brain, done: impl Fn() -> bool) {
     timeout(Duration::from_secs(30), async {
         while !done() {
@@ -2382,6 +2383,11 @@ async fn drive_until(brain: &mut Brain, done: impl Fn() -> bool) {
             };
             match next {
                 Next::Wake(wake) => brain.claude_done(wake, None).expect("no link"),
+                Next::Input(ask @ Input::SendReady { key: SendKey::Build(build), .. })
+                    if brain.coordinator.current_run() == Some(build.run) =>
+                {
+                    brain.offline(ask);
+                }
                 Next::Input(Input::SendReady { key, .. }) => {
                     let lease = SendLease::new(LeaseId { key, send: 1 }, brain.inputs_tx.clone());
                     engines::answer(&brain.asks, key, Answer::Grant(lease));
@@ -2676,9 +2682,8 @@ async fn stop_beats_the_recheck_reply_but_does_not_hide_confirmed_account_status
             revealed: Vec::new(),
         })
         .unwrap();
-    // The test granted the send itself, so the coordinator knows of none.
     assert!(stopped.iter().any(|effect| matches!(
-        effect, Effect::Store(StoreOp::EndRun { run: id, end: RunEnd::Interrupted(Interruption::StoppedUnsent), .. }) if *id == run
+        effect, Effect::Store(StoreOp::EndRun { run: id, end: RunEnd::Interrupted(Interruption::Stop), .. }) if *id == run
     )));
     brain.apply(stopped, None).unwrap();
     brain.claude_done(Wake::Lane(done), None).unwrap();
