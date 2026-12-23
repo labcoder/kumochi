@@ -2155,6 +2155,7 @@ fn local_draft_answer_and_recovery_stay_reachable_in_the_short_dock() {
     }
 }
 
+#[derive(Clone, Copy)]
 enum LocalAnswer {
     Enter,
     Send,
