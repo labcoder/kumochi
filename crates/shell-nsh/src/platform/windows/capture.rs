@@ -12,6 +12,7 @@ use windows::Win32::Foundation::HWND;
 use super::binding::{self, Kind};
 use super::dock::PROXY;
 use crate::platform::capture::{Held, Op, Reply};
+use crate::platform::shell::seat;
 
 /// The slots with windows here, in the order `HELD` keeps their receipts.
 const SLOTS: [Slot; 5] = [
@@ -27,6 +28,15 @@ thread_local! {
     static HELD: RefCell<[Option<(u64, Affinity)>; SLOTS.len()]> = const { RefCell::new([const { None }; SLOTS.len()]) };
     /// The newest receipt's serial.
     static SERIAL: Cell<u64> = const { Cell::new(0) };
+    /// The destruction witness of the Kumo window a capture has covered, from the ask to cover it
+    /// until that is undone.
+    static KUMO: RefCell<Option<Rc<Cell<bool>>>> = const { RefCell::new(None) };
+}
+
+/// Whether a capture has Kumo's window covered. Windows drops a window's affinity as it hides, so
+/// one hidden meanwhile would show in the capture if it came back before that is over.
+pub(super) fn kumo_covered() -> bool {
+    KUMO.with_borrow(|covered| covered.as_ref().is_some_and(|destroyed| !destroyed.get()))
 }
 
 /// The window in `slot` with its destruction witness, read now.
@@ -65,31 +75,39 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
     let Some(index) = index else {
         return Reply::Failed;
     };
-    HELD.with_borrow_mut(|receipts| {
+    let (reply, over) = HELD.with_borrow_mut(|receipts| {
         let receipt = &mut receipts[index];
         let Some((_, affinity)) = receipt
             .as_ref()
             .filter(|(life, _)| held == Some(Held { life: *life }))
         else {
-            return Reply::Failed;
+            return (Reply::Failed, false);
         };
         let reply = if affinity.gone() {
             Reply::Gone
         } else {
+            if (slot, op) == (Slot::Kumo, Op::Exclude) {
+                KUMO.set(window.as_ref().map(|(_, witness)| Rc::clone(witness)));
+            }
             let applied = window.and_then(|(hwnd, witness)| match op {
                 Op::Exclude => affinity.exclude(hwnd, &witness).ok(),
                 Op::Snapshot | Op::Restore => affinity.restore(hwnd, &witness).ok(),
             });
             if applied.is_none() {
-                return Reply::Failed;
+                return (Reply::Failed, false);
             }
             Reply::Done
         };
-        if reply == Reply::Gone || op == Op::Restore {
+        let over = reply == Reply::Gone || op == Op::Restore;
+        if over {
             *receipt = None;
         }
-        reply
-    })
+        (reply, over)
+    });
+    if over && slot == Slot::Kumo && KUMO.take().is_some() {
+        seat::uncovered();
+    }
+    reply
 }
 
 #[cfg(test)]
@@ -178,10 +196,11 @@ mod tests {
         assert_eq!(affinity(window.0), 0);
     }
 
-    /// Mutations: cover the window that took his place under the old one's receipt; let hiding or
-    /// showing him uncover it.
+    /// Windows drops the affinity of a window it hides. Mutations: show him again under the
+    /// capture; leave him hidden once it is over; hold back one still on screen; cover the window
+    /// that took his place under the old one's receipt.
     #[test]
-    fn kumo_s_window_stays_covered_as_his_host_hides_him_and_another_is_not_it() {
+    fn a_kumo_hidden_under_a_capture_shows_only_once_it_is_over_and_another_is_not_him() {
         use super::super::binding::tests::kumo_under;
         use super::super::binding::{hide_kumo, stand_kumo};
         use kumochi_shell_core::platform::host::HostId;
@@ -205,14 +224,18 @@ mod tests {
             panic!("his window's receipt");
         };
         assert_eq!(answer(Slot::Kumo, Op::Exclude, Some(held)), Reply::Done);
-        hide_kumo();
-        assert!(!shown(first.0));
-        assert_eq!(affinity(first.0), WDA_EXCLUDEFROMCAPTURE.0);
-        // Windows may refuse the order above a hidden host; it shows him first either way.
+        // Windows may refuse the order above a hidden host.
         let _above = stand_kumo(Some(host));
-        assert!(shown(first.0));
+        assert!(stand_kumo(None));
+        assert!(shown(first.0), "still there");
         assert_eq!(affinity(first.0), WDA_EXCLUDEFROMCAPTURE.0);
+        hide_kumo();
+        assert!(stand_kumo(Some(host)));
+        assert!(stand_kumo(None));
+        assert!(!shown(first.0), "until the capture is over");
         assert_eq!(answer(Slot::Kumo, Op::Restore, Some(held)), Reply::Done);
+        assert!(shown(first.0), "back by itself");
+        assert_eq!(affinity(first.0), 0);
 
         let Reply::Read(Some(held)) = answer(Slot::Kumo, Op::Snapshot, None) else {
             panic!("his window's receipt");
