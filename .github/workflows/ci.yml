@@ -237,6 +237,22 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      # Ignored elsewhere because they start the real kumochid, which cargo doesn't build for them.
+      - name: Test (chat draws diagrams through the real worker)
+        if: matrix.lane != 'workspace' && steps.select.outputs.nsh == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build -p kumochi-brain --bin kumochid --locked
+          tests=platform::chat_view::pictures::tests::worker
+          cargo test -p kumochi-shell-nsh --locked --bin kumochi-nsh -- --ignored --exact --nocapture \
+            "$tests::the_real_worker_turns_an_svg_and_a_chart_into_pictures" \
+            "$tests::the_real_worker_refused_its_start_leaves_the_code" 2>&1 \
+            | tee "$RUNNER_TEMP/real-worker.log"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/real-worker.log"
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       # The carried backend's reader rows (OSC-1715) and focused scroll keys, its
       # file-request worker's answer when its thread can't start (#1479), the system's scheme
       # it keeps reporting under a forced look (OSC-924), animation cadence, text input with the

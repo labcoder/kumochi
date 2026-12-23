@@ -409,6 +409,31 @@ fn segment_hint(run: &mut Run, segment: SegmentId, effects: &mut Vec<Effect>) {
     }
 }
 
+pub(super) fn unsegmented_hint(run: &mut Run, start: usize, effects: &mut Vec<Effect>) {
+    let Hints::Open(previous) = run.progress.speech_hints else {
+        return;
+    };
+    if let (Ok(text_start), Ok(text_end)) = (
+        u32::try_from(start),
+        u32::try_from(run.progress.delivered_bytes),
+    ) && previous <= text_start
+        && text_start < text_end
+    {
+        run.progress.speech_hints = Hints::Open(text_end);
+        carry_data(
+            run,
+            DataToShell::ReplyUnsegmented {
+                run: run.id,
+                text_start,
+                text_end,
+            },
+            effects,
+        );
+    } else {
+        stop_hints(run, effects);
+    }
+}
+
 pub(super) fn carry_data(run: &mut Run, frame: DataToShell, effects: &mut Vec<Effect>) {
     if let Some(behind) = run.held.back_mut() {
         behind.push(frame);

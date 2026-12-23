@@ -1653,6 +1653,15 @@ pub enum DataToShell {
         /// The part, or why nothing can be shown.
         part: ScenePreviewPart,
     },
+    /// A display hint for a silent drawing line already sent as reply text.
+    ReplyUnsegmented {
+        /// The run whose reply is being shown.
+        run: RunId,
+        /// Inclusive start in run-global delivered UTF-8 bytes.
+        text_start: u32,
+        /// Exclusive end in run-global delivered UTF-8 bytes.
+        text_end: u32,
+    },
 }
 
 /// One part of [`DataToShell::ScenePreview`].
