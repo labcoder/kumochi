@@ -1511,10 +1511,13 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     let (turns, mut held_turns) = mpsc::channel(MAX_PENDING_TURNS);
     for turn in 0..u32::try_from(MAX_PENDING_TURNS).unwrap() {
         turns
-            .try_send(Input::Turn {
-                turn,
-                thread: None,
-                text: "held".into(),
+            .try_send(crate::runtime::Turn {
+                app: None,
+                input: Input::Turn {
+                    turn,
+                    thread: None,
+                    text: "held".into(),
+                },
             })
             .unwrap();
     }
@@ -1581,7 +1584,10 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     );
     assert!(matches!(
         held_turns.try_recv(),
-        Ok(Input::Turn { turn: 0, .. })
+        Ok(crate::runtime::Turn {
+            input: Input::Turn { turn: 0, .. },
+            ..
+        })
     ));
     brain.holds.lost();
     brain.close().await;
