@@ -318,6 +318,9 @@ pub(crate) struct InputState {
     /// Committed UTF-16 range waiting for `set_range_lcid` until no IME
     /// composition is active (e.g. a commit coalesced with the next composition).
     pending_inserted: Cell<Option<(u32, u32)>>,
+    /// Escape cancelled the composition in progress: what it leaves is no edit of a range
+    /// (Modified for Kumochi).
+    cancelled: Cell<bool>,
     /// The placeholder, laid out, with its measured height (points).
     placeholder: RefCell<Option<(IDWriteTextLayout, f32)>>,
     /// What RichEdit drew last (in the content box's points), reused across
@@ -450,6 +453,7 @@ impl InputState {
                 font_generation: Cell::new(crate::text::font_generation()),
                 applied_lcid: Cell::new(None),
                 pending_inserted: Cell::new(None),
+                cancelled: Cell::new(false),
                 placeholder: RefCell::new(None),
                 drawn: RefCell::new(None),
                 record_retries: Cell::new(0),
@@ -2589,6 +2593,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         }
         _ => None,
     };
+    // A cancelled composition committed nothing: words it put back are no edit, and what it
+    // took with it is a change that says no range.
+    if !input.with_editor(Editor::is_composing).unwrap_or(false) && input.cancelled.take() {
+        edit = None;
+    }
     let mut changed = false;
     if notes.composition_end {
         // The commit's `onChangeText`, then the composition's end; any
@@ -3712,6 +3721,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
         // from the field (`navigation::key_pressed`).
         _ if vk == VK_ESCAPE.0 => {
             if input.is_composing() {
+                input.cancelled.set(true);
                 notify_composition(surface, CPS_CANCEL);
                 return true;
             }
@@ -4870,8 +4880,9 @@ mod tests {
 
     /// A composition's commit says what it replaced, the same words over a selection included,
     /// and the app's own write is no edit: it reports nothing, and the edit after it says only
-    /// its own range. Mutations: report a commit only when the text differs, or count a staged
-    /// write's replacement as the user's.
+    /// its own range. Nor is a composition Escape cancelled, when it puts the words back.
+    /// Mutations: report a commit only when the text differs, count a staged write's
+    /// replacement as the user's, or report cancelled words as typed over themselves.
     #[test]
     fn a_draft_commit_says_the_range_it_replaced() {
         let surface = Surface::new(Default::default());
@@ -4905,6 +4916,21 @@ mod tests {
         replace_selection(&input, "c");
         process(&surface, &view, &input);
         assert_eq!(edits(&surface), [typed("bc", 2, 2, (1, 1, 1))]);
+
+        // Escape, as the key sets it, during a composition over a selection: the words it puts
+        // back are no edit.
+        input.send(EM_SETSEL, 0, 1);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "x");
+        process(&surface, &view, &input);
+        input.cancelled.set(true);
+        input.send(EM_SETSEL, 0, 1);
+        replace_selection(&input, "b");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.text(), "bc");
     }
 
     /// Numbers that don't add up say no range: a selection the text didn't lose, or a

@@ -4910,8 +4910,9 @@ that covers both. The Windows backend reports a range for typing, a paste, Backs
 cut, a value set through UI Automation and a composition's commit: RichEdit's selection before
 the edit message, its caret after and the text's change in length say it (`richedit::Typed`,
 `text_input::Edit`), so a letter typed over itself is reported though the text is the same. Undo,
-redo, a drop, and edits that didn't follow one another before the field looked say `None`, as
-does the app's own write, which is no edit. The macOS backend reports none yet. The core's tests, `stamp` in its library tests, run in
+redo, a drop, and edits that didn't follow one another before the field looked say `None`. The
+app's own write is no edit and reports nothing, and neither does a composition that Escape
+cancelled when it puts the words back. The macOS backend reports none yet. The core's tests, `stamp` in its library tests, run in
 the pinned source tree with the patches applied, as above; the backends' run in CI's Windows text
 input step.
 
