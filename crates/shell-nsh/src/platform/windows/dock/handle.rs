@@ -293,11 +293,12 @@ mod tests {
         assert!(grip());
         let stamp = press();
         pointer.grant_pull(proxy, stamp);
+        // Dropped here even if a check fails, the handle first: at the thread's end it is too late.
+        let _dock = DOCK.take();
+        let _handle = HANDLE.take();
         let ended = told.try_recv();
         assert!(matches!(ended, Ok(NativeEvent::Pull(id, PullInput::Aborted)) if id == stamp));
         uncaptured(&pointer);
-        HANDLE.take();
-        drop(DOCK.take());
     }
 
     /// Keeps its window on the screen, as a system that refuses to hide it would.
