@@ -24,7 +24,7 @@ fn largest_card() -> windows::core::Result<u64> {
         // SAFETY: `adapter` is live, and the wrapper owns the description it fills.
         let card = unsafe { adapter.GetDesc1() }?;
         if card.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0.cast_unsigned() == 0 {
-            largest = largest.max(card.DedicatedVideoMemory as u64);
+            largest = largest.max(u64::try_from(card.DedicatedVideoMemory).unwrap_or(0));
         }
     }
     Ok(largest)
