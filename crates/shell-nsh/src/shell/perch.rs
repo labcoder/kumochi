@@ -1,0 +1,305 @@
+//! Kumo's drop onto another app's window and his seat there, owned on the UI thread, where the
+//! pointer, the windows' watches and his own window live. The pump hears only what came of it.
+//! How it works: docs/development/kumo.md, "The seat".
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
+
+use kumochi_shell_core::platform::host::{HostChange, HostFacts, HostId, Label, Reading, WatchGen};
+use kumochi_shell_core::presence::carry::{self, Candidates, Event, Sample};
+use kumochi_shell_core::presence::drag::Generation;
+use kumochi_shell_core::presence::kumo::Body;
+use kumochi_shell_core::presence::perch::{Answer, Seat, seat_target};
+
+/// Other apps' windows, as the system reads them.
+pub(crate) trait Hosts: Clone {
+    /// Its drop ends the watch.
+    type Watch;
+
+    fn at(&self, point: [i32; 2]) -> Option<HostFacts>;
+
+    fn read(&self, id: HostId) -> Option<Reading>;
+
+    /// Watches `id` under `w`, each change going to `heard`; none when it can't.
+    fn watch(&self, id: HostId, w: WatchGen, heard: &Notices) -> Option<Self::Watch>;
+}
+
+/// What the watches told and nobody has read yet. A watch can speak up inside any native call, so
+/// it only ever adds here.
+#[derive(Clone, Default)]
+pub(crate) struct Notices(Rc<RefCell<Vec<(WatchGen, HostChange)>>>);
+
+impl Notices {
+    pub(crate) fn tell(&self, watch: WatchGen, change: HostChange) {
+        self.0.borrow_mut().push((watch, change));
+    }
+
+    fn take(&self) -> Vec<(WatchGen, HostChange)> {
+        self.0.take()
+    }
+}
+
+/// The window the carried Kumo would be dropped on, for the label to name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Offer {
+    pub(crate) watch: WatchGen,
+    pub(crate) label: Label,
+}
+
+/// What a look at the seat asks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Look {
+    /// Nothing; `true` when his window belongs directly above the host's again.
+    Stay(bool),
+    /// Put his window around this body and directly above the host's.
+    Move(Body),
+    /// Hide his window and keep the seat.
+    Covered,
+    /// The seat is over.
+    Home,
+}
+
+/// The pull under way.
+struct Carry<W> {
+    stamp: u64,
+    at: [i32; 2],
+    watch: Option<(WatchGen, W)>,
+    offer: Option<Offer>,
+    /// The watch whose label is on screen: the only window a release may take.
+    shown: Option<WatchGen>,
+}
+
+pub(crate) struct Perch<H: Hosts> {
+    hosts: H,
+    notices: Notices,
+    /// One for the whole process, so no watch's generation is ever used twice.
+    candidates: Candidates,
+    carry: Option<Carry<H::Watch>>,
+    seat: Option<(Seat, H::Watch)>,
+    /// The pull that has him off his seat, which it can still give back.
+    lifted: Option<u64>,
+    /// Grows with everything that changes where he sits, so a place worked out before is told
+    /// from one worked out since.
+    revision: u64,
+}
+
+impl<H: Hosts> Perch<H> {
+    pub(crate) fn new(hosts: H, notices: Notices) -> Self {
+        Self {
+            hosts,
+            notices,
+            candidates: Candidates::default(),
+            carry: None,
+            seat: None,
+            lifted: None,
+            revision: 0,
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The window he sits on.
+    pub(crate) fn host(&self) -> Option<HostId> {
+        self.seat.as_ref().map(|(seat, _)| seat.host())
+    }
+
+    /// The pull `stamp` took him off his seat, kept for as long as the pull may put him back.
+    pub(crate) fn lift(&mut self, stamp: u64) {
+        if self.seat.is_some() {
+            self.lifted = Some(stamp);
+            self.revision += 1;
+        }
+    }
+
+    /// The pull `stamp` moved to `at`: the offer now, if it changed.
+    pub(crate) fn moved(
+        &mut self,
+        stamp: u64,
+        at: [i32; 2],
+        now: Instant,
+    ) -> Option<Option<Offer>> {
+        match &mut self.carry {
+            Some(carry) if carry.stamp == stamp => carry.at = at,
+            carry => {
+                *carry = Some(Carry {
+                    stamp,
+                    at,
+                    watch: None,
+                    offer: None,
+                    shown: None,
+                });
+            }
+        }
+        self.sample(now)
+    }
+
+    /// Reads again under a still pointer when a watch spoke up or a move was held back: the offer
+    /// now, if it changed. For the held button's own checks.
+    pub(crate) fn sample(&mut self, now: Instant) -> Option<Option<Offer>> {
+        self.drain();
+        let carry = self.carry.as_mut()?;
+        let hosts = self.hosts.clone();
+        let sample = self
+            .candidates
+            .sample(Generation::new(carry.stamp), carry.at, now, |point| {
+                seat_target(&hosts.at(point)?, point)
+            });
+        let before = carry.offer;
+        let watching = self.candidates.watching();
+        // The system keeps few watches at once, so the old one goes before the next begins.
+        if carry.watch.as_ref().map(|(w, _)| *w) != watching {
+            (carry.watch, carry.offer, carry.shown) = (None, None, None);
+        }
+        match sample {
+            Sample::Arm(id, w, label) => match hosts.watch(id, w, &self.notices) {
+                Some(watch) => {
+                    carry.watch = Some((w, watch));
+                    carry.offer = Some(Offer { watch: w, label });
+                }
+                None => self.candidates.watch_failed(w),
+            },
+            Sample::Retitle(label) => {
+                if let Some(offer) = &mut carry.offer {
+                    offer.label = label;
+                }
+            }
+            Sample::Same => {}
+        }
+        (carry.offer != before).then_some(carry.offer)
+    }
+
+    /// The label for `watch` is on screen in the pull `stamp`.
+    pub(crate) fn shown(&mut self, stamp: u64, watch: WatchGen) {
+        if let Some(carry) = &mut self.carry
+            && carry.stamp == stamp
+            && carry.offer.is_some_and(|offer| offer.watch == watch)
+        {
+            carry.shown = Some(watch);
+        }
+    }
+
+    /// The pull `stamp` was let go at `at`: where he sits, or none and he goes home. Only the
+    /// window the label named by then can take him, and the seat he was lifted from is over.
+    pub(crate) fn released(&mut self, stamp: u64, at: [i32; 2]) -> Option<Body> {
+        let landed = self.land(stamp, at);
+        if self.lifted.take_if(|lifted| *lifted == stamp).is_some() && landed.is_none() {
+            self.seat = None;
+            self.revision += 1;
+        }
+        let (seat, watch) = landed?;
+        let body = seat.body();
+        self.seat = Some((seat, watch));
+        self.revision += 1;
+        body
+    }
+
+    fn land(&mut self, stamp: u64, at: [i32; 2]) -> Option<(Seat, H::Watch)> {
+        let carry = self.carry.take_if(|carry| carry.stamp == stamp)?;
+        let drag = Generation::new(stamp);
+        let Some(named) = carry.shown else {
+            self.over(drag);
+            return None;
+        };
+        let hosts = self.hosts.clone();
+        let mut seat = carry::land(
+            self,
+            drag,
+            named,
+            at,
+            |perch| &mut perch.candidates,
+            |point| hosts.at(point),
+            Self::drain,
+        )?;
+        let (_, watch) = carry.watch.filter(|(w, _)| *w == seat.watch())?;
+        // It may have changed while he landed: look before he first shows there.
+        let answer = seat.look(|id| hosts.read(id));
+        (!matches!(answer, Answer::Home | Answer::Covered)).then_some((seat, watch))
+    }
+
+    /// The pull `stamp` ended any other way, which chose nothing: he is back on the seat it took
+    /// him from if that window still has room, else he goes home.
+    pub(crate) fn cancelled(&mut self, stamp: u64) -> Look {
+        if self.carry.take_if(|carry| carry.stamp == stamp).is_some() {
+            self.over(Generation::new(stamp));
+        }
+        if self.lifted != Some(stamp) {
+            return if self.seat.is_some() {
+                Look::Stay(false)
+            } else {
+                Look::Home
+            };
+        }
+        self.read();
+        self.lifted = None;
+        self.revision += 1;
+        match &self.seat {
+            Some((seat, _)) => seat.body().map_or(Look::Covered, Look::Move),
+            None => Look::Home,
+        }
+    }
+
+    /// Answers everything the watches told about his window since the last look. While a pull has
+    /// him his seat is kept up to date and asks nothing: he is in the hand.
+    pub(crate) fn look(&mut self) -> Look {
+        let look = self.read();
+        if self.lifted.is_some() {
+            Look::Stay(false)
+        } else {
+            look
+        }
+    }
+
+    fn read(&mut self) -> Look {
+        self.drain();
+        let Some((seat, _)) = &mut self.seat else {
+            return Look::Stay(false);
+        };
+        let mut seen = false;
+        let answer = seat.look(|id| {
+            let reading = self.hosts.read(id);
+            seen = matches!(reading, Some(Reading::Seen(_)));
+            reading
+        });
+        let look = match answer {
+            Answer::Stay => return Look::Stay(seen && seat.body().is_some()),
+            Answer::Move(body) => Look::Move(body),
+            Answer::Covered => Look::Covered,
+            Answer::Home => {
+                self.seat = None;
+                Look::Home
+            }
+        };
+        self.revision += 1;
+        look
+    }
+
+    /// The dock wants him, and there is only one of him.
+    pub(crate) fn call_home(&mut self) -> Look {
+        if let Some((seat, _)) = &mut self.seat {
+            seat.call_home();
+        }
+        self.look()
+    }
+
+    fn over(&mut self, drag: Generation) {
+        if self.candidates.carries(drag) {
+            self.candidates.end();
+        }
+    }
+
+    fn drain(&mut self) {
+        for (watch, change) in self.notices.take() {
+            self.candidates.event(Event::HostChanged { watch, change });
+            if let Some((seat, _)) = &mut self.seat {
+                seat.host_changed(watch, change);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "perch_tests.rs"]
+mod tests;

@@ -172,6 +172,8 @@ mod panel_placement;
 pub(crate) use hold::{Join, Listen, MicEvent};
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
+#[path = "shell/perch.rs"]
+pub(crate) mod perch;
 #[path = "shell/pointer.rs"]
 pub(crate) mod pointer;
 #[path = "shell/privacy.rs"]

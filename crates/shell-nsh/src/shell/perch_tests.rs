@@ -1,0 +1,287 @@
+use std::cell::Cell;
+use std::time::Duration;
+
+use kumochi_shell_core::presence::perch::target_fixtures::{HOST, OTHER, facts};
+
+use super::*;
+
+/// On `facts(HOST, 0)`'s title bar, and over nothing.
+const BAR: [i32; 2] = [300, 210];
+const AWAY: [i32; 2] = [1500, 900];
+
+#[derive(Default)]
+struct System {
+    /// The window under every point its title bar holds, front first.
+    windows: RefCell<Vec<HostFacts>>,
+    reading: Cell<Option<Reading>>,
+    watches: Cell<usize>,
+    most: Cell<usize>,
+    refuses: Cell<bool>,
+    /// Told the next time a point is read, as a watch can be inside a native call.
+    inside: RefCell<Vec<(WatchGen, HostChange)>>,
+    notices: Notices,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<System>);
+
+struct Watched(Rc<System>);
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.0.watches.set(self.0.watches.get() - 1);
+    }
+}
+
+impl Hosts for Fake {
+    type Watch = Watched;
+
+    fn at(&self, [x, y]: [i32; 2]) -> Option<HostFacts> {
+        for (watch, change) in self.0.inside.take() {
+            self.0.notices.tell(watch, change);
+        }
+        self.0.windows.borrow().iter().copied().find(|facts| {
+            let frame = facts.caption.frame;
+            (frame.left..frame.right).contains(&x) && (frame.top..frame.bottom).contains(&y)
+        })
+    }
+
+    fn read(&self, _: HostId) -> Option<Reading> {
+        self.0.reading.get()
+    }
+
+    fn watch(&self, _: HostId, _: WatchGen, _: &Notices) -> Option<Watched> {
+        if self.0.refuses.get() {
+            return None;
+        }
+        self.0.watches.set(self.0.watches.get() + 1);
+        self.0.most.set(self.0.most.get().max(self.0.watches.get()));
+        Some(Watched(Rc::clone(&self.0)))
+    }
+}
+
+struct Desk {
+    system: Rc<System>,
+    perch: Perch<Fake>,
+    now: Instant,
+}
+
+impl Desk {
+    fn new(windows: &[HostFacts]) -> Self {
+        let system = Rc::new(System::default());
+        system.windows.replace(windows.to_vec());
+        system
+            .reading
+            .set(windows.first().copied().map(Reading::Seen));
+        let perch = Perch::new(Fake(Rc::clone(&system)), system.notices.clone());
+        Self {
+            system,
+            perch,
+            now: Instant::now(),
+        }
+    }
+
+    /// Moves the pull `stamp` past the read interval; the offer now, if it changed.
+    fn moved(&mut self, stamp: u64, at: [i32; 2]) -> Option<Option<Offer>> {
+        self.now += Duration::from_millis(60);
+        self.perch.moved(stamp, at, self.now)
+    }
+
+    /// Carries him over `HOST` in the pull `stamp` with its label on screen.
+    fn named(&mut self, stamp: u64) -> WatchGen {
+        let watch = self.moved(stamp, BAR).expect("new").expect("offered").watch;
+        self.perch.shown(stamp, watch);
+        watch
+    }
+
+    fn told(&mut self, watch: WatchGen, change: HostChange) {
+        self.system.notices.tell(watch, change);
+    }
+}
+
+/// Mutations: take the last offer, shown or not; keep the watch of a pull that ended.
+#[test]
+fn only_the_window_whose_label_is_on_screen_takes_him() {
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    let offer = desk.moved(1, BAR).expect("new").expect("offered");
+    assert_eq!(desk.perch.released(1, BAR), None, "not on screen yet");
+    assert_eq!(desk.system.watches.get(), 0);
+    desk.perch.shown(1, offer.watch);
+
+    desk.named(2);
+    let body = desk.perch.released(2, BAR).expect("seated");
+    assert_eq!((body.floor, body.width), ([500.0, 200.0], 32.0));
+    assert_eq!(desk.perch.host(), Some(HOST));
+    assert_eq!(desk.system.watches.get(), 1, "the label's own watch");
+
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    desk.named(1);
+    desk.system.windows.replace(vec![facts(OTHER, 0)]);
+    assert_eq!(desk.perch.released(1, BAR), None, "never another window");
+    desk.named(2);
+    assert_eq!(desk.perch.cancelled(2), Look::Home);
+    assert_eq!(desk.system.watches.get(), 0);
+}
+
+/// Mutations: reconcile only on a new window; let the old watch outlive the next one's start; read
+/// only on a move.
+#[test]
+fn the_offer_follows_what_is_under_him_even_at_rest() {
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    let first = desk.named(1);
+    assert_eq!(desk.moved(1, AWAY), Some(None), "over nothing");
+    assert_eq!(desk.system.watches.get(), 0);
+    let again = desk.named(1);
+    assert!(again > first);
+
+    desk.system.windows.replace(vec![facts(OTHER, 0)]);
+    desk.told(again, HostChange::Moved);
+    let offer = desk.perch.sample(desk.now).expect("read again at rest");
+    assert_ne!(offer.expect("the one behind").watch, again);
+    assert_eq!(desk.system.most.get(), 1, "one watch at a time");
+    assert_eq!(desk.perch.released(1, BAR), None, "its label isn't shown");
+
+    desk.moved(2, BAR);
+    assert_eq!(desk.perch.moved(2, AWAY, desk.now), None, "held back");
+    let later = desk.now + Duration::from_millis(60);
+    assert_eq!(desk.perch.sample(later), Some(None), "read later");
+}
+
+/// Mutation: offer a window nobody watches.
+#[test]
+fn a_window_that_can_t_be_watched_is_not_offered() {
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    desk.system.refuses.set(true);
+    assert_eq!(desk.moved(1, BAR), None);
+    assert_eq!(desk.perch.released(1, BAR), None);
+}
+
+/// Mutations: end the carry under way on another pull's step; begin an old one again.
+#[test]
+fn a_late_step_of_an_ended_pull_leaves_the_next_one_alone() {
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    let old = desk.named(1);
+    desk.perch.cancelled(1);
+    desk.named(2);
+    desk.perch.cancelled(1);
+    desk.perch.shown(1, old);
+    assert_eq!(desk.perch.released(1, BAR), None);
+    assert_eq!(desk.system.watches.get(), 1);
+    assert!(desk.perch.released(2, BAR).is_some());
+}
+
+/// Mutations: show him where the window was; seat him on one that went while he landed.
+#[test]
+fn a_change_told_while_he_lands_is_looked_at_before_he_shows() {
+    for (change, reading, seated) in [
+        (HostChange::Moved, Some(facts(HOST, 50)), Some(550.0)),
+        (HostChange::Moved, None, None),
+        (HostChange::Gone, Some(facts(HOST, 0)), None),
+    ] {
+        let mut desk = Desk::new(&[facts(HOST, 0)]);
+        let watch = desk.named(1);
+        desk.system.inside.replace(vec![(watch, change)]);
+        desk.system.reading.set(reading.map(Reading::Seen));
+        let body = desk.perch.released(1, BAR);
+        assert_eq!(body.map(|body| body.floor[0]), seated);
+        assert_eq!(desk.system.watches.get(), usize::from(seated.is_some()));
+    }
+}
+
+/// Mutations: leave the revision as it was on any one change; keep the watch of a seat that ended.
+#[test]
+fn every_change_of_the_seat_makes_older_places_stale() {
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    let watch = desk.named(1);
+    let home = desk.perch.released(1, BAR).expect("seated");
+    let mut last = desk.perch.revision();
+    let there = Body {
+        floor: [550.0, 200.0],
+        ..home
+    };
+    for (reading, look) in [
+        (Reading::Seen(facts(HOST, 50)), Look::Move(there)),
+        (Reading::Seen(facts(HOST, 0)), Look::Move(home)),
+        (Reading::Covered, Look::Covered),
+        (Reading::Seen(facts(HOST, 0)), Look::Move(home)),
+    ] {
+        desk.system.reading.set(Some(reading));
+        desk.told(watch, HostChange::Moved);
+        assert_eq!(desk.perch.look(), look);
+        assert!(desk.perch.revision() > last, "{look:?}");
+        last = desk.perch.revision();
+    }
+    desk.told(watch, HostChange::Moved);
+    assert_eq!(
+        desk.perch.look(),
+        Look::Stay(true),
+        "raised: above it again"
+    );
+    assert_eq!(desk.perch.look(), Look::Stay(false));
+    assert_eq!(desk.perch.revision(), last);
+
+    assert_eq!(desk.perch.call_home(), Look::Home);
+    assert!(desk.perch.revision() > last);
+    assert_eq!((desk.perch.host(), desk.system.watches.get()), (None, 0));
+}
+
+/// Mutations: go home on Esc; go back to the old seat on a miss; let the lifted seat move him; put
+/// him where the window was when he was lifted.
+#[test]
+fn a_pull_off_his_seat_can_give_it_back_until_he_is_let_go() {
+    let there = Body {
+        floor: [550.0, 200.0],
+        width: 32.0,
+    };
+    for (reading, back) in [
+        (Some(Reading::Seen(facts(HOST, 50))), Look::Move(there)),
+        (Some(Reading::Covered), Look::Covered),
+        (None, Look::Home),
+    ] {
+        let mut desk = Desk::new(&[facts(HOST, 0)]);
+        let watch = desk.named(1);
+        desk.perch.released(1, BAR).expect("seated");
+        desk.perch.lift(2);
+        desk.moved(2, AWAY);
+        desk.system.reading.set(reading);
+        desk.told(watch, HostChange::Moved);
+        assert_eq!(desk.perch.look(), Look::Stay(false), "he is in the hand");
+        assert_eq!(desk.perch.cancelled(2), back);
+        let kept = usize::from(back != Look::Home);
+        assert_eq!(desk.system.watches.get(), kept);
+    }
+
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    desk.named(1);
+    desk.perch.released(1, BAR).expect("seated");
+    desk.perch.lift(2);
+    desk.moved(2, AWAY);
+    assert_eq!(desk.perch.released(2, AWAY), None);
+    assert_eq!((desk.perch.host(), desk.system.watches.get()), (None, 0));
+}
+
+/// Mutations: keep the seat he was lifted from beside the new one; reuse its place.
+#[test]
+fn a_new_seat_replaces_the_one_he_was_lifted_from() {
+    let mut desk = Desk::new(&[facts(HOST, 0)]);
+    let old = desk.named(1);
+    let first = desk.perch.released(1, BAR).expect("seated");
+    let last = desk.perch.revision();
+    desk.perch.lift(2);
+    desk.system.windows.replace(vec![facts(OTHER, 0)]);
+    desk.system
+        .reading
+        .set(Some(Reading::Seen(facts(OTHER, 0))));
+    desk.named(2);
+    assert_eq!(
+        desk.system.watches.get(),
+        2,
+        "the old seat's and the label's"
+    );
+    assert_eq!(desk.perch.released(2, BAR), Some(first), "the same pixels");
+    assert!(desk.perch.revision() > last);
+    assert_eq!(desk.perch.host(), Some(OTHER));
+    assert_eq!(desk.system.watches.get(), 1);
+    desk.told(old, HostChange::Gone);
+    assert_eq!(desk.perch.look(), Look::Stay(false), "the old window's end");
+}
