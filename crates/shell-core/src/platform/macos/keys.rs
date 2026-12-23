@@ -355,6 +355,21 @@ impl MacKeys {
         self.tap.hear(Raw::Lifecycle, None);
     }
 
+    /// A claimed plain Esc, instead of ordinary delivery, while the keys are heard: a focused
+    /// attempt or the custom chord hears `Uncertain`, the live deadline is disarmed, and `cancel`
+    /// runs with the time it happened. The flags last seen are kept, as a lifecycle event preserves them.
+    /// `cancel` runs once even when the keys are already lost, which changes nothing else.
+    pub fn on_claimed_plain_escape(&self, cancel: impl FnOnce(Instant)) {
+        let at = Instant::now();
+        if !self.tap.gone.get() {
+            self.tap.deadline.set(None);
+            self.tap
+                .scoped(|scope| scope.read(Raw::Lifecycle, None, at));
+            self.tap.schedule();
+        }
+        cancel(at);
+    }
+
     /// Whether a focused shortcut editor could read the keys now: they're heard and secure input
     /// is off. Observes nothing.
     #[must_use]

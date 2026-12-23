@@ -57,11 +57,14 @@ impl ChordKeys for Chord {
     }
 }
 
-/// The hold the tap feeds, and the tap, one per UI thread for the process's life.
+/// The hold the tap feeds, the tap, and the stamp the armed keys deliver under, one per UI
+/// thread for the process's life.
 struct Dock {
     hold: Rc<Hold<Chord>>,
     /// Shared with a talk Esc press while it delivers, so a loss meanwhile can drop the tap.
     keys: RefCell<Option<Rc<MacKeys>>>,
+    /// The stamp `arm` took for the keys, which a claimed Esc pulls the hold with.
+    stamp: u64,
 }
 
 thread_local! {
@@ -86,7 +89,7 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView)
 }
 
 /// `watch`, with the keys' capability as `REPORT` gives it and what makes the tap.
-fn watch_with(
+pub(super) fn watch_with(
     link: LinkHandle,
     route: Sender<NativeEvent>,
     cuts: CutView,
@@ -94,16 +97,20 @@ fn watch_with(
     make: impl FnOnce(Deliver, Lost) -> Result<MacKeys, KeysRefused>,
 ) {
     let hold = Rc::new(Hold::new(link, route, cuts, drop_keys));
-    let keys = (keys == Capability::Available)
+    let armed = (keys == Capability::Available)
         .then(|| arm(&hold, Chord, make))
         .flatten();
-    let keys = keys.map(Rc::new);
+    let (keys, stamp) = match armed {
+        Some((keys, stamp)) => (Some(Rc::new(keys)), stamp),
+        None => (None, 0),
+    };
     if let Some(keys) = &keys {
         shortcut::armed(keys);
     }
     let dock = Dock {
         hold,
         keys: RefCell::new(keys),
+        stamp,
     };
     DOCK.with(|cell| cell.set(dock)).ok();
 }
@@ -133,13 +140,14 @@ fn dock_hold() -> Option<Rc<Hold<Chord>>> {
     DOCK.with(|cell| cell.get().map(|dock| Rc::clone(&dock.hold)))
 }
 
-/// Makes the keys with `make`, each event going through `hold` with `chord`'s help. A refusal,
-/// or a later loss the keys tell, tells the pump `KeysLost` and loses the hold.
+/// Makes the keys with `make`, each event going through `hold` with `chord`'s help, and gives the
+/// stamp it took with them. A refusal, or a later loss the keys tell, tells the pump `KeysLost`
+/// and loses the hold.
 fn arm<K: ChordKeys + 'static, T>(
     hold: &Rc<Hold<K>>,
     chord: K,
     make: impl FnOnce(Deliver, Lost) -> Result<T, KeysRefused>,
-) -> Option<T> {
+) -> Option<(T, u64)> {
     let stamp = hold.next_stamp()?;
     let delivering = Rc::downgrade(hold);
     let deliver: Deliver = Box::new(move |event, at| {
@@ -156,7 +164,10 @@ fn arm<K: ChordKeys + 'static, T>(
             lose(&hold, why);
         }
     });
-    make(deliver, lost).map_err(|why| lose(hold, why)).ok()
+    make(deliver, lost)
+        .map(|made| (made, stamp))
+        .map_err(|why| lose(hold, why))
+        .ok()
 }
 
 /// Delivers `event` to the hold, then tells the pump of a double tap's open; returns the gesture's
@@ -197,10 +208,36 @@ fn dock_keys() -> Option<Rc<MacKeys>> {
     DOCK.with(|cell| cell.get().and_then(|dock| dock.keys.borrow().clone()))
 }
 
+/// Whether the link to the pump is quitting or restarting, so a held pull must retire.
+pub(super) fn stopping() -> bool {
+    DOCK.with(|cell| cell.get().is_some_and(|dock| dock.hold.stopping()))
+}
+
 /// The talk Esc was pressed: the gesture ends with a `Reset`, as Windows' talk Esc ends it.
 fn talk_pressed() {
     if let Some(keys) = dock_keys() {
         keys.reset();
+    }
+}
+
+/// A claimed plain Esc: the hold is pulled through its own cancellation, never an ordinary end,
+/// and the shortcut continuity is broken. Plain Carbon Esc is independent of the tap, so without
+/// one a drawing's hold may still be tracked, and the pull still runs.
+pub(super) fn pull_escape() {
+    let Some((hold, stamp)) =
+        DOCK.with(|cell| cell.get().map(|dock| (Rc::clone(&dock.hold), dock.stamp)))
+    else {
+        return;
+    };
+    match dock_keys() {
+        Some(keys) => keys.on_claimed_plain_escape(|at| {
+            hold.pull_escape(stamp, &Chord, EventTime::new(at));
+        }),
+        None => hold.pull_escape(stamp, &Chord, EventTime::new(Instant::now())),
+    }
+    // The pull can end the hold and drop the keys inside it: rearm only from the live ones.
+    if let Some(keys) = dock_keys() {
+        shortcut::heard(Event::Escape, &keys);
     }
 }
 
