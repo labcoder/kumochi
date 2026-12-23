@@ -763,6 +763,7 @@ pub(in crate::runtime) fn recording(brain: &mut Brain) {
         screen_recipient: None,
         armed_notice: None,
         words: None,
+        app: None,
     });
     brain.holds.debt = Some(KEY);
     brain
@@ -2026,6 +2027,7 @@ fn a_hold_dropped_with_a_live_screen_part_fails_in_tests() {
         screen_recipient: None,
         armed_notice: None,
         words: None,
+        app: None,
     });
 }
 
