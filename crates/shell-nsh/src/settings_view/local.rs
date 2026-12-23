@@ -244,21 +244,26 @@ fn pictures(
     press: impl Fn(LocalPress) + Clone + 'static,
 ) -> impl IntoElement {
     let label = catalog().get(Text::LocalPictures);
-    let allowed = shown(screen, |local| local.pictures);
-    let allowed = move || allowed.get().flatten();
+    let given = shown(screen, |local| {
+        local.saved.as_ref().is_some_and(|saved| saved.pictures)
+    });
+    let given = move || given.get() == Some(true);
+    let blind = shown(screen, |local| local.text_only);
+    let blind = move || blind.get() == Some(true);
     let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
     let help = caption(move || {
-        catalog().get(if allowed().is_some() {
-            Text::LocalPicturesHelp
-        } else {
+        catalog().get(if blind() {
             Text::LocalPicturesTextOnly
+        } else {
+            Text::LocalPicturesHelp
         })
     });
     row(label.clone(), help, move |notes| {
         switch(
             label,
-            move || allowed() == Some(true),
-            move || allowed().is_none() || offline(),
+            given,
+            // A yes given before the model was known to read text alone can still be taken back.
+            move || blind() && !given() || offline(),
             move |pictures| {
                 press(LocalPress::Pictures(LocalServer {
                     pictures,

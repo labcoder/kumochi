@@ -740,7 +740,8 @@ stateDiagram-v2
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
   server and model the user saw, so it's dropped once another is saved. The yes is refused while the
   list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
-  so with no list a yes can still be given; the brain then sends no pictures.
+  so with no list a yes can still be given; the brain then sends no pictures. A saved yes can always
+  be taken back.
 - **The saved model always has a row,** even when its server is away or no longer lists it.
 - **Ready means a turn can be sent.** The server's check doesn't ask where a model runs, so a saved
   model whose list says it runs on Ollama's servers says that instead.

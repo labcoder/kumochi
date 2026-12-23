@@ -105,8 +105,8 @@ pub struct LocalSection {
     pub rows: Vec<LocalRow>,
     /// The server lists models that `rows` leaves out.
     pub more: bool,
-    /// Whether the saved model may see screenshots; `None` when its list says it reads text alone.
-    pub pictures: Option<bool>,
+    /// The saved model reads text alone, so a yes to screenshots can be taken back but not given.
+    pub text_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,7 +138,7 @@ impl fmt::Debug for LocalSection {
             .field("status", &self.status)
             .field("rows", &self.rows.len())
             .field("more", &self.more)
-            .field("pictures", &self.pictures)
+            .field("text_only", &self.text_only)
             .finish()
     }
 }
@@ -261,9 +261,7 @@ impl Settings {
             status,
             rows,
             more: list.is_some_and(|list| list.more),
-            pictures: saved
-                .filter(|saved| !local.text_only(saved))
-                .map(|saved| saved.server.pictures),
+            text_only: saved.is_some_and(|saved| local.text_only(saved)),
         }
     }
 

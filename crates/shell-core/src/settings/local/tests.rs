@@ -93,6 +93,13 @@ impl Host {
         self.settings.local_section()
     }
 
+    /// The saved yes to screenshots, and whether one can be given.
+    fn pictures(&self) -> (bool, bool) {
+        let section = self.section();
+        let saved = section.saved.expect("saved");
+        (saved.pictures, !section.text_only)
+    }
+
     fn status(&self) -> Option<LocalStatus> {
         self.section().status
     }
@@ -161,7 +168,7 @@ fn a_server_is_found_and_saved_by_picking_its_model() {
     let section = host.section();
     assert_eq!(section.status, Some(says(Text::LocalReady)));
     assert_eq!(section.saved, Some(server("gemma4:12b", false)));
-    assert_eq!(section.pictures, Some(false));
+    assert!(!section.text_only);
     assert!(section.rows[0].chosen && !section.rows[1].chosen);
 }
 
@@ -239,7 +246,7 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     assert_eq!(host.press(yes("eyes")), [save]);
     host.answered();
     host.told(server("eyes", true), ready(true));
-    assert_eq!(host.section().pictures, Some(true));
+    assert_eq!(host.pictures(), (true, true));
     let other = SettingsOp::SetLocalServer(Some(server("words", false)));
     assert_eq!(
         host.press(LocalPress::Pick(address(AT), id("words"))),
@@ -247,7 +254,7 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     );
     host.answered();
     host.told(server("words", false), ready(false));
-    assert_eq!(host.section().pictures, None, "its list says so");
+    assert_eq!(host.pictures(), (false, false), "its list says so");
     assert_eq!(host.press(yes("words")), []);
     assert_eq!(host.press(yes("eyes")), [], "a yes to the model before it");
     host.told(server("words", true), ready(false));
@@ -258,9 +265,9 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     host.settings
         .receive(Some(2), 2, view("Kumo", None), Update::Unsolicited);
     host.told(server("words", true), ready(false));
-    assert_eq!(host.section().pictures, None, "its check found text alone");
+    assert_eq!(host.pictures(), (true, false), "its check found text alone");
     host.told(server("words", false), ready(false));
-    assert_eq!(host.section().pictures, Some(false), "nothing says so yet");
+    assert_eq!(host.pictures(), (false, true), "nothing says so yet");
 }
 
 /// A saved name can since have been given to a model on Ollama's servers, which no turn is sent to.
@@ -340,7 +347,7 @@ fn a_refused_save_is_said_and_a_removed_server_leaves_nothing() {
         assert_eq!(host.status(), Some(LocalStatus::Error(refused)));
         assert!(!host.section().busy, "nothing more is told");
     }
-    assert_eq!(host.section().pictures, Some(false));
+    assert_eq!(host.pictures(), (false, true));
     assert_eq!(
         host.press(LocalPress::Remove),
         [SettingsOp::SetLocalServer(None)]

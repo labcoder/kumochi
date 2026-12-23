@@ -22,7 +22,7 @@ use kumochi_shell_core::presence::navigation::{
 };
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{
-    Field, LocalRow, LocalSection, LocalStatus, MicrophoneAccess, MicrophoneDevice,
+    Field, LocalPress, LocalRow, LocalSection, LocalStatus, MicrophoneAccess, MicrophoneDevice,
     Settings as Prefs, TaskbarChoice, Update,
 };
 use kumochi_shell_core::strings::Text;
@@ -33,8 +33,8 @@ use nsh_core::desktop::{DesktopCommand, WindowAttributes, WindowKind, WindowOpti
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    Accessibility, AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, EventPayload,
-    MountItem, NodeId, Points, Size, ViewKind,
+    Accessibility, AccessibilityRole, Bounds, Checked, Command, Core, EdgeInsets, EventKind,
+    EventPayload, MountItem, NodeId, Points, Size, ViewKind,
 };
 
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
@@ -47,6 +47,7 @@ use crate::platform::settings_view::{
     AboutDisplay, GeneralDisplay, LoginBusy, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
     TaskbarDisplay, TaskbarSaveNotice, VoiceDisplay,
 };
+use crate::platform::shell::SettingsPress;
 use crate::platform::shell::chat::compose::{Asking, Composer};
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickerShown};
 use crate::platform::shell::chat::tasks::{Card, CardQuestion, Cards, Opened};
@@ -81,6 +82,8 @@ thread_local! {
     static KEYED: Cell<bool> = const { Cell::new(false) };
     /// What the test changes in the next Settings mounted, as the shell would.
     static CHANGES: Cell<Option<async_channel::Receiver<Change>>> = const { Cell::new(None) };
+    /// What the last panel mounted sends the shell.
+    static SENT: Cell<Option<async_channel::Receiver<NativeEvent>>> = const { Cell::new(None) };
 }
 
 type Change = Box<dyn FnOnce(&mut Screen)>;
@@ -114,7 +117,8 @@ impl Component for FullSettings {
 
 /// The bodies of a panel opened on `state` where `to` goes.
 fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl IntoElement {
-    let (send, _reports) = async_channel::unbounded();
+    let (send, sent) = async_channel::unbounded();
+    SENT.set(Some(sent));
     let panel = Panel::make(send, Owner::current(), None, None, Some(settings()), state);
     panel.window_life.set(Some(1));
     let field = element_ref();
@@ -239,7 +243,6 @@ fn local_server(status: Option<LocalStatus>) -> LocalSection {
         status,
         rows: local_rows(Some(0)),
         more: true,
-        pictures: Some(false),
         ..LocalSection::default()
     }
 }
@@ -1535,6 +1538,27 @@ impl Saving {
         found.unwrap_or_else(|| panic!("no {name:?}"))
     }
 
+    /// Presses the control `id`, and gives what that asks of the model server.
+    fn press_local(&mut self, id: NodeId) -> Vec<LocalPress> {
+        let sent = SENT.take().expect("a mounted panel");
+        while sent.try_recv().is_ok() {}
+        self.page
+            .core
+            .component_event(id, EventKind::Press, &EventPayload::None);
+        self.page.settle();
+        let presses = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::Typing(TypingEvent::Settings(
+                    _,
+                    SettingsPress::Local { press, .. },
+                )) => Some(press),
+                _ => None,
+            })
+            .collect();
+        SENT.set(Some(sent));
+        presses
+    }
+
     /// What screen readers hear of the control named `label` after its name.
     fn description(&self, label: &str) -> Option<String> {
         let mut props = self.page.items.iter().rev().filter_map(|item| match item {
@@ -1996,12 +2020,10 @@ fn a_screen_reader_hears_the_notes_under_a_local_model() {
 }
 
 /// A model keeps its radio, and so the focus, when it's picked, when the list changes order and when
-/// a saved model that was no longer listed goes. The screenshots switch stays for its own answer, and
-/// another model gets another.
+/// a saved model that was no longer listed goes.
 #[test]
-fn a_local_model_keeps_its_radio_and_never_another_s_switch() {
+fn a_local_model_keeps_its_radio_while_it_is_listed() {
     let mut page = Saving::open(Section::Models, 520.0, 1.0);
-    let switch = catalog().get(Text::LocalPictures);
     let gone = LocalModelId::new("gone:1b").expect("an id");
     let mut before = local_server(None);
     let mut missing = before.rows[0].clone();
@@ -2010,26 +2032,70 @@ fn a_local_model_keeps_its_radio_and_never_another_s_switch() {
     before.rows.insert(0, missing);
     before.saved.as_mut().expect("saved").model = gone;
     page.show(move |s| s.local = Some(Arc::new(before)));
-    let ids = |page: &Saving| {
-        (
-            page.named(AccessibilityRole::Radio, "gemma4:12b").0,
-            page.named(AccessibilityRole::Switch, &switch).0,
-        )
-    };
-    let (radio, asked) = ids(&page);
+    let (radio, _) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+    let model = LocalModelId::new("gemma4:12b").expect("an id");
+    let pick = LocalPress::Pick(local_address(), model);
+    assert!(page.press_local(radio) == [pick]);
     let mut after = local_server(None);
     after.rows.reverse();
     page.show(move |s| s.local = Some(Arc::new(after)));
-    let (same, other) = ids(&page);
-    assert_eq!(same, radio);
-    assert_ne!(other, asked, "it would answer for the model before");
-    page.show(|s| {
-        let mut yes = local_server(None);
-        yes.saved.as_mut().expect("saved").pictures = true;
-        yes.pictures = Some(true);
-        s.local = Some(Arc::new(yes));
-    });
-    assert_eq!(ids(&page), (radio, other));
+    let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+    assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+}
+
+/// The screenshots switch asks of the server and model it was shown for. Another gets a switch of
+/// its own, and a press on the old one asks nothing. A yes can be taken back whatever the model reads.
+#[test]
+fn a_screenshots_switch_answers_only_for_its_own_model() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    let name = catalog().get(Text::LocalPictures);
+    let elsewhere = LoopbackAddress::new("127.0.0.1:8080").expect("an address");
+    let other = LocalModelId::new("other:1b").expect("an id");
+    let mut old = None;
+    for (address, model) in [
+        (local_address(), "gemma4:12b"),
+        (local_address(), other.as_str()),
+        (elsewhere, other.as_str()),
+    ] {
+        let model = LocalModelId::new(model).expect("an id");
+        for (pictures, text_only, disabled) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, true, true),
+        ] {
+            let saved = LocalServer {
+                address,
+                model: model.clone(),
+                pictures,
+            };
+            let shown = saved.clone();
+            page.show(move |s| {
+                s.local = Some(Arc::new(LocalSection {
+                    saved: Some(shown),
+                    text_only,
+                    ..local_server(None)
+                }));
+            });
+            let (switch, now) = page.named(AccessibilityRole::Switch, &name);
+            assert_eq!(now.state.checked, Some(on_or_off(pictures)));
+            assert_eq!(now.state.disabled, disabled);
+            if let Some(old) = old.take() {
+                assert!(page.press_local(old) == [], "asked of the model before");
+            }
+            let asks = LocalPress::Pictures(LocalServer {
+                pictures: !pictures,
+                ..saved
+            });
+            let asks = (!disabled).then_some(asks);
+            assert!(page.press_local(switch) == Vec::from_iter(asks));
+        }
+        old = Some(page.named(AccessibilityRole::Switch, &name).0);
+    }
+}
+
+const fn on_or_off(on: bool) -> Checked {
+    if on { Checked::True } else { Checked::False }
 }
 
 /// Whatever the server on this computer answers, its address and buttons stay where they were, and
