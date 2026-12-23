@@ -5608,6 +5608,80 @@ fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() 
 }
 
 #[test]
+fn a_busy_second_compact_call_is_told_the_first_drawing_worked() {
+    use crate::drawing::Input as DrawInput;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let scratch = Scratch::new("provider-two-compact-draws");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    for (name, args) in [
+        (
+            "first",
+            r#"{"alt":"First","links":[{"from":"Park","to":"Zoo"}]}"#,
+        ),
+        (
+            "second",
+            r#"{"alt":"Second","links":[{"from":"Street","to":"Market"}]}"#,
+        ),
+    ] {
+        start(&mut core, name);
+        ready(&mut core, name, args);
+    }
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let mut effects = drain(&mut core, &mut store, finished);
+    let [scene] = saved_scene_ids(&store)[..] else {
+        panic!("only the first drawing committed");
+    };
+    effects.extend(
+        core.handle(Input::Drawing(DrawInput::StepReady {
+            run: R,
+            scene,
+            index: 0,
+        }))
+        .expect("prepared the first drawing"),
+    );
+    let mut round = None;
+    for effect in effects {
+        if let Effect::Store(StoreOp::CommitCall(call)) = effect {
+            let outcome = store.commit_call(&call).expect("durable result");
+            let acknowledged = core
+                .handle(Input::CallCommitted {
+                    key: call.key,
+                    outcome,
+                    then: None,
+                })
+                .expect("result acknowledgement");
+            round = acknowledged
+                .into_iter()
+                .find_map(|effect| match effect {
+                    Effect::Store(StoreOp::RoundItems(items)) => Some(items),
+                    _ => None,
+                })
+                .or(round);
+        }
+    }
+    let round = round.expect("paired native results");
+    let [
+        (first, ToolOutput::Text(drawn)),
+        (second, ToolOutput::Text(skipped)),
+    ] = round.calls.as_slice()
+    else {
+        panic!("one result per call");
+    };
+    assert_eq!((first, second), (&id("first"), &id("second")));
+    assert!(drawn.starts_with("drawn: [small-4]; complete"));
+    assert_eq!(
+        skipped,
+        "An earlier drawing call in this reply worked. This call did not draw anything."
+    );
+}
+
+#[test]
 fn a_cloud_replacement_refused_before_first_paint_keeps_the_original_saved_diagram() {
     use crate::drawing::Input as DrawInput;
 

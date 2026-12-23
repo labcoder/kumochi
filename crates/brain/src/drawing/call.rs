@@ -189,6 +189,10 @@ impl CallEnd {
         self.error.is_none()
     }
 
+    pub(crate) fn compact_busy(&self) -> bool {
+        matches!(&self.error, Some(CallError::Small(error)) if **error == small::SmallError::Busy)
+    }
+
     /// The tool result for the model: step ids, a field path, a code and any known constraint,
     /// never rejected field values.
     /// It carries the model's ids, so it's never logged.
@@ -244,6 +248,12 @@ impl CallEnd {
                 text = format!("{text}; the picture is {width} by {height} pixels");
             }
             text.push_str(match (self.remaining, error) {
+                (_, CallError::Step(step))
+                    if self.small.is_some()
+                        && step.code == ErrorCode::OverBudget(Budget::VisibleScenes) =>
+                {
+                    "; Ask the user to close a drawing to make room."
+                }
                 (Remaining::Nothing, _) => SPENT_HINT,
                 (
                     Remaining::Calls,

@@ -198,6 +198,9 @@ which matched names need clarification. Admission still checks the target set an
 captured by the build; stale targets are refused.
 New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
 New overlays require room without evicting another drawing. Shapes create a separate overlay.
+At the four-drawing limit the tool asks the person to make room, not the model to retry. If a
+later compact call in the same round was busy, its round result says an earlier one worked only
+after that drawing was confirmed.
 The offer and active parser do not accept `redraw`. Omission never removes anything, and the model
 is instructed to say it cannot remove existing objects. The dormant replacement planner is
 exercised in tests only. Native history pairs the original compact call with its own result.

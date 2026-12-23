@@ -251,6 +251,9 @@ fn a_local_creation_at_full_capacity_does_not_evict_another_servers_diagram() {
         &out.calls[0].error,
         Some(CallError::Step(step)) if step.code == ErrorCode::OverBudget(Budget::VisibleScenes)
     ));
+    let message = out.calls[0].tool_text();
+    assert!(message.contains("Ask the user to close a drawing to make room."));
+    assert!(!message.contains("call draw again"));
     assert_eq!(store.visible(), before);
     assert_eq!(store.cleared, []);
 }

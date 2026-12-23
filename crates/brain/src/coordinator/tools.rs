@@ -261,6 +261,33 @@ impl super::Run {
             Caller::Model { run, call }
         }
     }
+
+    fn take_round_calls(&mut self, explain_compact: bool) -> Vec<(CallId, ToolOutput)> {
+        let key = self.build.as_ref().map(super::admission::Build::key);
+        let mut worked = false;
+        std::mem::take(&mut self.tools.open)
+            .into_iter()
+            .filter_map(|open| {
+                let mut output = open.output?;
+                if explain_compact
+                    && open.name == ToolName::Draw
+                    && matches!(output, ToolOutput::Text(_))
+                    && let Some(draw) = self.draw_calls.iter().find(|draw| {
+                        draw.build == key && draw.key.call.as_ref() == open.call.as_str()
+                    })
+                {
+                    if worked && draw.compact_busy {
+                        output = ToolOutput::Text(
+                            "An earlier drawing call in this reply worked. This call did not draw anything."
+                                .into(),
+                        );
+                    }
+                    worked |= draw.clean;
+                }
+                Some((open.call, output))
+            })
+            .collect()
+    }
 }
 
 impl Coordinator {
@@ -284,14 +311,7 @@ impl Coordinator {
         if let Some(key) = key {
             super::reply_mood::closed(current, key, effects);
         }
-        if calling
-            && round >= rounds
-            && (!current.tools.draws_only()
-                || current
-                    .build
-                    .as_ref()
-                    .is_some_and(super::admission::Build::offers_small_draw))
-        {
+        if calling && round >= rounds && !current.tools.draws_only() {
             return self.fail(run, Failure::Budget, effects);
         }
         if !calling && current.tools.items.is_empty() {
@@ -403,10 +423,7 @@ impl Coordinator {
                             .ledger
                             .stopped(&current.model_caller(open.call.clone()).key()))
             });
-        let mut calls: Vec<_> = std::mem::take(&mut current.tools.open)
-            .into_iter()
-            .filter_map(|open| Some((open.call, open.output?)))
-            .collect();
+        let mut calls = current.take_round_calls(small_draw && !refused);
         let recipient = current.picture_recipient.as_ref();
         let picture_model = recipient.map(|to| to.model.clone());
         if connection.kind == ConnectionKind::AnthropicKey && picture_model.is_some() {
