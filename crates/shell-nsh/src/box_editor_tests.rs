@@ -431,7 +431,7 @@ fn a_clear_keeps_words_written_after_an_erase() {
     let write = Write {
         if_at: None,
         words: "apple".into(),
-        ..clear.clone()
+        ..clear
     };
     assert_eq!(desk.editors.told(BoxTold::Write(write)), None);
     assert_eq!(field.draft.get_untracked(), "apple");
