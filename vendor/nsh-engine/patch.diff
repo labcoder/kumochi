@@ -2721,7 +2721,7 @@ index 1ab888c..261e9b4 100644
 +    assert_eq!((at.index, at.offset), (6, px(0.0)));
 +}
 diff --git a/tests/engine/rust_inputs.rs b/tests/engine/rust_inputs.rs
-index 3380129..b3f367e 100644
+index 3380129..86faf75 100644
 --- a/tests/engine/rust_inputs.rs
 +++ b/tests/engine/rust_inputs.rs
 @@ -1,3 +1,4 @@
@@ -2729,15 +2729,16 @@ index 3380129..b3f367e 100644
  //! A Rust component's input on the engine: its bar over the keyboard is an
  //! input accessory holding its content, and the selection, keys and text
  //! the platform reports reach the listeners decoded. A rich editor's bar is
-@@ -239,6 +240,7 @@ fn a_rust_input_hears_its_selection_keys_and_text() {
+@@ -239,6 +240,8 @@ fn a_rust_input_hears_its_selection_keys_and_text() {
          EventPayload::Text {
              text: "Hello".into(),
              count: 1,
 +            stamp: 0,
++            splice: None,
          },
      );
      seen.drain(&rx);
-@@ -306,3 +308,73 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
+@@ -306,3 +309,74 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
      assert!(!seen.shows("Bold"));
      assert_eq!(seen.accessories.get(&notes), Some(&None));
  }
@@ -2789,6 +2790,7 @@ index 3380129..b3f367e 100644
 +            text: "sk-secret".into(),
 +            count: 1,
 +            stamp: 0,
++            splice: None,
 +        },
 +    );
 +    let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
@@ -2891,7 +2893,7 @@ index 4c49b6d..715fdf8 100644
  #[component]
  fn Direction() -> impl IntoElement {
 diff --git a/tests/engine/compiled.rs b/tests/engine/compiled.rs
-index 168a4c1..3ab3613 100644
+index 168a4c1..efa43e6 100644
 --- a/tests/engine/compiled.rs
 +++ b/tests/engine/compiled.rs
 @@ -1,3 +1,4 @@
@@ -2899,32 +2901,35 @@ index 168a4c1..3ab3613 100644
  //! Apps end to end:
  //! one TSX file importing only `nsh`, bundled as an ES module, run on the
  //! native modules through bytecode, tapped after the idle GC.
-@@ -1348,6 +1349,7 @@ fn inputs_report_their_text_size_as_it_changes() {
+@@ -1348,6 +1349,8 @@ fn inputs_report_their_text_size_as_it_changes() {
              EventPayload::Text {
                  text: text.into(),
                  count: count as u32 + 1,
 +                stamp: 0,
++                splice: None,
              },
          );
          last = wait(&last).1;
-@@ -2193,6 +2195,7 @@ fn inputs_and_list_slots() {
+@@ -2193,6 +2196,8 @@ fn inputs_and_list_slots() {
          EventPayload::Text {
              text: "hi".into(),
              count: 1,
 +            stamp: 0,
++            splice: None,
          },
      );
      next(&rx, |b| text_id(b, "change hi").is_some());
-@@ -2202,6 +2205,7 @@ fn inputs_and_list_slots() {
+@@ -2202,6 +2207,8 @@ fn inputs_and_list_slots() {
          EventPayload::Text {
              text: "hi".into(),
              count: 1,
 +            stamp: 0,
++            splice: None,
          },
      );
      next(&rx, |b| text_id(b, "submit hi").is_some());
 diff --git a/tests/engine/components.rs b/tests/engine/components.rs
-index 660bcbc..508d73c 100644
+index 660bcbc..f02a2f5 100644
 --- a/tests/engine/components.rs
 +++ b/tests/engine/components.rs
 @@ -1,3 +1,4 @@
@@ -2932,15 +2937,16 @@ index 660bcbc..508d73c 100644
  //! Rust components through the generated JS glue (the tests' own set,
  //! `test/ui`): props, events, children, named slots, children placed one by
  //! one, and a list of the app's rows; the runtime's modules (`Alert`), the
-@@ -636,6 +637,7 @@ fn a_rust_text_field_clears_after_typing_on((engine, rx): (Engine, Receiver<Moun
+@@ -636,6 +637,8 @@ fn a_rust_text_field_clears_after_typing_on((engine, rx): (Engine, Receiver<Moun
              EventPayload::Text {
                  text: text.into(),
                  count,
 +                stamp: 0,
++                splice: None,
              },
          );
      }
-@@ -654,7 +656,7 @@ fn a_rust_text_field_clears_after_typing_on((engine, rx): (Engine, Receiver<Moun
+@@ -654,7 +657,7 @@ fn a_rust_text_field_clears_after_typing_on((engine, rx): (Engine, Receiver<Moun
      control.dispatch_event(clear, EventKind::Press, EventPayload::None);
      let after = until(&rx, |b| shows(b, "name "));
      let value = after.iter().flat_map(|b| &b.items).find_map(|i| match i {
@@ -2949,15 +2955,16 @@ index 660bcbc..508d73c 100644
          _ => None,
      });
      assert_eq!(value, Some((String::new(), 2)));
-@@ -695,6 +697,7 @@ fn a_sibling_coming_back_does_not_move_a_rust_input_on(
+@@ -695,6 +698,8 @@ fn a_sibling_coming_back_does_not_move_a_rust_input_on(
          EventPayload::Text {
              text: "x".into(),
              count: 1,
 +            stamp: 0,
++            splice: None,
          },
      );
      let after = until(&rx, |b| shows(b, "name x"));
-@@ -7433,7 +7436,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
+@@ -7433,7 +7438,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
              .iter()
              .flat_map(|b| &b.items)
              .filter_map(|i| match i {
@@ -2966,27 +2973,30 @@ index 660bcbc..508d73c 100644
                      Some((text.clone(), *count))
                  }
                  _ => None,
-@@ -7463,6 +7466,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
+@@ -7463,6 +7468,8 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
          EventPayload::Text {
              text: "2.5a".into(),
              count: 1,
 +            stamp: 0,
++            splice: None,
          },
      );
      let after = until(&rx, |b| text_of(std::slice::from_ref(b)).is_some());
-@@ -7474,6 +7478,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
+@@ -7474,6 +7481,8 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
          EventPayload::Text {
              text: "7".into(),
              count: 2,
 +            stamp: 0,
++            splice: None,
          },
      );
      let after = until(&rx, |b| shows(b, "Quantity 7"));
-@@ -7660,6 +7665,7 @@ fn a_base_otp_input_types_into_one_field_over_its_cells() {
+@@ -7660,6 +7669,8 @@ fn a_base_otp_input_types_into_one_field_over_its_cells() {
              EventPayload::Text {
                  text: text.into(),
                  count,
 +                stamp: 0,
++                splice: None,
              },
          )
      };

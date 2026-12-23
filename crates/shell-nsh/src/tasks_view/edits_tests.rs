@@ -296,6 +296,7 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
         text: "Trip".into(),
         count: 1,
         stamp: core.input_stamp(name),
+        splice: None,
     };
     core.component_event(name, EventKind::ChangeText, &typed);
     let _typed = settled(&mut core, &mut items);
@@ -314,6 +315,7 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
         text: "x".into(),
         count: 1,
         stamp: core.input_stamp(field(&items, "refuse")),
+        splice: None,
     };
     core.component_event(field(&items, "refuse"), EventKind::ChangeText, &edit);
     let _refused = settled(&mut core, &mut items);
@@ -362,6 +364,7 @@ fn an_answer_closes_only_the_editor_it_names() {
         text: "x".into(),
         count: 1,
         stamp: core.input_stamp(field(&items, "elsewhere")),
+        splice: None,
     };
     core.component_event(field(&items, "elsewhere"), EventKind::ChangeText, &edit);
     let _ = settled(&mut core, &mut items);

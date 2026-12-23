@@ -638,6 +638,7 @@ fn a_rust_text_field_clears_after_typing_on((engine, rx): (Engine, Receiver<Moun
                 text: text.into(),
                 count,
                 stamp: 0,
+                splice: None,
             },
         );
     }
@@ -698,6 +699,7 @@ fn a_sibling_coming_back_does_not_move_a_rust_input_on(
             text: "x".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         },
     );
     let after = until(&rx, |b| shows(b, "name x"));
@@ -7467,6 +7469,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
             text: "2.5a".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         },
     );
     let after = until(&rx, |b| text_of(std::slice::from_ref(b)).is_some());
@@ -7479,6 +7482,7 @@ fn a_base_number_input_steps_its_field_and_refuses_text_that_is_no_number() {
             text: "7".into(),
             count: 2,
             stamp: 0,
+            splice: None,
         },
     );
     let after = until(&rx, |b| shows(b, "Quantity 7"));
@@ -7666,6 +7670,7 @@ fn a_base_otp_input_types_into_one_field_over_its_cells() {
                 text: text.into(),
                 count,
                 stamp: 0,
+                splice: None,
             },
         )
     };

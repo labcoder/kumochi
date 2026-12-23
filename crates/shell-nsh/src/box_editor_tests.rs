@@ -1167,6 +1167,7 @@ fn a_clear_during_conversion_uses_only_the_committed_suffix() {
         let marked = |text: &str| nsh_core::StampedEdit {
             text: text.into(),
             stamp,
+            splice: None,
         };
         assert!(!field.native_edit(&marked("sentに")));
         desk.editors.told(BoxTold::Clear {

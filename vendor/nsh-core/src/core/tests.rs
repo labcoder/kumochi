@@ -21522,6 +21522,7 @@ mod components {
                 text: "Ada".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
@@ -21726,17 +21727,24 @@ mod components {
         assert_ne!(input, first[0].0, "the input is made again");
         assert_eq!((text.as_str(), stamp), ("", 7));
         c.input_changed(input, "a", 1);
+        let splice = Some(crate::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 1,
+        });
         let typed = EventPayload::Text {
             text: "a".into(),
             count: 1,
             stamp: 7,
+            splice,
         };
         assert!(c.component_event(input, EventKind::ChangeText, &typed));
         assert_eq!(
             RESTAMPED.with_borrow(Clone::clone),
             [crate::StampedEdit {
                 text: "a".into(),
-                stamp: 7
+                stamp: 7,
+                splice,
             }]
         );
     }
@@ -21767,9 +21775,18 @@ mod components {
         let edit = crate::StampedEdit {
             text: "SENTINEL-8".into(),
             stamp: 4,
+            splice: Some(crate::InputSplice {
+                start: 0,
+                end: 2,
+                inserted: 10,
+            }),
         };
         let shown = format!("{:?}", [edit]);
-        assert_eq!(shown, "[StampedEdit { len: 10, stamp: 4 }]");
+        assert_eq!(
+            shown,
+            "[StampedEdit { len: 10, stamp: 4, \
+             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) }]"
+        );
         assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
         let mut c = input_core();
         apply(
@@ -21812,6 +21829,25 @@ mod components {
             inserted: 1,
         };
         assert_eq!(replace.selection((3, 6)), (2, 5));
+    }
+
+    #[test]
+    fn two_edits_join_into_the_one_range_that_covers_both() {
+        let edit = |start, end, inserted| crate::InputSplice {
+            start,
+            end,
+            inserted,
+        };
+        // A letter typed over itself, then four more after it.
+        assert_eq!(edit(0, 1, 1).then(edit(1, 1, 4)), Some(edit(0, 1, 5)));
+        // An append, then a Backspace inside it.
+        assert_eq!(edit(1, 1, 4).then(edit(4, 5, 0)), Some(edit(1, 1, 3)));
+        // The later edit before the earlier one.
+        assert_eq!(edit(2, 3, 1).then(edit(0, 1, 1)), Some(edit(0, 3, 3)));
+        // The later edit after it: the text between counts as replaced by itself.
+        assert_eq!(edit(0, 1, 2).then(edit(4, 5, 0)), Some(edit(0, 4, 4)));
+        assert_eq!(edit(0, 0, u32::MAX).then(edit(1, 1, 1)), None);
+        assert_eq!(edit(3, 2, 0).then(edit(0, 0, 1)), None);
     }
 
     #[test]
@@ -78351,6 +78387,7 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
         text: "sk-secret".into(),
         count: 3,
         stamp: 0,
+        splice: None,
     };
     assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
     assert_eq!(
@@ -78360,6 +78397,7 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
             text: String::new(),
             count: 3,
             stamp: 0,
+            splice: None,
         })
     );
     // An ordinary input's events pass as they are, without a copy.
@@ -78454,6 +78492,7 @@ mod sensitive_components {
             text: "sk-marker".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         };
         assert!(c.component_event(input, EventKind::ChangeText, &changed));
         for key in ["k", "Enter"] {
