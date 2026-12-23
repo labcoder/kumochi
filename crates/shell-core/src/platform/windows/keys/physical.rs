@@ -211,7 +211,7 @@ impl Physical {
                 })
                 .map(|bank| identity(bank, slot))
         };
-        TalkHeld([down(CONTROL), down(ALT)])
+        TalkHeld([down(CONTROL), down(ALT), None, None])
     }
 
     pub(super) fn shortcut_key(&self, handle: HANDLE, slot: u16) -> Option<PhysicalKey> {

@@ -400,7 +400,7 @@ from the root's mount, while the link is still starting.
   Control+Command+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
   Plain Esc stays the pointer's own lease (`EscapeSource::Own`). The tap is also the shortcut
-  router's listener (`macos/shortcut.rs`), so the default chord counts only on the router's
+  router's listener (`macos/shortcut.rs`), so a chord counts only on the router's
   lease, taken at a proven neutral, as on Windows.
 - **Every other role** answers dormant (below).
 
@@ -884,8 +884,8 @@ opaque window and keeps its usual text colours.
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
 tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in the platform's key
-names (Control + Command on a Mac; see the composer below). It shows the default
-chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
+names (Control + Command on a Mac; see the composer below). It shows the live
+chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
@@ -2075,7 +2075,20 @@ state and its press both read the current Connections projection, so a press bef
 bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
-Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
+It scrolls above the pinned message box when there's room for its action and the box's minimum
+height. Below that, the card and the same mounted editor scroll in one viewport. The space below
+the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the viewport to the box. The footer also reveals an already focused editor when the dock
+admits it or the shared scroll range changes, including when the recovery card returns after the
+editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
+the same box. The header and virtual history stay outside that viewport, and the editor's top
+focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
+automatically revealing the editor: its start comes into view on arrival and when the footers
+switch between shared and separate scrolling. The editor can sit partly out of view while that
+warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
+wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -2425,11 +2438,11 @@ growing to six, then scrolling inside), then a 28-point row that ends in the tal
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
-aren't heard (`shortcut::keys_heard`: the `Report` has no `Keys` backend, or the keys were refused
+aren't heard (`shortcut::heard_chord`: the `Report` has no `Keys` backend, or the keys were refused
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
 unmounts them. Otherwise the keycaps come from
-shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
-screen reader hears "Hold Ctrl + Alt to speak". Every chord's keycaps and the editor's sided names
+shell-core's `Strings::keycaps` for `shortcut::heard_chord`, the live chord the peek names too, and
+a screen reader hears "Hold Ctrl + Alt to speak". A newly saved shortcut changes them in place. Every chord's keycaps and the editor's sided names
 (`Strings::shortcut_name`) come from shell-core's `platform::KEY_NAMES`, one table per keyboard:
 a PC's Ctrl, Alt and Win, or a Mac's Control, Option and Command, each with its keycap and its
 sided name, both in locales/en. So on a Mac the same line reads "Hold Control + Command to speak". The words are input
@@ -3336,7 +3349,7 @@ or a press, held in memory with a `Debug` that prints lengths; they are never lo
 ### Keyboard and accessibility
 
 Choosing Open Kumochi in the tray menu opens Chat. Only while the dock's keys are heard
-(`shortcut::keys_heard`) does the peek also advertise double-tapping the shortcut, independently
+(`shortcut::heard_chord`) does the peek also advertise double-tapping the shortcut, independently
 of its first-line hint; otherwise its hint names the menu.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
 pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
@@ -3375,6 +3388,7 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
+- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
@@ -3639,7 +3653,9 @@ thread:
   its keys gave it once, at the first loss: Windows' gives plain Esc back, the Mac's drops its tap.
   The talk shortcut's state comes from the shared shortcut router, `Router<L: Listen>` in
   `src/listener.rs`, which also routes an editor's presses and focuses the armed keys on it;
-  `platform/windows/shortcut.rs` lends it the editor's window and the Raw Input focused scope.
+  `platform/windows/shortcut.rs` lends it the editor's window, the Raw Input focused scope and the
+  saved custom chord's ([input.md](input.md#a-saved-custom-chord)), whose events come to
+  `Hold::hear`; its holds take no talk Esc.
   Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
   `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
   Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
@@ -4340,6 +4356,25 @@ Chat history, Tasks and the model picker list keep their existing culling or vir
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
+A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
+control, so the surface shows between them and the ring reads whatever the control's fill. The
+message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
+when an ancestor would clip it, and there a fill of the ring's own colour hides it. It used to
+measure a control below the fold against the panel around the scroll view as if nothing scrolled,
+so a filled control there lost its ring. With the patch, a panel that holds the scroll view's whole
+viewport cuts no ring in it; one that cuts the viewport still measures as before. The content's own
+edges still clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted
+tests focus the controls in Settings, its questions, Welcome, the drawing dismissal choices and
+Tasks' two text fields, and fail on a ring that isn't outside. While a contrast theme is on, the
+Windows patch draws an outline in the theme's window text or window colour, whichever is at least as
+dark as the app's own dark ring or as light as its light one. The app's surfaces keep their look
+under the theme, so a weaker colour could vanish on them: with neither, the ring keeps its own.
+
+A question (`ui::question`) takes its room from its own dialog, which the platform sizes to the
+window it opens in: the dock or the pop-out. `window()` is only ever the dock's outer size. The
+card is never wider than that room and leaves 16 points above and below it; past that its body
+scrolls, so the title and both buttons stay in view.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests
@@ -4921,9 +4956,9 @@ the host doesn't write settings or register keys. Leaving the section or its win
 editing attempt. Save and Restore read the route when pressed and stay mounted across a route
 change: a remounted, focused Save would leave the section and retire the attempt its own check
 needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
-On wired hosts custom shortcuts are available for local practice, not global recognition.
-The editor's live description warns before saving a non-default candidate that saving turns
-off the default, and points to Restore default. Welcome distinguishes practice from a real hold
+On wired hosts a saved custom shortcut is live in every app at once, and the default does nothing.
+The editor's live description says so before a non-default candidate is saved, and points to
+Restore default. Welcome distinguishes practice from a real hold
 and points to Settings → Privacy to turn screen sharing off.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the

@@ -108,11 +108,15 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
     return vec4(color.xyz * alpha, alpha);
 }
 
+const RECOLOUR: u32 = 1u;
+const FILLED: u32 = 2u;
+
 // cell: x and y, then width and height, as u16 pairs; anchor: the first baseline's leftmost ink
 // in primitive space; origin: that ink's column and the baseline's row in the cell, a u16 pair;
-// alpha: the label's opacity; flags: the low bit 1 when an override recolours it, the high half
-// its raster scale in 8.8 fixed; ink: its 0xRRGGBB; halo, halo_alpha: its halo's 0xRRGGBB and
-// opacity, zero without one.
+// alpha: the label's opacity; flags: RECOLOUR when an override recolours it, FILLED when its
+// item's own fill backs it, the high half its raster scale in 8.8 fixed; ink: its 0xRRGGBB;
+// behind: its halo's 0xRRGGBB and opacity's bits, zero without one, or the palette's two inks as
+// 0xRRGGBB for a FILLED label, which has no halo.
 struct Label {
     cell: vec2<u32>,
     anchor: vec2<f32>,
@@ -120,8 +124,7 @@ struct Label {
     alpha: f32,
     flags: u32,
     ink: u32,
-    halo: u32,
-    halo_alpha: f32,
+    behind: vec2<u32>,
 }
 
 @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -133,6 +136,35 @@ struct Texel {
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat, first) label: u32,
     @location(2) @interpolate(flat, first) record: u32,
+    @location(3) @interpolate(flat, first) ink: vec3<f32>,
+}
+
+fn rgb(packed: u32) -> vec3<f32> {
+    return unpack4x8unorm(packed).zyx;
+}
+
+// WCAG 2's relative luminance and contrast ratio of sRGB colours, as the scene's theme has them.
+fn luminance(color: vec3<f32>) -> f32 {
+    let curve = pow((color + 0.055) / 1.055, vec3(2.4));
+    let linear = select(curve, color / 12.92, color <= vec3(0.04045));
+    return dot(linear, vec3(0.2126, 0.7152, 0.0722));
+}
+
+fn contrast(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    let pair = vec2(luminance(a), luminance(b)) + 0.05;
+    return max(pair.x, pair.y) / min(pair.x, pair.y);
+}
+
+// The ink of a label whose record's override paints the fill under it: its own where that reads
+// at AA, otherwise whichever of the palette's two reads better.
+fn ink_on(fill: vec3<f32>, l: Label) -> vec3<f32> {
+    let own = rgb(l.ink);
+    if contrast(own, fill) >= 4.5 {
+        return own;
+    }
+    let a = rgb(l.behind.x);
+    let b = rgb(l.behind.y);
+    return select(a, b, contrast(b, fill) > contrast(a, fill));
 }
 
 // Six vertices a label: corners (0, 0), (1, 0), (0, 1), then (0, 1), (1, 0), (1, 1). The anchor
@@ -158,11 +190,20 @@ fn label_vertex(@builtin(vertex_index) at: u32, @builtin(instance_index) record:
     let origin = vec2(f32(l.origin & 0xFFFFu), f32(l.origin >> 16u));
     let pixel = snapped + zoom * (corner * cell.zw - origin) / scale;
     let uv = (cell.xy + corner * cell.zw) / vec2<f32>(textureDimensions(atlas));
-    return Texel(vec4(pixel.x / half.x - 1.0, 1.0 - pixel.y / half.y, 0.0, 1.0), uv, index, record);
+    var ink = rgb(l.ink);
+    if r.dash.y > 0.0 {
+        ink = r.over.xyz;
+        if (l.flags & FILLED) != 0u {
+            ink = ink_on(r.over.xyz, l);
+        }
+    }
+    let position = vec4(pixel.x / half.x - 1.0, 1.0 - pixel.y / half.y, 0.0, 1.0);
+    return Texel(position, uv, index, record, ink);
 }
 
 // The atlas is premultiplied with the label's colour at full opacity, so one factor fades it; an
-// override replaces the colour of a label without colour glyphs and fades every label. A
+// override replaces the colour of a label without colour glyphs and fades every label. On its
+// item's own fill, which the override paints, the label takes an ink that reads there instead. A
 // recolourable label with a halo is coverage instead, its ink in alpha and the halo under that
 // ink in red, painted here in its own colour, or an override's, and the halo's. A label with
 // colour glyphs has its halo already under it.
@@ -178,14 +219,14 @@ fn label_fragment(t: Texel) -> @location(0) vec4<f32> {
     if overridden {
         k = k * r.over.w;
     }
-    if (l.flags & 1u) != 0u {
-        if l.halo_alpha > 0.0 {
-            let ink = select(unpack4x8unorm(l.ink).zyx, r.over.xyz, overridden);
-            let under = l.halo_alpha * texel.x;
-            color = ink * texel.w + unpack4x8unorm(l.halo).zyx * under;
+    if (l.flags & RECOLOUR) != 0u {
+        let halo_alpha = bitcast<f32>(l.behind.y);
+        if (l.flags & FILLED) == 0u && halo_alpha > 0.0 {
+            let under = halo_alpha * texel.x;
+            color = t.ink * texel.w + rgb(l.behind.x) * under;
             alpha = texel.w + under;
         } else if overridden {
-            color = r.over.xyz * texel.w;
+            color = t.ink * texel.w;
         }
     }
     return vec4(color, alpha) * clamp(k, 0.0, 1.0);

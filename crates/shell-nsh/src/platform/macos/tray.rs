@@ -231,6 +231,14 @@ impl crate::platform::Dock for super::Mac {
         super::pointer::cancel_pull();
     }
 
+    fn place_kumo(frame: [i32; 4], scale: f32) -> bool {
+        super::binding::place_kumo(frame, scale)
+    }
+
+    fn tell(event: NativeEvent) {
+        super::binding::tell(event);
+    }
+
     fn offer(id: Option<u64>) -> Option<bool> {
         Some(offer(id))
     }

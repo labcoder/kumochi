@@ -70,6 +70,8 @@ pub(super) struct Geometry {
     pub bounds: Rect,
     pub anchors: [Vec2; 2],
     pub primitives: Vec<Prim>,
+    /// As [`Item::grounded`].
+    pub grounded: bool,
 }
 
 fn shape_radius(shape: &Shape, size: Vec2) -> f32 {
@@ -113,13 +115,33 @@ fn shape_contour(shape: &Shape, rect: Rect) -> Arc<[Vec2]> {
     }
 }
 
-fn label_backing(shape: &Shape, size: Vec2, mut label: Vec2, width: f32) -> Option<Color> {
+/// Whether `label` lies whole inside `contour`: no edge enters it, and its center has a winding,
+/// which then is all of the label's. A wrapped label may reach the outline exactly, so a 64th of a
+/// pixel on each side absorbs rounding.
+pub(super) fn covers(contour: &[Vec2], label: Rect) -> bool {
+    let center = label.center();
+    let half = label.size * 0.5 - Vec2::new(0.015_625, 0.015_625);
+    let mut winding = 0;
+    for (a, b) in contour.iter().zip(contour.iter().cycle().skip(1)) {
+        let (a, b) = (*a - center, *b - center);
+        let side = a.x * b.y - a.y * b.x;
+        let apart = side.abs() >= half.x * (b.y - a.y).abs() + half.y * (b.x - a.x).abs()
+            || a.x.min(b.x).max(-a.x.max(b.x)) >= half.x
+            || a.y.min(b.y).max(-a.y.max(b.y)) >= half.y;
+        if !apart {
+            return false;
+        }
+        if (a.y > 0.0) != (b.y > 0.0) && (side > 0.0) == (b.y > 0.0) {
+            winding += if side > 0.0 { 1 } else { -1 };
+        }
+    }
+    winding != 0
+}
+
+fn label_backing(shape: &Shape, size: Vec2, label: Vec2, width: f32) -> Option<Color> {
     let fill = shape.fill?;
     if shape.opacity.is_some_and(|opacity| opacity.get() < 1.0) || matches!(fill, Color::Hex(_)) {
         return None;
-    }
-    if size.x > MAX_LABEL_WIDTH && label.x.ceil() >= MAX_LABEL_WIDTH {
-        label.x = size.x;
     }
     let gap = (size - label) * 0.5;
     if gap.x.min(gap.y) < 0.0 {
@@ -219,6 +241,7 @@ impl Build<'_> {
                 transform: Affine::default(),
                 opacity: visual.opacity.map_or(1.0, crate::Finite::get),
                 halo: visual.kind.haloed() && self.screen.is_none(),
+                grounded: geometry.grounded,
             },
             Arc::clone(source),
             cached,
@@ -273,6 +296,7 @@ impl Build<'_> {
             bounds,
             anchors,
             primitives: output,
+            grounded: false,
         })
     }
 
@@ -354,6 +378,7 @@ impl Build<'_> {
             bounds,
             anchors,
             primitives: output,
+            grounded: false,
         })
     }
 
@@ -366,6 +391,7 @@ impl Build<'_> {
     ) -> Result<Geometry, PrepareError> {
         let mut anchors = [Vec2::default(); 2];
         let mut output;
+        let mut grounded = false;
         let bounds = {
             if shape.bounds.is_none() {
                 anchors[0] = if let Some(previous) = cached {
@@ -389,27 +415,26 @@ impl Build<'_> {
                     bold: false,
                 };
                 let measured = self.measure(label, style, Some(bounds.size.x))?;
-                let backing = label_backing(shape, bounds.size, measured, width);
-                let origin = bounds.center() - measured * 0.5;
+                let mut reach = measured;
+                if bounds.size.x > MAX_LABEL_WIDTH && reach.x.ceil() >= MAX_LABEL_WIDTH {
+                    reach.x = bounds.size.x;
+                }
+                let backing = label_backing(shape, bounds.size, reach, width);
+                let ink = Rect::centered(bounds.center(), measured);
+                grounded = shape.fill.is_some()
+                    && covers(
+                        &shape_contour(shape, rect),
+                        Rect::centered(ink.center(), reach),
+                    );
                 output.push(Prim::Text {
-                    origin: text_origin(
-                        Rect {
-                            origin,
-                            size: measured,
-                        },
-                        Some(bounds.size.x),
-                        Align::Center,
-                    ),
+                    origin: text_origin(ink, Some(bounds.size.x), Align::Center),
                     text: label.clone(),
                     style,
                     color: self.theme.shape_label(backing).into(),
                     max_width: Some(bounds.size.x),
                     align: Align::Center,
                 });
-                bounds = bounds.union(Rect {
-                    origin,
-                    size: measured,
-                });
+                bounds = bounds.union(ink);
             }
             bounds
         };
@@ -417,6 +442,7 @@ impl Build<'_> {
             bounds,
             anchors,
             primitives: output,
+            grounded,
         })
     }
 
@@ -526,6 +552,7 @@ impl Build<'_> {
             bounds,
             anchors,
             primitives: output,
+            grounded: false,
         })
     }
 
@@ -749,7 +776,7 @@ pub(super) fn ellipse(rect: Rect, pieces: usize) -> Arc<[Vec2]> {
         })
         .collect()
 }
-fn rect_corners(rect: Rect) -> [Vec2; 4] {
+pub(super) fn rect_corners(rect: Rect) -> [Vec2; 4] {
     let origin = rect.origin;
     let max = rect.max();
     [

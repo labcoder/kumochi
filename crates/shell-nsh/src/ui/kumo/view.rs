@@ -10,7 +10,7 @@ use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{Action, KUMO_SILHOUETTE as SILHOUETTE};
-use kumochi_shell_core::presence::kumo::{Body, Facts, Mood, Motion, Wake};
+use kumochi_shell_core::presence::kumo::{Facts, Mood, Motion, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::TransformKind;
@@ -27,8 +27,9 @@ use nsh_core::geometry::{deg, percentage};
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
+use super::away::{Picture, off_the_peek};
 use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
-use crate::platform::shell::pull::KumoPull;
+use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
@@ -70,9 +71,11 @@ const WARM_FOR: Duration = Duration::from_secs(1);
 const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
-enum LateFrame {
+pub(super) enum LateFrame {
     KeepPlain,
     Underlay,
+    /// Another view shows him until then.
+    Elsewhere,
 }
 
 fn shader_source() -> String {
@@ -271,17 +274,28 @@ fn mounted(
         start,
         appearance,
         (heard, spoken),
-        Some((pulls, lifted)),
+        Some((pulls.clone(), lifted)),
     );
     let card = computed(move || place.get().map(|p| p.card));
-    let place = computed(move || {
+    let perch = computed(move || {
         let place = place.get()?;
         Some(match (lifted.get(), geometry.get()) {
-            (Some(body), Some(geometry)) => place.lifted(body, geometry),
+            (Some(off), Some(geometry)) => place.lifted(off.body, geometry),
             _ => place,
         })
     });
     let drawn = computed(move || read().shader);
+    let picture = Picture {
+        program: program.clone(),
+        perch,
+        words,
+        drawn,
+    };
+    let away = off_the_peek(lifted, geometry, pulls, picture);
+    let place = computed(move || {
+        let place = perch.get()?;
+        Some(if away.get() { place.vacated() } else { place })
+    });
     let cloud = cloud(
         program,
         place,
@@ -321,7 +335,7 @@ fn staged(
     start: Instant,
     appearance: Signal<AppearanceSettings>,
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
-    pull: Option<(KumoPull, Signal<Option<Body>>)>,
+    pull: Option<(KumoPull, Signal<Option<Off>>)>,
 ) -> (Signal<Words>, Signal<Mood>) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
@@ -362,15 +376,15 @@ fn staged(
         } else {
             Motion::Reduced
         };
-        let (body, frames) = pulls.sample(now, motion);
+        let (off, frames) = pulls.sample(now, motion);
         let next = {
             let mut stage = stage.borrow_mut();
             stage.presenter.set_carried(frames);
             stage.step(input, now)
         };
         batch(|| {
-            if lifted.with_untracked(|shown| *shown != body) {
-                lifted.set(body);
+            if lifted.with_untracked(|shown| *shown != off) {
+                lifted.set(off);
             }
             show(next)
         })
@@ -402,7 +416,7 @@ fn staged(
 }
 
 /// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
-fn cloud(
+pub(super) fn cloud(
     program: Option<Shader>,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
@@ -464,6 +478,7 @@ fn cloud(
                             match late_frame {
                                 LateFrame::KeepPlain => plain_only.set(true),
                                 LateFrame::Underlay => late.set(true),
+                                LateFrame::Elsewhere => {}
                             }
                         });
                         when(move || late.get(), move || fallback().absolute())

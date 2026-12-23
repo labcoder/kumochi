@@ -1,22 +1,40 @@
 //! The card above the box that says why Kumo can't answer now, with the move that fixes it.
 
 use kumochi_protocol::message::MANAGE_USAGE_URL;
+use kumochi_shell_core::button::Size;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::Card;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, FontWeight, ParentElement, Styled, View, open_url, px, signal, spawn, view, when,
+    Accessible, FontWeight, ParentElement, Points, StyleRefinement, Styled, View, font_scale,
+    open_url, px, signal, spawn, view, when,
 };
 
 use super::List;
 use super::row::caption;
-use crate::ui::button::{Kind, compact};
+use crate::ui::button::{COMPACT_ICON, Kind, compact, wrap_label};
 use crate::ui::text::{body, muted};
+
+fn action_height() -> Points {
+    px(COMPACT_ICON.max(17.0 * font_scale()))
+}
+
+pub(crate) fn recovery_viewport_min() -> Points {
+    action_height() + px(18.0)
+}
+
+fn action_style(style: StyleRefinement) -> StyleRefinement {
+    wrap_label(style, Size::Compact).min_h(action_height)
+}
 
 /// Open Connections goes to Settings; Pick another model opens the box's own picker, whose pick
 /// lands as this chat's model change; Manage usage opens one browser tab until it answers.
-pub(super) fn card(list: List, card: Card) -> View {
+pub(super) fn card(
+    list: List,
+    card: Card,
+    shares_footer: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let strings = list
         .conversation
         .strings
@@ -34,6 +52,7 @@ pub(super) fn card(list: List, card: Card) -> View {
                     Kind::Primary,
                     inactive,
                 )
+                .style_when(shares_footer, action_style)
                 .on_press(move || {
                     if list.accepts(visit) {
                         list.connections();
@@ -45,6 +64,7 @@ pub(super) fn card(list: List, card: Card) -> View {
             let manage_usage = list.moves.get().manage_usage;
             let blocked = move || inactive() || !manage_usage.get();
             let usage = compact(strings.get(Text::AccountManageUsage), Kind::Link, blocked)
+                .style_when(shares_footer, action_style)
                 .on_press(move || {
                     if list.accepts(visit)
                         && manage_usage.get_untracked()
@@ -60,7 +80,10 @@ pub(super) fn card(list: List, card: Card) -> View {
                         }));
                     }
                 });
-            let another = pick.then(|| list.pick_model(visit));
+            let another = pick.then(|| {
+                list.pick_model(visit)
+                    .style_when(shares_footer, action_style)
+            });
             (
                 Text::ChatPlanUsedUpTitle,
                 Text::ChatPlanUsedUpBody,

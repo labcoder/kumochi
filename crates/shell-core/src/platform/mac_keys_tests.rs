@@ -501,8 +501,8 @@ fn only_a_chord_key_s_press_is_queued_and_its_release_says_what_is_held() {
         None
     );
     let held = time(edge(Key::ChordSecond, Edge::Up), CTRL).held;
-    assert_eq!(held.0, [PhysicalKey::new(59), None]);
-    assert_eq!(time(edge(other(0), Edge::Up), CTRL).held.0, [None, None]);
+    assert_eq!(held.0, [PhysicalKey::new(59), None, None, None]);
+    assert_eq!(time(edge(other(0), Edge::Up), CTRL).held.0, [None; 4]);
     let read = time(Event::Deadline, 0).read_chord;
     assert_eq!(
         read.map(|read| read(at)),
@@ -622,5 +622,5 @@ fn control_and_command_are_a_chord_and_option_is_then_another_key() {
     assert_eq!(chord.next_fire(None, Flags(OPT), now), None);
     let up = edge(Key::ChordFirst, Edge::Up);
     let held = chord.event_time(up, now, Flags(CMD), None, None).held;
-    assert_eq!(held.0, [None, PhysicalKey::new(55)]);
+    assert_eq!(held.0, [None, PhysicalKey::new(55), None, None]);
 }
