@@ -165,6 +165,20 @@ fn he_hides_with_his_host_and_flies_home_above_everything() {
     assert_eq!(rig.pose(body(480.0), None), [flying], "raised once");
 }
 
+/// Mutations: end the seat at the first refusal; leave him showing where the host was.
+#[test]
+fn a_host_that_slides_away_as_he_follows_keeps_his_seat() {
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.slides.set(true);
+    let moved = Some(Reading::Seen(facts(HOST, 50)));
+    assert_eq!(rig.changed(watch, moved), []);
+    assert_eq!(rig.windows.own.take().last(), Some(&Own::Hide));
+    assert_eq!(rig.windows.watches.get(), 1);
+    let back = rig.changed(watch, moved);
+    assert!(matches!(back[..], [Told::Seat(Some(seat))] if seat.body == body(550.0)));
+}
+
 /// Mutations: keep him on a host he can't be put above; send him home for the peek he left open;
 /// keep him when the dock opens.
 #[test]

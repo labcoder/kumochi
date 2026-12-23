@@ -97,6 +97,9 @@ impl<H: Hosts> Desk<H> {
             }
             PullInput::Up(at) => {
                 let landed = self.perch.released(stamp, at).filter(|_| self.stand());
+                if landed.is_none() {
+                    self.perch.call_home();
+                }
                 let input = landed.map_or(input, |body| {
                     PullInput::Landed(Perched {
                         revision: self.perch.revision(),
@@ -125,41 +128,48 @@ impl<H: Hosts> Desk<H> {
         [offer, self.follow(look)]
     }
 
-    /// Does to his window what a `look` at the seat asks. One that can't be put above the host's
-    /// ends the seat: he never floats over another app.
-    fn follow(&mut self, look: Look) -> Option<NativeEvent> {
-        let kept = match look {
-            Look::Stay(false) | Look::Home => true,
-            Look::Stay(true) => self.stand(),
-            Look::Move(body) => {
-                if let Some((sheet, scale)) = self.sheet {
-                    self.hosts.place(sheet.frame(body), scale);
+    /// Does to his window what a `look` at the seat asks. A host that slides off screen refuses to
+    /// have him above it, so a refusal is looked at once more; a second one ends the seat, and he
+    /// never floats over another app.
+    fn follow(&mut self, mut look: Look) -> Option<NativeEvent> {
+        let mut moved = None;
+        let mut refused = false;
+        loop {
+            match look {
+                Look::Stay(false) => break,
+                Look::Stay(true) => {}
+                Look::Move(body) => {
+                    if let Some((sheet, scale)) = self.sheet {
+                        self.hosts.place(sheet.frame(body), scale);
+                    }
+                    moved = Some(body);
                 }
-                self.stand()
+                Look::Covered => {
+                    self.hosts.hide();
+                    return None;
+                }
+                Look::Home => return Some(NativeEvent::Perched(None)),
             }
-            Look::Covered => {
-                self.hosts.hide();
-                true
+            if self.stand() {
+                break;
             }
-        };
-        match look {
-            Look::Move(body) if kept => Some(NativeEvent::Perched(Some(Perched {
-                revision: self.perch.revision(),
-                body,
-            }))),
-            _ if !kept || look == Look::Home => Some(NativeEvent::Perched(None)),
-            _ => None,
+            look = if std::mem::replace(&mut refused, true) {
+                self.perch.call_home()
+            } else {
+                self.perch.look_again()
+            };
         }
+        let seat = moved.map(|body| Perched {
+            revision: self.perch.revision(),
+            body,
+        })?;
+        Some(NativeEvent::Perched(Some(seat)))
     }
 
-    /// Puts his window directly above his host's; if it can't go there the seat is over.
+    /// Puts his window directly above his host's; whether it went there.
     fn stand(&mut self) -> bool {
-        let stands = self.hosts.stand(self.perch.host());
         self.down = true;
-        if !stands {
-            self.perch.call_home();
-        }
-        stands
+        self.hosts.stand(self.perch.host())
     }
 
     /// Follows the view's `pose`, unless he has sat, moved with his host or left it since.

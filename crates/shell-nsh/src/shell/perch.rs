@@ -299,6 +299,14 @@ impl<H: Hosts> Perch<H> {
         look
     }
 
+    /// Reads his window again, told or not.
+    pub(crate) fn look_again(&mut self) -> Look {
+        if let Some((seat, _)) = &mut self.seat {
+            seat.host_changed(seat.watch(), HostChange::Moved);
+        }
+        self.look()
+    }
+
     /// The dock wants him, and there is only one of him.
     pub(crate) fn call_home(&mut self) -> Look {
         if let Some((seat, _)) = &mut self.seat {

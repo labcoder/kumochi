@@ -31,6 +31,8 @@ pub(in crate::platform::shell) struct System {
     pub(in crate::platform::shell) own: RefCell<Vec<Own>>,
     /// The system won't put his window anywhere.
     pub(in crate::platform::shell) stuck: Cell<bool>,
+    /// The host starts to slide off screen as his window is next put above it.
+    pub(in crate::platform::shell) slides: Cell<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -76,6 +78,10 @@ impl Hosts for Fake {
 
     fn stand(&self, host: Option<HostId>) -> bool {
         self.0.own.borrow_mut().push(Own::Stand(host));
+        if self.0.slides.take() {
+            self.0.reading.set(Some(Reading::Covered));
+            return false;
+        }
         !self.0.stuck.get()
     }
 

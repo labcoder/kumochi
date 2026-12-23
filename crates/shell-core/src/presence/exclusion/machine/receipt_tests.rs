@@ -127,7 +127,7 @@ fn an_unanswered_restore_stays_busy_past_any_time_until_its_surface_is_gone() {
     let mut owner = Exclusion::default();
     let now = Instant::now();
     let key = snapshotted(&mut owner, now, None);
-    assert_eq!(drain(&mut owner).len(), 8);
+    assert_eq!(drain(&mut owner).len(), 9);
     owner.overdue(now + ACQUIRE_BOUND);
     for ask in drain(&mut owner) {
         if ask.slot != Slot::Drawing {
@@ -159,7 +159,7 @@ fn a_restore_confirmed_after_the_bound_frees_the_lease() {
     let mut owner = Exclusion::default();
     let now = Instant::now();
     snapshotted(&mut owner, now, None);
-    assert_eq!(drain(&mut owner).len(), 8);
+    assert_eq!(drain(&mut owner).len(), 9);
     owner.overdue(now + ACQUIRE_BOUND);
     let restores = drain(&mut owner);
     assert_eq!(ops(&restores), each(Op::Restore, &SLOTS));
@@ -234,7 +234,7 @@ fn the_bound_fires_at_its_exact_instant_and_not_a_nanosecond_before() {
     let mut owner = Exclusion::default();
     let now = Instant::now();
     snapshotted(&mut owner, now, None);
-    assert_eq!(drain(&mut owner).len(), 8);
+    assert_eq!(drain(&mut owner).len(), 9);
     let bound = now + ACQUIRE_BOUND;
     owner.overdue(
         bound
@@ -287,7 +287,7 @@ fn a_slot_opened_while_acquiring_granted_or_restoring() {
     let now = Instant::now();
     let key = snapshotted(&mut owner, now, Some(Slot::Text));
     let excludes = drain(&mut owner);
-    assert_eq!(excludes.len(), 7);
+    assert_eq!(excludes.len(), 8);
     assert_eq!(owner.opened(Slot::Text), Ok(()));
     let text = drain(&mut owner);
     assert_eq!(ops(&text), [(Op::Snapshot, Slot::Text)]);
@@ -350,8 +350,8 @@ fn an_answer_at_the_bound_counts_for_nothing_whether_or_not_the_timer_ran() {
         let mut owner = Exclusion::default();
         snapshotted(&mut owner, now, None);
         let excludes = drain(&mut owner);
-        confirm(&mut owner, &excludes[..7], now);
-        owner.excluded(excludes[7].id, Ok(()), at);
+        confirm(&mut owner, &excludes[..8], now);
+        owner.excluded(excludes[8].id, Ok(()), at);
         assert_eq!(owner.stand(), stand);
         if stand == Stand::Restoring {
             assert_eq!(ops(&drain(&mut owner)), each(Op::Restore, &SLOTS));
@@ -360,8 +360,8 @@ fn an_answer_at_the_bound_counts_for_nothing_whether_or_not_the_timer_ran() {
     let mut owner = Exclusion::default();
     owner.begin(9, TURN, now).unwrap();
     let snapshots = drain(&mut owner);
-    read(&mut owner, &snapshots[..7], now);
-    read(&mut owner, &snapshots[7..], bound);
+    read(&mut owner, &snapshots[..8], now);
+    read(&mut owner, &snapshots[8..], bound);
     assert_eq!((owner.stand(), owner.next_ask()), (Stand::Idle, None));
 }
 

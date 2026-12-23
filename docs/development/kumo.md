@@ -236,13 +236,14 @@ sequenceDiagram
 
 - **Only what was shown.** A release takes the one window whose label had been drawn. A window that
   went, changed hands or was never named sends him home, and so does one his window can't be put
-  directly above. A pointer at rest is served by the held button's own check, and by the watch.
+  directly above as he lands. A pointer at rest is served by the held button's own check, and by the watch.
 - **One owner of his place.** Every change of the seat has a higher `Perched::revision`. The view's
   poses carry the revision they were worked out from, and one from an older revision is dropped, so
   a late frame never takes him back, even to the same pixels.
 - **Covered.** `place_above` puts his window directly above the host's in the stacking order, so
   whatever covers the host covers him. A host that is off screen for now hides him and keeps the
-  seat.
+  seat. A refusal is looked at once more, since a host sliding off with its Space refuses too; a
+  second one sends him home.
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.
