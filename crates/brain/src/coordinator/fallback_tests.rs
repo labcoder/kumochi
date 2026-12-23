@@ -128,9 +128,9 @@ fn arrival(model: &str) -> LocalArrival {
     LocalArrival {
         tag: named(endpoint, &model).tag.0,
         endpoint,
+        served: Some(crate::coordinator::Served::plain(model.as_str())),
         model,
         screen: false,
-        window: Some(Window::of(Some(32_768))),
     }
 }
 
@@ -479,20 +479,24 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
 /// is built, and a message too long for it ends there. Mutation: compare the size too.
 #[test]
 fn a_message_moves_to_the_same_server_whatever_its_context_and_must_fit_it() {
-    for window in [None, Some(Window::of(Some(8_192)))] {
+    let sized = |size| crate::coordinator::Served {
+        window: Window::of(Some(size)),
+        ..crate::coordinator::Served::plain("m")
+    };
+    for served in [None, Some(sized(8_192))] {
         let mut core = core();
         sending(&mut core, Some(MAIN));
         core.set_local_arrival(Some(LocalArrival {
-            window,
+            served: served.clone(),
             ..arrival("m")
         }));
         let effects = finish(&mut core, unreachable());
-        assert_eq!(effects, moves(FallbackReason::Unreachable), "{window:?}");
+        assert_eq!(effects, moves(FallbackReason::Unreachable), "{served:?}");
     }
 
     let mut core = core();
     let unsized_yet = LocalArrival {
-        window: None,
+        served: None,
         ..arrival("m")
     };
     core.set_local_arrival(Some(unsized_yet.clone()));
@@ -508,7 +512,7 @@ fn a_message_moves_to_the_same_server_whatever_its_context_and_must_fit_it() {
     }));
     core.handle(Input::LocalSized {
         key,
-        size: Ok(Some(4_096)),
+        served: Ok(sized(4_096)),
     })
     .expect("current");
     let built = build(&core, Err(Unbuilt::TooLarge { room: None }));

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId};
+use kumochi_protocol::message::{RunId, SegmentId, SpokenLanguage};
 
 use super::{FIRST_PCM_LIMIT, FirstPcmDeadline, OutputMode, Pump};
 use crate::voice::tts::{Engine, Speak, TtsError, TtsEvent, TtsHandle};
@@ -101,8 +101,14 @@ impl Harness {
         let (frames, stream) = std_mpsc::channel();
         self.streams.lock().expect("unpoisoned").push_back(stream);
         let _runtime = self.runtime.enter();
-        self.pump
-            .speak(RunId(run), SegmentId(segment), 24_000, "hello".into(), None);
+        self.pump.speak(
+            RunId(run),
+            SegmentId(segment),
+            24_000,
+            "hello".into(),
+            SpokenLanguage::English,
+            None,
+        );
         frames
     }
 
@@ -374,6 +380,7 @@ fn a_busy_owner_does_not_arm_first_pcm_for_the_rejected_speak() {
             rate: 24_000,
             text: "waiting segment".into(),
             out,
+            language: SpokenLanguage::English,
             gpu: None,
         }),
         Ok(())

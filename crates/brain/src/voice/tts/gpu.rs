@@ -30,7 +30,7 @@ pub(super) fn frames<'a>(
         loop {
             if active.is_none() {
                 let next = chunks.next()?;
-                let Ok(speech) = voice.speak(next.to_owned()) else {
+                let Ok(speech) = voice.speak(speak.language, next.to_owned()) else {
                     return Some(Err(TtsError::Synthesis));
                 };
                 active = Some(speech);

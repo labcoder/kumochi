@@ -398,8 +398,9 @@ preflight and prompt offer the overlay and the screen.
   step whose own geometry can't be laid out, such as a label with no side left (`NoRoom` at
   `put[i].callout` in that step), fails the call with that error and the usual retry hint. In
   any other scene it is still written uncounted.
-- **Authored style.** New Screen steps lose the [style Kumochi chooses](scene.md#the-screen-surface)
-  before admission, so a written `pad` or `opacity` is ignored, not refused.
+- **Authored style.** New Screen steps lose the [style and label places Kumochi
+  chooses](scene.md#the-screen-surface) before admission, so a written `pad` or `opacity`, or a
+  callout's `at` or `in`, is ignored, not refused.
 - **Stored forms.** The `scene_step` row holds the step from `without_boxes`, and
   `scene_begin` the stamped header; the scene and the shell keep the real boxes in memory. While
   marks are on, every round of a run that took up a screen hold's picture stores its native items

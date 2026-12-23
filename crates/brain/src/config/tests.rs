@@ -4,7 +4,7 @@ use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
     AccountView, AssistantName, DockEdge, DockPosition, Effort, ErrorKey, MAX_SLUG_BYTES,
     MaxFrameRate, ModelChoice, ModelSlug, OnboardingStep, Permille, PlanState, RepoName, RunId,
-    SettingsOp, ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
+    SettingsOp, ShortcutChord, ShortcutView, SpokenLanguage, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -1912,4 +1912,26 @@ fn a_local_default_model_reads_as_local() {
             effort: Some(Effort::Low),
         }
     );
+}
+
+#[test]
+fn the_spoken_language_reads_its_tag_and_falls_back_to_english() {
+    let scratch = Scratch::new("config-spoken-language");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    for (value, expected) in [
+        ("\"en\"", SpokenLanguage::English),
+        ("\"es\"", SpokenLanguage::Spanish),
+        ("\"fr\"", SpokenLanguage::French),
+        ("\"pt-BR\"", SpokenLanguage::BrazilianPortuguese),
+        ("\"pt\"", SpokenLanguage::English),
+        ("1", SpokenLanguage::English),
+    ] {
+        std::fs::write(&path, format!("[voice]\nspoken_language = {value}\n")).expect("seeded");
+        let config = Config::load(Some(dir.clone()), ThreadId(1));
+        assert_eq!(config.spoken_language(), expected, "{value}");
+    }
+    std::fs::write(&path, "[voice]\n").expect("seeded");
+    let config = Config::load(Some(dir), ThreadId(1));
+    assert_eq!(config.spoken_language(), SpokenLanguage::English);
 }
