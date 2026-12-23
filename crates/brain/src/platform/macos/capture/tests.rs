@@ -396,18 +396,15 @@ fn refusals_before_any_request_ask_nothing_of_the_framework() {
     oversized.screens[0].points = [8193.0, 3.0];
     oversized.screens[0].pixels = [8193, 3];
     let oversized = Arc::new(oversized);
-    let mut mixed = Fake::new();
-    let mut second = mixed.screens[0];
-    second.origin = [8.0, 0.0];
-    second.pixels = [4, 3];
-    mixed.screens.push(second);
-    let mixed = Arc::new(mixed);
+    let mut mirrored = Fake::new();
+    mirrored.screens[0].mirrored = true;
+    let mirrored = Arc::new(mirrored);
     let plain = Arc::new(Fake::new());
     let spent = Arc::new(Fake::new());
     spent.spend();
     let cases = [
         (&oversized, 9, 3, Refusal::Invalid),
-        (&mixed, 9, 3, Refusal::Layout),
+        (&mirrored, 9, 3, Refusal::Layout),
         (&plain, 0, 3, Refusal::Excluded),
         (&plain, 9, 0, Refusal::Expired),
         // A wake clock paused through sleep still reads the grant as live; only the stamp is spent.
