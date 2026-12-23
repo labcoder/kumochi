@@ -2784,49 +2784,44 @@ fn assert_focused_redock(
 
 #[test]
 fn a_footer_hidden_with_its_page_is_not_scrolled() {
-    for scale in [1.0, 1.5, 2.25] {
-        for card in [true, false] {
-            hide_the_footer(scale, card);
+    // A dock with a model set up doesn't show the no-model card.
+    let cases = [1.0, 1.5, 2.25].map(|scale| [(scale, true), (scale, false)]);
+    for (scale, card) in cases.into_iter().flatten() {
+        let environment = Environment {
+            font_scale: scale,
+            ..shown_at(Os::Windows, size(px(520.0), px(600.0)), 1.0)
+        };
+        let (mut core, mut items) = mount_recovery_panel::<false, true>(&environment, None);
+        let redock = REDOCK.take().expect("mounted dock");
+        redock.try_send(Redock::Admit).expect("admit the dock");
+        if card {
+            redock
+                .try_send(Redock::ShowRecovery)
+                .expect("publish the no-model card");
         }
-    }
-}
-
-/// `card`: the footer also holds the no-model card, which a dock with a model set up doesn't.
-fn hide_the_footer(scale: f32, card: bool) {
-    let environment = Environment {
-        font_scale: scale,
-        ..shown_at(Os::Windows, size(px(520.0), px(600.0)), 1.0)
-    };
-    let (mut core, mut items) = mount_recovery_panel::<false, true>(&environment, None);
-    let redock = REDOCK.take().expect("mounted dock");
-    redock.try_send(Redock::Admit).expect("admit the dock");
-    if card {
-        redock
-            .try_send(Redock::ShowRecovery)
-            .expect("publish the no-model card");
-    }
-    items.extend(settle_recovery_panel(&mut core));
-    items.extend(next_frame(&mut core));
-    items.extend(settle_recovery_panel(&mut core));
-    let input = labelled(&items, "Message Kumo");
-    let path = path_from_root(&items, input);
-    let [(footer, end)] = recovery_scroll_chain(&items, &path)[..] else {
-        panic!("the composer has one footer");
-    };
-    assert_eq!(end, px(0.0));
-    core.set_states(input, nsh_core::tailwind::state::FOCUSED);
-    items.extend(settle_recovery_panel(&mut core));
-    let hidden = items.len();
-    activate_tab(&mut core, tab_node(&items, "Tasks"));
-    items.extend(settle_recovery_panel(&mut core));
-    items.extend(next_frame(&mut core));
-    items.extend(settle_recovery_panel(&mut core));
-    assert_eq!(frame_of(&items, footer).size.height, px(0.0));
-    assert!(
-        !items[hidden..].iter().any(|item| matches!(item,
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        items.extend(settle_recovery_panel(&mut core));
+        let input = labelled(&items, "Message Kumo");
+        let path = path_from_root(&items, input);
+        let [(footer, end)] = recovery_scroll_chain(&items, &path)[..] else {
+            panic!("the composer has one footer");
+        };
+        assert_eq!(end, px(0.0));
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        items.extend(settle_recovery_panel(&mut core));
+        let hidden = items.len();
+        activate_tab(&mut core, tab_node(&items, "Tasks"));
+        items.extend(settle_recovery_panel(&mut core));
+        items.extend(next_frame(&mut core));
+        items.extend(settle_recovery_panel(&mut core));
+        assert_eq!(frame_of(&items, footer).size.height, px(0.0));
+        assert!(
+            !items[hidden..].iter().any(|item| matches!(item,
             MountItem::Command { id, command: Command::ScrollTo { .. } } if *id == footer)),
-        "a hidden footer has nowhere to scroll: text x{scale}, card {card}"
-    );
+            "a hidden footer has nowhere to scroll: text x{scale}, card {card}"
+        );
+    }
 }
 
 #[test]
