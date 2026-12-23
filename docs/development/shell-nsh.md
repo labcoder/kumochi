@@ -4884,8 +4884,12 @@ to the draft after any composition ends. A one-line draft then fits again when t
 After reflow, the field restores the scroll offset. If the insertion point was in view, the
 field scrolls just enough to reveal its line. This uses the character's position because
 RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The field then limits the offset to where the last line meets the bottom of the box, because
+RichEdit itself accepts any offset up to the text's height. It does both again when the layout
+changes the box's size, which comes after the new text size.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
-switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
+switch, the typing position in a scrolled draft, a box filled to its last line after text or the
+box changes size, and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
