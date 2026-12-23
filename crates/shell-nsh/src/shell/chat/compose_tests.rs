@@ -3744,6 +3744,21 @@ next"
         }
     }
 
+    /// A turn whose chat's model isn't read yet, as a new task's first isn't, starts its ten seconds
+    /// once the answer names the model on this computer. Mutation: take an unread one for a cloud
+    /// model's.
+    #[test]
+    fn a_turn_named_before_its_model_is_read_waits_from_the_answer() {
+        let mut opened = chat_open();
+        let here = choice("here", Low, ConnectionKind::LocalChat);
+        let _ = opened.shell.apply(defaulting(here));
+        let _ = opened.shell.apply(stop::typed_state(5, 1, Phase::Thinking));
+        let now = Instant::now();
+        assert!(!wakes_at(&mut opened, now).contains(&(now + TEN)));
+        (opened.shell).read_answered(1, found(SavedChoice::Inherit, 0));
+        assert!(wakes_at(&mut opened, now + TEN).contains(&(now + TEN * 2)));
+    }
+
     /// A cloud turn asks for no wake and never says so, even when the pick moves to the model on
     /// this computer under it, until its history says the turn itself moved there. Mutations: read
     /// the choice again after it named a cloud model; pass over the move.
