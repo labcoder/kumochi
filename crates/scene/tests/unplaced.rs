@@ -279,75 +279,79 @@ fn arrows_and_callouts_follow_what_moved() {
 
 #[test]
 fn a_growing_group_takes_a_free_side_and_moves_nothing() {
-    for title in [json!(null), json!("Left")] {
-        for wide in [true, false] {
-            let surface = if wide {
-                OVERLAY
-            } else {
-                SurfaceGeometry::default()
-            };
-            let mut group = json!({"diagram":{"id":"g"}});
-            if !title.is_null() {
-                group["diagram"]["title"] = title.clone();
-            }
-            let steps = [
-                vec![group, node("a", Some("g"))],
-                thing("diagram", 2).0,
-                vec![
-                    node("b", Some("g")),
-                    json!({"edge":{"id":"ab","from":"a","to":"b"}}),
-                    json!({"highlight":{"id":"ring","in":"g","target":{"ref":"b"},"pad":4}}),
-                ],
-                vec![
-                    node("c", Some("g")),
-                    json!({"edge":{"id":"bc","from":"b","to":"c"}}),
-                ],
-            ];
-            let case = format!("title {title}, wide {wide}");
-            let drawn = draw(surface, &steps);
-            for (index, pair) in drawn.windows(2).enumerate() {
-                for name in ["a", "b", "t2a", "t2b"] {
-                    if pair[0].handle(&id(name)).is_some() {
-                        assert_eq!(
-                            bounds(&pair[0], name),
-                            bounds(&pair[1], name),
-                            "{case}: {name} moved in step {}",
-                            index + 1
-                        );
-                    }
-                }
-                let own = if title.is_null() {
-                    vec!["a", "b", "c"]
-                } else {
-                    vec!["g"]
-                };
-                for name in own {
-                    if pair[1].handle(&id(name)).is_none() {
-                        continue;
-                    }
-                    for other in ["t2a", "t2b"] {
-                        assert!(
-                            !bounds(&pair[1], name).intersects(bounds(&pair[1], other)),
-                            "{case}: {name} covers {other} in step {}",
-                            index + 1
-                        );
-                    }
+    for wide in [true, false] {
+        let surface = if wide {
+            OVERLAY
+        } else {
+            SurfaceGeometry::default()
+        };
+        let group = json!({"diagram":{"id":"g"}});
+        let steps = [
+            vec![group, node("a", Some("g"))],
+            thing("diagram", 2).0,
+            vec![
+                node("b", Some("g")),
+                json!({"edge":{"id":"ab","from":"a","to":"b"}}),
+                json!({"highlight":{"id":"ring","in":"g","target":{"ref":"b"},"pad":4}}),
+            ],
+            vec![
+                node("c", Some("g")),
+                json!({"edge":{"id":"bc","from":"b","to":"c"}}),
+            ],
+        ];
+        let case = format!("wide {wide}");
+        let drawn = draw(surface, &steps);
+        for (index, pair) in drawn.windows(2).enumerate() {
+            for name in ["a", "b", "t2a", "t2b"] {
+                if pair[0].handle(&id(name)).is_some() {
+                    assert_eq!(
+                        bounds(&pair[0], name),
+                        bounds(&pair[1], name),
+                        "{case}: {name} moved in step {}",
+                        index + 1
+                    );
                 }
             }
-            let last = drawn.last().expect("drawn");
-            let (edge, a, b) = (bounds(last, "ab"), bounds(last, "a"), bounds(last, "b"));
-            assert!(
-                edge.intersects(a.union(b)),
-                "{case}: the arrow joins its boxes"
-            );
-            let ring = bounds(last, "ring");
-            assert!(
-                (ring.center().x - b.center().x).abs() < 1.0
-                    && (ring.center().y - b.center().y).abs() < 1.0,
-                "{case}: the ring is around its box"
-            );
+            for name in ["a", "b", "c"] {
+                if pair[1].handle(&id(name)).is_none() {
+                    continue;
+                }
+                for other in ["t2a", "t2b"] {
+                    assert!(
+                        !bounds(&pair[1], name).intersects(bounds(&pair[1], other)),
+                        "{case}: {name} covers {other} in step {}",
+                        index + 1
+                    );
+                }
+            }
         }
+        let last = drawn.last().expect("drawn");
+        let (edge, a, b) = (bounds(last, "ab"), bounds(last, "a"), bounds(last, "b"));
+        assert!(
+            edge.intersects(a.union(b)),
+            "{case}: the arrow joins its boxes"
+        );
+        let ring = bounds(last, "ring");
+        assert!(
+            (ring.center().x - b.center().x).abs() < 1.0
+                && (ring.center().y - b.center().y).abs() < 1.0,
+            "{case}: the ring is around its box"
+        );
     }
+}
+
+#[test]
+fn boxes_added_to_a_titled_group_stay_where_its_layout_puts_them() {
+    let first = vec![
+        json!({"diagram":{"id":"g","title":"Group"}}),
+        node("a", Some("g")),
+    ];
+    let more = vec![node("b", Some("g"))];
+    let free = draw(OVERLAY, &[first.clone(), more.clone()]);
+    let at = bounds(&free[1], "b");
+    let wall = json!({"shape":{"id":"w","kind":"rect","box":[at.origin.x, at.origin.y, 40, 20]}});
+    let drawn = draw(OVERLAY, &[first, vec![wall], more]);
+    assert_eq!(bounds(&drawn[2], "b"), at);
 }
 
 #[test]
@@ -411,6 +415,16 @@ fn a_saved_drawing_that_only_fits_unmoved_still_opens() {
     let more = json!({"id":"c","put":thing("diagram", 1).0});
     let live = prepared_on(&mut scene, &mut budget, &opened, more, INLINE).after;
     assert_eq!(reopen(&scene, INLINE).items(), live.items());
+
+    let cut = StopCut {
+        activated: 3,
+        revealed: Bounded::new(live.revealed_at_rest()).expect("bounded cut"),
+    };
+    scene.stop(&cut, &mut budget).expect("stopped");
+    let kept = live.cut(&scene).expect("cut");
+    let last = json!({"id":"d","put":thing("diagram", 2).0});
+    let live = prepared_on(&mut scene, &mut budget, &kept, last, INLINE).after;
+    assert_eq!(reopen(&scene, INLINE).items(), live.items());
 }
 
 #[test]
@@ -454,48 +468,8 @@ fn a_hand_placed_shape_inside_a_boxed_diagram_is_in_the_way() {
 }
 
 #[test]
-fn a_later_diagram_clears_the_frame_a_group_grew_to() {
-    let group = json!({"diagram":{"id":"g","title":"Group"}});
-    let grow = vec![
-        node("b", Some("g")),
-        json!({"diagram":{"id":"d"}}),
-        node("n", Some("d")),
-        json!({"anim":{"target":"d","track":"x","keys":[[0,-152]]}}),
-        json!({"shape":{"id":"w","kind":"rect","box":[445,140,25,20]}}),
-    ];
-    let drawn = draw(OVERLAY, &[vec![group, node("a", Some("g"))], grow]);
-    assert_eq!(bounds(&drawn[0], "a"), bounds(&drawn[1], "a"));
-    assert!(bounds(&drawn[1], "b").max().x < bounds(&drawn[1], "a").origin.x);
-    for name in ["n", "w"] {
-        assert!(
-            !bounds(&drawn[1], "g").intersects(bounds(&drawn[1], name)),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn a_later_diagram_clears_what_a_grown_group_already_held() {
-    let line = json!({"line":{"id":"l","in":"g","from":[520,30],"to":[820,30]}});
-    let group = vec![
-        json!({"diagram":{"id":"g","title":"Group"}}),
-        node("a", Some("g")),
-        line,
-    ];
-    let grow = vec![
-        node("b", Some("g")),
-        json!({"diagram":{"id":"d"}}),
-        node("n", Some("d")),
-        json!({"anim":{"target":"d","track":"x","keys":[[0,-56]]}}),
-        json!({"shape":{"id":"w","kind":"rect","box":[295,140,25,20]}}),
-    ];
-    let drawn = draw(OVERLAY, &[group, grow]);
-    assert!(!bounds(&drawn[1], "g").intersects(bounds(&drawn[1], "n")));
-}
-
-#[test]
 fn an_arrow_into_a_moved_inner_group_reaches_its_box() {
-    let group = json!({"diagram":{"id":"g","title":"Group"}});
+    let group = json!({"diagram":{"id":"g"}});
     let grow = vec![
         json!({"diagram":{"id":"inner","in":"g","title":"Inner"}}),
         node("b", Some("inner")),

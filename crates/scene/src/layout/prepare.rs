@@ -381,7 +381,7 @@ fn prepare_once(
     }
     update_group_bounds(&mut after);
     if unplaced {
-        let moved = compound::place_unplaced(&mut after, before, surface, &motions)?;
+        let moved = compound::place_unplaced(&mut after, surface, &motions)?;
         if !moved.is_empty() {
             // A group's own arrows and marks were built against its boxes before they moved.
             let stale: Vec<_> = prebuilt

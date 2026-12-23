@@ -1793,29 +1793,31 @@ each new thing without a position off everything else at rest:
 
 - What moves: an untitled diagram, a chart or a table on its own; the step's ungrouped nodes and
   titled groups together, since they share one ranking; and the nodes and groups a step adds directly
-  to a boxless diagram drawn earlier, together.
+  to an untitled, boxless diagram drawn earlier, together.
 - What is in the way: nodes, titled frames, tables, charts, and hand-placed text, shapes and paths,
   wherever they come in the step. Faded-out ones count. Lines, arrows, callouts and highlights don't,
   and empty space inside an unframed group is free. Things still waiting for a place are not in the
   way; they are placed in the order the model wrote them.
 - Where it goes: a thing that covers nothing keeps its place. Otherwise it goes right of what is in
   the way if the overlay canvas has room, or below. New boxes of an earlier diagram try left, right
-  and below, first straight across and then in line with the earlier boxes, and a titled group's
-  frame may not grow over a neighbor.
+  and below.
 
 Nothing drawn earlier moves, and nothing the model placed. The move is part of the object's own
 transform, so later steps keep it. `Fit::shift` holds it for a diagram too, which then grows as if it
 had not moved. A glide that brings a new box into view is left out when the diagram would slide over
 something it doesn't cover now. Screen marks are not touched.
 
-These may still cover something: a thing with no free place, a table that gains rows, a box added to
-a group nested in another, and a callout that widens a titled group. A place is free only within
+**Known limit:** a box added later to a titled group can still cover a neighbor, and so can the
+group's frame, which grows with it. The same goes for a thing with no free place, a chart or table
+inside a group, a table that gains rows, a box added to a group nested in another, and a callout that
+widens a titled group. A place is free only within
 10,000 units of the origin, counting the thing's own animations. That is half the coordinate limit,
 which leaves the step's arrows, marks and entrances the rest.
 
 A step that fails with its things moved is prepared again with them unmoved. Replay and a reopened
 drawing follow the same rules, even if a later removal hides the original overlap. When a saved
 drawing doesn't replay, all of it is replayed unmoved, so one saved before this rule still opens.
+`LayoutState::unplaced` remembers that, so the drawing's later steps leave their new things too.
 
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
