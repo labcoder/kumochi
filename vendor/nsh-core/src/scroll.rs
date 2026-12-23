@@ -2820,16 +2820,16 @@ const REVEAL_MARGIN: f32 = 16.0;
 /// the focus shows: how far in it starts, and its length.
 pub fn clear_of_bars(
     behavior: &crate::ScrollBehavior,
-    viewport: f32,
+    viewport: Points,
     horizontal: bool,
-) -> (f32, f32) {
+) -> (Points, Points) {
     let bar = behavior.scrollbar_inset.map(|v| v.0.max(0.0));
     let (before, after) = if horizontal {
         (bar.left, bar.right)
     } else {
         (bar.top, bar.bottom)
     };
-    (before, (viewport - before - after).max(0.0))
+    (Points(before), Points((viewport.0 - before - after).max(0.0)))
 }
 
 /// How far a scroll view must move along an axis so that the span
@@ -2891,7 +2891,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         (
             s.goal(),
             s.offset(),
-            clear_of_bars(&s.behavior, s.viewport(size), s.horizontal),
+            clear_of_bars(&s.behavior, Points(s.viewport(size)), s.horizontal),
             min,
             max,
             motion,
@@ -2900,8 +2900,8 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     };
     // Pending animations count from where they are headed.
-    let start = start - (base - pos) - before;
-    let delta = reveal_focus_by(start, start + len, dim);
+    let start = start - (base - pos) - before.0;
+    let delta = reveal_focus_by(start, start + len, dim.0);
     let to = (base + delta).clamp(min, max.max(min));
     if (to - base).abs() < 0.5 {
         return Points(0.0);

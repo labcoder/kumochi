@@ -3915,7 +3915,7 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
                 _ => pos(s),
             };
             let clear = [true, false]
-                .map(|along| clear_of_bars(&s.behavior, viewport(&state, along), along));
+                .map(|along| clear_of_bars(&s.behavior, Points(viewport(&state, along)), along));
             let cause = if s.behavior.reader_focus {
                 Cause::Reader
             } else {
@@ -3928,9 +3928,9 @@ fn reveal_with(surface: &Rc<Surface>, target: &NshView, rect_in: impl Fn(&NshVie
             // Pending animations count from where they are headed.
             let (before, dim) = clear[usize::from(!horizontal)];
             let start =
-                start as f32 - moved - (base.along(horizontal) - p.along(horizontal)) - before;
+                start as f32 - moved - (base.along(horizontal) - p.along(horizontal)) - before.0;
             let end = Points(start + len as f32);
-            base.along(horizontal) + reveal_focus_delta(Points(start), end, Points(dim)).0
+            base.along(horizontal) + reveal_focus_delta(Points(start), end, dim).0
         };
         let (o, size) = (bounds.origin, bounds.size);
         let to = clamp(
