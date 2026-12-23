@@ -143,6 +143,7 @@ pub(crate) struct Composer {
     pub(crate) held: Option<Why>,
     /// What to say of that slot's draft while it is a lost hold's words, untouched.
     pub(crate) given_back: Option<Text>,
+    pub(crate) drawing_notice: Option<Text>,
     /// That slot's image and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
 }
@@ -205,6 +206,7 @@ impl fmt::Debug for Composer {
             .field("slot", &self.slot)
             .field("held", &self.held)
             .field("given_back", &self.given_back)
+            .field("drawing_notice", &self.drawing_notice)
             .field("image", &self.image)
             .finish()
     }
@@ -637,6 +639,20 @@ impl Shell {
             custody::Shown::Detail(slot) => Some(slot),
             custody::Shown::Overview => None,
         };
+        let drawing_notice = slot
+            .filter(|_| !m.runs.maintenance_connection())
+            .and_then(|slot| {
+                let thread = match slot {
+                    SlotKey::Kumo => m
+                        .threads
+                        .settings
+                        .as_ref()
+                        .map(|settings| settings.main_thread),
+                    SlotKey::Task(thread) => Some(thread),
+                    SlotKey::New(_) => None,
+                };
+                self.drawing_notice(thread)
+            });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
         let drafts = &m.compose.boxes;
         let (slot, held, given_back) = (
@@ -667,6 +683,7 @@ impl Shell {
             slot,
             held,
             given_back,
+            drawing_notice,
             image,
         };
         let told = std::mem::take(&mut m.compose.told);

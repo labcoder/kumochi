@@ -14,9 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
-    AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunOrigin, ScreenHolds, ScreenOff, SettingsOp,
-    SettingsView,
+    AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, ErrorKey, GestureId,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunId, RunOrigin, ScreenHolds, ScreenOff,
+    SettingsOp, SettingsView, ThreadId,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -960,6 +960,8 @@ pub(crate) struct Shell {
     voice_over: bool,
     attention: Attention,
     copy: copy::Key<'static>,
+    drawing_replacement_failed: Option<(ThreadId, RunId)>,
+    saved_drawing_rejected: bool,
     /// Whether the view's peek is open, so each opening is announced once.
     voice: announce::PeekVoice,
     voice_models: VoiceModels,
@@ -1091,6 +1093,8 @@ impl Shell {
             voice_over: false,
             attention: Attention::default(),
             copy: copy::Key::default(),
+            drawing_replacement_failed: None,
+            saved_drawing_rejected: false,
             voice: announce::PeekVoice::default(),
             voice_models: Os::VOICE_MODELS,
             taskbar: general::Taskbar::with_setter(Os::SET_TASKBAR),
@@ -1166,6 +1170,7 @@ impl Shell {
             session: &mut self.session,
             prefs: &self.prefs,
             drawings,
+            saved_drawing_rejected: &mut self.saved_drawing_rejected,
         });
         let asks = drawings.take_watch_asks();
         let acts: Vec<Act> = drawings.take_acts().collect();
@@ -1242,7 +1247,11 @@ impl Shell {
 
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
+        let rejected = self.saved_drawing_rejected;
         self.drive(|driver| driver.due(now));
+        if !rejected && self.saved_drawing_rejected {
+            self.tell_kumo(now);
+        }
         self.settle_picture(now);
         self.follow_panel_placement(now);
     }
@@ -1847,6 +1856,19 @@ impl Shell {
         drawings.marks_skipped(shown).then_some(Text::MarksSkipped)
     }
 
+    fn drawing_notice(&self, thread: Option<ThreadId>) -> Option<Text> {
+        self.session.as_ref().filter(|session| session.open())?;
+        if self
+            .drawing_replacement_failed
+            .is_some_and(|(owner, _)| Some(owner) == thread)
+        {
+            Some(Text::DrawingReplacementFailed)
+        } else {
+            self.saved_drawing_rejected
+                .then_some(Text::SavedDrawingRejected)
+        }
+    }
+
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
     /// Done window ends with no event, so its facts go with what follows them and when: the view's
     /// presenter wakes for that deadline, and the pump arms nothing for Kumo. A speech lease's end
@@ -1921,7 +1943,7 @@ impl Shell {
             self.hold.failed(now).map(|(_, text)| text),
             self.attention.working(),
         )
-        .marks(self.marks_line())
+        .glance_line(self.peek_drawing_notice(), self.marks_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
         let event = match (key.status_word(), view.facts.run) {
@@ -1951,6 +1973,15 @@ impl Shell {
         if let Some(spoken) = spoken {
             self.owed.push(Owed::Next(Next::Announce(spoken)));
         }
+    }
+
+    fn peek_drawing_notice(&self) -> Option<Text> {
+        if (self.drawing_replacement_failed.is_some() || self.saved_drawing_rejected)
+            && !self.chat.runs().maintenance_connection()
+        {
+            return self.drawing_notice(self.chat.peek_thread());
+        }
+        None
     }
 
     /// A tray pick: a position is saved and wanted, a Retry counts only while the tray shows it,
@@ -2817,9 +2848,28 @@ impl Shell {
             _ => false,
         };
         if replaced {
+            self.drawing_replacement_failed = None;
+            self.saved_drawing_rejected = false;
             self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }
         let act = match event {
+            LinkEvent::DrawingNotice {
+                generation,
+                key: ErrorKey::DrawingReplacementFailed,
+                thread,
+                run,
+            } if self.session.as_ref().is_some_and(|session| {
+                session.open() && session.generation() == generation
+            }) && !self.chat.runs().maintenance_connection() =>
+            {
+                if self
+                    .drawing_replacement_failed
+                    .is_none_or(|(_, previous)| run >= previous)
+                {
+                    self.drawing_replacement_failed = Some((thread, run));
+                }
+                None
+            }
             LinkEvent::Connected(session) => {
                 self.sample_disconnected();
                 self.welcome_name_advance = NameAdvance::default();
@@ -3052,7 +3102,7 @@ impl Shell {
             | LinkEvent::TaskCounts { .. }
             | LinkEvent::TurnRefused { .. }
             | LinkEvent::TextReady { .. }
-            // Focus and drawing notices wait for this shell's drawing (N-4).
+            // None of the shipped NativeShell flows asks the brain to move input.
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
@@ -3162,6 +3212,8 @@ impl Shell {
     /// The shell ends the pair itself: a lost hold's words go home while `Runs` still know the
     /// pair's main chat, then the chat forgets the pair.
     fn pair_lost(&mut self) {
+        self.drawing_replacement_failed = None;
+        self.saved_drawing_rejected = false;
         self.hold_lost();
         self.attention.disconnected();
         self.chat.disconnected();

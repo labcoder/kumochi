@@ -119,6 +119,121 @@ fn run_state(thread: u64, run: u64, phase: Phase) -> LinkEvent {
     }
 }
 
+#[test]
+fn a_late_drawing_failure_shows_in_the_mounted_box() {
+    const LINE: &str = "The replacement couldn't be drawn. Your previous drawings were removed.";
+    let mut opened = chat_open();
+    opened.shell.apply(run_state(1, 7, Phase::Thinking));
+    opened.step();
+    opened.shell.apply(run_state(1, 7, Phase::Done));
+    let before = opened.step().0;
+    let notice = |generation, thread| LinkEvent::DrawingNotice {
+        generation,
+        key: ErrorKey::DrawingReplacementFailed,
+        thread: ThreadId(thread),
+        run: RunId(7),
+    };
+    for (generation, thread) in [(0, 1), (1, 8)] {
+        opened.shell.apply(notice(generation, thread));
+        assert!(
+            !opened.shell.owed.iter().any(
+                |owed| matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == LINE)
+            )
+        );
+        assert_eq!(opened.step().0, None);
+    }
+    opened.shell.apply(notice(1, 1));
+    let peek = opened
+        .shell
+        .owed
+        .iter()
+        .find_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy.clone()),
+            _ => None,
+        })
+        .expect("the notice updates the peek");
+    assert_eq!(peek.action, None);
+    let frame = crate::ui::card::tests::mounted_glance(peek, LINE);
+    assert_eq!(frame.size.height, nsh_core::Points(32.0));
+    assert!(frame.size.width <= nsh_core::Points(316.0));
+    let after = opened.step().0;
+    opened.shell.apply(notice(1, 1));
+    assert_eq!(opened.step().0, None, "a duplicate does not update the box");
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(
+        words.iter().filter(|text| text.as_str() == LINE).count(),
+        1,
+        "{words:?}",
+    );
+    opened.shell.apply(LinkEvent::Connected(session(2)));
+    opened.shell.apply(settings_at(2, DockPosition::Center));
+    opened.shell.apply(notice(1, 1));
+    assert_eq!(opened.step().0.and_then(|shown| shown.drawing_notice), None);
+}
+
+#[test]
+fn rejected_saved_drawings_share_one_notice_in_the_mounted_box() {
+    use kumochi_shell_core::presenter::fixture::{snapshot, step};
+
+    const LINE: &str = "A saved drawing couldn't be shown.";
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (painter, _stage) = stage::painter();
+    let mut opened = chat_open_with(|link| {
+        Shell::drawing(
+            link,
+            Drawings::new(
+                staged(),
+                painter,
+                crate::drawing::tests::queued(&jobs),
+                system_dark,
+            ),
+        )
+    });
+    let ids = [SceneId(10), SceneId(11)];
+    let scenes = ids.map(|id| SceneDescriptorV1::new(id, 1, 1, 1).unwrap());
+    opened.shell.apply(LinkEvent::ScenesV1 {
+        generation: 1,
+        scenes: Bounded::new(scenes.to_vec()).unwrap(),
+    });
+    for id in ids {
+        let bad = step(
+            r#"{"step":{"id":"t","put":[{"text":{"id":"t","at":[10,10],"text":"unshapeable"}}]}}"#,
+        );
+        opened.shell.apply(scene(1, snapshot(id, bad), 64));
+    }
+    let before = opened.step().0;
+    assert_eq!(
+        super::super::drawing_tests::prepare(&mut opened.shell, &jobs),
+        1
+    );
+    assert_eq!(
+        controls(&opened.controls),
+        [ControlToBrain::ClearScenes {
+            scene_ids: ids.to_vec()
+        }],
+    );
+    assert_eq!(
+        opened
+            .shell
+            .owed
+            .iter()
+            .filter(|owed| {
+                matches!(owed, Owed::Next(Next::PeekCopy(copy)) if copy.second == LINE)
+            })
+            .count(),
+        1,
+    );
+    let after = opened.step().0;
+    let words =
+        crate::platform::typing_view::tests::mounted_box_text(before.into_iter().chain(after));
+    assert_eq!(
+        words.iter().filter(|text| text.as_str() == LINE).count(),
+        1,
+        "{words:?}"
+    );
+}
+
 const TASK: WorkingTask = WorkingTask {
     thread: ThreadId(8),
     run: RunId(2),
@@ -351,6 +466,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             slot: Some(kumo_box(&shell)),
             held: None,
             given_back: None,
+            drawing_notice: None,
             image: None,
         })
     );
@@ -789,6 +905,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             slot: Some(kumo_box(&chat.shell)),
             held: None,
             given_back: None,
+            drawing_notice: None,
             image: None,
         }),
         "the box still shows Send, and Esc would stop the task"
@@ -843,6 +960,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         slot: None,
         held: None,
         given_back: None,
+        drawing_notice: None,
         image: None,
     }))];
     for next in carried {

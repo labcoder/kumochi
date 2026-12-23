@@ -27,6 +27,7 @@ pub(crate) struct Driver<'a> {
     pub(crate) session: &'a mut Option<Session>,
     pub(crate) prefs: &'a Settings,
     pub(crate) drawings: &'a mut Drawings,
+    pub(crate) saved_drawing_rejected: &'a mut bool,
 }
 
 impl Drawings {
@@ -170,6 +171,10 @@ impl Driver<'_> {
 }
 
 impl Port for Driver<'_> {
+    fn recovery_rejected(&mut self) {
+        *self.saved_drawing_rejected = true;
+    }
+
     type Error = Infallible;
 
     fn presenter(&mut self) -> &mut Presenter {

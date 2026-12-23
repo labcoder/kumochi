@@ -1027,7 +1027,13 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     match typing::notice(refusal, None::<()>) {
         Notice::Refusal(text) => Some(text),
         Notice::Recovery(()) | Notice::Fallback => {
-            (!composer.online).then_some(Text::MessageOffline)
+            if !composer.online {
+                Some(Text::MessageOffline)
+            } else if composer.held.is_none() && composer.asking.is_none() {
+                composer.drawing_notice
+            } else {
+                None
+            }
         }
     }
 }
@@ -1323,7 +1329,7 @@ pub(crate) fn replace_question(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::platform::TextEngine;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::{Core, MountItem, Points, Size as Extent};
@@ -2791,6 +2797,34 @@ mod tests {
                 quiet(),
             )
         }
+    }
+
+    pub(in crate::platform) fn mounted_box_text(
+        shown: impl IntoIterator<Item = compose::Composer>,
+    ) -> Vec<String> {
+        let (send, updates) = async_channel::unbounded();
+        PROJECTED.set(Some(updates));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(360.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Projected>(|| ()));
+        let mut items = core.commit().expect("the box mounted").items;
+        for composer in shown {
+            send.try_send(composer).unwrap();
+            core.run_component_tasks();
+            if let Some(batch) = core.commit() {
+                items.extend(batch.items);
+            }
+        }
+        items
+            .into_iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What is said of a lost hold's words, and of an unsent item, stands in full between the
