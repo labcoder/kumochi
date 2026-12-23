@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
+use kumochi_scene::layout::DEFAULT_CANVAS;
 use kumochi_scene::limits::{MAX_STEP_OPS, MAX_STEPS};
 use kumochi_scene::record::{Edge, Node, NodeShape, Others, Surface};
 use kumochi_scene::text::{Bounded, Text};
@@ -504,11 +505,16 @@ fn expand_inner<'a>(
                 link_target(new_name, chosen, &alt, redraw.then_some(&*links), &mut ids)?;
             (link_stages(graph, &links, first, &mut ids)?, begin, replace)
         }
-        (None, Some(shapes)) if !redraw => (
-            vec![shape_puts(&shapes, &mut ids, &mut notes)?],
-            begin(new_name, &alt, Others::Keep),
-            false,
-        ),
+        (None, Some(shapes)) if !redraw => {
+            let mut begin = begin(new_name, &alt, Others::Keep);
+            // Without a size the marks alone are fitted, which centers a mark asked for on one side.
+            begin["size"] = json!(DEFAULT_CANVAS);
+            (
+                vec![shape_puts(&shapes, &mut ids, &mut notes)?],
+                begin,
+                false,
+            )
+        }
         (None, Some(_)) => return Err(SmallError::Target),
         (None, None) => return Err(SmallError::Empty),
     };

@@ -1,6 +1,7 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_scene::display::WideMeasure;
+use kumochi_scene::geom::{Rect, Vec2};
 use kumochi_scene::layout::{LayoutState, SurfaceGeometry, recover};
 use kumochi_scene::theme::Theme;
 use kumochi_scene::{Admission, GlobalBudget, Op, Record, Step, StopCut, parse_record};
@@ -60,6 +61,35 @@ fn picture(scene: &SceneState) -> (SceneState, LayoutState) {
         None,
     )
     .expect("ordinary layout recovery")
+}
+
+#[test]
+fn a_lone_shape_stays_on_the_side_it_was_asked_for() {
+    let stage = Rect {
+        origin: Vec2::new(0.0, 0.0),
+        size: Vec2::new(1000.0, 640.0),
+    };
+    let center = |raw: &str| {
+        let (mut scene, steps) = records(new(raw).expect("one drawing"));
+        commit(&mut scene, &mut GlobalBudget::default(), &steps[0]);
+        let card = picture(&scene).1.card_in_band(stage, stage.into());
+        let middle = card.expect("a card that fits").0.center();
+        [middle.x, middle.y]
+    };
+    for (position, at) in [
+        ("center", [500.0, 320.0]),
+        ("left", [240.0, 320.0]),
+        ("right", [760.0, 320.0]),
+        ("top", [500.0, 160.0]),
+        ("bottom", [500.0, 480.0]),
+    ] {
+        let raw = json!({"alt":"Mark","shapes":[{"kind":"square","position":position}]});
+        assert_eq!(center(&raw.to_string()), at, "{position}");
+    }
+    assert_eq!(
+        center(r#"{"alt":"Box","links":[{"from":"Alone"}]}"#),
+        [500.0, 320.0]
+    );
 }
 
 #[test]

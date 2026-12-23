@@ -11,7 +11,7 @@
           "to": { "type": "string" },
           "stage": { "type": "integer" }
         },
-        "required": ["from"],
+        "required": ["from", "stage"],
         "additionalProperties": false
       }
     },
