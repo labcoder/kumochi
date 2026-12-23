@@ -4366,6 +4366,9 @@ flowchart LR
 - **One file.** The player gets the open handle and no path, so there is no file or folder to grant.
   On the Mac that is `/dev/fd/N`: opening it gives another descriptor of the same open file. The
   asset keeps the number taken for as long as it lives, so the number can't become another file's.
+  The number means this file only inside Kumochi's own process, so it rests on AVFoundation opening
+  it there, as macOS 26.5.1 does. `cargo test -p nsh-platform-macos --test video_file` plays a clip
+  through the system's player, which has nothing to play if another process opens the number.
   `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it is the
   local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go of the
   file too, though its last frame may still show for a removal animation; on the Mac the asset holds
