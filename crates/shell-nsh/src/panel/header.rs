@@ -50,9 +50,15 @@ impl Panel {
         life: u64,
         field: ElementRef,
     ) -> impl IntoElement + use<> {
-        let header = super::Header::mounted(self.landing_navigation(), None);
+        let mut header = super::Header::mounted(self.landing_navigation(), None);
         let editor = BoxEditor::new(self.view.editors());
         let state = self.view;
+        let (availability, tabs) = (self.dismiss_available, header);
+        let targets = header.targets.as_mut().expect("a mounted header");
+        targets.end = targets
+            .end
+            .with_dismissal(move || availability.get() && tabs.converses(state.tasks()));
+        let end = targets.end;
         editor.dock_opening((self.landing() == Tab::Chat).then_some(SlotKey::Kumo));
         effect(move || {
             if header.admitted.get() {
@@ -63,7 +69,6 @@ impl Panel {
             self.header.set(Some(header));
             self.editor.set(Some(editor));
         }
-        let end = header.targets.expect("a mounted header").end;
         let chat = self.view.chat.map(|conversation| {
             let panel = Rc::clone(self);
             header.chat_mount(

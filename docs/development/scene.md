@@ -2635,6 +2635,8 @@ connection is ending then anyway. Route B's real presenter replaces the refuser.
 
 ### Screen scenes in the shell
 
+The panel's dismissal availability and the picker's list read the same eligible targets from the
+presenter. The availability check stops at the first target; it does not build a list.
 Point dismissal can hide one screen mark by its original handle. The single screen watch owns the
 sorted mask, which allocates only on a user's dismissal and is bounded by the scene's lifetime
 step and mark caps. A replacement scene starts with an empty mask. Sampling and re-placement omit

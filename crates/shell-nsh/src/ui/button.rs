@@ -83,6 +83,7 @@ pub(crate) fn compact_named(
     frame(kind, Size::Compact.metrics(), || false)
         .accessibility_label(said)
         .flex_row()
+        .justify_between()
         .gap_1()
         .child(
             button_label(name, kind, || false)

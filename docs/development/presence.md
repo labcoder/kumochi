@@ -1266,12 +1266,14 @@ C2b-2's carry calls them; kumo.md, "The carry", says how.
   longer live so its callback sends nothing, and keeps that slot taken; the next `watch_host`
   retries it, and the slot frees only once every hook is gone.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
-  buttons agree, the caption is the bar left of the leftmost exclusion. Otherwise it's the
+  buttons agree, the caption is the bar's widest run clear of every exclusion, so buttons can be on
+  either side. Otherwise it's the
   standard band, scaled from host units by `monitor_dpi / layout_dpi` and rounded up, cut to the
   frame and the work area. For a host without a caption, the band runs from the frame's top
-  (revision 12's guess). A usable reported button always stays an exclusion, and while the two
+  (revision 12's guess). A reported button always stays an exclusion, cut to the frame, and while the two
   DPIs differ it's read both as physical pixels and as host units.
-- `presence::perch::place` sits the body above the title bar if the work area has room, and
+- `presence::perch::place` holds two placements. NativeShell's `stand` has no card; kumo.md, "The
+  seat", describes it. GPUI's `place` sits the body above the title bar if the work area has room, and
   otherwise just below the caption inside the frame, with the card beside the body. Sizes
   convert at the host monitor's scale. A placement counts only if the body and the card stay
   in the work area and 4 px clear of every exclusion along the whole straight settle from the
