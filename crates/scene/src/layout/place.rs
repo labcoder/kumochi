@@ -232,6 +232,31 @@ impl LayoutState {
         }
     }
 
+    /// The part of `card`, the card of the whole fit extent at `scale`, that holds what is drawn:
+    /// a declared canvas sizes the fit, but its empty edges get no card.
+    pub(crate) fn drawn_card(&self, card: CardRect, scale: f32) -> CardRect {
+        let Some(content) = self.content.filter(|_| self.declared_canvas) else {
+            return card;
+        };
+        let (extent, to) = (self.fit_extent(), card.0.max());
+        let before = (content.origin - extent.origin) * scale;
+        let after = (extent.max() - content.max()) * scale;
+        let axis = |from: f32, size: f32, to: f32, before: f32, after: f32| {
+            if before <= 0.0 && after <= 0.0 {
+                return (from, size);
+            }
+            let from = from + before;
+            (from, inside_span(from, to - after))
+        };
+        let Rect { origin, size } = card.0;
+        let (x, width) = axis(origin.x, size.x, to.x, before.x, after.x);
+        let (y, height) = axis(origin.y, size.y, to.y, before.y, after.y);
+        CardRect(Rect {
+            origin: Vec2::new(x, y),
+            size: Vec2::new(width, height),
+        })
+    }
+
     pub(super) fn grow_content(&mut self) -> Result<(), PrepareError> {
         for object in self
             .objects

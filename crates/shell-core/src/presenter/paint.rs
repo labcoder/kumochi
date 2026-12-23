@@ -641,7 +641,7 @@ impl Frames {
     pub fn card(&self, scene: SceneId) -> Option<CardRect> {
         let (_, slot, picture) = self.selected_slots().find(|(id, ..)| *id == scene)?;
         match picture {
-            Some(picture) => picture.card_geometry().map(|(card, _)| card),
+            Some(picture) => picture.card(),
             None => slot.card,
         }
     }

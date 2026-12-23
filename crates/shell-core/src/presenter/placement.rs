@@ -267,7 +267,7 @@ impl Presenter {
             .filter(|(_, slot, _)| slot.draws_ink());
         for (place, (id, _, picture)) in cards.iter_mut().zip(drawn) {
             *place = match picture {
-                Some(picture) => picture.card_geometry().map(|(card, _)| card),
+                Some(picture) => picture.card(),
                 None => self.scenes.get(&id).and_then(|scene| scene.view.card()),
             };
         }

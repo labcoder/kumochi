@@ -69,12 +69,15 @@ impl SceneView {
         }
     }
 
-    /// The card a nonempty 2D drawing reserves on the host's stage.
+    /// The card round what a nonempty 2D drawing shows on the host's stage.
     pub fn card(&self) -> Option<CardRect> {
-        self.card_geometry().map(|(card, _)| card)
+        let scale = self.placement.transform.0[0];
+        self.card_geometry()
+            .map(|(card, _)| self.layout.drawn_card(card, scale))
     }
 
-    /// The drawn card and its unrounded bounds for cutting free bands.
+    /// The card of the whole fit, a declared canvas's empty parts included, which the drawing
+    /// reserves on the host's stage, and its unrounded bounds for cutting free bands.
     pub fn card_geometry(&self) -> Option<(CardRect, CardBand)> {
         let Fit::Stage { card, edges, .. } = self.placement.fit else {
             return None;

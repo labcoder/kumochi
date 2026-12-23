@@ -619,6 +619,103 @@ fn a_growing_step_replaces_the_fit_once_and_removal_does_not_shrink_it() {
     }
 }
 
+/// Each case activates its steps on a stage that fits 600 by 360 at twice its size, so the drawing
+/// keeps one scale and place while its card grows with what is drawn.
+/// Mutations: give the whole fit's card; pad with the fit's scale; trim only the far edges.
+#[test]
+fn a_card_fits_what_is_drawn_and_a_declared_canvas_still_holds_the_fit_steady() {
+    let shape = |id: &str, area: [i32; 4]| json!([{"shape":{"id":id,"kind":"rect","box":area}}]);
+    let steady = Affine::pose(2.0, 0.0, Vec2::new(400.0, 140.0));
+    let stage = rect(0.0, 0.0, 2000.0, 1000.0);
+    let cases = [
+        (
+            "wide and short, then a second row",
+            [600.0, 360.0],
+            vec![
+                (
+                    shape("a", [100, 20, 400, 30]),
+                    steady,
+                    rect(580.0, 160.0, 840.0, 100.0),
+                ),
+                (
+                    shape("b", [100, 80, 200, 40]),
+                    steady,
+                    rect(580.0, 160.0, 840.0, 240.0),
+                ),
+            ],
+        ),
+        (
+            "tall and narrow",
+            [600.0, 360.0],
+            vec![(
+                shape("a", [280, 10, 40, 340]),
+                steady,
+                rect(940.0, 140.0, 120.0, 720.0),
+            )],
+        ),
+        (
+            "past the canvas's right edge, which moves the fit as it did",
+            [200.0, 100.0],
+            vec![(
+                shape("a", [100, 20, 200, 40]),
+                Affine::pose(2.0, 0.0, Vec2::new(700.0, 400.0)),
+                rect(880.0, 420.0, 440.0, 120.0),
+            )],
+        ),
+        (
+            "the whole canvas",
+            [600.0, 360.0],
+            vec![(
+                shape("a", [0, 0, 600, 360]),
+                steady,
+                rect(380.0, 120.0, 1240.0, 760.0),
+            )],
+        ),
+    ];
+    for (name, size, steps) in cases {
+        let begin = header(Some(size));
+        let mut scene = SceneState::begin(begin.clone()).expect("scene");
+        let mut budget = GlobalBudget::default();
+        let mut layout = LayoutState::new(&scene);
+        let mut view = SceneView::new(&layout, 0);
+        view.set_stage(stage);
+        let mut frame = Frame::new();
+        let mut last = None;
+        for (index, (put, transform, card)) in steps.into_iter().enumerate() {
+            let source = json!({"step":{"id":format!("s{index}"),"put":put}});
+            let Record::Step(step) =
+                parse_record(&serde_json::to_vec(&source).expect("json")).expect("step")
+            else {
+                panic!("step")
+            };
+            let step = prepared(&mut scene, &mut budget, layout, &step, &mut Measure);
+            layout = step.after.clone();
+            view.activate(step, 0, 800, &mut frame).expect("activate");
+            view.frame(60_000, &mut frame).expect("frame");
+            for item in frame.items() {
+                assert_eq!(item.transform, transform, "{name}, step {index}");
+            }
+            assert_eq!(view.card(), Some(CardRect(card)), "{name}, step {index}");
+            last = view.card();
+        }
+        let (replayed, recovered) = recover(
+            begin,
+            scene.recovery_log(),
+            SurfaceGeometry::Overlay {
+                default_canvas: [960.0, 600.0],
+            },
+            &Arc::new(Theme::default()),
+            &mut Measure,
+            &AtomicBool::new(false),
+            None,
+        )
+        .expect("replay");
+        let mut reopened = SceneView::new(&recovered, replayed.activated());
+        reopened.set_stage(stage);
+        assert_eq!(reopened.card(), last, "{name}, reopened");
+    }
+}
+
 /// Ordinary illustrations of the kind the 512-point caps refused (OSC-688) fit the paint caps.
 #[test]
 fn ordinary_illustrations_fit_the_paint_caps() {
