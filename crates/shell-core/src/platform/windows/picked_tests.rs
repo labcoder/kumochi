@@ -8,18 +8,19 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::CloudFilters::{
-    CF_CONVERT_FLAG_DEHYDRATE, CF_CONVERT_FLAG_MARK_IN_SYNC, CF_CONVERT_FLAG_NONE,
-    CF_CONVERT_FLAGS, CF_HYDRATION_POLICY, CF_HYDRATION_POLICY_FULL,
-    CF_HYDRATION_POLICY_MODIFIER_NONE, CF_POPULATION_POLICY, CF_POPULATION_POLICY_ALWAYS_FULL,
-    CF_POPULATION_POLICY_MODIFIER_NONE, CF_REGISTER_FLAG_NONE, CF_SYNC_POLICIES,
-    CF_SYNC_REGISTRATION, CfConvertToPlaceholder, CfRegisterSyncRoot, CfUnregisterSyncRoot,
+    CF_CONVERT_FLAG_MARK_IN_SYNC, CF_CREATE_FLAG_NONE, CF_FS_METADATA, CF_HYDRATION_POLICY,
+    CF_HYDRATION_POLICY_FULL, CF_HYDRATION_POLICY_MODIFIER_NONE,
+    CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC, CF_PLACEHOLDER_CREATE_INFO, CF_POPULATION_POLICY,
+    CF_POPULATION_POLICY_ALWAYS_FULL, CF_POPULATION_POLICY_MODIFIER_NONE, CF_REGISTER_FLAG_NONE,
+    CF_SYNC_POLICIES, CF_SYNC_REGISTRATION, CfConvertToPlaceholder, CfCreatePlaceholders,
+    CfRegisterSyncRoot, CfUnregisterSyncRoot,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAG_BACKUP_SEMANTICS,
-    SetFileAttributesW,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_BASIC_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, SetFileAttributesW,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use super::{cancel, check, open, options, refuse, unread};
 use crate::attach::{SealError, Unread};
@@ -203,8 +204,8 @@ impl Synced {
         Self(dir)
     }
 
-    /// A synced file of `bytes`, whose content `flags` can take off this device.
-    fn file(&self, name: &str, bytes: &[u8], flags: CF_CONVERT_FLAGS) -> PathBuf {
+    /// A synced file of `bytes` whose content is on this device.
+    fn here(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, bytes).expect("written");
         let file = File::options()
@@ -219,13 +220,44 @@ impl Synced {
                 HANDLE(file.as_raw_handle()),
                 None,
                 0,
-                CF_CONVERT_FLAG_MARK_IN_SYNC | flags,
+                CF_CONVERT_FLAG_MARK_IN_SYNC,
                 None,
                 None,
             )
         }
         .expect("a synced file");
         path
+    }
+
+    /// An online-only file of `len` bytes: its name and size are here, its content is not.
+    fn away(&self, name: &str, len: i64) -> PathBuf {
+        let relative = HSTRING::from(name);
+        let identity = b"away";
+        let mut placeholders = [CF_PLACEHOLDER_CREATE_INFO {
+            RelativeFileName: PCWSTR(relative.as_ptr()),
+            FsMetadata: CF_FS_METADATA {
+                BasicInfo: FILE_BASIC_INFO {
+                    FileAttributes: FILE_ATTRIBUTE_ARCHIVE.0,
+                    ..Default::default()
+                },
+                FileSize: len,
+            },
+            FileIdentity: identity.as_ptr().cast(),
+            FileIdentityLength: 4,
+            Flags: CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC,
+            ..Default::default()
+        }];
+        // SAFETY: the folder's path, the file's name and its identity outlive the call.
+        unsafe {
+            CfCreatePlaceholders(
+                &HSTRING::from(self.0.path()),
+                &mut placeholders,
+                CF_CREATE_FLAG_NONE,
+                None,
+            )
+        }
+        .expect("an online-only file");
+        self.0.join(name)
     }
 }
 
@@ -246,8 +278,8 @@ fn size<T>(of: &T) -> u32 {
 fn a_synced_file_opens_only_when_its_content_is_here() {
     let synced = Synced::new(scratch::dir("picked-synced"));
     let content = vec![7_u8; 64 * 1024];
-    let here = synced.file("here.png", &content, CF_CONVERT_FLAG_NONE);
-    let away = synced.file("away.png", &content, CF_CONVERT_FLAG_DEHYDRATE);
+    let here = synced.here("here.png", &content);
+    let away = synced.away("away.png", 64 * 1024);
     let attributes = |path: &Path| {
         std::fs::symlink_metadata(path)
             .expect("listed")
