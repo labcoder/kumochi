@@ -620,9 +620,15 @@ pub(crate) fn layout(p: &EventPayload) -> Option<Cow<'_, Bounds<Points>>> {
 
 pub(crate) fn stamped_edit(p: &EventPayload) -> Option<Cow<'_, crate::StampedEdit>> {
     match p {
-        EventPayload::Text { text, stamp, .. } => Some(Cow::Owned(crate::StampedEdit {
+        EventPayload::Text {
+            text,
+            stamp,
+            splice,
+            ..
+        } => Some(Cow::Owned(crate::StampedEdit {
             text: text.clone(),
             stamp: *stamp,
+            splice: *splice,
         })),
         _ => None,
     }

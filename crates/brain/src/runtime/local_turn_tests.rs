@@ -246,6 +246,8 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 let model = format!(r#"{{"model":"m","context_length":{loaded}}}"#);
                 let models = if ready { &model } else { "" };
                 ("application/json", format!(r#"{{"models":[{models}]}}"#))
+            } else if request.starts_with("GET /api/version ") {
+                ("application/json", r#"{"version":"0.40.19"}"#.to_owned())
             } else if request.starts_with("POST /api/chat ") {
                 ("application/json", r#"{"done":true}"#.to_owned())
             } else if let Some(after) = kept.calls.lock().expect("kept").take() {
@@ -391,6 +393,7 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
             order.collect::<Option<Vec<_>>>().expect("requests"),
             [
                 "GET /v1/models HTTP/1.1",
+                "GET /api/version HTTP/1.1",
                 "GET /api/tags HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
                 "POST /api/chat HTTP/1.1",
@@ -440,6 +443,7 @@ async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_th
         order.collect::<Option<Vec<_>>>().expect("requests"),
         [
             "GET /v1/models HTTP/1.1",
+            "GET /api/version HTTP/1.1",
             "GET /api/tags HTTP/1.1",
             "GET /api/ps HTTP/1.1",
             "POST /api/chat HTTP/1.1",
@@ -607,6 +611,14 @@ async fn a_question_about_the_context_size_ends_with_its_turn_and_its_server() {
             read_request(&mut stream).await;
             let list = b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\n{\"data\":[{\"id\":\"m\"}]}";
             stream.write_all(list).await.expect("write");
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            assert!(
+                read_request(&mut stream)
+                    .await
+                    .starts_with(b"GET /api/version ")
+            );
+            let unknown = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(unknown).await.expect("write");
         };
         tokio::join!(listing, checked(&mut brain));
         brain.offline(Input::Turn {
