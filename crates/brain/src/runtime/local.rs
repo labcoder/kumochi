@@ -190,11 +190,11 @@ impl Brain {
             .filter(|(server, local)| server.matches(local))
             .and_then(|(server, local)| Some((server, local.served.as_ref()?)))
         {
-            Some((server, served)) => Box::new(LocalEngine::new(
+            Some((server, said)) => Box::new(LocalEngine::new(
                 server.endpoint,
                 server.name().slug,
-                served.name.clone(),
-                served.window.answer(),
+                said.name.clone(),
+                said.window.answer(),
                 Budget::default(),
                 server.fence.clone(),
             )),
@@ -391,18 +391,18 @@ impl Brain {
         let asked = server.map(|server| (server.endpoint, server.fence.clone(), server.context));
         let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
         Cancel::spawn(None, async move {
-            let served = match asked {
+            let said = match asked {
                 Some((endpoint, fence, listed)) => {
                     catalog::sized(endpoint, &fence, &Budget::default(), &model, listed).await
                 }
                 None => Err(Failure::Retired),
             };
-            let served = served.map(|(name, size)| Served {
+            let said = said.map(|(name, size)| Served {
                 name,
                 window: Window::of(size),
             });
-            let served = served.map_err(Failure::user_error);
-            inputs.send(Input::LocalSized { key, served }).ok();
+            let said = said.map_err(Failure::user_error);
+            inputs.send(Input::LocalSized { key, served: said }).ok();
         })
     }
 
