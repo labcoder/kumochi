@@ -24,7 +24,7 @@ use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
-use crate::ui::control::{Pressable, clear, inked};
+use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
 use crate::ui::theme::{Size, Tone, length, text_input};
@@ -256,6 +256,7 @@ pub(crate) fn content(
                         .px(px(12.0))
                         .rounded(px(10.0))
                         .bg(|| theme().secondary)
+                        .focus_visible(focus_ring)
                         .text_size(|| px(length(Size::TextBody, 14.0)))
                         .line_height(|| px(length(Size::LeadingBody, 20.0))),
                 )

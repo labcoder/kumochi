@@ -10,10 +10,10 @@ use kumochi_scene::text::Bounded;
 use kumochi_scene::{ReplacementDisposition, Step, StopCut};
 
 use super::Author;
-use super::io::Write;
 use super::{
     CutKind, Drawing, Held, Job, LAYOUT_VERSION, Output, Paint, Pend, Pending, StepWait, Wait,
 };
+use super::{io::Write, redraw::Redraw};
 use crate::coordinator::{Effect, StoreOp};
 
 impl Drawing {
@@ -76,6 +76,9 @@ impl Drawing {
             if held.committers.first() == Some(&Some(run)) {
                 held.replaced = false;
             }
+        }
+        if let Some(redraw) = self.redraw.as_mut().filter(|redraw| redraw.run == run) {
+            redraw.notice_on_release = false;
         }
     }
 
@@ -147,6 +150,7 @@ impl Drawing {
             fenced,
             clear_requested,
             loss_suppressed,
+            redraw,
             interrupted,
             laid,
             fit,
@@ -206,6 +210,7 @@ impl Drawing {
                     false
                 });
                 if !retiring.is_empty() {
+                    self.forget_redraw(&retiring);
                     out.effects.push(Effect::RetireScenes {
                         scenes: retiring,
                         successor: installed.is_some().then_some(id),
@@ -250,6 +255,14 @@ impl Drawing {
                     replaced,
                     paint,
                 });
+                if !redraw.is_empty() {
+                    self.redraw = Some(Redraw {
+                        run,
+                        successor: id,
+                        notice_on_release: !loss_suppressed,
+                        originals: redraw,
+                    });
+                }
                 (id, committed.index)
             }
         };
@@ -270,6 +283,7 @@ impl Drawing {
     }
 
     pub(super) fn stop_scenes(&mut self, run: RunId, cuts: &SceneCuts, out: &mut Output) {
+        self.cancel_redraw(run, out);
         // shortcut: D1 has one run; OSC-56 needs per-run revocation for concurrency.
         for cut in cuts.iter() {
             let job = Job::Cut {
@@ -383,6 +397,7 @@ impl Drawing {
         }));
         if self.scenes[at].state.is_cleared() {
             self.scenes[at].gone = true;
+            self.forget_redraw(&[scene]);
             self.clear_stored(vec![scene], out);
         }
     }
@@ -402,6 +417,7 @@ impl Drawing {
         if let Some(paint) = &mut self.scenes[at].paint {
             paint.shown(index);
         }
+        let kept = self.scenes[at].state.step(index).is_some();
         if self.scenes[at]
             .state
             .retire(index, &mut self.global)
@@ -411,6 +427,9 @@ impl Drawing {
                 .push(Effect::Broken("a shown step the brain can't retire"));
         }
         self.answered(scene, index, out);
+        if kept {
+            self.redraw_shown(scene, out);
+        }
     }
 
     /// The scenes a new one replaces: the thread's, when it says so, and one more past
@@ -549,6 +568,7 @@ impl Drawing {
                 left.push(held.scene);
             }
         }
+        self.forget_redraw(&left);
         self.cancel_preparation(
             |step| matches!(step.scene, Pend::Held { scene, .. } if left.contains(&scene)),
         );

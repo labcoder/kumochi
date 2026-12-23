@@ -522,7 +522,7 @@ fn nothing_mounts_an_empty_line() {
 
 #[test]
 fn the_search_field_says_search_and_is_named_for_tasks() {
-    let (_, items) = mounted(ready(Vec::new(), 0));
+    let (mut core, items) = mounted(ready(Vec::new(), 0));
     let (field, placeholder) = items
         .iter()
         .find_map(|item| match item {
@@ -536,6 +536,8 @@ fn the_search_field_says_search_and_is_named_for_tasks() {
         _ => None,
     });
     assert_eq!(label.as_deref(), Some("Search tasks"));
+    let fault = crate::platform::panel::ring_fault(&mut core, field);
+    assert_eq!(fault, None, "its focus ring");
 }
 
 /// Custody where the pump would be, for the card reply fields a test mounts: each post is decided

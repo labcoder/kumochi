@@ -359,6 +359,12 @@ pub(crate) trait Dock {
     /// plain Esc it took. It asks nothing of any view.
     fn cancel_pull() {}
 
+    /// Puts Kumo's own window at `frame`, in physical pixels where `scale` make a point of the
+    /// dock's display, neither raising it nor taking the keyboard. On the UI thread. Whether it is there now.
+    fn place_kumo(_frame: [i32; 4], _scale: f32) -> bool {
+        false
+    }
+
     /// Gives back the foreground the tray menu kept for a pick's window, unless a window took
     /// it. Only Windows lends the menu's foreground to the window a pick opens.
     fn tray_give_back() {}
@@ -642,6 +648,9 @@ fn dismiss_escape_owner() -> Option<u64> {
     let serial = DISMISS_ESCAPE.load(std::sync::atomic::Ordering::Relaxed);
     (serial != 0).then_some(serial)
 }
+
+/// The marker of Kumo's own window, which its content mounts.
+pub(crate) const KUMO_MARKER: &str = "shell/kumo-marker";
 
 /// The dock's marker, which the root's dock window mounts.
 pub(crate) const DOCK_MARKER: &str = "shell/marker";

@@ -118,15 +118,15 @@ impl Placed {
         scaled: Option<ScaleCell>,
         at: f32,
     ) -> Self {
-        let ([sw, sh], baseline) = if label.halo == LabelHalo::Off {
+        let ([sw, sh], baseline) = if label.halo.rings() {
+            ([w, h], 0)
+        } else {
             scaled
                 .and_then(|cell| {
                     let scaled = crate::limits::label_cell(cell.size.map(|side| side * at), 0)?;
                     Some((scaled.size, baseline(cell.ascent * at, scaled.inset[1])?))
                 })
                 .unwrap_or(([0, 0], 0))
-        } else {
-            ([w, h], 0)
         };
         label.scale = baseline;
         Self {
@@ -142,7 +142,7 @@ impl Placed {
         let mut label = self.label;
         label.scale = 256;
         let size = if let Some(scale) = scale {
-            if label.halo == LabelHalo::Off {
+            if !label.halo.rings() {
                 label.baseline = self.label.scale;
                 label.scale = scale;
             }
@@ -265,10 +265,7 @@ pub(crate) fn ring(placed: &[Placed], halo: Option<Color>, pixels: &mut [u8], st
         return;
     };
     let mut planes = Planes::new();
-    for label in placed
-        .iter()
-        .filter(|label| label.label.halo != LabelHalo::Off)
-    {
+    for label in placed.iter().filter(|label| label.label.halo.rings()) {
         ring_one(label, halo, pixels, stride, &mut planes);
     }
 }

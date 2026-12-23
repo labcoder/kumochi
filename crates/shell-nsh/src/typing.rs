@@ -8,7 +8,7 @@ use crate::platform::box_editor::{BoxEditor, Phase, answers};
 use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
-    control::{Pressable, clear},
+    control::{Pressable, clear, focus_ring},
     focus::keep_focus,
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
@@ -18,7 +18,6 @@ use crate::ui::{
 };
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
-use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -27,13 +26,16 @@ use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
-    computed, dynamic, effect, element_ref, font_scale, px, reduce_motion, request_animation_frame,
-    signal, stored, text, untracked, view, when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Stored, Styled, View, after_render,
+    cleanup, computed, dynamic, effect, element_ref, font_scale, px, reduce_motion,
+    request_animation_frame, scroll, signal, stored, text, untracked, view, watch_scroll, when,
 };
-use nsh_core::geometry::Length;
+use nsh_core::geometry::{Length, Points};
+use nsh_core::keymap::{Key, Keystroke, Modifiers};
 use nsh_core::overlay::Placement;
-use nsh_core::{LiveRegion, PressEvent, StampedEdit, SubmitBehavior};
+use nsh_core::{
+    KeyCapture, KeyEvent, LiveRegion, PressEvent, RevealOptions, StampedEdit, SubmitBehavior,
+};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -568,6 +570,70 @@ const ACTION_HEIGHT: f32 = 28.0;
 const ACTION_GAP_MIN: f32 = 2.0;
 const RING_SPACE: f32 = 4.0;
 
+#[derive(Clone, Copy)]
+struct FooterScroll {
+    element: ElementRef,
+    focused: Signal<bool>,
+    following: Memo<bool>,
+    reminder: Memo<Option<String>>,
+    reading: Memo<bool>,
+    position: Stored<(Points, Points)>,
+}
+
+impl FooterScroll {
+    fn new(field: ElementRef, state: &BoxState, shared: Memo<bool>) -> Self {
+        let BoxState {
+            editor, admitted, ..
+        } = *state;
+        let focused = signal(false);
+        field.on_focus_in(move || focused.set(true));
+        field.on_focus_out(move || focused.set(false));
+        let reminder = computed(move || editor.reminded());
+        let scroll = Self {
+            element: element_ref(),
+            focused,
+            following: computed(move || admitted.get() && focused.get()),
+            reminder,
+            reading: computed(move || shared.get() && reminder.with(Option::is_some)),
+            position: stored((px(0.0), px(0.0))),
+        };
+        watch_scroll(
+            move || {
+                (scroll.following.get() || scroll.reading.get())
+                    .then(|| scroll.element.node())
+                    .flatten()
+            },
+            move |sample| {
+                let end = (sample.content_size.height - sample.size.height).max(px(0.0));
+                let (_, previous_end) = scroll.position.replace((sample.offset.y, end));
+                if end != previous_end && scroll.reminder.with(Option::is_none) {
+                    scroll.reveal_if_away();
+                }
+            },
+        );
+        effect(move || {
+            if scroll.following.get()
+                && (shared.get() || scroll.position.get().1 > px(0.0))
+                && scroll.reminder.with_untracked(Option::is_none)
+            {
+                scroll.reveal();
+            }
+        });
+        scroll
+    }
+
+    fn reveal(self) {
+        self.element.scroll_to_end(false);
+    }
+
+    fn reveal_if_away(self) {
+        let (offset, end) = self.position.get();
+        if self.following.get() && offset < end {
+            self.reveal();
+        }
+    }
+}
+
 /// The box takes its own space below the conversation, including while the list scrolls. Enter
 /// asks the pump to send; during a composition the input method keeps Enter and Esc (the pin's
 /// editor reports neither), and Shift + Enter makes a new line.
@@ -576,6 +642,7 @@ pub(crate) fn field(
     state: &BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
     conversation: impl IntoElements,
+    (recovery, shares_footer): (impl IntoElements, impl Fn() -> bool + 'static),
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -603,14 +670,23 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
-    let (offline, refusal) = notice_rows(state, inset);
+    let shares_footer = computed(shares_footer);
+    let footer = FooterScroll::new(field, state, shares_footer);
+    let (offline, refusal) = notice_rows(state, inset, footer);
+    let changed = closing_on_edit(composer, compose.clone(), changed);
     let events = BoxEvents {
-        changed: closing_on_edit(composer, compose.clone(), changed),
-        focused,
+        changed: move |words: &str| {
+            footer.reveal_if_away();
+            changed(words);
+        },
+        focused: move || {
+            footer.reveal();
+            focused();
+        },
         dismiss,
         compose: compose.clone(),
     };
-    editor.connect(compose.clone());
+    editor.connect(compose);
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
         if admitted.get() {
@@ -655,38 +731,70 @@ pub(crate) fn field(
         .child(
             view()
                 .flex_1()
-                .min_h(px(RING_SPACE))
+                .min_h(move || px(f32::from(!shares_footer.get()) * RING_SPACE))
                 .children(conversation.into_elements()),
         )
-        .child(question(state, field, inset))
-        .child(held_row(state, inset))
-        .child(refusal)
         .child(
-            view()
-                .mx(inset)
-                .min_h(move || field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0))
+            scroll()
+                .element_ref(&footer.element)
+                .keep_content_mounted()
+                .min_h(px(0.0))
                 .flex_shrink(1.0)
-                .flex_col()
-                .rounded(px(16.0))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().card)
-                // The ring is the box's, so it goes around Send and Stop and keeps the card's corners.
-                .focus_within(|s| {
-                    s.outline(px(2.0))
-                        .outline_offset(px(2.0))
-                        .outline_color(|| theme().primary)
-                })
-                .child(field_input(field, state, keyed, events))
-                .child(answers(editor, field, move || {
-                    if admitted.get_untracked() {
-                        editor.press(composer.with_untracked(Composer::seen));
-                    }
-                }))
-                .child(send_row(state, field, compose))
-                .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0)),
+                .children(recovery.into_elements())
+                .child(question(state, field, inset))
+                .child(held_row(state, inset))
+                .child(refusal)
+                .child(
+                    composer_plate(field, state, inset, keyed, footer.focused, events)
+                        .mt(move || px(f32::from(shares_footer.get()) * RING_SPACE)),
+                )
+                .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0)),
         )
-        .child(view().h(inset).min_h(px(RING_SPACE)).flex_shrink(1.0))
+}
+
+fn composer_plate(
+    field: ElementRef,
+    state: &BoxState,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    seat: Signal<u64>,
+    had_focus: Signal<bool>,
+    events: BoxEvents<
+        impl Fn(&str) + 'static,
+        impl Fn() + 'static,
+        impl Fn() + 'static,
+        impl Fn(compose::Input) + Clone + 'static,
+    >,
+) -> View {
+    let compose = events.compose.clone();
+    let BoxState {
+        editor,
+        admitted,
+        composer,
+        ..
+    } = *state;
+    view()
+        .mx(inset)
+        .min_h(composer_min)
+        .flex_shrink(1.0)
+        .flex_col()
+        .rounded(px(16.0))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        // The ring is the box's, so it goes around Send and Stop and keeps the card's corners.
+        .focus_within(|s| {
+            s.outline(px(2.0))
+                .outline_offset(px(2.0))
+                .outline_color(|| theme().primary)
+        })
+        .child(field_input(field, state, seat, had_focus, events))
+        .child(answers(editor, field, move || {
+            if admitted.get_untracked() {
+                editor.press(composer.with_untracked(Composer::seen));
+            }
+        }))
+        .child(send_row(state, field, compose))
+        .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
 
 fn leading() -> nsh_core::Points {
@@ -697,12 +805,21 @@ fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
 }
 
+fn composer_min() -> nsh_core::Points {
+    field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+}
+
+pub(crate) fn minimum_room() -> nsh_core::Points {
+    composer_min() + px(2.0 * RING_SPACE)
+}
+
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
 /// left the old one. The new field takes the focus the old one had.
 fn field_input(
     field: ElementRef,
     state: &BoxState,
     seat: Signal<u64>,
+    had_focus: Signal<bool>,
     events: BoxEvents<
         impl Fn(&str) + 'static,
         impl Fn() + 'static,
@@ -724,15 +841,6 @@ fn field_input(
         ..
     } = events;
     let (changed, focused, dismiss) = (Rc::new(changed), Rc::new(focused), Rc::new(dismiss));
-    let had_focus = Rc::new(std::cell::Cell::new(false));
-    field.on_focus_in({
-        let had_focus = Rc::clone(&had_focus);
-        move || had_focus.set(true)
-    });
-    field.on_focus_out({
-        let had_focus = Rc::clone(&had_focus);
-        move || had_focus.set(false)
-    });
     dynamic(move || {
         let changed = Rc::clone(&changed);
         editor
@@ -744,7 +852,7 @@ fn field_input(
             // Each address gets its own native field, so no undo or composition crosses them.
             .key(seat.get().to_string())
             .element_ref(&field)
-            .auto_focus(had_focus.get())
+            .auto_focus(had_focus.get_untracked())
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
             .placeholder(move || hint.get())
@@ -788,6 +896,7 @@ fn field_input(
 fn notice_rows(
     state: &BoxState,
     inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    footer: FooterScroll,
 ) -> (impl IntoElement, impl IntoElement) {
     let BoxState {
         composer,
@@ -795,12 +904,21 @@ fn notice_rows(
         editor,
         ..
     } = *state;
+    let reminder = footer.reminder;
+    let reading = move || footer.reading.get();
+    let warning = element_ref();
+    effect(move || {
+        if reminder.with(Option::is_some) {
+            footer.reading.with(|_| ());
+            warning.reveal(RevealOptions::default().animated(false));
+        }
+    });
     // "Press Send again" ends this line in custody, but comes a step before the projection that
     // says so.
     let given_back = computed(move || {
         composer
             .with(|c| c.given_back)
-            .filter(|_| !editor.edited.get() && editor.reminded().is_none())
+            .filter(|_| !editor.edited.get() && reminder.with(Option::is_none))
     });
     let shown = computed(move || {
         let said = refusal.get().map(Said::Text).or(given_back.get());
@@ -809,6 +927,10 @@ fn notice_rows(
     let live = said_once(composer, move || {
         refusal.with(Option::is_none) && given_back.with(Option::is_some)
     });
+    let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
+        key,
+        modifiers: Modifiers::default(),
+    }));
     let not_connected = Said::Text(Text::MessageOffline);
     let show_offline = move || shown.get() == Some(not_connected);
     let strings = catalog();
@@ -836,16 +958,41 @@ fn notice_rows(
                 .accessibility_live_region(|| LiveRegion::Polite),
             ),
         text(move || {
-            editor.reminded().unwrap_or_else(|| {
+            reminder.get().unwrap_or_else(|| {
                 (shown.get())
                     .filter(|&said| said != not_connected)
                     .map_or_default(|said| said.words(&strings))
             })
         })
+        .element_ref(&warning)
         .accessibility_live_region(move || live.get())
+        .focusable(reading)
+        .focus_visible(focus_ring)
+        .capture_keys(move || {
+            if reading() {
+                arrows.clone()
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |key: &KeyEvent| {
+            if !key.default_prevented || !reading() {
+                return;
+            }
+            let direction = match key.key.as_ref() {
+                "ArrowUp" => -1.0,
+                "ArrowDown" => 1.0,
+                _ => return,
+            };
+            let step = leading() * font_scale() * direction;
+            let (offset, _) = footer.position.get();
+            footer
+                .element
+                .scroll_to_offset((offset + step).max(px(0.0)), false);
+        })
         .flex_shrink(move || {
             let quiet = shown.with(|s| s.is_none_or(|said| said == not_connected));
-            f32::from(quiet && editor.reminded().is_none())
+            f32::from(quiet && reminder.with(Option::is_none))
         })
         .mx(inset)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
@@ -938,19 +1085,19 @@ fn send_row(
         }
         field.focus();
     });
-    let (talk, caps) = (
-        strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
-        strings.keycaps(shortcut::HEARD),
-    );
-    let keys = when(crate::platform::shortcut::keys_heard, move || {
+    let chord = computed(crate::platform::shortcut::heard_chord);
+    let keys = dynamic(move || {
+        let Some(chord) = chord.get() else {
+            return view().into_element();
+        };
         let caps = view()
             .flex_row()
             .items_center()
             .gap(px(4.0))
             .accessible(true)
-            .label(talk.clone())
-            .children(caps.iter().cloned().map(keycap));
-        end(shows(Trailing::Keys), caps)
+            .label(strings.with_keys(Text::MessageTalkKeys, chord))
+            .children(strings.keycaps(chord).into_iter().map(keycap));
+        end(shows(Trailing::Keys), caps).into_element()
     });
     view()
         .relative()
@@ -1416,6 +1563,7 @@ mod tests {
                     &BoxState::fixture("", signal(true)),
                     || false,
                     (),
+                    ((), || false),
                     quiet(),
                 ),
             ))
@@ -1501,6 +1649,7 @@ mod tests {
                     &BoxState::fixture("Ag", signal(true)),
                     || false,
                     (),
+                    ((), || false),
                     quiet(),
                 ),
             )
@@ -1745,6 +1894,7 @@ mod tests {
                 &state,
                 || false,
                 (),
+                ((), || false),
                 BoxEvents {
                     changed: |_: &str| {},
                     focused: || {},
@@ -1795,8 +1945,9 @@ mod tests {
         (core, input, said)
     }
 
-    /// The talk keys an empty box shows leave once the keys are lost. Mutation: read the build's
-    /// report instead of the keys' state.
+    /// The talk keys an empty box shows are a newly saved shortcut's at once, and leave once the
+    /// keys are lost. Mutations: read the build's report instead of the keys' state; name the
+    /// default whatever is saved.
     #[test]
     fn the_empty_composer_unmounts_its_keycaps_once_the_keys_are_lost() {
         ARMED.set(true);
@@ -1822,6 +1973,24 @@ mod tests {
             })
             .expect("the talk keys of a host with keys");
         assert!(core.measure(caps).is_some(), "shown at first");
+        let custom = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+        crate::platform::shortcut::save_chord_now(custom);
+        core.run_component_tasks();
+        let items = core.commit().expect("the keys changed").items;
+        let named = items.iter().find_map(|item| match item {
+            MountItem::AccessibilityLabel { id, label } if *id == caps => label.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            named.as_deref(),
+            Some(format!("Hold {CTRL} + F6 to speak").as_str())
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "F6"))
+        );
+        assert!(core.measure(caps).is_some());
         crate::platform::shortcut::lose_keys_now();
         core.run_component_tasks();
         core.commit().expect("the keys left");
@@ -1868,7 +2037,10 @@ mod tests {
         };
         let strings = catalog();
         [
-            strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
+            strings.with_keys(
+                Text::MessageTalkKeys,
+                kumochi_shell_core::input::shortcut::DEFAULT,
+            ),
             strings.get(Text::MessageSend),
             strings.get(Text::MessageStop),
         ]
@@ -2115,6 +2287,7 @@ mod tests {
                     &state,
                     || false,
                     (),
+                    ((), || false),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2250,6 +2423,7 @@ mod tests {
                     &state,
                     || false,
                     (),
+                    ((), || false),
                     BoxEvents {
                         changed: |_: &str| {},
                         focused: || {},
@@ -2482,7 +2656,14 @@ mod tests {
                     state.refusal.set(refusal);
                 }
             });
-            field(element_ref(), &state, || false, text(HISTORY), quiet())
+            field(
+                element_ref(),
+                &state,
+                || false,
+                text(HISTORY),
+                ((), || false),
+                quiet(),
+            )
         }
     }
 
@@ -2599,7 +2780,14 @@ mod tests {
                     editors.took_for_tests("spoken");
                 }
             });
-            field(element_ref(), &state, || false, text(HISTORY), quiet())
+            field(
+                element_ref(),
+                &state,
+                || false,
+                text(HISTORY),
+                (view(), || false),
+                quiet(),
+            )
         }
     }
 
@@ -2839,7 +3027,7 @@ mod tests {
                         },
                     };
                     let state = BoxState::fixture("draft", signal(true));
-                    field(element_ref(), &state, || false, (), events)
+                    field(element_ref(), &state, || false, (), ((), || false), events)
                 },
             ))
         }
@@ -2918,7 +3106,7 @@ mod tests {
                     ASKED.with_borrow_mut(|all| all.push(asked));
                 },
             };
-            field(element_ref(), &state, || false, (), events)
+            field(element_ref(), &state, || false, (), ((), || false), events)
         }
     }
 
@@ -2965,9 +3153,9 @@ mod tests {
 
     /// A box on Kumo's slot whose field stays mounted while custody moves it between slots; the
     /// test runs each step inside the view.
-    struct Relinking;
+    struct Relinking<const SHORT: bool = false>;
 
-    impl Component for Relinking {
+    impl<const SHORT: bool> Component for Relinking<SHORT> {
         type Props = ();
         type Event = NoEvent;
 
@@ -2998,8 +3186,52 @@ mod tests {
                 seat: computed(move || seat.get()),
                 ..BoxState::fixture("", signal(true))
             };
-            field(element_ref(), &state, || false, (), quiet())
+            field(element_ref(), &state, || false, (), ((), || SHORT), quiet())
         }
+    }
+
+    #[test]
+    fn the_tight_footer_keeps_space_for_the_composers_top_ring() {
+        use nsh_core::{EventKind, EventPayload, MountItem};
+
+        let mut core = Core::new(TextEngine::default(), Extent::new(px(403.0), px(84.0)));
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Relinking<true>>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let input = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the native editor");
+        let parent = |node| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+                    _ => None,
+                })
+                .expect("the mounted parent")
+        };
+        let composer = parent(input);
+        let footer = parent(composer);
+        let end = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == footer => Some(size.height),
+                _ => None,
+            })
+            .expect("footer contents");
+        assert!(core.component_event(input, EventKind::Focus, &EventPayload::None));
+        let clip = core.measure(footer).expect("the footer");
+        let end = (end - clip.frame.size.height).max(px(0.0));
+        core.set_scroll_offset(footer, nsh_core::element::point(px(0.0), end), 0);
+        let body = core.measure(composer).expect("the composer");
+        assert!(
+            body.page.y - clip.page.y >= px(4.0),
+            "the top ring fits inside the footer at its end"
+        );
     }
 
     /// The mounted relinking box, its field, and a runner of steps that answers with the values

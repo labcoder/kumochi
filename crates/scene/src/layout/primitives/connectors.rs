@@ -69,6 +69,7 @@ pub(super) fn line(
         bounds,
         anchors,
         primitives,
+        grounded: false,
     })
 }
 
