@@ -131,6 +131,16 @@ fn the_grader_ignores_a_written_pad_or_opacity_as_the_product_does() {
 }
 
 #[test]
+fn the_grader_ignores_a_written_label_place_as_the_product_does() {
+    let placed = EXAMPLE.replacen(
+        r#""side":"top""#,
+        r#""side":"top","at":[500,500],"in":"draft""#,
+        1,
+    );
+    assert!(check(&placed, [1280, 720]) == check(EXAMPLE, [1280, 720]));
+}
+
+#[test]
 fn a_refused_call_names_its_code_and_field() {
     let sized = EXAMPLE.replace(
         r#""surface":"screen","#,
