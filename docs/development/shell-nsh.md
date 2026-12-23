@@ -2451,9 +2451,16 @@ sequenceDiagram
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why.
-- **Notice.** The refusal `typing::notice` picks stays above the box. Otherwise, while offline, a
-  line above the conversation explains why Send can't be pressed. Both are polite live regions;
-  editing clears a refusal, and Send's accessible name carries the offline reason too.
+- **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
+  that a lost hold's words came back while the draft is those words untouched
+  (`Composer::given_back`), so it goes as they are edited, sent or cleared. With Chat open there is
+  no peek, so it says what the peek would. "Press Send again to send it to …" shows in its place
+  while it stands, since it answers a press and says what to do next. Otherwise, while offline, a line above the conversation
+  explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
+  Send's accessible name carries the offline reason too. The unsent item's line beside Restore is
+  one as well. Their texts stay mounted and only change, as a platform announces a changed text,
+  not a new one. What is said of words that came back or wait is announced as it comes up and not
+  again when the box returns to that conversation (`said_once`).
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
