@@ -770,6 +770,41 @@ fn a_refused_card_turn_whose_field_closed_comes_home_through_custody() {
     assert_eq!(typed(&sent), [text_submit(1, 3, "21 to 25")]);
 }
 
+/// A card says the brain's own reason for a reply it turned down, and so does the task's box once
+/// it shows the words. Mutation: tell the card only that the reply is kept.
+#[test]
+fn a_refused_card_turn_says_the_brains_reason() {
+    let (mut shell, visit, _sent) = answerable();
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    drop(card_leaves(&mut shell, &visit, ThreadId(3)));
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+        reason: Some(ErrorKey::LocalUnsent.into()),
+    });
+    shell.chat_settle(Instant::now());
+    let told = shell.owed.drain(..).find_map(|owed| match owed {
+        Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent {
+            thread,
+            text,
+            reason,
+        }))) => Some((thread, text, reason)),
+        _ => None,
+    });
+    assert_eq!(
+        told,
+        Some((
+            ThreadId(3),
+            Text::TurnUnsentKept,
+            Some(ErrorKey::LocalUnsent)
+        ))
+    );
+}
+
 /// A card's reply holds its task until the brain names the run, so the task's own box, opened
 /// meanwhile, waits too: Busy, and nothing more is sent. The lent target and custody's claim on
 /// the task each hold it, so the mutation is both: let a box press while a card lends the target,
@@ -1157,7 +1192,7 @@ fn card_told(
             {
                 panic!("a card's refusal is told by its task, not its field");
             }
-            Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent { thread, text }))) => {
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent { thread, text, .. }))) => {
                 told.push((thread, Submission::Refused(text)));
             }
             Owed::Next(Next::Compose(Told::Box(BoxTold::Resume(ticket))))

@@ -7,11 +7,12 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, GestureId, RunId, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
-    self, Answer, Audience, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit,
-    Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
+    self, Answer, Audience, Back, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane,
+    Permit, Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write,
+    WriteId,
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::typing::{
@@ -23,7 +24,7 @@ use kumochi_shell_core::tasks::Open;
 
 use super::super::hold::barge::SpeechCut;
 use super::attach::Seen;
-use super::compose::{Question, Told};
+use super::compose::{Question, Said, Told};
 use super::{Host, Model, Shell, Visit};
 
 /// Custody's hosts: the dock's panel and the pop-out window.
@@ -215,6 +216,8 @@ pub(crate) enum BoxTold {
     Unsent {
         thread: ThreadId,
         text: Text,
+        /// The brain's own, for a reply it turned down.
+        reason: Option<ErrorKey>,
     },
 }
 
@@ -244,10 +247,15 @@ impl fmt::Debug for BoxTold {
                 .field("editor", editor)
                 .field("line", line)
                 .finish(),
-            Self::Unsent { thread, text } => f
+            Self::Unsent {
+                thread,
+                text,
+                reason,
+            } => f
                 .debug_struct("Unsent")
                 .field("thread", thread)
                 .field("text", text)
+                .field("reason", reason)
                 .finish(),
         }
     }
@@ -270,15 +278,18 @@ pub(super) struct Boxes {
 }
 
 impl Boxes {
-    /// What to say of `slot`'s draft while it is a lost hold's words, untouched.
-    pub(super) fn given_back(&self, slot: SlotKey) -> Option<Text> {
-        let (lost, says) = self.lost?;
-        // shortcut: a newer loss elsewhere takes the picture's half of an older one's line; keep
-        // one per slot if that bites.
-        (self.custody.given_back(slot)).then_some(if lost == slot {
-            says
-        } else {
-            Text::HoldLostRestored
+    /// What to say of `slot`'s draft while it is words that came back, untouched: what became of a
+    /// lost hold, or why the brain turned the turn down.
+    pub(super) fn given_back(&self, slot: SlotKey) -> Option<Said> {
+        Some(match self.custody.given_back(slot)? {
+            // shortcut: a newer loss elsewhere takes the picture's half of an older one's line;
+            // keep one per slot if that bites.
+            Back::Hold => (self.lost)
+                .filter(|(lost, _)| *lost == slot)
+                .map_or(Text::HoldLostRestored, |(_, says)| says)
+                .into(),
+            Back::Turn(Some(reason)) => Said::Error(reason),
+            Back::Turn(None) => Text::TurnNotSent.into(),
         })
     }
 }
@@ -464,8 +475,13 @@ impl Model {
         }
     }
 
-    /// Passes custody's answers on. Words home with no write show as the slot's item.
     fn box_told(&mut self, told: Vec<custody::Told>) {
+        self.box_told_for(told, None);
+    }
+
+    /// Passes custody's answers on. Words home with no write show as the slot's item. `reason` is
+    /// the brain's for turning them down.
+    fn box_told_for(&mut self, told: Vec<custody::Told>, reason: Option<ErrorKey>) {
         for told in told {
             match told {
                 // Custody has one pending intent: a canned one resumes the pump's waiting press.
@@ -494,7 +510,11 @@ impl Model {
                             custody::Why::NotSent => Text::TurnUnsentKept,
                             custody::Why::DeliveryUnknown => Text::TurnDeliveryUnknown,
                         };
-                        self.tell(BoxTold::Unsent { thread, text });
+                        self.tell(BoxTold::Unsent {
+                            thread,
+                            text,
+                            reason,
+                        });
                     }
                 }
             }
@@ -511,10 +531,18 @@ impl Model {
         }
     }
 
-    pub(super) fn box_heard(&mut self, heard: Option<Heard>) {
+    /// The brain's answer to a turn: `reason` is its own for one it turned down, which stays with
+    /// the words that come home.
+    pub(super) fn box_heard(&mut self, heard: Option<Heard>, reason: Option<ErrorKey>) {
         if let Some(heard) = heard {
-            let told = self.compose.boxes.custody.heard(heard);
-            self.box_told(told);
+            let custody = &mut self.compose.boxes.custody;
+            let told = custody.heard(heard);
+            for home in &told {
+                if let custody::Told::Home { slot, .. } = home {
+                    custody.turned_down(*slot, reason);
+                }
+            }
+            self.box_told_for(told, reason);
         }
     }
 
@@ -675,7 +703,11 @@ impl Model {
     pub(super) fn keep(&mut self, route: Route, editor: EditorId, text: Text) {
         self.tell(match route {
             Route::Box => BoxTold::Kept { editor, text },
-            Route::Card(thread) => BoxTold::Unsent { thread, text },
+            Route::Card(thread) => BoxTold::Unsent {
+                thread,
+                text,
+                reason: None,
+            },
         });
     }
 
