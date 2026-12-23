@@ -2808,7 +2808,8 @@ image never makes the field again. Nothing shows while the pump offers no image.
   model on this computer has it gets `chat-local-slow` under the last message. Who has it is the
   turn's own, never a later pick's: the saved default and the chat's own choice, counted only when
   neither changed since the send (`Runs::sent_since_change`), because the brain can name a turn long
-  after it took one. A turn it can't place gets no line. A turn that falls back is here once
+  after it took one. An Ask again sent while a pick is still out doesn't count either: the two go on
+  different pipes, so the brain may take the turn first. A turn it can't place gets no line. A turn that falls back is here once
   `MovedToLocal` says so, its ten seconds counting from then.
   `Shell::settle_wait` asks for one wake, and a cloud turn asks for none. The line goes at the first word and however the turn
   ends. It isn't a row: its text stands empty in the list's footer, in a polite live region, and

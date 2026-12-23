@@ -3811,7 +3811,8 @@ next"
     /// A pick of the model on this computer made after a cloud turn was sent isn't the turn's: not one
     /// still being saved as the turn is named, nor one saved before it is named or while its chat's
     /// choice is unread, nor the chat's own return to a default that is local. A pick of a cloud
-    /// model that is still out as the turn is sent is the turn's. Mutations: count a pick not saved
+    /// model that is still out as the turn is sent is the turn's, and an Ask again may go before any
+    /// pick still out. Mutations: trust a repeat sent under one; count a pick not saved
     /// yet; trust a default saved since the send; read the default again with the choice; trust a
     /// choice picked since the send.
     #[test]
@@ -3857,6 +3858,26 @@ next"
             opened,
             "the chat's own pick, still out as the turn was sent",
         );
+
+        let mut opened = offered_to(here(), SavedChoice::Chosen(cloud()));
+        opened.stored(PageEventKind::FailedUser);
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::UseDefault));
+        opened.repeat();
+        opened.step();
+        assert_eq!(opened.repeats().len(), 1);
+        let _ = opened.shell.apply(named());
+        opened.shell.chat_settle(Instant::now());
+        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
+        let _ = opened.shell.apply(default);
+        assert!(matches!(
+            opened.shell.chat.runs().model_choice(),
+            kumochi_shell_core::runs::Choice::Found {
+                choice: SavedChoice::Inherit,
+                ..
+            }
+        ));
+        never(opened, "an Ask again sent under a pick still out");
 
         let mut opened = chat_open();
         let _ = opened.shell.apply(defaulting(cloud()));

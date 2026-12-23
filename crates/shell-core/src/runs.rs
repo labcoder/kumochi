@@ -426,7 +426,8 @@ pub struct Runs {
     /// state or the pair. The shell resolves the target only when it moved.
     screen_epoch: u64,
     turns_sent: u32,
-    /// The newest turn and hold when the default last changed or the chat's own model was picked.
+    /// The newest turn and hold when the default last changed or the chat's own model was picked, or
+    /// a repeat sent while that pick was out.
     model_changed: (u32, u32),
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
@@ -673,7 +674,7 @@ impl Runs {
         self.screen_moved();
     }
 
-    /// The default changed, or a chat's own model was picked.
+    /// The turns sent so far may have gone to another model than the one read next.
     pub fn model_changed(&mut self) {
         self.model_changed = (self.turns_sent, self.hold_high);
     }
