@@ -9,9 +9,10 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::link::LinkEvent;
 use nsh_core::desktop::WindowState;
 use nsh_core::element::Environment;
+use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue, Points, Size};
 
-use super::super::pictures::tests::{MAIN, Mounted, hear};
+use super::super::pictures::tests::{MAIN, Mounted, bring, hear, lines, low, past};
 use super::*;
 
 /// What the bug report says, and its file's full path on this system.
@@ -228,6 +229,67 @@ fn a_second_video_ends_the_first() {
     m.settle();
     assert_eq!(m.videos.len(), 1);
     assert_ne!(m.videos.keys().copied().next(), first);
+}
+
+/// A video's card with `Play video` near the lower edge of a list that goes on.
+fn card_low() -> (Mounted, Asked) {
+    let (mut m, asked) = chat(&[
+        (PageEventKind::AssistantText, &lines(0, 10)),
+        (PageEventKind::User, ONE),
+        (PageEventKind::AssistantText, &lines(10, 30)),
+    ]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 9 ", 0.0);
+    low(&mut m, "Play video");
+    (m, asked)
+}
+
+/// Mutations: note no press; none for the picture's own shape.
+#[test]
+fn a_pressed_video_keeps_its_controls_in_view() {
+    let (mut m, asked) = card_low();
+    play(&mut m, &asked);
+    let controls = |m: &Mounted| {
+        let pause = m.button("Pause").expect("it plays");
+        past(m, pause)
+    };
+    assert!(controls(&m) < 0.0, "{}", controls(&m));
+    let square = [("duration", 65.0), ("width", 640.0), ("height", 640.0)];
+    happens(&mut m, EventKind::Load, &square);
+    assert!(controls(&m) < 0.0, "{}", controls(&m));
+}
+
+/// Mutation: keep only the button in view.
+#[test]
+fn a_pressed_video_that_cannot_play_says_so_in_view() {
+    let (mut m, asked) = card_low();
+    m.press("Play video");
+    let (_, answer) = asked.try_recv().expect("a file is asked for");
+    answer
+        .try_send(Err(NoPlay::Unplayable))
+        .expect("the card waits");
+    m.settle();
+    let says = m.text_of("can't play that file").expect("it says why");
+    assert!(past(&m, says) < 0.0, "{}", past(&m, says));
+}
+
+/// Mutation: leave the focus where the seek bar was.
+#[test]
+fn a_video_that_ends_under_the_seek_bar_hands_the_focus_to_play() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    play(&mut m, &asked);
+    loaded(&mut m);
+    let bar = m.named(AccessibilityRole::Adjustable, "Position in the video");
+    m.core.set_states(bar.expect("the seek bar"), FOCUSED);
+    m.settle();
+    m.focused.clear();
+    happens(&mut m, EventKind::End, &[]);
+    assert_eq!(m.focused, [m.button("Play video").expect("its button")]);
+
+    play(&mut m, &asked);
+    m.focused.clear();
+    happens(&mut m, EventKind::End, &[]);
+    assert!(m.focused.is_empty(), "it takes no focus from elsewhere");
 }
 
 /// A video at the top of a list long enough to scroll it away.

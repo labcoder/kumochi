@@ -12,11 +12,12 @@ use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::{SliderValue, slider, theme};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, ElementRef, IntoElement, Owner, ParentElement, Signal,
-    Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup, computed, dynamic, effect,
-    element_ref, px, relative, signal, spawn, stored, timer, untracked, use_context, video_file,
-    view, watch_scroll, when,
+    AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement, Owner,
+    ParentElement, Signal, Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup,
+    computed, dynamic, effect, element_ref, px, relative, signal, spawn, stored, timer, untracked,
+    use_context, video_file, view, watch_scroll, when,
 };
+use nsh_core::geometry::{Bounds, Points};
 use nsh_core::{LiveRegion, VideoFile};
 
 use super::List;
@@ -24,6 +25,7 @@ use super::answer::picture::{LOOK, Screen, Spot};
 use super::row::caption;
 use crate::platform::shell::chat::Stretch;
 use crate::ui::button::{Kind, compact};
+use crate::ui::focus::keep_focus;
 use crate::ui::text::body;
 
 /// The card's width, and the tallest a picture shows.
@@ -139,6 +141,10 @@ pub(super) fn under(
 fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     let strings = list.conversation.strings.get();
     let (frame, name) = (element_ref(), clip.name().to_owned());
+    // Below the picture: the button, the seek bar and why nothing plays.
+    let (under, bar, button) = (element_ref(), element_ref(), element_ref());
+    let (at, height) = ((key, 0), stored(px(0.0)));
+    let pressed = move || list.pressed(at, key, frame);
     let state = move || {
         clips
             .player()
@@ -172,16 +178,30 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         }
     };
     // One button through every state, so a press never takes the focus from under the keyboard.
-    let button = compact(label, Kind::Secondary, move || !list.active.get()).on_press(move || {
-        match untracked(state).filter(|_| refused.get_untracked().is_none()) {
-            Some((turn, false)) => clips.player().update(|player| player.pause(turn)),
-            Some((turn, true)) => clips.player().update(|player| player.resume(turn)),
-            None => clips.play(key, clip.clone()),
+    let press = move || match untracked(state).filter(|_| refused.get_untracked().is_none()) {
+        Some((turn, false)) => clips.player().update(|player| player.pause(turn)),
+        Some((turn, true)) => clips.player().update(|player| player.resume(turn)),
+        None => {
+            pressed();
+            clips.play(key, clip.clone());
         }
-    });
+    };
+    let play_or_pause = compact(label, Kind::Secondary, move || !list.active.get())
+        .element_ref(&button)
+        .on_press(press);
+    keep_focus(
+        bar,
+        move || controls.get().is_some(),
+        move || button.focus(),
+    );
     let position = strings.get(Text::ChatVideoPosition);
     view()
         .element_ref(&frame)
+        .on_layout(move |bounds: &Bounds<Points>| {
+            if height.replace(bounds.size.height) != bounds.size.height {
+                list.keep_in_view(at, under);
+            }
+        })
         .role(AccessibilityRole::Group)
         .label(name.clone())
         .w(px(WIDTH))
@@ -203,30 +223,36 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                         controls.set(None);
                     }
                 });
-                picture(clips, made, file, move || !runs.get())
+                picture(clips, made, file, move || !runs.get(), pressed)
             })
         }))
         .child(
             view()
-                .flex_row()
-                .items_center()
+                .element_ref(&under)
+                .flex_col()
                 .gap(px(8.0))
-                .child(button)
-                .child(dynamic(move || {
-                    controls
-                        .get()
-                        .map(|controls| controls.row(position.clone()))
-                })),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(play_or_pause)
+                        .child(dynamic(move || {
+                            controls
+                                .get()
+                                .map(|controls| controls.row(position.clone()).element_ref(&bar))
+                        })),
+                )
+                .child(when(
+                    move || refused.get().is_some(),
+                    move || {
+                        let says = refused.get().map(|why| strings.get(why.text()));
+                        view()
+                            .accessibility_live_region(|| LiveRegion::Polite)
+                            .child(caption(says.unwrap_or_default()))
+                    },
+                )),
         )
-        .child(when(
-            move || refused.get().is_some(),
-            move || {
-                let says = refused.get().map(|why| strings.get(why.text()));
-                view()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .child(caption(says.unwrap_or_default()))
-            },
-        ))
 }
 
 fn picture(
@@ -234,6 +260,7 @@ fn picture(
     controls: Controls,
     file: VideoFile,
     paused: impl Fn() -> bool + 'static,
+    resizes: impl Fn() + 'static,
 ) -> impl IntoElement {
     let turn = controls.turn;
     let shape = signal(16.0 / 9.0);
@@ -253,6 +280,7 @@ fn picture(
                 return;
             }
             controls.length.set(f64::from(info.duration));
+            resizes();
             shape.set(ratio(width, height));
         })
         .on_progress(move |at: &VideoProgress| {
