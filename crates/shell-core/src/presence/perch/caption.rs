@@ -88,7 +88,7 @@ pub(crate) fn target_of(facts: &HostFacts) -> Option<WindowTarget> {
 }
 
 /// The perch target `facts` describe when `point` is a drop on it: inside its half-open
-/// caption, which already ends left of every caption-button exclusion. A frame hit alone
+/// caption, which already stays clear of every caption-button exclusion. A frame hit alone
 /// isn't a drop.
 pub fn drop_target(facts: &HostFacts, [x, y]: [i32; 2]) -> Option<WindowTarget> {
     target_of(facts).filter(|target| {
@@ -97,8 +97,8 @@ pub fn drop_target(facts: &HostFacts, [x, y]: [i32; 2]) -> Option<WindowTarget> 
     })
 }
 
-/// §10.4's caption geometry. When the title bar and buttons agree, the caption is the reported
-/// bar left of the leftmost exclusion. Otherwise it's the standard band, scaled from host units
+/// §10.4's caption geometry. When the title bar and buttons agree, the caption is the widest run
+/// of the reported bar clear of every exclusion. Otherwise it's the standard band, scaled from host units
 /// at `monitor_dpi / layout_dpi` rounding up, from `bounds`' top for a captioned host and from
 /// `frame`'s top for one without a caption (revision 12's guess), cut to the frame and work
 /// area. A usable reported button always stays an exclusion, read both ways while the DPIs
@@ -123,21 +123,18 @@ pub(crate) fn geometry(facts: &Facts) -> Option<Geometry> {
     let scaled = layout_dpi != monitor_dpi;
     let length = |value: i32| scale(value, monitor_dpi, layout_dpi, Round::Up);
     let visible = frame.intersect(work_area);
-    let usable = |rect: &PhysicalRect| rect.usable() && frame.contains(*rect);
+    let within = |rect: PhysicalRect| Some(rect.intersect(frame)).filter(|rect| rect.usable());
     let origin = [bounds.left, bounds.top];
-    let physical = buttons.map(|rect| rect.offset(origin)).filter(usable);
-    let host_units = buttons
-        .filter(|_| scaled)
-        .map(|rect| {
-            PhysicalRect {
-                left: scale(rect.left, monitor_dpi, layout_dpi, Round::Down),
-                top: scale(rect.top, monitor_dpi, layout_dpi, Round::Down),
-                right: scale(rect.right, monitor_dpi, layout_dpi, Round::Up),
-                bottom: scale(rect.bottom, monitor_dpi, layout_dpi, Round::Up),
-            }
-            .offset(origin)
-        })
-        .filter(usable);
+    let physical = buttons.and_then(|rect| within(rect.offset(origin)));
+    let host_units = buttons.filter(|_| scaled).and_then(|rect| {
+        let scaled = PhysicalRect {
+            left: scale(rect.left, monitor_dpi, layout_dpi, Round::Down),
+            top: scale(rect.top, monitor_dpi, layout_dpi, Round::Down),
+            right: scale(rect.right, monitor_dpi, layout_dpi, Round::Up),
+            bottom: scale(rect.bottom, monitor_dpi, layout_dpi, Round::Up),
+        };
+        within(scaled.offset(origin))
+    });
     let top = if captioned { bounds.top } else { frame.top };
     let band = PhysicalRect {
         left: frame.left,
@@ -165,15 +162,36 @@ pub(crate) fn geometry(facts: &Facts) -> Option<Geometry> {
     }
     let (area, source) =
         agreed.map_or((band, Source::Inferred), |(bar, _)| (bar, Source::Reported));
-    let right = exclusions
-        .iter()
-        .map(|rect| rect.left)
-        .fold(area.right, i32::min);
-    let rect = PhysicalRect { right, ..area };
+    let rect = clear_run(area, &exclusions);
     rect.usable().then_some(Geometry {
         caption: Caption { rect, source },
         exclusions,
     })
+}
+
+/// The widest run of `area` no exclusion reaches, whichever side its buttons are on; the first of
+/// two as wide.
+fn clear_run(area: PhysicalRect, exclusions: &Exclusions) -> PhysicalRect {
+    let starts = exclusions.iter().map(|rect| rect.right.max(area.left));
+    std::iter::once(area.left)
+        .chain(starts)
+        .map(|left| PhysicalRect {
+            left,
+            right: exclusions
+                .iter()
+                .filter(|rect| rect.right > left)
+                .map(|rect| rect.left)
+                .fold(area.right, i32::min),
+            ..area
+        })
+        .reduce(|best, run| {
+            if run.right - run.left > best.right - best.left {
+                run
+            } else {
+                best
+            }
+        })
+        .unwrap_or(area)
 }
 
 #[derive(Clone, Copy)]

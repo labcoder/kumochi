@@ -124,7 +124,7 @@ impl<S: Sck> Capturer for ScreenCaptureKit<S> {
             Ok((
                 Acquired {
                     arrived,
-                    dpi: display.dpi,
+                    dpi: display.dpi(),
                 },
                 display.bounds,
             ))

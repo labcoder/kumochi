@@ -152,6 +152,58 @@ impl<K: ChordKeys> Hold<K> {
                 || self.link.tracks_input())
     }
 
+    /// Whether the link is on its way out, so no input may start.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no input surface pulls Kumo while dormant")
+    )]
+    pub(crate) fn stopping(&self) -> bool {
+        self.link.is_quitting() || self.link.restarting()
+    }
+
+    /// Plain Esc ended Kumo's pull at `at`, before that ending is told. It ends a hold under way
+    /// as any Esc does; else it revokes a released hold's tail and wants a fresh chord, so no key
+    /// that was down through the pull starts one.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no input surface pulls Kumo while dormant")
+    )]
+    pub(crate) fn pull_escape(&self, stamp: u64, keys: &K, at: EventTime) {
+        let mut gesture = self.gesture.get();
+        let custom = (self.custom.get()).is_some_and(|live| matches!(live.wants(), Wants::Keys(_)));
+        if gesture.engaged() || custom {
+            self.deliver(stamp, keys, Event::Escape, at);
+            return;
+        }
+        if self.lost.get() {
+            return;
+        }
+        let ended = gesture.reset();
+        debug_assert!(
+            ended.iter().all(Option::is_none),
+            "a disengaged gesture has nothing to end"
+        );
+        self.gesture.set(gesture);
+        self.presses.set(HoldPresses::default());
+        self.entered.set(None);
+        let session = self.link.link_generation();
+        let hold = |key| self.send_hold(session, key);
+        self.fence_input(Event::Escape, &[], hold, at.instant, K::input_stamp());
+    }
+
+    fn hold_stamp(&self, session: u64) -> Stamp {
+        Stamp {
+            target: (None, 0),
+            session,
+            choice: self.link.choice_revision(),
+        }
+    }
+
+    fn send_hold(&self, session: u64, key: HoldKey) {
+        let stamp = self.hold_stamp(session);
+        self.send(NativeEvent::Hold { stamp, key });
+    }
+
     /// Reduces `event`, tells the pump what it means and returns the gesture's next deadline. A
     /// recognized hold tries once for the talk Esc from `keys`: a taken one, or one that armed no
     /// generation, is told; a refused one's generation is retired here. The caller has told the
@@ -310,19 +362,6 @@ impl<K: ChordKeys> Hold<K> {
         .filter(|_| ready());
         self.entered.set(entry);
         entry.map(|_| session)
-    }
-
-    fn hold_stamp(&self, session: u64) -> Stamp {
-        Stamp {
-            target: (None, 0),
-            session,
-            choice: self.link.choice_revision(),
-        }
-    }
-
-    fn send_hold(&self, session: u64, key: HoldKey) {
-        let stamp = self.hold_stamp(session);
-        self.send(NativeEvent::Hold { stamp, key });
     }
 
     /// Tells the pump one reduction, in the order it hears it, and returns a double tap's open. A
@@ -632,6 +671,78 @@ pub(crate) mod tests {
             assert_eq!(ends, [(GestureId(9), true)]);
         }
         SUSPENDED.set(false);
+    }
+
+    /// Esc on a pull ends a hold under way once, revokes a released one's tail once, and either way
+    /// wants a fresh chord. Mutations: drop the reset; tell the tail's end twice.
+    #[test]
+    fn a_pull_s_escape_ends_the_hold_or_its_tail_once_and_wants_a_fresh_chord() {
+        for released in [false, true] {
+            let link = ready();
+            let (hold, heard) = wired(link.clone());
+            let keys = Fake { refuse: false };
+            let start = Instant::now();
+            let due = chord(&hold, &keys, Edge::Down, start).expect("a deadline");
+            deliver(&hold, &keys, Event::Deadline, due);
+            link.track_input(GestureId(1));
+            if released {
+                chord(&hold, &keys, Edge::Up, due);
+            }
+            let ended = |told: Vec<NativeEvent>| {
+                told.into_iter()
+                    .filter(|told| {
+                        matches!(
+                            told,
+                            NativeEvent::Hold {
+                                key: HoldKey::End {
+                                    cancelled: true,
+                                    ..
+                                },
+                                ..
+                            }
+                        )
+                    })
+                    .count()
+            };
+            told(&heard);
+            for ends in [1, 0] {
+                hold.pull_escape(1, &keys, EventTime::new(due));
+                assert_eq!(ended(told(&heard)), ends, "released: {released}");
+            }
+            assert!(!link.input_is(GestureId(1)) && !hold.talk_held());
+            assert!(hold.gesture.get().blocked());
+            assert!(!hold.stopping());
+            assert!(link.begin_quit());
+            assert!(hold.stopping());
+        }
+    }
+
+    /// Esc on a pull does the same to a custom hold. Mutation: ask only the default's gesture.
+    #[test]
+    fn a_pull_s_escape_ends_a_custom_hold_or_its_tail_once_and_wants_a_fresh_chord() {
+        for released in [false, true] {
+            let at = Instant::now();
+            let link = ready();
+            let (hold, heard) = following(link.clone(), at);
+            let due = at + Duration::from_millis(300);
+            custom_chord(&hold, Edge::Down, at);
+            hear(&hold, proof(due), due);
+            link.track_input(GestureId(1));
+            if released {
+                custom_chord(&hold, Edge::Up, due);
+            }
+            outcome(&heard);
+            for ends in [vec![true], vec![]] {
+                hold.pull_escape(1, &Fake { refuse: false }, EventTime::new(due));
+                assert_eq!(outcome(&heard).1, ends, "released: {released}");
+            }
+            assert!(!link.input_is(GestureId(1)) && !hold.current());
+            if !released {
+                assert_eq!(custom_chord(&hold, Edge::Down, due), Wants::Neutral);
+                assert_eq!(outcome(&heard), (vec![], vec![]));
+            }
+            CUSTOM.set(None);
+        }
     }
 
     /// A double tap's open is returned for the keys to send after their own effects, never sent

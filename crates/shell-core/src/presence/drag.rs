@@ -7,13 +7,13 @@ use crate::platform::input::Button;
 
 pub mod bar;
 
-/// Which drag an outcome belongs to. Each press that starts a drag gets the next one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which drag an outcome belongs to. Each press that starts a drag gets a later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Generation(u64);
 
-#[cfg(any(test, feature = "test-support"))]
 impl Generation {
-    pub(crate) fn new(n: u64) -> Self {
+    /// The drag a press stamped `n` holds, for an owner whose stamps only grow.
+    pub fn new(n: u64) -> Self {
         Self(n)
     }
 }
