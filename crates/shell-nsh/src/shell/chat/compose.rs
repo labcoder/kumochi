@@ -18,7 +18,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
-use super::attach::{AttachInput, ImageShown};
+use super::attach::{AttachInput, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
@@ -141,6 +141,8 @@ pub(crate) struct Composer {
     pub(crate) slot: Option<(SlotKey, Pane)>,
     /// Why that slot holds an unsent item, shown with Restore.
     pub(crate) held: Option<Why>,
+    /// What to say of that slot's draft while it is a lost hold's words, untouched.
+    pub(crate) given_back: Option<Text>,
     /// That slot's image and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
 }
@@ -155,6 +157,11 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
+    /// The image this shows, as a press made on it carries it.
+    pub(crate) fn seen(&self) -> Seen {
+        self.image.as_ref().map_or_default(ImageShown::seen)
+    }
+
     /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
     pub(crate) fn trailing(&self, draft: &str) -> Trailing {
         if self.working {
@@ -197,6 +204,7 @@ impl fmt::Debug for Composer {
             .field("chip", &self.chip)
             .field("slot", &self.slot)
             .field("held", &self.held)
+            .field("given_back", &self.given_back)
             .field("image", &self.image)
             .finish()
     }
@@ -243,6 +251,8 @@ pub(super) struct Compose {
     /// The canned press waiting for its pair's `TextReady`, and once custody resumed it.
     pub(super) canned: Option<Canned>,
     pub(super) resumed: Option<(Canned, custody::Ticket)>,
+    /// The repeat a row holds back until the user sends its words on.
+    pub(super) repeat_line: Option<super::canned::RepeatLine>,
     /// Why the last Carry on wasn't sent, for the control that pressed it.
     pub(super) carried: Option<(Issuer, Text)>,
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
@@ -605,8 +615,7 @@ impl Shell {
         if m.visit.is_none() {
             m.compose.picker = None;
         }
-        let open = self.open_session().map(|session| session.generation());
-        m.box_settle(open);
+        m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();
     }
 
@@ -629,10 +638,11 @@ impl Shell {
             custody::Shown::Overview => None,
         };
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
-        let custody = &m.compose.boxes.custody;
-        let (slot, held) = (
-            slot.map(|slot| (slot, custody.pane())),
-            slot.and_then(|slot| custody.held(slot)),
+        let drafts = &m.compose.boxes;
+        let (slot, held, given_back) = (
+            slot.map(|slot| (slot, drafts.custody.pane())),
+            slot.and_then(|slot| drafts.custody.held(slot)),
+            slot.and_then(|slot| drafts.given_back(slot)),
         );
         // Another task's run asks before it stops, so Send stays for it.
         let working = online && m.runs.working() && m.runs.hold_warning().is_none();
@@ -656,6 +666,7 @@ impl Shell {
             ),
             slot,
             held,
+            given_back,
             image,
         };
         let told = std::mem::take(&mut m.compose.told);
@@ -679,6 +690,13 @@ impl Shell {
     pub(crate) fn box_slot_for_tests(&self) -> Option<(SlotKey, Pane)> {
         let m = self.chat.0.borrow();
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
+    }
+
+    /// What the last composer says of the box's draft, and why its slot holds an unsent item.
+    pub(crate) fn box_says_for_tests(&self) -> (Option<Text>, Option<Why>) {
+        let m = self.chat.0.borrow();
+        let shown = m.compose.shown.as_ref().expect("the box shows");
+        (shown.given_back, shown.held)
     }
 
     /// Attaches an image to `slot` as its button will while `slot` shows and its model is `to`:

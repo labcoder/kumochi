@@ -441,9 +441,11 @@ impl Coordinator {
             snapshot.thread,
             super::Words::Typed(text),
             super::Start {
+                choice: snapshot.defaults.choice.clone(),
                 hold: Some(snapshot),
                 screen,
                 typed: None,
+                audience: crate::coordinator::Audience::Any,
             },
             &mut effects,
         );

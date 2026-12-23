@@ -86,6 +86,12 @@ Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
 within ±20,000. Chart data uses finite f64 values instead of coordinate-bounded
 numbers. Composed transforms and domain-specific ranges are admission checks.
+For a `line` or `arrow`, the quadratic's midpoint bows by `bend × length / 4`.
+At draw-tool intake, a magnitude above 2 would bow farther than half the span,
+so for two distinct points it is read as signed canvas pixels of bow instead.
+Intake then caps the fraction at ±1 (a quarter-span bow), also for references
+or coincident points where no length is available. Waypoints still take precedence.
+The stored record reader never reinterprets a bend.
 When a `line` or `arrow` references a shape, it starts or stops at the shape's
 outline, not its label or bounding box. Preparation trims the ends of the authored
 waypoint or bend path and aims arrowheads along the remaining stroke, just as
@@ -259,12 +265,11 @@ semantic admission still refuses them.
   Ordinary overlays and stored record formats are unchanged. An old screen step still
   decodes but must meet this rule if admitted again. The restriction does not make a label
   trustworthy. A box target is the only position a screen scene holds.
-- **New model steps.** After shared admission, `screen::check_authored_style` refuses populated
-  highlight `pad` and highlight or callout `opacity` with `Unsupported` at `put[i].pad` or
-  `put[i].opacity`. Omitted and null fields leave the designer defaults. This applies to new
-  steps in complete and streamed Screen calls, including continuations. No refused step reaches
-  layout, storage, or the shell, and previously committed marks stay. Ordinary drawings and the
-  admission and geometry of old records during replay are unchanged.
+- **New model steps.** Before admission, `screen::drop_authored_style` drops a highlight's `pad`
+  and `opacity` and a callout's `opacity`, whatever their value, so the marks take the designer
+  defaults as if the model had left the fields out. This applies to new steps in complete and
+  streamed Screen calls, including continuations. Layout, storage and the shell get the step
+  without them. Ordinary drawings keep the fields, and old records replay with theirs.
 - **Dressing** (`layout::screen`). Chrome is sized in logical pixels: the stamp gives
   logical pixels per canvas unit, at most `MAX_SCREEN_SCALE` (4). The numbers are the
   designer's (the marks board's "The numbers"); the ring's ellipse is drawn as today's rounded
@@ -846,7 +851,7 @@ undoing a link, needs a remove and a new put (`shortcut:`, until someone asks fo
 ### Bounded Mermaid flowcharts
 
 `{"mermaid":{"in":"d","src":"flowchart LR\nA[Start] --> B[Done]"}}`
-adds a self-contained flowchart inside diagram `d`. The target may be declared later
+adds a flowchart inside diagram `d`. The target may be declared later
 in the same step, but it must be a diagram, not another container. The parser consumes
 the complete source, including its suffix; it never commits a valid prefix.
 
@@ -863,6 +868,18 @@ scope update its label and shape; explicitly shaped or labelled declarations in
 different scopes are refused. Bare membership mentions are references, not
 redefinitions. A quoted multiword header creates a fresh anonymous group; a quoted
 one-word header keeps its valid source id. Reopening a named group is unsupported.
+
+In a later step, a node id already live in `d` or its nested diagrams names the
+original box. A repeated label or shape does not change the box or move it into
+the new source. A link to it uses the nearest common diagram of its actual
+endpoints, like a plain edge without `in`. A link already live at the start of
+the step is skipped only when its ordered endpoints, arrowheads, stroke and
+current label all match. A stroke detached from either box by Stop is not a
+live link. Repeated new links in the same step stay separate.
+Each source checks at most 600 link pairs, including skipped ones, before or
+during fan-out. Other diagrams' ids, non-node ids and retired ids remain
+unavailable. Only new objects consume slots. The log retains
+the original source, so recovery resolves the same references in step order.
 
 Symbolic directions and BR, minimum-length links, edge ids, group endpoints,
 other shapes or heads, configuration, styling, interactions, HTML, entity codes,
@@ -1164,6 +1181,11 @@ used by the host painter. It is fallible and must return deterministic finite,
 nonnegative dimensions for the same text/style/wrapping inputs. Preparation calls it
 in deterministic order and rejects failed or invalid measurements atomically. No
 painter is implemented here.
+
+A finished flowchart in a chat answer is read and laid out here too, alone in a scene of its own.
+`LayoutState::resting` gives each item with its place at rest and `WideMeasure::lines` the lines a
+label was measured in, and `shell-core::mermaid_svg` writes them as an SVG
+([shell-nsh.md](shell-nsh.md#diagram-pictures)).
 
 ### Paint work
 
@@ -1712,7 +1734,16 @@ Inline defaults to downwards flow at the host's narrow width (360 logical pixels
 default); overlay defaults to rightwards flow. Explicit diagram direction and bounds
 win. Inline `begin.size` overrides host dimensions when present.
 
-A boxless diagram directly inside another diagram is a ranked cluster. Preparation
+A diagram can name a group with `{"diagram":{"id":"kitchen","title":"Kitchen"}}`.
+Its `title` is optional `Text` (up to 400 Unicode scalar values). It puts the
+same heading and frame as a Mermaid subgraph on the diagram's own handle, even
+when the group is empty. A diagram without a title stays unframed.
+
+A boxless diagram directly inside another diagram is a ranked cluster. So is a
+titled boxless diagram at the root, where it ranks beside ungrouped nodes.
+Adding a title to such a root can move hand-placed shapes inside it, while
+coordinates outside the group stay put. Give the diagram an explicit `box` to
+keep its contents out of automatic group placement. Preparation
 measures its nodes, edges, child clusters and preplaced containers before placing it
 among its parent's nodes and other clusters;
 boxed nested diagrams keep their explicit placement. Unspecified directions inherit
@@ -1724,13 +1755,27 @@ An edge's `in` must be exactly that least common diagram, or admission returns
 Preparation indexes children once and caches group depths for bottom-up placement;
 content unions retain identifier order and ranked members retain handle order.
 
+An untitled, unboxed root still fits its own layout independently. Before routing
+cross-group edges, preparation checks its nodes and nested titled frames against
+ungrouped nodes at rest. Faded-out boxes and frames still reserve their space.
+Empty space inside an unframed group is free. On overlap the new ungrouped nodes
+move together, to the right on a wide overlay or below the occupied rows. If the
+ungrouped node was there first, the root's new members move instead, to the left
+when space permits. A new nested group moves with its contents. This placement
+does not move earlier nodes, but a later glide to keep a new box in view can.
+It clears the occupied span rather than finding the nearest gap, and does not
+avoid loose tables, text or shapes. Replay follows the same rule, even if a
+later removal hides the original overlap.
+On a very tall inline drawing, separating groups can push a later step past
+the 20,000-unit coordinate limit, so the step or a saved drawing containing
+it is refused rather than crashing on reopen.
+
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
 budget. Incremental additions keep earlier node rectangles and cluster placements
 stable; a cluster can grow into its siblings or off-screen on a later step because
 it neither moves nor glides to bring new contents into view. Moving siblings would
 also require rebuilding their cached edge anchors and cross-object references.
-Groups have no frame or label in the plain diagram vocabulary.
 New text, shapes, lines, paths, highlights and callouts inside a cluster contribute
 to its ranked size in a step that places the cluster or adds a node to it, when all
 their anchors are absolute or refer to placed objects strictly inside its subtree.
@@ -1743,8 +1788,14 @@ placement. References to the cluster itself, its ancestors, siblings or outside
 objects are also drawn late, so they do not contribute to its ranked size. Keep
 cached cross-group anchors until a motion-owned reflow policy can replace them.
 Changed objects retain the later-growth behavior above.
-Private Mermaid group titles reserve the band described above before parent ranking;
-their text belongs to the group handle, not a synthetic child.
+Plain titles and private Mermaid group titles reserve the same band before parent
+ranking. In an explicit `box`, placement makes room for the band above the nodes.
+Adding a node later recomputes the frame from the contents, not the old frame.
+
+Stored steps are JSON. A missing `diagram.title` reads as none and stays omitted
+on write, so untitled diagrams keep their old representation. Older builds reject
+a present `title` as an unknown field; on recovery they skip and clear that scene.
+Neither the layout version nor the drawing record version changes.
 
 RL and BT mirror the initial rank coordinates along the inherited right/down axis.
 A nested group that declares its own direction replaces both the axis and its reversal;
@@ -1770,7 +1821,14 @@ outside the scene cap. Empty input, singleton placement, deterministic exact-cap
 and those failure boundaries have additional tests.
 Outside that pure port, labels wrap at 180 pixels and nodes reserve 24 horizontal and 20
 vertical pixels around their text, with an 80-by-40 minimum. Circles use the larger
-dimension; diamonds enlarge to contain the text rectangle. The minimum 72-pixel rank
+dimension. Diamonds fit the padded text corners inside a minimum-area outline
+with an 80-pixel floor on each axis and a width at most 2.2 times the height.
+At the same centre, each side can extend past the text-fitting square by at
+most the same-rank gap less four pixels for outlines. A wider label needing
+more room grows taller without changing how text wraps.
+This is measured node geometry, not a change to authored shapes or diagram boxes.
+Recovery lays out saved nodes with the current sizing rule; it does not store
+their old measured dimensions. The minimum 72-pixel rank
 gap widens once per group for its longest along-flow edge label plus 24 pixels. This
 can spread unrelated rank pairs; per-pair gaps wait for a render showing the need.
 Quadratic routes follow the inherited flow axis. A narrow visible-link pass offsets
@@ -1817,7 +1875,7 @@ OutOfRange under peak scale, rotation, translation or motion; upgrade to the
 validator's peak envelope if a real scene hits this limit.
 The node-only fit can leave top-arc chips above the host margin and long self-loop
 labels past the inline host's right edge.
-Every edge whose endpoints still exist is recomputed, even after its last labelled
+Every edge whose endpoints still exist is recomputed, even after its last parallel
 partner is removed, so a formerly bowed singleton straightens. Its prepared flow
 axis is retained beside its endpoint anchors rather than read again from the host
 default. The Presenter keeps the canvas geometry and diagram flow fixed; a changed
@@ -1869,34 +1927,55 @@ placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
 
-After the label pass, check unlabelled strokes against unrelated node bounds in
-resting world space, including across groups. A blocked stroke can shift its
+After the label pass settles ports, check strokes against unrelated node bounds
+in resting world space, including labelled strokes and links across groups. A blocked stroke can shift its
 quadratic control point without moving either port. Each of the 16 drawn segments
 contributes a blocked interval of offsets for each node it can reach along that
-axis. Check the nearest clear offset on either side, on the stroke's dominant
+axis. Links sharing an unordered pair of endpoints also reserve one another's
+stroke midpoints across the chord, even without labels. A late offset can
+separate plain links or take a labelled stroke around a node without moving onto
+its partner's lane. This leaves the measured group frames and ports alone.
+When links in a pair were added in different steps, the late pass places the
+earlier link first; a later link cannot displace it by reserving a provisional
+lane. Links added in the same step keep wire-id order. Adding a second arrow can
+still move the first if the initial bow or the diagram's geometry changes.
+Check the nearest clear offset on either side, on the stroke's dominant
 axis first and then the other axis. Aligned sibling links keep their one-rank-gap
-limit in the edge's space; unaligned and cross-group links get three minimum rank
-gaps in world space. A skipped-rank sibling bow that still intersects a node is
+limit from the original chord, even if moving to the other side is a larger
+shift. Unaligned and cross-group links get three minimum rank gaps in world
+space. A skipped-rank sibling bow that still intersects a node is
 retried from the ordinary stroke, so either side can use the full gap. Only commit
 a route with clear heads and valid bounds; late paths don't change the already
-ranked group frames. Keep the ordinary stroke when a retry cannot clear it or the
-final motion envelope rejects the retry; other late detours roll back to their
-previous stroke. Labelled strokes,
-group frames, title bands, and crossings that only appear during animation
-are outside this pass.
+ranked group frames. Place chips on changed strokes using the same samples and
+spacing, with chips on untouched strokes already reserved. If the bounded search
+finds no clear separate lane, it retries with only node obstacles: a clear route
+can share a lane rather than run through a node. If the final motion
+envelope rejects late offsets, strokes and their original chip placements roll
+back together. This separates the centers of lanes, not shared ports, and does
+not promise to avoid crossings along the entire path. Group frames, title bands,
+and crossings that only appear during animation are outside stroke clearance.
 
-An unrelated root mark without new 2D motion does not redo unlabelled arrow
+An unrelated root mark without new 2D motion does not redo arrow
 routing when the graph, its resting poses, and its contained items are unchanged.
-Preparation keeps the previous curves and the group frames measured before late
-detours; it still validates the new picture. A cut, changed routing input, or a
-labelled edge sends the drawing through the same routing and label passes as
-before. After validation, an edge whose final item is unchanged shares the old
+Preparation keeps the previous curves and chips and the group frames measured
+before late detours; it still validates the new picture. A cut, changed routing
+input, or new 2D motion sends the drawing through routing and label placement
+again. After validation, an edge whose final item is unchanged shares the old
 geometry instead of being sent as a replacement.
 
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
-then edge-label chips and text. This allocation-free iterator keeps a later edge
-from striking through an earlier edge's label. `Frame::items()` still exposes
-one object per handle for inspection, not the foreground paint sequence.
+then plated group titles and edge labels. An entering arrow keeps its stroke and
+ports, but a group's title and its surface plate paint above it. The frame keeps
+its usual place; the title uses the same handle, motion and bounds as before.
+Reopening a drawing does not move its objects. The allocation-free iterator
+also keeps a later edge from striking through an earlier edge's label.
+Like edge labels, group titles paint over shapes placed across them. The NativeShell
+renderer animates the outline and label ink but keeps the group-title and edge-label plates
+in their surface colour; both the plate and ink still fade with the item.
+Each group-title plate also uses fill vertices, so a dense drawing near the shared
+2,048-vertex limit can exceed that limit even if it fit without the plates.
+`Frame::items()` still exposes one object per handle for inspection, not the
+foreground paint sequence.
 At the 0.8 floor, default edge labels are 11.2px and subtitles 10.4px, not 12px.
 Routing beyond those two narrow bow cases remains after D1. The owner accepted floor clipping, later
 cluster overlap and frozen detached table grids for D1. Those limits are unchanged;
@@ -2492,9 +2571,9 @@ Recovery waits for a free worker slot under one unchanged two-second deadline fo
 a conservative margin over the measured core recovery fixtures (below 86 ms on the reference machine
 with fixed text measurement). Full cap recovery
 with real fonts remains a B9 measurement, not a claim made by the fixed-measurement fixture.
-A failed recovered scene is refused through `SceneFailed`, which the brain clears without
-treating it as a user clear, retaining its typed history and
-allowing successful scenes to install. If the whole batch misses its deadline, its pending
+A failed recovered scene is omitted and reported through `ClearScenes`. The brain appends a
+visibility clear without changing the conversation or any original drawing rows, and successful
+scenes still install. If the whole batch misses its deadline, its pending
 scenes clear and late answers cannot restore them. Stop clears incomplete recovery first,
 then cuts every known v1 scene at its activated bound. Cuts remain held until the data-pipe
 acknowledgement reaches the exact final committed revision. One new commit permits one new
@@ -2564,6 +2643,8 @@ connection is ending then anyway. Route B's real presenter replaces the refuser.
 
 ### Screen scenes in the shell
 
+The panel's dismissal availability and the picker's list read the same eligible targets from the
+presenter. The availability check stops at the first target; it does not build a list.
 Point dismissal can hide one screen mark by its original handle. The single screen watch owns the
 sorted mask, which allocates only on a user's dismissal and is bounded by the scene's lifetime
 step and mark caps. A replacement scene starts with an empty mask. Sampling and re-placement omit

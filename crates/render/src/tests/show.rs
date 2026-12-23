@@ -65,6 +65,10 @@ fn plate(card: CardRect) -> Card {
             rgb: 0x00_FF_FF,
             opacity: 0.92,
         },
+        line: Color {
+            rgb: 0x00_FF_FF,
+            opacity: 0.35,
+        },
     }
 }
 

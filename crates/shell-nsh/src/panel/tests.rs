@@ -7,6 +7,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Row, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
+use nsh_core::desktop::{WindowPlacement, WindowState};
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
@@ -495,6 +496,136 @@ fn a_confirmed_delete_hands_the_focus_to_the_tasks_tab() {
     assert_eq!(focused.last(), Some(&tasks));
 }
 
+#[test]
+fn an_overflowing_task_delete_question_has_a_keyboard_reading_stop() {
+    let (mut core, mut items) = mount_desktop_question::<TaskOpenPanel>(2.25, 600.0);
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(turn(&mut core));
+    let delete = question_button(&items, "Delete…");
+    activate_tab(&mut core, delete);
+    items.extend(turn(&mut core));
+    let text = items_text(
+        &items,
+        &catalog().delete_body(kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME),
+    );
+    assert_readable_question(&mut core, &items, text);
+}
+
+#[test]
+fn clear_chat_adds_a_reading_stop_only_when_the_question_overflows() {
+    use kumochi_shell_core::strings::Text;
+
+    let words = catalog().get(Text::ClearChatOutside);
+    for (scale, height, overflows) in [(1.0, 600.0, false), (2.25, 360.0, true)] {
+        let (mut core, mut items) = mount_desktop_question::<OfferedPrivacy>(scale, height);
+        activate_tab(&mut core, labelled(&items, "Clear Kumo’s chat, Clear…"));
+        items.extend(turn(&mut core));
+        let tail = items_text(&items, &words);
+        if overflows {
+            assert_readable_question(&mut core, &items, tail);
+        } else {
+            let (scroll, content) = question_viewport(&items, tail);
+            assert_eq!(content.height, frame_of(&items, scroll).size.height);
+            assert!(!question_is_focusable(&items, scroll));
+        }
+    }
+}
+
+fn mount_desktop_question<C: Component<Props = ()>>(
+    scale: f32,
+    height: f32,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let extent = size(px(520.0), px(height));
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(scale);
+    core.set_environment(Environment {
+        font_scale: scale,
+        idiom: nsh_core::platform::Idiom::Desktop,
+        ..shown_at(Os::Windows, extent, 1.0)
+    });
+    core.mount_root(&Root::new::<C>(|| ()));
+    let items = turn(&mut core);
+    (core, items)
+}
+
+fn question_button(items: &[MountItem], label: &str) -> NodeId {
+    path_from_root(items, items_text(items, label))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item,
+                    MountItem::ViewProps { id, props }
+                        if id == node && props.accessibility.role == AccessibilityRole::Button
+                )
+            })
+        })
+        .unwrap_or_else(|| panic!("{label} is a button"))
+}
+
+fn question_viewport(items: &[MountItem], text: NodeId) -> (NodeId, Size<Points>) {
+    path_from_root(items, text)
+        .into_iter()
+        .rev()
+        .find_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == node => Some((node, *size)),
+                _ => None,
+            })
+        })
+        .expect("the question body has a scroll")
+}
+
+fn question_is_focusable(items: &[MountItem], scroll: NodeId) -> bool {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == scroll => Some(props.focus_stop(false)),
+            _ => None,
+        })
+        .expect("the question has native props")
+}
+
+fn assert_readable_question(core: &mut Core<TextEngine>, items: &[MountItem], text: NodeId) {
+    use nsh_core::{platform::InputModality, tailwind::state::FOCUSED};
+
+    let (scroll, content) = question_viewport(items, text);
+    let clip = frame_of(items, scroll);
+    let end = content.height - clip.size.height;
+    assert!(end > px(0.0) && frame_of(items, text).bottom() > clip.bottom());
+    assert!(
+        question_is_focusable(items, scroll),
+        "overflowing question text needs a keyboard reading stop",
+    );
+    let cancel = question_button(items, "Cancel");
+    assert_eq!(
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        }),
+        Some(cancel),
+        "the Cancel button still takes initial focus"
+    );
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(scroll, FOCUSED);
+    let focused = turn(core);
+    assert!(focused.iter().any(|item| matches!(item,
+        MountItem::ViewStyle { id, style } if *id == scroll && style.outline.is_visible()
+    )));
+    core.set_scroll_offset(scroll, point(px(0.0), end), 0);
+    let paragraph = core.measure(text).expect("the text stays mounted");
+    assert!(paragraph.page.y + paragraph.frame.size.height <= clip.bottom() + px(0.5));
+    assert_eq!(
+        core.measure(cancel).expect("Cancel stays mounted").page.y,
+        frame_of(items, cancel).top()
+    );
+}
+
 /// An active panel on Chat whose one message `ChatGPT` turned down for a lapsed sign-in.
 #[cfg(windows)]
 struct FailedChatPanel;
@@ -602,8 +733,60 @@ pub(super) fn mount<C: Component<Props = ()>>() -> (Core<TextEngine>, Vec<MountI
     mount_on::<C>(Os::Windows)
 }
 
+/// Mounts at text size `scale`, right to left when `rtl`, as a platform sets both.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the layout's direction, as the platform gives it"
+)]
+pub(super) fn mount_scaled<C: Component<Props = ()>>(
+    scale: f32,
+    rtl: bool,
+) -> (Core<TextEngine>, Vec<MountItem>) {
+    let extent = size(px(520.0), px(600.0));
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(scale);
+    core.set_environment(Environment {
+        window: extent,
+        font_scale: scale,
+        rtl,
+        ..Environment::default()
+    });
+    core.mount_root(&Root::new::<C>(|| ()));
+    let items = core.commit().expect("mounted panel").items;
+    (core, items)
+}
+
+/// Where `id` sits in the root: its frame moved by every parent's origin.
+pub(super) fn frame_of(items: &[MountItem], id: NodeId) -> nsh_core::Bounds<Points> {
+    let mut frames = path_from_root(items, id).into_iter().filter_map(|node| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == node => Some(*frame),
+            _ => None,
+        })
+    });
+    let first = frames.next().expect("laid out");
+    frames.fold(first, |outer, mut frame| {
+        frame.origin.x.0 += outer.origin.x.0;
+        frame.origin.y.0 += outer.origin.y.0;
+        frame
+    })
+}
+
 fn mount_on<C: Component<Props = ()>>(os: Os) -> (Core<TextEngine>, Vec<MountItem>) {
     mount_at::<C>(os, size(px(520.0), px(600.0)), 1.0)
+}
+
+/// What a platform says of a window with `extent` of content.
+fn shown_at(os: Os, extent: Size<Points>, pixel_ratio: f32) -> Environment {
+    let bounds = nsh_core::Bounds::new(point(px(0.0), px(0.0)), extent);
+    Environment {
+        os,
+        pixel_ratio,
+        window: extent,
+        window_state: Some(WindowState::new(bounds, WindowPlacement::default())),
+        ..Environment::default()
+    }
 }
 
 fn mount_at<C: Component<Props = ()>>(
@@ -613,11 +796,7 @@ fn mount_at<C: Component<Props = ()>>(
 ) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), extent);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
-    core.set_environment(Environment {
-        os,
-        pixel_ratio,
-        ..Environment::default()
-    });
+    core.set_environment(shown_at(os, extent, pixel_ratio));
     core.mount_root(&Root::new::<C>(|| ()));
     let items = core.commit().expect("mounted panel").items;
     (core, items)
@@ -1375,7 +1554,7 @@ fn the_panel_root_only_dismisses_on_plain_unconsumed_escape() {
     ));
 }
 
-fn tab_node(items: &[MountItem], label: &str) -> NodeId {
+pub(super) fn tab_node(items: &[MountItem], label: &str) -> NodeId {
     items
         .iter()
         .rev()
@@ -1429,12 +1608,125 @@ fn click_tab(core: &mut Core<TextEngine>, items: &[MountItem], name: &str) {
     ));
 }
 
-fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
+pub(super) fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
     assert!(core.component_event(
         id,
         EventKind::Press,
         &EventPayload::Press(PressEvent::default())
     ));
+}
+
+#[test]
+fn settings_sidebar_reveals_each_section_at_large_text() {
+    use nsh_core::{platform::InputModality, tailwind::state::FOCUSED};
+
+    let extent = size(px(520.0), px(480.0));
+    let mut core = Core::new(TextEngine::default(), extent);
+    core.set_content_culling(true);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(2.25);
+    core.set_environment(Environment {
+        font_scale: 2.25,
+        ..shown_at(Os::Windows, extent, 1.0)
+    });
+    core.mount_root(&Root::new::<MountedPanel<true>>(|| ()));
+    let mut items = turn(&mut core);
+    activate_tab(&mut core, tab_node(&items, "Settings"));
+    items.extend(turn(&mut core));
+    let scroll = path_from_root(&items, tab_node(&items, "General"))
+        .into_iter()
+        .find_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == node => {
+                    Some((node, size.height - frame_of(&items, node).size.height))
+                }
+                _ => None,
+            })
+        });
+    let panel = nsh_core::Bounds::new(point(px(0.0), px(0.0)), extent);
+    let ring = px(2.0 * kumochi_shell_core::button::RING);
+    for name in [
+        "General",
+        "Appearance",
+        "Connections",
+        "Models",
+        "Voice",
+        "Shortcut",
+        "Privacy",
+        "About",
+    ] {
+        let tab = tab_node(&items, name);
+        let target = reveal_settings_tab(&mut core, scroll, panel, tab, px(0.0), name, ring);
+        assert!(core.component_event(
+            tab,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                page_position: target.center(),
+                clicks: 1,
+                ..Default::default()
+            })
+        ));
+        items.extend(turn(&mut core));
+        let selected = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == tab => Some(props),
+                _ => None,
+            })
+            .expect("the selected tab stays mounted");
+        assert!(selected.accessibility.state.selected && selected.focus_stop(true));
+        core.set_input_modality(InputModality::Keyboard);
+        core.set_states(tab, FOCUSED);
+        items.extend(turn(&mut core));
+        assert_eq!(
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == tab =>
+                    Some(style.outline.is_visible()),
+                _ => None,
+            }),
+            Some(true),
+            "{name} draws the keyboard focus ring"
+        );
+        for from in [px(0.0), scroll.map_or(px(0.0), |(_, end)| end)] {
+            reveal_settings_tab(&mut core, scroll, panel, tab, from, name, ring);
+        }
+        core.set_states(tab, 0);
+        items.extend(next_frame(&mut core));
+    }
+}
+
+fn reveal_settings_tab(
+    core: &mut Core<TextEngine>,
+    scroll: Option<(NodeId, Points)>,
+    panel: nsh_core::Bounds<Points>,
+    tab: NodeId,
+    offset: Points,
+    name: &str,
+    ring: Points,
+) -> nsh_core::Bounds<Points> {
+    let bounds = |core: &Core<TextEngine>, node| {
+        let m = core.measure(node).expect("the mounted tab has a frame");
+        nsh_core::Bounds::new(m.page, m.frame.size)
+    };
+    let mut clip = panel;
+    if let Some((id, end)) = scroll {
+        clip = bounds(core, id);
+        core.set_scroll_offset(id, point(px(0.0), offset), 0);
+        let target = bounds(core, tab);
+        let delta = nsh_core::scroll::reveal_focus_delta(
+            target.top() - clip.top(),
+            target.bottom() - clip.top(),
+            clip.size.height,
+        );
+        core.set_scroll_offset(id, point(px(0.0), (offset + delta).clamp(px(0.0), end)), 0);
+    }
+    let target = bounds(core, tab);
+    assert!(
+        target.top() - ring >= clip.top() && target.bottom() + ring <= clip.bottom(),
+        "{name} and its focus ring must fit the visible clip; tab {target:?}, clip {clip:?}",
+    );
+    target
 }
 
 #[test]
@@ -2004,6 +2296,7 @@ fn a_short_docked_panel_contains_the_offline_drafts_editing_viewport() {
     ] {
         if extent != short {
             core.set_viewport(extent);
+            core.set_environment(shown_at(Os::Windows, extent, scale));
             items.extend(core.commit().expect("the panel grew").items);
         }
         let content = items

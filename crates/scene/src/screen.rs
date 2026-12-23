@@ -51,11 +51,19 @@ pub const LEADER_STROKE: f32 = 1.0;
 /// A label's inner padding, in logical pixels [placeholder].
 pub const LABEL_PAD: [f32; 2] = [8.0, 5.0];
 
-fn hidden_screen_label_char(ch: char) -> bool {
-    // Unicode 17.0.0: keep Variation_Selector (PropList.txt) out of the
-    // Default_Ignorable_Code_Point ranges (DerivedCoreProperties.txt).
-    if matches!(ch, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
-    {
+/// Whether `ch` only picks the form of the character before it: Unicode 17.0.0's
+/// `Variation_Selector` (PropList.txt).
+#[must_use]
+pub fn variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Whether `ch` is one a screen label can't hold because it draws nothing.
+#[must_use]
+pub fn hidden_screen_label_char(ch: char) -> bool {
+    // Unicode 17.0.0: keep variation selectors out of the Default_Ignorable_Code_Point ranges
+    // (DerivedCoreProperties.txt).
+    if variation_selector(ch) {
         return false;
     }
     ch.is_control()
@@ -181,26 +189,16 @@ pub fn admit(step: &Step, size: [f32; 2], mut seen: ScreenSeen) -> Result<(), St
     Ok(())
 }
 
-/// Checks the style fields a newly authored Screen step leaves to Kumochi.
-/// Use at model ingress, not in shared admission or replay.
-///
-/// # Errors
-/// Returns `Unsupported` at the first populated designer-owned field on a screen mark.
-pub fn check_authored_style(step: &Step) -> Result<(), StepError> {
-    for (index, op) in step.put.iter().enumerate() {
-        let field = match op {
-            Op::Highlight(mark) if mark.pad.is_some() => "pad",
-            Op::Highlight(mark) if mark.opacity.is_some() => "opacity",
-            Op::Callout(label) if label.opacity.is_some() => "opacity",
-            _ => continue,
-        };
-        return Err(StepError::in_step(
-            &step.id,
-            FieldPath::default().field("put").index(index).field(field),
-            ErrorCode::Unsupported,
-        ));
+/// Drops the style a new Screen step leaves to Kumochi: a highlight's `pad` and `opacity`, and a
+/// callout's `opacity`. Use on a model's step before admission, not in shared admission or replay.
+pub fn drop_authored_style(step: &mut Step) {
+    for index in 0..step.put.len() {
+        match step.put.get_mut(index) {
+            Some(Op::Highlight(mark)) => (mark.pad, mark.opacity) = (None, None),
+            Some(Op::Callout(label)) => label.opacity = None,
+            _ => {}
+        }
     }
-    Ok(())
 }
 
 /// Stamps a model's screen header with the picture's pixel size and the display it shows.

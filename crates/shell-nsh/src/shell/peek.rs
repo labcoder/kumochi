@@ -12,11 +12,13 @@ use kumochi_shell_core::presence::wanted::{
     PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
 
+use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
 use super::{
     Next, Owed, Request, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent,
 };
 use crate::platform::erase::Page;
+use crate::ui::kumo::pull_body;
 
 /// The ask that shows the window at `landing`, inside the shortcut's lease when one is live.
 fn window_ask(
@@ -191,6 +193,22 @@ impl DockGeometry {
         shown.position = position;
         shown.preview = preview;
         Some(shown)
+    }
+
+    /// The shapes that take input. Kumo is one only where he can be pulled.
+    pub(crate) fn input_shapes(self) -> Shapes {
+        if PULL_ENABLED {
+            self.shapes.with_kumo_body(pull_body(self))
+        } else {
+            self.shapes
+        }
+    }
+
+    /// Whether Kumo, pulled off this open peek, is still off it once `new` is confirmed: the same
+    /// opening in the same place.
+    pub(crate) fn keeps_pull(self, new: Self) -> bool {
+        let site = |g: Self| (g.peek_opening, g.position, g.area, g.scale.to_bits());
+        new.peek_open() && site(self) == site(new)
     }
 
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
@@ -852,6 +870,25 @@ mod tests {
         assert_eq!(opening(open.confirmed_after(Some(closed))), Some(2));
         LAST_PEEK_OPENING.set(u64::MAX);
         assert_eq!(opening(open.confirmed_after(None)), None);
+    }
+
+    /// Mutations: compare the place alone; the opening alone.
+    #[test]
+    fn a_pull_goes_on_only_in_the_same_opening_at_the_same_place() {
+        let open = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 2560, 1392],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("a geometry");
+        let pulled = open.confirmed_after(None);
+        assert!(pulled.keeps_pull(open.confirmed_after(Some(pulled))));
+        assert!(!pulled.keeps_pull(open.confirmed_after(None)), "reopened");
+        let area = DockArea::from([0, 0, 2560, 1352]);
+        assert!(!pulled.keeps_pull(DockGeometry { area, ..pulled }));
+        let panel = Some(7);
+        assert!(!pulled.keeps_pull(DockGeometry { panel, ..pulled }));
     }
 
     #[test]

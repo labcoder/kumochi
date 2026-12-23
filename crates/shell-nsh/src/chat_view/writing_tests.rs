@@ -1,0 +1,788 @@
+use std::cell::RefCell;
+use std::time::Instant;
+
+use async_channel::{Receiver, Sender};
+use kumochi_protocol::message::{DataToShell, MAX_PAGE_BYTES, Phase, RunId, ThreadId};
+use nsh_core::element::{Component, NoEvent, Root, Scope, element_ref, spawn};
+use nsh_core::{
+    Core, EventKind, EventPayload, MountBatch, MountItem, NodeId, PayloadValue, Points,
+    Size as Bounds,
+};
+
+use super::super::{RowKey, names};
+use super::*;
+use crate::platform::TextEngine;
+use crate::platform::chat_view::Conversation;
+use crate::platform::counting;
+use crate::platform::shell::chat::Chat;
+
+#[test]
+fn every_split_keeps_unfinished_markdown_literal_and_fence_contents_together() {
+    for fragment in [
+        "**word",
+        "[link](https://example.",
+        "| A | B |\n|---|---|\n| 1 |",
+        "```rs\n\n# hi\n``",
+    ] {
+        let mut scan = Scan::default();
+        let source = format!("**Ready**\n\n{fragment}");
+        for end in 1..=source.len() {
+            let tail = scan.update(&source[..end], Selection::Free);
+            assert_eq!(tail.start, if end < 11 { 0 } else { 11 });
+        }
+        assert_eq!(&source[..scan.tail.start], "**Ready**\n\n");
+        assert_eq!(&source[scan.tail.start..], fragment);
+    }
+    let source = "````rust\n\n```\n# code\n```` extra\n````\nNext";
+    let mut scan = Scan::default();
+    for end in 1..=source.len() {
+        scan.update(&source[..end], Selection::Free);
+    }
+    assert_eq!(&source[scan.tail.start..], "Next");
+    for source in [
+        "```literal```\n\nNext",
+        "   ~~~rust\n\n# code\n   ~~~\nNext",
+    ] {
+        let mut scan = Scan::default();
+        for end in 1..=source.len() {
+            scan.update(&source[..end], Selection::Free);
+        }
+        assert_eq!(&source[scan.tail.start..], "Next");
+        assert!(scan.tail.kind == Kind::Prose);
+    }
+    for (line, expected) in [
+        ("###### Head", Kind::Heading(6)),
+        ("####### Head", Kind::Prose),
+        ("999999999) list", Kind::List),
+        ("1000000000) not a list", Kind::Prose),
+        ("    ```", Kind::Prose),
+        ("```", Kind::Code),
+        ("``", Kind::Prose),
+    ] {
+        assert!(Scan::default().update(line, Selection::Free).kind == expected);
+    }
+}
+
+#[test]
+fn list_continuations_stay_with_their_parent_across_blank_lines() {
+    for block in [
+        "1. Parent\n\n    - child **one**\n    - child two\n\n2. Next",
+        "- Item\n\n    More about **it**.\n\n- Next",
+        "1. Install:\n    ```sh\n    npm i\n\n    npm test\n    ```\n2. Run",
+        "1. Install:\n\t```sh\n\tnpm i\n\n\tnpm test\n\t```\n2. Run",
+        "1. a\n\n1. b\n\n1. c",
+        "I was born in\n1987. That was a good year.",
+        "Para\n- \nmore",
+        "One line\n```inline``` and more",
+        "    first\n\n    second",
+    ] {
+        let mut scan = Scan::default();
+        let source = format!("{block}\n\nFollowing");
+        let mut pieces = Vec::new();
+        let mut from = 0;
+        for end in 1..=source.len() {
+            let tail = scan.update(&source[..end], Selection::Free);
+            if tail.start > from {
+                pieces.extend(answer::read(&source[from..tail.start]).blocks);
+                from = tail.start;
+            }
+        }
+        assert_eq!(pieces, answer::read(block).blocks, "{block}");
+        assert_eq!(&source[from..], "Following");
+    }
+}
+
+#[test]
+fn selection_defers_the_handoff_but_not_retirement() {
+    let mut scan = Scan::default();
+    let old = scan.update("A **word", Selection::Free);
+    let new = "A **word**\n\nNext";
+    assert!(scan.update(new, Selection::Held) == old);
+    assert_eq!(scan.tail.start, 0);
+    assert_eq!(&new[scan.update(new, Selection::Free).start..], "Next");
+    assert_eq!(scan.update("", Selection::Held).start, 0);
+    assert_eq!(scan.seen, 0);
+}
+
+#[derive(Clone, Copy)]
+enum Arm {
+    Plain,
+    Live,
+    Whole,
+}
+
+const RUN: RunId = RunId(7);
+const THREAD: ThreadId = ThreadId(2);
+
+thread_local! {
+    static ROW: RefCell<Option<(Arm, Chat, Receiver<()>)>> = const { RefCell::new(None) };
+}
+
+struct RowView;
+
+impl Component for RowView {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (arm, chat, changed) = ROW.take().expect("mounted row");
+        let reading = chat.reading_life().expect("open conversation");
+        let c = Conversation::new(chat);
+        let live = LiveText {
+            c,
+            life: reading,
+            run: RUN,
+            part: 0,
+        };
+        let key = RowKey::Answer(RUN);
+        spawn(async move {
+            while changed.recv().await.is_ok() {
+                c.publish();
+            }
+        });
+        let focus = signal(0);
+        let current = computed(|| false);
+        let strings = c.strings.get();
+        let name = names(
+            &strings,
+            "Kumo".into(),
+            Some(live),
+            None,
+            None,
+            focus,
+            current,
+        );
+        let row = match arm {
+            Arm::Plain => Tail::default()
+                .text(live)
+                .accessible(true)
+                .label(name)
+                .into_element(),
+            Arm::Live => show(live, name, focus, current, element_ref()),
+            Arm::Whole => {
+                let doc = computed(move || {
+                    c.live.get();
+                    live.with_part(answer::read)
+                });
+                let pictures = signal(std::collections::BTreeMap::new());
+                answer::rich(doc, &strings, c, key, pictures, |_| {}).into_element()
+            }
+        };
+        view().w_full().child(row)
+    }
+}
+
+struct Mounted {
+    core: Core<TextEngine>,
+    chat: Chat,
+    changed: Sender<()>,
+    selection: Option<NodeId>,
+}
+
+impl Mounted {
+    fn new(arm: Arm) -> Self {
+        Self::mount(arm).0
+    }
+
+    fn mount(arm: Arm) -> (Self, MountBatch) {
+        let chat = Chat::default();
+        chat.fixture_update(|threads, runs| {
+            runs.settings(THREAD);
+            threads.connected();
+            threads.show_for(Some(THREAD));
+            runs.apply_state(RUN, THREAD, Phase::Answering, None);
+        });
+        let (changed, rx) = async_channel::unbounded();
+        ROW.replace(Some((arm, chat.clone(), rx)));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Bounds::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("theme"));
+        core.mount_root(&Root::new::<RowView>(|| ()));
+        core.run_component_tasks();
+        let mount = core.commit().expect("mount");
+        let selection = mount.items.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if props.selectable_view => Some(*id),
+            _ => None,
+        });
+        (
+            Self {
+                core,
+                chat,
+                changed,
+                selection,
+            },
+            mount,
+        )
+    }
+
+    fn select(&mut self, text: &str) {
+        assert!(self.core.component_event(
+            self.selection.expect("the row is selectable"),
+            EventKind::SelectionChange,
+            &EventPayload::Map(vec![("text", PayloadValue::Str(text.to_owned()))])
+        ));
+    }
+
+    fn frame(&mut self, delta: &str) -> MountBatch {
+        self.chat.fixture_update(|_, runs| {
+            let mut from = 0;
+            for part in 1..=3 {
+                let end = delta.floor_char_boundary(delta.len() * part / 3);
+                if from == end {
+                    continue;
+                }
+                runs.apply_data(
+                    DataToShell::AssistantText {
+                        run: RUN,
+                        delta: delta[from..end].into(),
+                    },
+                    1,
+                );
+                from = end;
+            }
+        });
+        self.changed.try_send(()).expect("publish");
+        self.core.run_component_tasks();
+        self.core.commit().expect("changed frame")
+    }
+}
+
+fn words(batch: &MountBatch) -> impl Iterator<Item = (NodeId, &str)> {
+    batch.items.iter().filter_map(|item| match item {
+        MountItem::Text { id, text, .. } => Some((*id, text.text.as_str())),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_writing_row_owns_one_name_before_and_after_a_split() {
+    let (mut m, mount) = Mounted::mount(Arm::Live);
+    let owner = m.selection.unwrap();
+    assert!(mount.items.iter().any(|item| matches!(item,
+        MountItem::ViewProps { id, props } if *id == owner &&
+            props.accessibility.accessible == Some(true) &&
+            props.accessibility.role == AccessibilityRole::Text
+    )));
+    let mut hidden = false;
+    for batch in [
+        mount,
+        m.frame("First"),
+        m.frame("\n\nNext"),
+        m.frame(" word"),
+    ] {
+        for item in &batch.items {
+            if let MountItem::ViewProps { props, .. } = item
+                && props
+                    .native_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("nsh:append:"))
+            {
+                hidden = props.accessibility.hidden;
+            }
+            assert!(!matches!(item, MountItem::AccessibilityLabel { id, .. } if *id == owner));
+        }
+        assert!(hidden, "the changing text must not announce every append");
+    }
+    assert!(
+        m.core
+            .component_event(owner, EventKind::Focus, &EventPayload::None)
+    );
+    let focused = m.core.commit().expect("focus refreshes the name");
+    assert!(focused.items.iter().any(|item| matches!(item,
+        MountItem::AccessibilityLabel { id, label: Some(label) } if *id == owner &&
+            label.ends_with("First\n\nNext word")
+    )));
+}
+
+#[test]
+fn heading_spacing_matches_the_finished_answer_across_deliveries() {
+    let top = |m: &Mounted, batch: &MountBatch| {
+        let id = words(batch)
+            .find(|(_, text)| text.starts_with("Target"))
+            .unwrap()
+            .0;
+        m.core.measure(id).unwrap().page.y
+    };
+    for previous in ["Paragraph", "# Earlier"] {
+        for marker in ["#", "##", "###", "####", "#####", "######"] {
+            let prefix = format!("{previous}\n\n");
+            let heading = format!("{marker} Target");
+            let mut whole = Mounted::new(Arm::Whole);
+            let finished = whole.frame(&format!("{prefix}{heading}\n\nNext"));
+            let expected = top(&whole, &finished);
+            let mut live = Mounted::new(Arm::Live);
+            live.frame(&prefix);
+            let open = live.frame(&heading);
+            assert_eq!(top(&live, &open), expected, "{previous} then {marker}");
+            let closed = live.frame("\n\nNext");
+            assert_eq!(top(&live, &closed), expected, "{previous} then {marker}");
+        }
+    }
+}
+
+#[test]
+fn a_completed_paragraph_stays_mounted_above_the_one_that_changes() {
+    let mut m = Mounted::new(Arm::Live);
+    let first = m.frame("**One**\n\nTwo **");
+    let id = words(&first)
+        .find(|(_, s)| *s == "One")
+        .expect("formatted word")
+        .0;
+    assert!(words(&first).any(|(_, s)| s == "Two **\u{fffc}"));
+    let top = m.core.measure(id).expect("prefix").page.y;
+    for (delta, expected) in [
+        ("words**", "Two **words**"),
+        ("\n\n# Head", "Head"),
+        ("\n- item", "• item"),
+        ("\n```rs\nlet n", "```rs\nlet n"),
+        (" = 2;", "```rs\nlet n = 2;"),
+    ] {
+        let next = m.frame(delta);
+        let updates = words(&next).collect::<Vec<_>>();
+        assert!(
+            updates
+                .iter()
+                .any(|(_, s)| s.strip_suffix('\u{fffc}') == Some(expected)),
+            "{updates:?}"
+        );
+        assert!(!updates.iter().any(|(node, _)| *node == id));
+        assert_eq!(m.core.measure(id).expect("same prefix").page.y, top);
+    }
+}
+
+#[test]
+fn a_later_reference_definition_does_not_rewrite_an_earlier_live_paragraph() {
+    let mut m = Mounted::new(Arm::Live);
+    let start = "Read [it][ref].\n\nNext";
+    let end = "\n\n[ref]: https://example.org\n\nFollowing";
+    let first = m.frame(start);
+    let id = words(&first)
+        .find(|(_, s)| *s == "Read [it][ref].")
+        .expect("unresolved link")
+        .0;
+    let next = m.frame(end);
+    assert!(!words(&next).any(|(node, s)| node == id || s == "Read it."));
+    assert!(m.core.measure(id).is_some());
+    assert!(
+        answer::read(&format!("{start}{end}"))
+            .plain_text()
+            .starts_with("Read it.")
+    );
+}
+
+#[test]
+fn an_open_heading_already_has_its_finished_type() {
+    let mut m = Mounted::new(Arm::Live);
+    let typography = |batch: MountBatch| {
+        batch
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                MountItem::Text { text, .. } if text.text.starts_with("Build notes") => {
+                    let style = text.spans[0].style;
+                    Some((style.font_size, style.line_height, style.font_weight))
+                }
+                _ => None,
+            })
+            .expect("heading")
+    };
+    let open = typography(m.frame("# Build notes"));
+    let closed = typography(m.frame("\n\nNext"));
+    assert_eq!(open, closed);
+    assert_eq!(open, (Points(27.0), Points(33.75), 600));
+}
+
+#[test]
+fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
+    let mut m = Mounted::new(Arm::Live);
+    let first = m.frame("Start\n\n- café");
+    let (id, _) = words(&first).find(|(_, s)| *s == "• café\u{fffc}").unwrap();
+    let pending = m.frame("\n-");
+    assert_eq!(
+        words(&pending).collect::<Vec<_>>(),
+        [(id, "• café\n\u{fffc}")]
+    );
+    let changed = m.frame("x");
+    assert_eq!(
+        words(&changed).collect::<Vec<_>>(),
+        [(id, "• café\n-x\u{fffc}")]
+    );
+    let pending = m.frame("\n-");
+    assert_eq!(
+        words(&pending).collect::<Vec<_>>(),
+        [(id, "• café\n-x\n\u{fffc}")]
+    );
+    let second = m.frame(" two");
+    let (closed, _) = words(&second)
+        .find(|(_, s)| s.contains("café") && s.contains("-x"))
+        .unwrap();
+    let (two, _) = words(&second).find(|(_, s)| *s == "• two\u{fffc}").unwrap();
+    assert_ne!(closed, two);
+    m.select("two");
+    let held = m.frame("\n- 三");
+    assert_eq!(
+        words(&held).collect::<Vec<_>>(),
+        [(two, "• two\n• 三\u{fffc}")]
+    );
+    m.select("");
+    let released = m.core.commit().expect("released");
+    let (closed, _) = words(&released).find(|(_, s)| *s == "two").unwrap();
+    let (three, _) = words(&released)
+        .find(|(_, s)| *s == "• 三\u{fffc}")
+        .unwrap();
+    assert_ne!(closed, three);
+    let next = m.frame("\n**strong**");
+    assert_eq!(
+        words(&next).collect::<Vec<_>>(),
+        [(three, "• 三\n**strong**\u{fffc}")]
+    );
+    let next = m.frame("\n\nNext");
+    assert!(words(&next).any(|(_, s)| s.contains("strong") && !s.contains("**")));
+    assert!(words(&next).any(|(_, s)| s == "Next\u{fffc}"));
+}
+
+#[test]
+fn a_loose_step_formats_only_after_its_sibling_starts() {
+    for indent in ["", "  "] {
+        let mut m = Mounted::new(Arm::Live);
+        let first = format!(
+            "{indent}9. **First**\n\n{indent}   - nested **child**\n\n{indent}   More **words**.\n\n{indent}   ```sh\n{indent}   cargo check\n\n{indent}   cargo test\n{indent}   ```"
+        );
+        let open = m.frame(&first);
+        assert!(words(&open).any(|(_, s)| s.contains("**First**") && s.ends_with('\u{fffc}')));
+        let pending = m.frame(&format!("\n\n{indent}1."));
+        assert!(!words(&pending).any(|(_, s)| s == "First"));
+        let next = m.frame(" **Second**");
+        let drawn = words(&next).map(|(_, s)| s).collect::<Vec<_>>();
+        for expected in ["9.", "First", "nested child", "More words."] {
+            assert!(drawn.contains(&expected), "{drawn:?}");
+        }
+        assert!(
+            drawn
+                .iter()
+                .any(|s| s.contains("cargo check\n\ncargo test"))
+        );
+        assert!(drawn.contains(&"10. **Second**\u{fffc}"));
+        let end = m.frame("\n\nFollowing");
+        assert!(words(&end).any(|(_, s)| s == "10."));
+        assert!(words(&end).any(|(_, s)| s == "Second"));
+        assert!(!words(&end).any(|(_, s)| s == "First"));
+    }
+}
+
+#[test]
+fn a_loose_list_keeps_its_count_across_batches_and_a_selection() {
+    let mut m = Mounted::new(Arm::Live);
+    m.frame("3. **First**");
+    m.select("First");
+    let held = m.frame("\n\n1. **Second**\n\n1. **Third**");
+    assert!(words(&held).any(|(_, s)| s.contains("**First**") && s.contains("**Third**")));
+    m.select("");
+    let released = m.core.commit().expect("released");
+    let drawn = words(&released).map(|(_, s)| s).collect::<Vec<_>>();
+    for expected in ["3.", "First", "4.", "Second", "5. **Third**\u{fffc}"] {
+        assert!(drawn.contains(&expected), "{drawn:?}");
+    }
+    let last = m.frame("\n\n1. Fourth\n\n1. Fifth\n\nFollowing");
+    let drawn = words(&last).map(|(_, s)| s).collect::<Vec<_>>();
+    for expected in [
+        "5.",
+        "Third",
+        "6.",
+        "Fourth",
+        "7.",
+        "Fifth",
+        "Following\u{fffc}",
+    ] {
+        assert!(drawn.contains(&expected), "{drawn:?}");
+    }
+}
+
+#[test]
+fn live_list_items_take_the_finished_vertical_space() {
+    for (first, rest) in [
+        ("- First\n- Second", "\n- Third"),
+        ("- First", "\n\n- Second\n\n- Third"),
+    ] {
+        let mut m = Mounted::new(Arm::Live);
+        m.frame(first);
+        let open = m.frame(rest);
+        assert!(words(&open).any(|(_, s)| s.ends_with("Third\u{fffc}")));
+        let list = m.core.measure(m.selection.unwrap()).unwrap();
+        let mut whole = Mounted::new(Arm::Whole);
+        let settled = whole.frame(&format!("{first}{rest}"));
+        let id = words(&settled).find(|(_, s)| *s == "Third").unwrap().0;
+        let done = whole.core.measure(id).unwrap();
+        assert_eq!(list.frame.size.height, done.page.y + done.frame.size.height);
+    }
+}
+
+#[test]
+fn loose_steps_keep_the_space_above_their_nested_lists() {
+    check_list_height(&[
+        "1. First\n   - child one\n   - child two",
+        "\n\n2. Second\n   - x",
+        "\n\n3. End",
+    ]);
+}
+
+#[test]
+fn only_a_blank_between_outer_blocks_spaces_later_steps_apart() {
+    for first in [
+        "- one\n  ```sh\n  a\n\n  b\n  ```",
+        "- one\n  - x\n\n  - y",
+        "- one\n\n  more",
+    ] {
+        check_list_height(&[first, "\n- two\n  - x", "\n- End"]);
+    }
+}
+
+#[test]
+fn wrapping_an_item_does_not_add_another_item_gap() {
+    for separator in ["\n", "\n\n"] {
+        for repeats in [11, 17] {
+            let words = "a word ".repeat(repeats);
+            let item = format!("- {words}end");
+            let next = format!("{separator}{item}");
+            check_list_height(&[
+                &item,
+                &next,
+                &next,
+                &next,
+                &format!("{separator}- {words}End"),
+            ]);
+        }
+    }
+}
+
+fn check_list_height(parts: &[&str]) {
+    let bottom = |m: &Mounted, batch: &MountBatch| {
+        let id = words(batch).find(|(_, s)| s.ends_with("End")).unwrap().0;
+        let end = m.core.measure(id).unwrap();
+        end.page.y + end.frame.size.height
+    };
+    let mut m = Mounted::new(Arm::Live);
+    for part in parts {
+        m.frame(part);
+    }
+    let open = m
+        .core
+        .measure(m.selection.unwrap())
+        .unwrap()
+        .frame
+        .size
+        .height;
+    let closed = m.frame("\n\nNext");
+    let mut whole = Mounted::new(Arm::Whole);
+    let settled = whole.frame(&parts.concat());
+    let expected = bottom(&whole, &settled);
+    assert_eq!(open, expected, "{parts:?}");
+    assert_eq!(bottom(&m, &closed), expected, "{parts:?}");
+}
+
+#[test]
+fn changing_the_marker_indent_does_not_restart_the_count() {
+    let mut m = Mounted::new(Arm::Live);
+    m.frame("1. First");
+    m.frame("\n\n  2. Second");
+    let next = m.frame("\n\n3. Third");
+    assert!(words(&next).any(|(_, s)| s == "3. Third\u{fffc}"));
+}
+
+#[test]
+fn copy_has_its_own_space_above_a_long_first_line() {
+    for scale in [1.0, 1.6] {
+        let mut m = Mounted::new(Arm::Whole);
+        m.core
+            .set_viewport(Bounds::new(Points(320.0), Points(480.0)));
+        m.core.set_font_scale(scale);
+        let batch = m.frame(&format!("```sh\ncargo test {}\n```", "long".repeat(30)));
+        let at = |start: &str| {
+            let id = words(&batch).find(|(_, s)| s.starts_with(start)).unwrap().0;
+            m.core.measure(id).unwrap()
+        };
+        let button = at("Copy");
+        let line = at("cargo test");
+        assert!(
+            button.page.y + button.frame.size.height <= line.page.y,
+            "{button:?} {line:?}"
+        );
+    }
+}
+
+#[test]
+fn selecting_the_open_paragraph_keeps_its_node_until_release() {
+    let mut m = Mounted::new(Arm::Live);
+    let first = m.frame("First\n\n**second");
+    let id = words(&first).find(|(_, s)| s.starts_with("**")).unwrap().0;
+    m.select("second");
+    let next = m.frame("**\n\nThird");
+    assert_eq!(
+        words(&next).collect::<Vec<_>>(),
+        [(id, "**second**\n\nThird\u{fffc}")]
+    );
+    m.select("");
+    let released = m.core.commit().expect("catch up after release");
+    assert!(words(&released).any(|(_, s)| s == "second"));
+    assert!(words(&released).any(|(_, s)| s == "Third\u{fffc}"));
+}
+
+fn sample(label: &str, arm: Arm, text: &str, start: usize) {
+    let mut mounted = Mounted::new(arm);
+    mounted.frame(&text[..start]);
+    let mut times = Vec::new();
+    let mut peak = 0;
+    let mut from = start;
+    for frame in 1..=144 {
+        let end = start + (text.len() - start) * frame / 144;
+        let requests = counting::made();
+        let now = Instant::now();
+        let batch = mounted.frame(&text[from..end]);
+        let elapsed = now.elapsed();
+        if frame > 24 {
+            peak = peak.max(counting::made() - requests);
+            times.push(elapsed);
+        }
+        let count = words(&batch)
+            .filter(|(_, s)| s.ends_with('\u{fffc}'))
+            .count();
+        if matches!(arm, Arm::Whole) {
+            assert!(words(&batch).any(|(_, s)| s.ends_with('x')));
+        } else {
+            assert_eq!(count, 1, "one changed tail in {label} frame {frame}");
+        }
+        from = end;
+    }
+    times.sort_unstable();
+    println!(
+        "{label}: p50 {:?} p95 {:?} max {:?}, peak {peak} allocations",
+        times[59], times[113], times[119]
+    );
+}
+
+fn handoff_height(markdown: &str) {
+    let mut m = Mounted::new(Arm::Live);
+    let open = m.frame(markdown);
+    let id = words(&open)
+        .find(|(_, s)| s.ends_with('\u{fffc}'))
+        .unwrap()
+        .0;
+    let before = m.core.measure(id).expect("open text").frame.size.height.0;
+    let settled = m.frame("\n\nNext");
+    let id = words(&settled)
+        .find(|(_, s)| s.starts_with("Measure"))
+        .unwrap()
+        .0;
+    let after = m
+        .core
+        .measure(id)
+        .expect("styled paragraph")
+        .frame
+        .size
+        .height
+        .0;
+    println!(
+        "{} bytes: open {before} pt, closed {after} pt, delta {} pt",
+        markdown.len(),
+        after - before
+    );
+}
+
+#[test]
+#[ignore = "native CPU benchmark: cargo test -p kumochi-shell-nsh --locked --profile bundle writing_frame_cost -- --ignored --nocapture --test-threads=1 (macOS: replace --profile bundle with --release)"]
+fn writing_frame_cost() {
+    for (label, unit, len) in [
+        (
+            "one paragraph",
+            "Some words without any hard breaks. ",
+            MAX_PAGE_BYTES,
+        ),
+        (
+            "paragraphs",
+            "A **formatted** paragraph with `code` and a [link](https://example.org).\n\n",
+            MAX_PAGE_BYTES,
+        ),
+        (
+            "list",
+            "- First **step** with a `command` to try.\n",
+            MAX_PAGE_BYTES,
+        ),
+        ("code 1k", "    let x = 42;\n", 2048),
+        ("code 8k", "    let x = 42;\n", 16_384),
+    ] {
+        let mut text = if label.starts_with("code") {
+            "```rust\n".to_owned()
+        } else {
+            String::new()
+        };
+        text.push_str(&unit.repeat(len.div_ceil(unit.len())));
+        text.truncate(len);
+        for (arm, name) in [(Arm::Plain, "before"), (Arm::Live, "after")] {
+            sample(&format!("{label} {name}"), arm, &text, len / 2);
+        }
+    }
+    let mut steps = String::from("1. **Check** the first step.");
+    let start = steps.len();
+    for step in 2..=12 {
+        steps.push_str("\n\n1. **Check** the next step with `cargo`.");
+        if step % 3 == 0 {
+            steps.push_str("\n\n    ```sh\n    cargo test\n    ```");
+        }
+    }
+    steps.push_str("\n\nDone.");
+    for (arm, label) in [
+        (Arm::Plain, "loose steps plain"),
+        (Arm::Live, "loose steps live"),
+    ] {
+        sample(label, arm, &steps, start);
+    }
+    let mut tight = String::from("- **Check** the first step.");
+    let start = tight.len();
+    tight.push_str(&"\n- **Check** the next step.".repeat(39));
+    tight.push_str("\n\nDone.");
+    sample("tight steps live", Arm::Live, &tight, start);
+    for len in [200, 500, 1_000, 4_000] {
+        let text = format!("**Already bold** {}", "x".repeat(len + 60));
+        for (arm, name) in [
+            (Arm::Live, "append"),
+            (Arm::Whole, "whole formatted paragraph"),
+        ] {
+            sample(
+                &format!("{name} near {len}"),
+                arm,
+                &text[..len + 60],
+                len - 84,
+            );
+        }
+    }
+    handoff_height("Measure **bold** and `code`.");
+    handoff_height(&format!(
+        "Measure {}[a link](https://example.org/long-url)",
+        "a word ".repeat(120)
+    ));
+    let code = format!("```rust\n{}```\n\n", "let x = 42;\n".repeat(2000));
+    let mixed = format!("{code}{}", "Following prose. ".repeat(320));
+    for (arm, name) in [(Arm::Plain, "before"), (Arm::Live, "after")] {
+        sample(
+            &format!("after closed code {name}"),
+            arm,
+            &mixed,
+            code.len(),
+        );
+    }
+    let mut first = Vec::new();
+    for _ in 0..20 {
+        let mut m = Mounted::new(Arm::Whole);
+        let now = Instant::now();
+        let batch = m.frame(&code);
+        first.push(now.elapsed());
+        assert!(words(&batch).any(|(_, s)| s.contains("let x = 42;")));
+    }
+    first.sort_unstable();
+    println!(
+        "first display of long finished code: p50 {:?} p95 {:?} max {:?}",
+        first[9], first[18], first[19]
+    );
+}

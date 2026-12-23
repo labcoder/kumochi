@@ -130,8 +130,9 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
             run: R,
             text: "exact recognized words".into(),
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         })
@@ -732,8 +733,9 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
                 run: R,
                 text: "words".into(),
                 screen: held,
-                local_default: crate::config::DefaultIntent::Other,
+                local_default: crate::config::DefaultIntent::Unknown,
                 local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             })
@@ -1576,8 +1578,9 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             run: NEXT,
             text: "second".into(),
             screen: Some(HeldScreen::Withdrawn),
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -1610,8 +1613,9 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             run: NEXT,
             text: "second".into(),
             screen: Some(HeldScreen::Unsent),
-            local_default: crate::config::DefaultIntent::Other,
+            local_default: crate::config::DefaultIntent::Unknown,
             local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -2086,6 +2090,7 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
         event: EventId(5),
         how: RepeatHow::TryAgain,
         working: None,
+        sent_on: None,
     })
     .unwrap();
     assert!(core.current_run().is_some());
@@ -2150,6 +2155,27 @@ fn a_typed_picture_lost_at_its_send_fails_the_run() {
     assert_eq!(core.current_run(), None);
 }
 
+/// Words sent with a picture for the model on this computer are only for it, so a switch to a cloud
+/// model that reaches the store first refuses them too. Mutation: give them to any model.
+#[test]
+fn a_local_pictures_words_are_only_for_the_local_model() {
+    use crate::coordinator::Audience;
+    for (kind, only) in [
+        (ConnectionKind::LocalChat, Audience::Local),
+        (ConnectionKind::ChatGpt, Audience::Any),
+    ] {
+        let mut core = ready_for("captured");
+        let mut picture = typed_picture(&core, Some(T));
+        picture.recipient.route.kind = kind;
+        let effects = core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+        let begun = effects.iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::BeginTurn { audience, .. }) => Some(audience),
+            _ => None,
+        });
+        assert_eq!(begun, Some(&only), "{kind:?}");
+    }
+}
+
 /// Typed turn 3's sealed picture on `thread`, read on `captured` as the store would.
 fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::TypedPicture {
     let key = super::super::TypedKey { epoch: 0, turn: 3 };
@@ -2166,6 +2192,7 @@ fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::
         screen: image(),
         recipient,
         picked: super::super::Picked::Screen,
+        sent_on: None,
     }
 }
 

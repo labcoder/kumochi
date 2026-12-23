@@ -1,7 +1,7 @@
 //! The Mac desktop as the presence reads it: Quartz's active displays, the primary display's
-//! visible frame and the pointer, mapped by [`Desktop`] onto physical pixels with one integer scale,
-//! and the watches on its changes, on which of this app's windows is key and on Reduce
-//! Transparency.
+//! visible frame and the pointer, mapped by [`Desktop`] onto physical pixels, each display at its
+//! own integer scale, and the watches on its changes, on which of this app's windows is key and
+//! on Reduce Transparency.
 
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -51,8 +51,8 @@ pub enum Unreadable {
 ///
 /// # Errors
 /// [`Unreadable`] for displays Quartz can't list, no screen, a primary screen `AppKit` hasn't
-/// caught up with, or an arrangement or visible frame that doesn't map onto physical pixels
-/// exactly.
+/// caught up with, or a primary display or visible frame that doesn't map onto physical pixels
+/// exactly. Another display that doesn't map, or sits at another scale, refuses nothing.
 pub fn primary_work_area(mtm: MainThreadMarker) -> Result<WorkArea, Unreadable> {
     let desktop = Desktop::map(&screens()?)?;
     // The first screen is the one with the menu bar, whose origin is Quartz's.
@@ -81,9 +81,8 @@ pub fn primary_work_area(mtm: MainThreadMarker) -> Result<WorkArea, Unreadable> 
     placed(&desktop, frame, visible, camera)
 }
 
-/// The primary display's work area and top edge on physical pixels, the desktop's one
-/// scale, and the primary display's height in points, which flips a frame back to `AppKit`'s
-/// bottom-left points; all from one read.
+/// The primary display's work area and top edge on physical pixels, its scale, and its height
+/// in points, which flips a frame back to `AppKit`'s bottom-left points; all from one read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkArea {
     pub area: DockArea,
@@ -142,8 +141,9 @@ impl DisplayWatch {
     }
 }
 
-/// Where the pointer is on the desktop's physical pixels, read now from Quartz, which asks for no
-/// permission; none on a desktop that doesn't map onto them exactly. Any thread.
+/// Where the pointer is on the desktop's physical pixels, on its own display's scale, read now
+/// from Quartz, which asks for no permission; none on a display that doesn't map onto them
+/// exactly, or while the primary doesn't. Any thread.
 #[must_use]
 pub fn cursor() -> Option<PhysicalPoint> {
     // shortcut: each read lists and maps the displays again, about 70 µs and a few allocations in
@@ -155,8 +155,8 @@ pub fn cursor() -> Option<PhysicalPoint> {
     desktop.physical([at.x, at.y]).map(|(_, point)| point)
 }
 
-/// The primary display's whole rectangle on physical pixels, at the origin, and the desktop's one
-/// scale, read now; none on a desktop that doesn't map onto them exactly. Any thread.
+/// The primary display's whole rectangle on physical pixels, at the origin, and its scale, read
+/// now; none while it doesn't map onto them exactly. Any thread.
 #[must_use]
 pub fn primary_display() -> Option<(PhysicalRect, u32)> {
     let desktop = Desktop::map(&screens().ok()?).ok()?;
@@ -308,7 +308,7 @@ fn rect(area: PhysicalRect) -> Option<[i32; 4]> {
 ///
 /// # Errors
 /// [`Unreadable::Displays`] when Quartz fails, or lists as many displays as it was asked for.
-fn screens() -> Result<Vec<Screen>, Unreadable> {
+pub(super) fn screens() -> Result<Vec<Screen>, Unreadable> {
     let mut ids = [0; MAX_DISPLAYS];
     let capacity = u32::try_from(MAX_DISPLAYS).unwrap_or(0);
     let mut count = 0_u32;
@@ -411,8 +411,10 @@ mod tests {
         }
     }
 
+    /// Whatever is attached: the primary reads at its own mode's size and scale, and the pointer
+    /// is on a pixel of a display the mapping kept.
     #[test]
-    fn the_live_pointer_and_primary_display_read_on_the_desktops_one_scale() {
+    fn the_live_pointer_and_primary_display_read_on_each_displays_own_scale() {
         let screens = screens().expect("Quartz lists the displays");
         if Desktop::map(&screens).is_err() {
             assert_eq!((primary_display(), cursor()), (None, None));
@@ -430,16 +432,11 @@ mod tests {
         );
         let pixel_width = f64::from(u32::try_from(origin.pixels[0]).expect("fits"));
         assert_eq!(f64::from(scale), pixel_width / origin.points[0]);
-        let points_scale = f64::from(scale);
-        let point = cursor().expect("the pointer is on a display");
-        let [x, y] = point.0.map(f64::from);
+        let point = cursor().expect("the pointer is on a display that maps");
+        let mapped = kumochi_protocol::geometry::quartz::displays(&screens);
         assert!(
-            screens.iter().any(|screen| {
-                let [left, top] = screen.origin.map(|side| side * points_scale);
-                let [width, height] = screen.points.map(|side| side * points_scale);
-                (left..left + width).contains(&x) && (top..top + height).contains(&y)
-            }),
-            "{screens:?}"
+            mapped.iter().any(|display| display.bounds.contains(point)),
+            "{screens:?} {mapped:?}"
         );
     }
 

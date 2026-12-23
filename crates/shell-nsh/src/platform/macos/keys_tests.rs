@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
@@ -16,10 +17,11 @@ use kumochi_shell_core::platform::macos::keys::{KeysRefused, MacKeys};
 use kumochi_shell_core::presence::role::{Capability, Reason, Role};
 use kumochi_shell_core::voice::gates::CutView;
 
-use super::{DOCK, Lost, Mac, arm, talk_pressed, watch_with};
+use super::{DOCK, Lost, Mac, arm, pull_escape, talk_pressed, watch_with};
 use crate::platform::Host;
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
 use crate::platform::shell::{HoldKey, KeyEffect, KeysLoss, NativeEvent};
+use crate::platform::shortcut::{ACTIVE, tests::Ratchet};
 
 /// Keys whose talk Esc is refused while `refuse` says so, and whose give-back is `trusted`.
 struct Fake {
@@ -57,7 +59,7 @@ impl ChordKeys for Fake {
 fn armed(link: LinkHandle, fake: Fake) -> (Rc<Hold<Fake>>, Deliver, Receiver<NativeEvent>) {
     let (route, told) = async_channel::unbounded();
     let hold = Rc::new(Hold::new(link, route, CutView::default(), || {}));
-    let deliver = arm(&hold, fake, |deliver, _| Ok(deliver)).expect("armed");
+    let (deliver, _) = arm(&hold, fake, |deliver, _| Ok(deliver)).expect("armed");
     (hold, deliver, told)
 }
 
@@ -170,6 +172,7 @@ fn a_refusal_tells_keys_lost_with_whether_a_grant_would_help_and_arms_nothing() 
 /// whatever the report says; leave `Keys` out of `REPORT`.
 #[test]
 fn the_mac_report_makes_the_tap_once_and_a_refusal_tells_keys_lost() {
+    let _ratchet = Ratchet::at(0, 0);
     let made = Rc::new(Cell::new(0));
     let watch = |keys| {
         let made = Rc::clone(&made);
@@ -219,6 +222,7 @@ fn a_hold_s_end_is_continuous_only_after_a_trusted_give_back() {
 /// Mutations: an empty `talk_pressed`; an empty `drop_keys`.
 #[test]
 fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
+    let _ratchet = Ratchet::at(0, 0);
     let link = ready();
     let (route, heard) = async_channel::unbounded();
     watch_with(
@@ -258,10 +262,69 @@ fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
     );
 }
 
+/// A claimed Esc fences a hold's tracked tail through the hold's own pull path, retires the
+/// shortcut lease and tells no plain Esc of its own. Mutation: send the ordinary plain Esc.
+#[test]
+fn a_claimed_escape_fences_the_tracked_tail_without_a_plain_escape() {
+    let _ratchet = Ratchet::at(0, 41);
+    let link = ready();
+    let (route, heard) = async_channel::unbounded();
+    watch_with(
+        link.clone(),
+        route,
+        CutView::default(),
+        Capability::Available,
+        |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+    );
+    link.track_input(GestureId(1));
+    pull_escape();
+    assert_eq!(ACTIVE.load(Ordering::SeqCst), 0, "the lease is retired");
+    assert!(!link.input_is(GestureId(1)), "the tracked tail is revoked");
+    let told = told(&heard);
+    assert!(
+        matches!(
+            told[..],
+            [NativeEvent::Hold {
+                key: HoldKey::End {
+                    gesture: GestureId(1),
+                    cancelled: true,
+                    continuous: false,
+                    pointer: None,
+                    ..
+                },
+                ..
+            }]
+        ),
+        "one cancelled end and no plain Esc"
+    );
+}
+
+/// With no armed tap, a claimed Esc is safe and still fences the hold it can see, and tells the
+/// router nothing: the tap is unwired, not ungranted, and plain Carbon Esc is independent of it.
+#[test]
+fn a_claimed_escape_without_an_armed_tap_still_fences_the_hold() {
+    let _ratchet = Ratchet::at(0, 41);
+    let link = ready();
+    let (route, heard) = async_channel::unbounded();
+    watch_with(
+        link.clone(),
+        route,
+        CutView::default(),
+        Capability::Unavailable(Reason::NoBackend),
+        |_, _| unreachable!("no tap is made"),
+    );
+    link.track_input(GestureId(1));
+    pull_escape();
+    assert_eq!(ACTIVE.load(Ordering::SeqCst), 41, "no shortcut was told");
+    assert!(!link.input_is(GestureId(1)), "the tracked tail is revoked");
+    assert!(matches!(told(&heard)[..], [NativeEvent::Hold { .. }]));
+}
+
 /// A loss the keys tell later, as a revoke at a tick does, reaches the pump as `KeysLost`, loses
 /// the hold and drops the keys. Mutation: an empty `lost` in `arm`.
 #[test]
 fn a_later_loss_tells_keys_lost_and_drops_the_keys() {
+    let _ratchet = Ratchet::at(0, 0);
     let (route, heard) = async_channel::unbounded();
     let later: Rc<RefCell<Option<Lost>>> = Rc::default();
     let kept = Rc::clone(&later);

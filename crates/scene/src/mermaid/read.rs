@@ -17,10 +17,21 @@ pub(super) enum Stroke {
 }
 
 /// One link as the source wrote it.
-pub(super) struct Link {
-    pub label: Option<Text>,
-    pub stroke: Stroke,
-    pub head: Head,
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) label: Option<Text>,
+    pub(super) stroke: Stroke,
+    pub(super) head: Head,
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Link")
+            .field("label", &self.label)
+            .field("stroke", &self.stroke)
+            .field("head", &self.head)
+            .finish()
+    }
 }
 
 /// Words Pele always reads as keywords, so they can't name a node.
@@ -423,6 +434,8 @@ mod tests {
         let flow = super::super::parse::parse(
             "flowchart LR\n \t%% ignored --> phantom;\nA --> B; B --> styled\nstyled --> C",
             10,
+            &|_| false,
+            &super::super::Links::new(),
         )
         .expect("indented comments, semicolons, newlines and a style-prefixed ID");
         let nodes: Vec<_> = flow.nodes.iter().map(|node| node.id).collect();

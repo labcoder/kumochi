@@ -19,8 +19,8 @@ use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
     ElementRef, FontWeight, Interactive, IntoElement, IntoReactive, Memo, Painter, ParentElement,
-    SharedString, Signal, Styled, TextUpdate, View, append_text, canvas, cleanup, color, computed,
-    effect, element_ref, px, relative, signal, text, view, when,
+    SharedString, Signal, Styled, TextUpdate, View, canvas, cleanup, color, computed, effect,
+    element_ref, px, relative, signal, text, view, when,
 };
 use nsh_core::geometry::{bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
@@ -30,9 +30,12 @@ use super::{Conversation, Input, IssueRow, List};
 use crate::platform::shortcut::keys_heard;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
-use crate::ui::text::body;
+use crate::ui::text::{body, tooltip};
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
+
+#[path = "writing.rs"]
+mod writing;
 
 /// The group a message's row makes, so its Copy shows under the pointer anywhere on the row.
 const MESSAGE: &str = "message";
@@ -88,6 +91,9 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         }
         (RowKey::Notice(Notice::TaskDeleted, _), _) => {
             centered(caption(strings.get(Text::ThreadDeleted)))
+        }
+        (RowKey::Notice(Notice::TurnsLeftOut, _), _) => {
+            centered(caption(strings.get(Text::ChatTurnsLeftOut)))
         }
         (RowKey::Notice(Notice::ModelChanged, _), _) => {
             let body = words(c, key);
@@ -202,20 +208,18 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 move |input| list.send(input),
             ))
             .into_element()
+    } else if let Some(live) = writing {
+        writing::show(live, name, focus, current, target)
     } else {
-        message_text(writing, body, name, focus, current, target, row)
+        message_text(body, name, current, target, row)
     };
-    // A settled answer spans the chat so its code and tables can; its prose keeps the reading width.
-    let settled_answer = !mine && writing.is_none();
-    let mut content = if settled_answer {
-        view().w_full()
-    } else if mine {
+    let mut content = if mine {
         view()
             .self_end()
             .items_end()
             .max_w(relative(answer::READING_WIDTH))
     } else {
-        view().self_start().max_w(relative(answer::READING_WIDTH))
+        view().w_full()
     }
     .gap(|| px(length(Size::GapCard, 6.0)))
     .child(bubble(row, current).child(words))
@@ -231,9 +235,6 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         },
         c,
     ));
-    if writing.is_some() {
-        content = content.w(relative(answer::READING_WIDTH));
-    }
     content = status_lines(content, list, &strings, (key, row), status, body);
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
         content = content.child(actions(&strings, body, assistant, current, row));
@@ -339,7 +340,9 @@ fn status_lines(
 
 /// A failed message's delivery line: its status, then the repeat its page offers, which reads
 /// Sending… and can't be pressed while it goes, so a press hands the focus to the message box as a
-/// send does. A refusal's reason shows beside it, or alone once the page no longer offers it.
+/// send does. A refusal's reason shows beside it, or alone once the page no longer offers it. A
+/// message written for the model on this computer shows the line that says so, and a press goes
+/// with the cloud model that line names.
 fn delivery_line(
     list: List,
     strings: &Strings,
@@ -388,17 +391,30 @@ fn delivery_line(
         |body| body.with_untracked(|(words, _)| strings.chat_message(&label, words)),
     );
     let visit = list.visit.get();
+    let c = list.conversation;
+    let asked = computed(move || mine.for_local.then(|| c.repeat_line(event)).flatten());
     line.child(
         compact(label, Kind::Link, move || sending || !list.active.get())
             .accessibility_label(move || Some(SharedString::from(name.clone())))
             .on_press(move || {
                 if !sending && list.accepts(visit) {
-                    list.send(Input::Repeat(event, how));
+                    let under = asked.get_untracked().map(|(_, to)| to);
+                    list.send(Input::Repeat(event, how, under));
                     list.field.focus();
                 }
             }),
     )
     .children(reason)
+    .child(when(
+        move || !sending && asked.with(Option::is_some),
+        move || {
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(caption(move || {
+                    SharedString::from(asked.get().map_or_else(String::new, |(line, _)| line))
+                }))
+        },
+    ))
 }
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
@@ -765,35 +781,13 @@ fn picture_mark(note: String, glyph: fn() -> Painter, current: Memo<bool>) -> Vi
         .label(note.clone())
         .focusable(move || current.get())
         .focus_visible(focus_ring)
-        // shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
-        .tooltip(
-            view()
-                .accessibility_elements_hidden(true)
-                .max_w(px(260.0))
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().popover)
-                .child(
-                    text(note)
-                        .text_size(|| px(length(Size::TextCaption, 12.0)))
-                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
-                        .text_color(|| theme().popover_foreground),
-                )
-                .into_element(),
-        )
+        .tooltip(tooltip(note))
         .child(canvas(glyph).size(px(14.0)))
 }
 
-/// The message's own text: the live answer while it writes as plain appended text, and the person's
-/// own words as they typed them. A settled answer is rich text instead.
 fn message_text(
-    writing: Option<LiveText>,
     body: Option<Memo<(SharedString, bool)>>,
     name: impl Fn() -> String + 'static,
-    focus: Signal<u64>,
     current: Memo<bool>,
     target: ElementRef,
     row: Row,
@@ -803,18 +797,7 @@ fn message_text(
         selected: current.get(),
         ..Default::default()
     };
-    let mut words = writing
-        .map_or_else(
-            || text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone()))),
-            |live| {
-                append_text(move |prior| {
-                    live.c.live.get();
-                    live.read(|shown| {
-                        stream_update(prior, shown.map_or("", |s| s.part(live.part).0))
-                    })
-                })
-            },
-        )
+    let mut words = text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone())))
         .element_ref(&target)
         .select_text()
         .accessible(true)
@@ -833,24 +816,17 @@ fn message_text(
             }
         });
     if row == Row::Kumo(Answer::Writing) {
-        if let Some(LiveText {
-            life: (epoch, thread),
-            run,
-            ..
-        }) = writing
-        {
-            words = words.native_id(&format!("nsh:append:{epoch}:{}:{}", thread.0, run.0));
-            words = words.on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)));
-        }
-        words = words.child(
-            view()
-                .accessibility_elements_hidden(true)
-                .w(px(2.0))
-                .h(|| px(length(Size::TextBody, 14.0)))
-                .bg(|| theme().primary),
-        );
+        words = words.child(caret());
     }
     words.into_element()
+}
+
+fn caret() -> View {
+    view()
+        .accessibility_elements_hidden(true)
+        .w(px(2.0))
+        .h(|| px(length(Size::TextBody, 14.0)))
+        .bg(|| theme().primary)
 }
 
 fn delivery(fact: Delivery) -> Option<Text> {

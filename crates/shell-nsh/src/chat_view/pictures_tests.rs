@@ -18,6 +18,7 @@ use nsh_core::element::{
     Component, IntoElement, JsEvent, NoEvent, Root, Scope, computed, effect, element_ref,
 };
 use nsh_core::geometry::{Points, Size, point};
+use nsh_core::platform::Appearance;
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
@@ -31,16 +32,21 @@ use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
 
 const SVG: &str = "<svg viewBox=\"0 0 40 20\"><rect/></svg>";
+const CHART: &str = "flowchart LR\nA --> B";
 const MAIN: ThreadId = ThreadId(1);
 
 fn fenced(source: &str) -> String {
     format!("```svg\n{source}\n```")
 }
 
+fn charted(source: &str) -> String {
+    format!("```mermaid\n{source}\n```")
+}
+
 /// A drawing the shell asked for, which waits for its answer.
 struct Asked {
     source: String,
-    fit: Fit,
+    form: Form,
     cancel: Cancel,
     answer: mpsc::Sender<Drawn>,
 }
@@ -99,6 +105,7 @@ struct Mounted {
     text: HashMap<NodeId, String>,
     parents: HashMap<NodeId, NodeId>,
     images: HashMap<NodeId, [u32; 2]>,
+    fills: HashMap<NodeId, u32>,
     applied: HashMap<NodeId, u32>,
 }
 
@@ -135,11 +142,11 @@ impl Mounted {
         });
         chat.fixture_input(&Input::Enter);
         let (ask, asked) = mpsc::channel();
-        let draw: Draw = Arc::new(move |source: &str, fit, cancel: &Cancel| {
+        let draw: Draw = Arc::new(move |source: &str, form, cancel: &Cancel| {
             let (answer, answers) = mpsc::channel();
             let asking = Asked {
                 source: source.to_owned(),
-                fit,
+                form,
                 cancel: cancel.clone(),
                 answer,
             };
@@ -169,6 +176,7 @@ impl Mounted {
             text: HashMap::new(),
             parents: HashMap::new(),
             images: HashMap::new(),
+            fills: HashMap::new(),
             applied: HashMap::new(),
         };
         mounted.settle();
@@ -193,6 +201,9 @@ impl Mounted {
                 match item {
                     MountItem::ViewProps { id, props } => {
                         self.props.insert(id, props);
+                    }
+                    MountItem::ViewStyle { id, style, .. } => {
+                        self.fills.insert(id, style.background_color.0);
                     }
                     MountItem::Insert { child, parent, .. } => {
                         self.parents.insert(child, parent);
@@ -219,6 +230,7 @@ impl Mounted {
                         self.props.remove(&id);
                         self.text.remove(&id);
                         self.images.remove(&id);
+                        self.fills.remove(&id);
                         self.applied.remove(&id);
                     }
                     _ => {}
@@ -309,6 +321,15 @@ impl Mounted {
             .expect("the list")
     }
 
+    /// The color under the one picture shown, as `0xRRGGBB`.
+    fn plate(&self) -> u32 {
+        let mut images = self.images.keys();
+        let (Some(image), None) = (images.next(), images.next()) else {
+            panic!("one picture shows");
+        };
+        self.fills[&self.parents[image]] >> 8
+    }
+
     fn says(&self, words: &str) -> bool {
         self.text.values().any(|text| text.contains(words))
     }
@@ -337,9 +358,13 @@ impl Mounted {
         self.core.measure(id).expect("it is laid out").page.x
     }
 
-    /// The button reading `label`, which must be a stop for Tab.
+    /// The highest button reading `label`, which must be a stop for Tab.
     fn button(&self, label: &str) -> Option<NodeId> {
-        let (&words, _) = self.text.iter().find(|(_, text)| *text == label)?;
+        let reading = self.text.iter().filter(|(_, text)| *text == label);
+        let top = |id: &NodeId| self.core.measure(*id).map_or(f32::MAX, |at| at.page.y.0);
+        let words = reading
+            .map(|(&id, _)| id)
+            .min_by(|a, b| top(a).total_cmp(&top(b)))?;
         let around = std::iter::successors(Some(words), |id| self.parents.get(id).copied());
         let button = |id: &NodeId| {
             let props = self.props.get(id);
@@ -370,15 +395,29 @@ fn serve(threads: &mut Threads, events: &[PageEvent]) {
     }
 }
 
-fn picture([width, height]: [u32; 2], title: Option<&str>) -> Drawn {
+fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
+    inked(size, title, Ink::Own)
+}
+
+fn inked(size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+    of(size, size, title, ink)
+}
+
+/// A picture its box kept to a quarter of its size.
+fn limited(size: [u32; 2]) -> Drawn {
+    of(size.map(|side| side * 4), size, None, Ink::Own)
+}
+
+/// A drawing of `natural` units, in `size` pixels.
+fn of(natural: [u32; 2], size: [u32; 2], title: Option<&str>, ink: Ink) -> Drawn {
+    let [width, height] = size;
+    let rgba = vec![255; bytes_of(size).try_into().unwrap()];
     Drawn::Picture(Shown {
-        image: ImageSrc::rgba(
-            width,
-            height,
-            vec![255; bytes_of([width, height]).try_into().unwrap()],
-        ),
-        size: [width, height],
+        image: ImageSrc::rgba(width, height, rgba),
+        size,
         title: title.map(str::to_owned),
+        ink,
+        natural: natural.map(|side| u16::try_from(side).map_or(f32::MAX, f32::from)),
     })
 }
 
@@ -395,7 +434,7 @@ fn a_drawing_starts_once_it_is_on_screen_and_its_code_shows_until_it_lands() {
     m.scroll_to(0.0);
     let asked = m.next();
     assert_eq!(asked.source, SVG);
-    assert!(asked.fit.admits([400, 560]) && !asked.fit.admits([480, 1]));
+    assert!(asked.form.fit.admits([400, 560]) && !asked.form.fit.admits([480, 1]));
     assert!(m.says("<rect/>"), "the code shows while it waits");
     assert!(m.images.is_empty());
     assert_eq!(m.button("Show code"), None);
@@ -481,12 +520,96 @@ fn a_drawing_that_learned_nothing_is_asked_for_again() {
 }
 
 #[test]
-fn only_a_closed_svg_is_drawn() {
-    let cut = format!("```svg\n{SVG}\n");
-    let mermaid = "```mermaid\nflowchart LR\nA --> B\n```";
-    let mut m = Mounted::new(&[mermaid, &cut]);
+fn only_a_closed_diagram_is_drawn() {
+    let svg = format!("```svg\n{SVG}\n");
+    let chart = format!("```mermaid\n{CHART}\n");
+    let mut m = Mounted::new(&[&chart, &svg]);
     m.asks_nothing();
     assert!(m.says("A --> B") && m.says("<rect/>"), "both show as code");
+}
+
+#[test]
+fn a_chart_is_drawn_again_when_the_look_changes_and_keeps_its_picture_until_then() {
+    let mut m = Mounted::new(&[&charted(CHART)]);
+    m.core.set_appearance(Appearance::Light);
+    m.settle();
+    let day = m.next();
+    assert_eq!((day.source.as_str(), day.form.ink), (CHART, Ink::Day));
+    m.answer(day, inked([40, 20], None, Ink::Day));
+    let [day, dusk_plate] = [Theme::light(), Theme::default()].map(|theme| theme.surface.get());
+    assert_eq!(m.plate(), day);
+
+    m.core.set_appearance(Appearance::Dark);
+    let dusk = m.next();
+    assert_eq!(dusk.form.ink, Ink::Dusk);
+    assert_eq!(m.images.len(), 1, "the Day picture stays");
+    assert_eq!(m.plate(), day, "on the plate it is read on");
+    m.answer(dusk, inked([40, 30], None, Ink::Dusk));
+    assert!(m.images.values().eq(&[[40, 30]]));
+    assert_eq!(m.plate(), dusk_plate);
+
+    m.core.set_appearance(Appearance::Light);
+    m.asks_nothing();
+    assert!(m.images.values().eq(&[[40, 20]]), "both are kept");
+    assert_eq!(m.plate(), day);
+}
+
+#[test]
+fn the_same_text_in_the_other_language_is_another_diagram() {
+    for (first, second) in [(Ink::Own, Ink::Day), (Ink::Day, Ink::Own)] {
+        let fence = |ink| match ink {
+            Ink::Own => fenced(CHART),
+            _ => charted(CHART),
+        };
+        let kind = |ink| match ink {
+            Ink::Own => Kind::Svg,
+            _ => Kind::Mermaid,
+        };
+        for refused in [false, true] {
+            let mut m = Mounted::new(&[
+                &format!("{}\n\n{}", fence(first), prose()),
+                &format!("Below\n\n{}", fence(second)),
+            ]);
+            m.core.set_appearance(Appearance::Light);
+            m.scroll_to(0.0);
+            let asked = m.next();
+            assert_eq!(asked.form.ink, first);
+            let drawn = if refused {
+                Drawn::Refused
+            } else {
+                inked([40, 20], None, first)
+            };
+            m.answer(asked, drawn);
+            let other = Written {
+                kind: kind(second),
+                text: CHART.into(),
+            };
+            let shown = m.ask(move |c| c.pictures.shown(&other, None).is_some());
+            assert!(!shown, "not even before its card has a size");
+
+            m.core
+                .set_viewport(Size::new(Points(480.0), Points(10_000.0)));
+            m.settle();
+            let asked = m.next();
+            assert_eq!(asked.form.ink, second, "{first:?} refused: {refused}");
+            let before = usize::from(!refused);
+            assert_eq!(m.images.len(), before);
+            assert!(m.says("A --> B"), "the other one is code until it lands");
+            m.answer(asked, inked([40, 30], None, second));
+            assert_eq!(m.images.len(), before + 1);
+        }
+    }
+}
+
+#[test]
+fn an_svg_keeps_its_picture_in_either_look() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    m.core.set_appearance(Appearance::Light);
+    let asked = m.next();
+    assert_eq!(asked.form.ink, Ink::Own);
+    m.answer(asked, picture([40, 20], None));
+    m.core.set_appearance(Appearance::Dark);
+    m.asks_nothing();
 }
 
 #[test]
@@ -792,45 +915,215 @@ fn show_code_turns_one_of_two_identical_diagrams() {
 fn a_resized_card_keeps_its_old_picture_until_the_new_one_lands() {
     let mut m = Mounted::new(&[&fenced(SVG)]);
     let asked = m.next();
-    let old = asked.fit;
+    let old = asked.form;
     m.answer(asked, picture([40, 20], None));
     m.core.set_viewport(Size::new(Points(400.0), Points(300.0)));
     m.settle();
     let asked = m.next();
-    assert_ne!(asked.fit, old);
+    assert_ne!(asked.form, old);
     assert_eq!(m.images.values().collect::<Vec<_>>(), [&[40, 20]]);
     m.answer(asked, picture([30, 15], None));
     assert_eq!(m.images.values().collect::<Vec<_>>(), [&[30, 15]]);
 }
 
-fn boxed(side: u32) -> Fit {
-    Fit::new([side, side], 1.0).unwrap()
+#[test]
+fn larger_draws_one_picture_at_twice_its_size_in_a_plate_that_scrolls() {
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice]);
+    let asked = m.next();
+    let usual = asked.form.fit;
+    assert!(usual.admits([400, 560]) && !usual.admits([480, 1]) && !usual.admits([1, 561]));
+    m.answer(asked, limited([440, 100]));
+    assert_eq!(m.images.len(), 2);
+
+    m.press("Larger");
+    assert!(m.button("Smaller").is_some() && m.button("Larger").is_some());
+    let asked = m.next();
+    let large = asked.form.fit;
+    assert!(large.admits([800, 1_120]) && !large.admits([960, 1]) && !large.admits([1, 1_121]));
+    assert!(
+        m.images.values().all(|size| *size == [440, 100]),
+        "it waits"
+    );
+    m.answer(asked, limited([880, 200]));
+    let mut sizes: Vec<_> = m.images.values().copied().collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [[440, 100], [880, 200]], "the other stays");
+
+    let (&image, _) = m.images.iter().find(|(_, size)| size[0] == 880).unwrap();
+    let wide = |id| m.core.measure(id).expect("it is laid out").frame.size.width;
+    assert_eq!(wide(image), Points(880.0), "at its own size");
+    assert_eq!(
+        wide(m.parents[&image]),
+        Points(904.0),
+        "with room each side"
+    );
+    let around = std::iter::successors(Some(image), |id| m.parents.get(id).copied());
+    let within = around.skip(1).map(wide).find(|width| width.0 < 880.0);
+    assert!(within.is_some_and(|width| width.0 <= 480.0), "{within:?}");
+
+    m.press("Smaller");
+    assert!(m.images.values().all(|size| *size == [440, 100]));
+    m.press("Larger");
+    assert!(m.images.values().any(|size| *size == [880, 200]));
+    m.asks_nothing();
 }
 
-fn kept(source: usize, fit: Fit, size: [u32; 2]) -> Kept {
+#[test]
+fn a_picture_drawn_larger_stands_in_for_the_usual_one_only_at_the_usual_size() {
+    let tall = |size| of([300, 1_050], size, None, Ink::Own);
+    let twice = format!("{}\n\n{}", fenced(SVG), fenced(SVG));
+    let mut m = Mounted::new(&[&twice]);
+    let asked = m.next();
+    m.answer(asked, tall([160, 560]));
+    m.scroll_to(0.0);
+    m.press("Larger");
+    let asked = m.next();
+    m.answer(asked, tall([300, 1_050]));
+    let heights = |m: &Mounted| {
+        let height = |id: &NodeId| {
+            m.core
+                .measure(*id)
+                .expect("it is laid out")
+                .frame
+                .size
+                .height
+        };
+        let mut heights: Vec<_> = m.images.keys().map(|id| height(id).0).collect();
+        heights.sort_unstable_by(f32::total_cmp);
+        heights
+    };
+    assert_eq!(heights(&m), [560.0, 1_050.0]);
+
+    m.core.set_viewport(Size::new(Points(470.0), Points(300.0)));
+    m.settle();
+    assert!(m.images.values().all(|size| *size == [300, 1_050]));
+    assert_eq!(heights(&m), [560.0, 1_050.0], "until each is drawn again");
+    m.press("Smaller");
+    assert_eq!(heights(&m), [560.0, 560.0]);
+    let asked = m.next();
+    assert!(!asked.form.fit.admits([1, 561]));
+    m.answer(asked, Drawn::Refused);
+    assert_eq!(heights(&m), [560.0, 560.0], "and when it can't be");
+    assert!(m.button("Larger").is_none() && m.button("Smaller").is_none());
+}
+
+#[test]
+fn only_a_shown_picture_its_box_limits_can_be_larger() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    assert_eq!(m.button("Larger"), None, "code has no size");
+    m.answer(asked, picture([40, 20], None));
+    assert_eq!(m.button("Larger"), None, "it is at its own size");
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, picture([280, 560], None));
+    assert_eq!(m.button("Larger"), None, "it only happens to fill its box");
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    assert!(m.button("Larger").is_some());
+    m.press("Show code");
+    assert_eq!(m.button("Larger"), None);
+}
+
+#[test]
+fn a_picture_that_cannot_grow_goes_back_to_its_usual_size() {
+    for failed in [|| Drawn::Refused, || Drawn::Unknown] {
+        let mut m = Mounted::new(&[&fenced(SVG)]);
+        let asked = m.next();
+        m.answer(asked, limited([440, 100]));
+        for _ in 0..3 {
+            m.press("Larger");
+            let asked = m.next();
+            m.answer(asked, failed());
+            assert!(m.images.values().eq(&[[440, 100]]));
+            assert!(m.button("Larger").is_some() && m.button("Smaller").is_none());
+            m.asks_nothing();
+        }
+
+        m.core.set_viewport(Size::new(Points(400.0), Points(300.0)));
+        m.settle();
+        let asked = m.next();
+        assert!(!asked.form.fit.admits([400, 1]), "it is still drawn");
+        m.answer(asked, limited([340, 80]));
+        assert!(m.images.values().eq(&[[340, 80]]));
+    }
+}
+
+#[test]
+fn nothing_grows_once_the_worker_is_given_up_on() {
+    let other = SVG.replace("40", "50");
+    let mut m = Mounted::new(&[&fenced(SVG), &fenced(&other)]);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+    for _ in 0..3 {
+        let asked = m.next();
+        m.answer(asked, Drawn::Unknown);
+    }
+    m.asks_nothing();
+    assert_eq!(m.images.len(), 1);
+    assert!(m.button("Show code").is_some() && m.button("Larger").is_none());
+}
+
+#[test]
+fn a_larger_picture_is_its_usual_size_after_leaving_and_coming_back() {
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let asked = m.next();
+    let usual = asked.form;
+    m.answer(asked, limited([440, 100]));
+    m.press("Larger");
+    let out = m.next();
+    m.tell(|conversation, _| {
+        let here = conversation.chat.with(|chat| chat.stretch());
+        assert!(conversation.pictures.follow((here.0, Some(ThreadId(9)))));
+        assert!(conversation.pictures.follow(here));
+    });
+    m.answer(out, limited([880, 200]));
+    assert!(m.images.is_empty());
+    assert_eq!(m.next().form, usual);
+}
+
+fn boxed(side: u32) -> Form {
+    Form {
+        fit: Fit::new([side, side], 1.0).unwrap(),
+        ink: Ink::Own,
+    }
+}
+
+fn kept(source: usize, form: Form, size: [u32; 2]) -> Kept {
     let Drawn::Picture(shown) = picture(size, None) else {
         unreachable!("a picture");
     };
     let at = source.try_into().unwrap();
     Kept {
-        source: source.to_string().into(),
-        fit,
+        source: numbered(source),
+        form,
         shown,
         drawn: at,
         used: at,
     }
 }
 
-fn on_card(source: usize, fit: Fit) -> Card {
+fn numbered(source: usize) -> Written {
+    Written {
+        kind: Kind::Svg,
+        text: source.to_string().into(),
+    }
+}
+
+fn on_card(source: usize, form: Form) -> Card {
     Card {
         id: 0,
-        source: source.to_string().into(),
-        fit: Some(fit),
+        source: numbered(source),
+        form: Some(form),
     }
 }
 
 fn left(store: &[Kept]) -> Vec<&str> {
-    let mut names: Vec<_> = store.iter().map(|kept| &*kept.source).collect();
+    let mut names: Vec<_> = store.iter().map(|kept| &*kept.source.text).collect();
     names.sort_unstable();
     names
 }
@@ -850,7 +1143,7 @@ fn room_drops_the_picture_unseen_longest_and_never_one_a_card_shows() {
     assert!(
         store
             .iter()
-            .all(|kept| *kept.source != *"0" || kept.fit == boxed(2)),
+            .all(|kept| *kept.source.text != *"0" || kept.form == boxed(2)),
         "the old size goes once the new one shows"
     );
 
@@ -873,8 +1166,18 @@ fn room_counts_bytes_with_the_largest_picture_still_to_come() {
 
 #[test]
 fn a_source_the_check_refuses_starts_no_worker() {
-    let draw = in_worker().expect("this test's executable");
+    let draw = drawing("no-brain-here".into());
     let fit = Fit::new([10, 10], 1.0).unwrap();
-    let drawn = draw("<svg><script/></svg>", fit, &Cancel::new());
-    assert!(matches!(drawn, Drawn::Refused));
+    let cancelled = Cancel::new();
+    cancelled.cancel();
+    let form = Form { fit, ink: Ink::Day };
+    let drawn = draw(CHART, form, &cancelled);
+    assert!(matches!(drawn, Drawn::Unknown), "a cancel refuses nothing");
+    for (source, ink) in [
+        ("<svg><script/></svg>", Ink::Own),
+        ("sequenceDiagram\nA->>B: hello", Ink::Day),
+    ] {
+        let drawn = draw(source, Form { fit, ink }, &Cancel::new());
+        assert!(matches!(drawn, Drawn::Refused), "{source}");
+    }
 }

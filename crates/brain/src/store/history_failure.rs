@@ -11,9 +11,11 @@ pub(super) const STOPPED_UNSENT: &str = "connection/stopped/not_sent";
 
 /// SQL for whether a page marks the user event `e` of run `r` as failed: the run failed, or was
 /// stopped or replaced unsent. A message recorded as not sent or not accepted is marked only while
-/// no later turn of the thread may have delivered it as history: one recorded as not sent carried
+/// no later turn of the thread may have delivered it as history. A turn recorded as not sent carried
 /// nothing, and one not accepted left the app but delivered no more than a message not accepted
-/// itself. A repeated message is left out of the history.
+/// itself. A turn carries only what its model may read, as `Snapshot::conversation` picks it: a
+/// cloud one the cloud's messages, and a local server's also its own and ones sent on that never
+/// reached a cloud model. A repeated message is left out of the history.
 macro_rules! shown_failed {
     () => {
         "(r.state = 'failed' OR coalesce(r.reason, '') GLOB 'connection/*/not_sent') AND (
@@ -21,6 +23,8 @@ macro_rules! shown_failed {
               AND coalesce(r.reason, '') NOT GLOB 'connection/*/not_accepted')
              OR EXISTS (SELECT 1 FROM runs x WHERE x.repeats = e.id)
              OR NOT EXISTS (SELECT 1 FROM runs l WHERE l.thread = r.thread AND l.id > r.id
+                            AND (r.cloud = 1 OR (l.local_tag IS NOT NULL
+                                 AND (r.sent_on IS NOT NULL OR r.local_tag IS l.local_tag)))
                             AND coalesce(l.reason, '') NOT GLOB 'connection/*/not_sent'
                             AND (r.reason GLOB 'connection/*/not_sent'
                                  OR coalesce(l.reason, '') NOT GLOB 'connection/*/not_accepted')))"

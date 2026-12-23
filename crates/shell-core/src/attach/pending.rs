@@ -40,7 +40,7 @@ impl Recipient {
         let choice = match runs.model_choice() {
             Choice::Unknown => return Self::Unknown,
             Choice::Found {
-                choice: SavedChoice::Chosen(own),
+                choice: SavedChoice::Chosen(own) | SavedChoice::Kept(own),
                 ..
             } => own,
             Choice::Missing
@@ -179,7 +179,7 @@ impl FileLabel {
 }
 
 /// Unicode's bidirectional controls, which could make a name read as another.
-fn turns_text(c: char) -> bool {
+pub(crate) fn turns_text(c: char) -> bool {
     matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -510,8 +510,12 @@ impl Attachments {
         self.held.len() != held
     }
 
-    /// What a press in `slot` is now.
+    /// What a press in `slot` is now. None goes while its file window is open: whether an image goes
+    /// with the words isn't decided yet.
     pub fn press(&self, slot: SlotKey, now: &Context) -> Press {
+        if matches!(&self.picking, Some(picking) if picking.slot == Some(slot)) {
+            return Press::Kept(Text::AttachPicking);
+        }
         let Some(held) = self.at(slot) else {
             return Press::Plain;
         };

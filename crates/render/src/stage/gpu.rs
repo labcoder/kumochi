@@ -50,8 +50,8 @@ use super::{
     platform::{self, Watch},
 };
 use crate::limits::{
-    ABANDONED, BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, INPUT_OBJECTS, INPUT_PRIMS,
-    LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS, STAGE_RECORDS, UPLOADED,
+    ABANDONED, BACKING_CARDS, BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, INPUT_OBJECTS,
+    INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS, STAGE_RECORDS, UPLOADED,
 };
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
@@ -146,7 +146,7 @@ pub struct Gpu {
     line_owner: LineOwner,
     backing: StageSlot,
     /// Each backing card's index range in the slot, in the order the list draws them.
-    plates: [Option<(u32, u32)>; BACKING_PIECES],
+    plates: [Option<(u32, u32)>; BACKING_CARDS],
     #[cfg(all(test, windows))]
     on_cpu: bool,
     #[cfg(all(test, windows))]
@@ -281,7 +281,7 @@ impl Gpu {
             hold_pipelines: None,
             line_owner: LineOwner::Standalone,
             backing,
-            plates: [None; BACKING_PIECES],
+            plates: [None; BACKING_CARDS],
         })
     }
 
@@ -525,10 +525,10 @@ impl Gpu {
     pub(crate) fn write_backing(
         &mut self,
         mesh: &Mesh,
-        plates: &[Option<(u32, u32)>; BACKING_PIECES],
+        plates: &[Option<(u32, u32)>; BACKING_CARDS],
     ) -> Result<(), GpuFailure> {
         self.backing.len = 0;
-        self.plates = [None; BACKING_PIECES];
+        self.plates = [None; BACKING_CARDS];
         self.usable()?;
         if mesh.vertices().len() > BACKING_VERTICES
             || mesh.indices().len() > BACKING_INDICES
@@ -554,7 +554,7 @@ impl Gpu {
     /// The backing's slot draws nothing from the next submission on.
     pub(crate) fn clear_backing(&mut self) {
         self.backing.len = 0;
-        self.plates = [None; BACKING_PIECES];
+        self.plates = [None; BACKING_CARDS];
     }
 
     /// Gives back `built`'s geometry slot at once, and its charge once the last submission that
@@ -1033,6 +1033,7 @@ const DASHED: u32 = 1;
 const REVEALED: u32 = 2;
 const RETRACE: u32 = 4;
 const HALO: u32 = 8;
+const PLATE: u32 = 16;
 
 /// A vertex as drawing reads it, field by field.
 fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
@@ -1056,11 +1057,15 @@ fn piece_words(piece: &Piece) -> [u32; PIECE_WORDS] {
         (piece.dashed, DASHED),
         (piece.revealed, REVEALED),
         (piece.retrace, RETRACE),
-        (piece.layer == Layer::Halo, HALO),
     ]
     .into_iter()
     .filter_map(|(set, flag)| set.then_some(flag))
-    .sum();
+    .sum::<u32>()
+        | match piece.layer {
+            Layer::Ink => 0,
+            Layer::Halo => HALO,
+            Layer::Plate => PLATE,
+        };
     [
         red,
         green,

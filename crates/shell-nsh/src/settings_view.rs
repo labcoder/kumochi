@@ -251,6 +251,7 @@ pub(super) fn content(
         ))
         .child(
             scroll()
+                .keep_content_mounted()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
@@ -365,13 +366,13 @@ fn section_tabs(
     select: impl Fn(Section) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    SECTIONS.into_iter().zip(refs).fold(
+    let sections = SECTIONS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(Axis::Vertical))
             .accessibility_label(Some(strings.get(Text::Settings).into()))
             .flex_col()
             .flex_shrink_0()
-            .w(width)
+            .w_full()
             .p(px(4.0))
             .gap(px(4.0)),
         |list, ((target, label), control)| {
@@ -382,7 +383,13 @@ fn section_tabs(
                     .on_press(move || select(target)),
             )
         },
-    )
+    );
+    scroll()
+        .keep_content_mounted()
+        .w(width)
+        .min_h(px(0.0))
+        .flex_shrink_0()
+        .child(sections)
 }
 
 pub(super) fn welcome_connections(

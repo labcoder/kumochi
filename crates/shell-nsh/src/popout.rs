@@ -755,6 +755,7 @@ impl Popout {
             mood: Some(self.mood),
             settings: Some(self.settings),
             window: Some(window),
+            dismiss_one: None,
             kumo: Some(self.kumo.clone()),
             chat,
         }

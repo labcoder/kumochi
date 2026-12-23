@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; a held return submits once; text size changes at fixed DPI (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -220,6 +220,14 @@ struct CachedDrawn {
     list: ID2D1CommandList,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FormatKey {
+    scale_bits: u32,
+    height: i32,
+    spacing: i16,
+    line_pitch: i32,
+}
+
 /// The native side of an input view ([`crate::view::ViewState::input`]),
 /// and the RichEdit control it hosts.
 pub(crate) struct InputState {
@@ -253,9 +261,8 @@ pub(crate) struct InputState {
     origin: Cell<(i32, i32)>,
     client_transform: Cell<richedit::ClientTransform>,
     scale: Cell<f32>,
-    /// The scale the text's format was last pushed at, and whether a
-    /// composition held a push back.
-    applied_format: Cell<Option<u32>>,
+    /// The format last pushed onto existing text, and whether a composition held a push back.
+    applied_format: Cell<Option<FormatKey>>,
     format_push_pending: Cell<bool>,
     /// User edits reported to the engine.
     count: Cell<u32>,
@@ -1182,10 +1189,16 @@ impl InputState {
                 | TXTBIT_MAXLENGTHCHANGE
                 | TXTBIT_SCROLLBARCHANGE,
         );
-        // The props are only the default format: an existing run or
-        // paragraph keeps the one it was made with, so a scale change is
-        // pushed onto it too (#1760, #1764).
-        let key = s.to_bits();
+        // Windows text size can change the run and paragraph metrics without changing DPI.
+        let key = {
+            let p = e.props();
+            FormatKey {
+                scale_bits: s.to_bits(),
+                height: p.char_format.Base.yHeight,
+                spacing: p.char_format.sSpacing,
+                line_pitch: p.para_format.dyLineSpacing,
+            }
+        };
         match self.applied_format.get() {
             // The first apply has no text made at another scale to fix.
             None => self.applied_format.set(Some(key)),
@@ -3543,6 +3556,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
                     }
                 }
                 Some(_) if input.is_sensitive() && !before_shortcuts(event) => {}
+                // A held return submits once, and never a field the focus moved to under it
+                // (Modified for Kumochi).
+                Some(_) if event.repeat => {}
                 Some(blur) => submit(surface, &view, &input, blur),
             }
             true
@@ -3845,6 +3861,68 @@ mod tests {
                 "the explicit format is gone at {scale}x"
             );
         }
+    }
+
+    #[test]
+    fn a_draft_returns_to_one_line_after_text_size_shrinks_at_fixed_dpi() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = multiline(&surface, 20.0, (460.0, 20.0));
+        let text_size = |scale: f32| {
+            let mut cfg = input.config.borrow().clone();
+            cfg.style.font_size = Points(14.0 * scale);
+            cfg.style.line_height = Points(20.0 * scale);
+            config(&surface, &view, &cfg);
+            resize(&view, (460.0, cfg.style.line_height.0));
+        };
+        let press = |vk, modifiers| {
+            send_key(&input, vk, modifiers);
+            process(&surface, &view, &input);
+        };
+        let words = "selected words and unselected words";
+        let retype = || {
+            let ctrl = Modifiers {
+                ctrl: true,
+                ..Default::default()
+            };
+            press(0x41, ctrl);
+            press(VK_DELETE.0, Modifiers::default());
+            assert_eq!(input.text(), "");
+            for c in words.chars() {
+                char_input(&surface, &c.to_string());
+            }
+            press(VK_HOME.0, Modifiers::default());
+            let shift = Modifiers {
+                shift: true,
+                ..Default::default()
+            };
+            for _ in 0..14 {
+                press(VK_RIGHT.0, shift);
+            }
+            assert_eq!(input.text(), words);
+            assert_eq!(input.selection(), (0, 14));
+            assert_eq!(line_count(&input), 1);
+        };
+        text_size(1.0);
+        focus(&view);
+        retype();
+        let top = || editor(&input).position(0).y - input.client().top;
+        let before = top();
+        assert_eq!(input.text_scroll(), Some((0, 0)));
+        for edit in [true, false] {
+            text_size(1.5);
+            if edit {
+                char_input(&surface, "x");
+                assert_eq!(input.text(), "x and unselected words");
+                retype();
+            }
+            text_size(1.0);
+            assert_eq!(line_count(&input), 1);
+            assert_eq!(input.text_scroll(), Some((0, 0)), "retyped: {edit}");
+            assert_eq!(top(), before, "retyped: {edit}");
+            assert_eq!(input.selection(), (0, 14));
+            assert_eq!(input.text(), words);
+        }
+        destroyed(&surface);
     }
 
     #[test]

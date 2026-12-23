@@ -927,7 +927,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `AnthropicRetention`, tag 70 after `LocalModelGone`'s 69; an
+  the end of `ErrorKey` (the newest is `LocalUnsent`, tag 71 after `AnthropicRetention`'s 70; an
   older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
@@ -995,6 +995,10 @@ filter skips a stored `task_stopped` row, as it skips any kind a newer brain wro
 than that filter fails the page, as with `model_changed` above. NativeShell draws it as Kumo's line
 ([shell-nsh.md](shell-nsh.md)).
 
+`TurnsLeftOut` (tag 15) is the line before a turn whose model isn't sent the ones just before it,
+which were for a model on this computer ([store.md](store.md#who-a-run-is-for)). It carries nothing.
+The tag is appended like the two above, and NativeShell draws it as a centred caption.
+
 ### Reply speech hints
 
 On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken
@@ -1018,6 +1022,29 @@ Sad and Excited; no frame means Neutral. An expressive reply sends one run-owned
 A withdrawal can send Neutral before a replacement hint on the same FIFO. The frame carries
 no message text, is credited like reply data, and affects neither speech nor reply success.
 The pipe tap records only the operation and length. See [Reply mood](reply-mood.md).
+
+### Words for the model on this computer
+
+`DataToBrain::LocalText { turn, thread, working, sent_on, text }` appends data-to-brain tag 17. It is a
+typed turn written for the local model: a `TextSubmit` with no screen or, with `working`, a
+`ReplaceTask`, and it's counted, queued and answered as they are. A switch to a cloud model on the
+control pipe can reach the brain first. `sent_on` names the one cloud model the user, told whose the
+words were, sent them on to. If any other cloud model would answer when the brain stores the turn,
+it fails with the appended `ErrorKey::LocalUnsent` (tag 71), stores nothing, makes no thread and
+sends nothing, and the shell gives the words back.
+
+Words sent on with a picture stay a `TextSubmit`, and its choice names that model:
+`ScreenChoice::AttachedSentOn(ScreenRecipient)` (choice tag 4) is `Attached` with such words, sent on to
+the image's own model, and `ScreenSentOn(Box<TypedRelease>, ScreenRecipient)` (tag 5) is `Screen` with
+them. Each is admitted as its plain form is, and its turn is stored for that model alone, or refused
+with `LocalUnsent` if another would answer.
+
+`DataToBrain::RepeatSentOn { turn, thread, event, how, working, sent_on }` appends tag 18: a `Repeat` of
+such words, sent on to the model `sent_on` names. The page marks the message that needs it with the
+appended `PageEventKind::FailedLocal { failure }` (tag 16): a failed turn that isn't the cloud's, with its
+recorded failure. A plain `Repeat` of one that a cloud model would answer, or a `RepeatSentOn` that
+another model would, is refused with `LocalUnsent` and changes nothing. Hello
+requires the same build on both sides, so no older peer meets either.
 
 ### Repeating a message
 
@@ -1093,8 +1120,10 @@ database row or a pending shell turn.
   The shell confirms a task's displayed title by an authoritative page reread, not by sending
   the op or taking an older in-flight page. Kumo's name waits for `SettingsView` instead.
 - **A chat's model choice is read and written by id.** `ChoiceRead` is `Found { choice, revision }`
-  with `SavedChoice` `Inherit`, `Chosen` or `Unavailable` (an unknown effort or a malformed record,
-  which runs refuse), `Missing` for no live thread, or `Failed`. Kumo's main chat takes the same
+  with `SavedChoice` `Inherit`, `Chosen`, `Unavailable` (an unknown effort or a malformed record,
+  which runs refuse) or `Kept`, `Missing` for no live thread, or `Failed`. `Kept`, appended last, is
+  a task that holds a turn of its local model: the brain refuses every write to it. Kumo's main chat
+  is never `Kept`, and takes the same
   read and write as a task. A write answers what the store committed, never the request echoed,
   only after the store finishes; a read runs on the page reader after every write accepted before it.
   The brain stamps both with the pair's session and drops an answer for an earlier session, so a
@@ -1716,10 +1745,10 @@ Each `TextSubmit` now carries `turn: u32`, counted from one per connection, and
 `screen: ScreenChoice`. The shell advances the count only after a successful enqueue and
 currently always sends `None`: a queued pair refuses `Screen` until the shared `TYPED_SCREEN`
 switch, off until the owner accepts typed screen, turns on, and refuses `Include` always. A
-`Screen` turn's words leave room for the release at its longest encoding (66 bytes, not 64), a
-refusal before its run is named gives them back, and Esc follows any `Stop` with
-`CancelPictured { through }` only when a turn it stops asked for the screen before its run was
-named. No shell sends `Include { lease }`. The appended
+`Screen` turn's words leave room for the release and the model such words were sent on to, at
+their longest encoding (132 bytes, not 64), a refusal before its run is named gives them back,
+and Esc follows any `Stop` with `CancelPictured { through }` only when a turn it stops asked for
+the screen before its run was named. No shell sends `Include { lease }`. The appended
 `Screen(Box<TypedRelease>)` carries a typed send's covered screen: its `lease`, the send's
 `t_qpc`, `excluded_qpc`, the `pointer` and the offer `notice` the check was ticked under. Its
 `Debug` prints only the lease. Until typed screen admission (OSC-1105), the brain refuses both
@@ -2154,6 +2183,12 @@ a process-memory staging proxy; these wire-policy caps are not a measured heap b
 Every new scene message is excluded from the tap's content-free allow-list. The tap records
 only its operation and byte count, never headers, steps, speech, model ids or parser diagnostics.
 Even a forged recording's payload flag does not authorize contentful fields in `pipe-dump`.
+
+`Diagram` appends an optional `title` after `dir`. Postcard always carries the
+option, including `None`; an old positional decoder cannot read the new step
+layout reliably. Only matched builds exchange these steps. No tag, control
+bootstrap or recorded tap payload changes. Stored steps use [scene JSON](scene.md)
+instead and omit an absent title.
 
 The 32 KiB JSON cap applies to original model records, not to persisted typed JSON. Numeric
 values such as `0` can reserialize as `0.0`, expanding a legal record. Store typed steps in
