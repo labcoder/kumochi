@@ -3379,7 +3379,13 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
 
 #[test]
 fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
-    let mut m = stored(&[(PageEventKind::AssistantText, "```\nlet x = 1;\n```")]);
+    let mut m = Mounted::new(4);
+    assert_eq!(m.window(), (51, 250));
+    m.chat.fixture_update(|threads, _| {
+        let last = &mut threads.events[0];
+        last.kind = PageEventKind::AssistantText;
+        last.text = "```\nlet x = 1;\n```".into();
+    });
     let clipboard = Arc::new(MemoryClipboard::new(None));
     m.core
         .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
@@ -3403,31 +3409,57 @@ fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
         threads.run_state(MAIN);
         let request = request(threads, &older(None));
         let mut events = vec![PageEvent {
-            id: EventId(2),
+            id: EventId(251),
             created_ms: 0,
             run: Some(run),
             kind: PageEventKind::AssistantText,
             text: "Later answer".into(),
             cut: false,
         }];
-        events.extend(threads.events.iter().cloned());
+        events.extend(threads.events.iter().take(49).cloned());
+        let next = events.last().map(|e| e.id);
         threads.receive(
             DataToShell::Page {
                 request,
                 thread: MAIN,
                 events,
-                next: None,
+                next,
             },
             1,
         );
     });
     m.change(Change::Publish);
-    assert_eq!(m.window(), (1, 2));
+    assert_eq!(m.window(), (52, 251), "the older answer moved up one row");
     assert_eq!(m.control("Copy code"), Some(copy), "the same Tab stop");
     assert!(m.focus_stops().contains(&copy));
     assert_eq!(m.styles[&header].0, 1.0, "still showing keyboard focus");
     m.press_node(copy);
     assert_eq!(clipboard.text().as_deref(), Some("let x = 1;"));
+}
+
+#[test]
+fn a_mounted_model_change_names_the_model_as_soon_as_its_catalog_arrives() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+
+    let connection = ConnectionKind::ChatGpt;
+    let model = ModelSlug::new("gpt-a").unwrap();
+    let choice = Some(ModelChoice {
+        connection,
+        model: model.clone(),
+        effort: Effort::Low,
+    });
+    let mut m = stored(&[(PageEventKind::ModelChanged { choice }, "")]);
+    assert!(m.words().contains(&"Now on gpt-a · Low"));
+    let info = ModelInfo {
+        slug: model,
+        display_name: ModelName::new("Luna").unwrap(),
+        supported_efforts: None,
+    };
+    m.chat.set_models(std::iter::once((connection, &info)));
+    m.change(Change::Publish);
+    assert!(m.words().contains(&"Now on Luna"));
 }
 
 #[test]
