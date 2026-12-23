@@ -1040,6 +1040,7 @@ mod picker {
     use kumochi_shell_core::custody::{Reader, Reminder};
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
+    use kumochi_shell_core::threads::chat::{Answer, Row};
 
     use super::*;
     use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked, ImageShown};
@@ -3005,6 +3006,16 @@ next"
         write.words.as_str().to_owned()
     }
 
+    /// How Kumo's last answer stands in the chat's rows.
+    fn answered_by(opened: &Opened) -> Option<Answer> {
+        opened.shell.chat.read(|_, rows, _| {
+            rows.rows().iter().rev().find_map(|(_, row)| match row {
+                Row::Kumo(answer) => Some(*answer),
+                _ => None,
+            })
+        })
+    }
+
     fn says(opened: &mut Opened) -> Option<Said> {
         drop(opened.step());
         opened.shell.box_says_for_tests().0
@@ -3041,7 +3052,11 @@ next"
                 }
                 assert_eq!(home(&mut opened), "mine");
                 assert_eq!(says(&mut opened), Some(line));
-                assert_eq!(opened.shell.live_answer_for_tests(), None, "{line:?}");
+                assert_eq!(
+                    answered_by(&opened),
+                    None,
+                    "{line:?}: the chat claims no answer"
+                );
                 opened
             };
             let mut opened = back();
@@ -3096,10 +3111,7 @@ next"
             .apply(fifth(Phase::Failed, Some(ErrorKey::AccountOffline)));
         assert!(opened.box_told().is_empty(), "the run keeps them");
         assert_eq!(says(&mut opened), None);
-        assert_eq!(
-            opened.shell.live_answer_for_tests(),
-            Some(kumochi_shell_core::threads::chat::Answer::BrokeOff)
-        );
+        assert_eq!(answered_by(&opened), Some(Answer::BrokeOff));
     }
 
     /// Words turned down while the box holds newer ones wait behind Restore, and the reason with

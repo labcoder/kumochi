@@ -2463,9 +2463,13 @@ sequenceDiagram
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why.
 - **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
-  that a lost hold's words came back while the draft is those words untouched
-  (`Composer::given_back`), so it goes as they are edited, sent or cleared. With Chat open there is
-  no peek, so it says what the peek would. "Press Send again to send it to …" takes its place
+  why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
+  as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
+  with Chat open there is no peek. Of a message the brain turned down (`TurnRefused`, or a run that
+  failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
+  sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
+  card's reply say it after "Not sent. Your message is kept.". The chat shows no answer for such a
+  run. "Press Send again to send it to …" takes its place
   for good (custody ends `given_back` with the line), since it answers a press and says what to do
   next. Otherwise, while offline, a line above the conversation
   explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
@@ -2731,7 +2735,7 @@ A sent reply's clear empties the field and closes it; a refusal after the frame 
 or a pair that closed before the brain answered, brings the words home through custody like the
 box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
 the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
-unknown; check history." shows under it whether or not its field is open, without opening it or
+unknown; check history.", then the brain's reason if it gave one, shows under it whether or not its field is open, without opening it or
 taking the focus, until the field is edited, sends, or is opened again, or the card leaves a
 ready list (`TasksState::show`). A list offline or loading keeps it, so the "Delivery unknown" a lost
 pair gave a card still shows when the card comes back on the new pair. The notice is keyed by task, so another card's field never shows it.

@@ -732,13 +732,6 @@ impl Shell {
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
     }
 
-    /// How the answer the chat shows live stands.
-    pub(crate) fn live_answer_for_tests(
-        &self,
-    ) -> Option<kumochi_shell_core::threads::chat::Answer> {
-        self.chat.0.borrow().answer().map(|live| live.answer)
-    }
-
     /// What the last composer says of the box's draft, and why its slot holds an unsent item.
     pub(crate) fn box_says_for_tests(&self) -> (Option<Said>, Option<Why>) {
         let m = self.chat.0.borrow();
