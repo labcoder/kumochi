@@ -701,6 +701,11 @@ impl Room {
         self.shares_footer.get()
     }
 
+    /// Whether the list leaves three lines clear above a Latest lying over it.
+    pub(crate) fn clears_latest(self) -> bool {
+        self.shares_footer() && self.spare.get().is_some_and(|left| left >= reading_min())
+    }
+
     /// Whether the empty place kept for Dismiss one… closes.
     pub(crate) fn tight(self) -> bool {
         self.tight.get()

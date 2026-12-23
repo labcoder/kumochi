@@ -191,6 +191,14 @@ impl Conversation {
         self.reading.set(Reading::Paused);
     }
 
+    fn shows_latest(self) -> bool {
+        self.page.with(|p| match p.tail {
+            Tail::Evicted => true,
+            Tail::Newest => self.reading.get() != Reading::Following,
+            Tail::Unknown => false,
+        })
+    }
+
     /// Whether a card says why Kumo can't answer now.
     pub(crate) fn carded(self) -> bool {
         self.page.with(|p| p.card.is_some())
@@ -762,8 +770,31 @@ impl List {
         view.child(row::row(self, &cell.assistant, key, row))
     }
 
-    fn rows(self) -> impl IntoElement {
+    /// Rows scrolled under the top fade out over its inset; at rest the fade covers no row. With the
+    /// end `cleared` for Latest they fade out above it too.
+    fn faded(self, list: impl IntoElement, cleared: Memo<bool>) -> View {
+        view()
+            .size_full()
+            .child(list)
+            .mask_linear(deg(180.0), move || {
+                let mut stops = vec![
+                    (transparent_black(), px(0.0)).into(),
+                    (black(), px(LIST_TOP)).into(),
+                ];
+                if cleared.get() {
+                    let height = self.height.get();
+                    let end = height - px(LIST_BOTTOM + FLOATING_HEIGHT);
+                    stops.push((black(), height - under_newest()).into());
+                    stops.push((transparent_black(), end).into());
+                }
+                stops
+            })
+    }
+
+    /// The conversation's rows. While Latest lies over the list and `clears` it, they end above it.
+    fn rows(self, clears: impl Fn() -> bool + 'static) -> impl IntoElement {
         let c = self.conversation;
+        let cleared = computed(move || clears() && c.shows_latest());
         let (bottom, blank) = self.bottom.get();
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
@@ -858,11 +889,7 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            // Rows scrolled under the top fade out over its inset; at rest the fade covers no row.
-            view().size_full().child(list).mask_linear(
-                deg(180.0),
-                [(transparent_black(), px(0.0)), (black(), px(LIST_TOP))],
-            )
+            self.faded(list, cleared)
         })
     }
     fn observe_cursor(self) {
@@ -980,7 +1007,7 @@ pub(crate) fn content(
             view()
                 .flex_1()
                 .min_h(move || room.list_min())
-                .child(list.rows()),
+                .child(list.rows(move || room.clears_latest())),
         )
         .child(when(
             move || recovery.with(Option::is_none) || shares_footer(),
@@ -1014,13 +1041,7 @@ pub(crate) fn content(
 /// no height to spare for a slot has all of it over the list, and Latest still moves nothing.
 fn latest(list: List, over: impl Fn() -> f32 + 'static) -> impl IntoElement {
     let conversation = list.conversation;
-    let shown = computed(move || {
-        conversation.page.with(|p| match p.tail {
-            Tail::Evicted => true,
-            Tail::Newest => conversation.reading.get() != Reading::Following,
-            Tail::Unknown => false,
-        })
-    });
+    let shown = computed(move || conversation.shows_latest());
     let slot = view()
         .h(px(FLOATING_HEIGHT))
         .style_with(move |s| s.mt(px(-over())).mb(px(over().min(LIST_BOTTOM))))

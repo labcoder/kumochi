@@ -2145,7 +2145,8 @@ The Latest slot still keeps its height while its control comes and goes, except 
 is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
 moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
 under anything else, such as words still being written, the list adds as much itself. Further up,
-Latest lies over the words passing under it, below the three lines the conversation keeps. What stands over the box, such as a reminder or a kept message, is counted before
+the rows fade out above Latest while it shows, so it covers none of them. A list too short for three
+lines keeps its words under Latest. What stands over the box, such as a reminder or a kept message, is counted before
 the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local

@@ -3248,46 +3248,73 @@ fn latest_comes_without_moving_the_words_in_a_short_dock() {
     }
 }
 
-/// Words still being written have no Copy under them. Mutation: end the list right after them.
+/// Words still being written have no Copy under them, and further up the rows end above Latest.
+/// Mutations: end the list right after the words; let rows show under Latest.
 #[test]
 fn latest_leaves_the_last_line_being_written_clear_in_a_short_dock() {
     let title = "Focus check task";
     let words = "The river bends twice before the old mill, then runs straight to the harbour.";
-    for (height, scale) in [(444.0, 2.25), (336.0, 1.5), (336.0, 1.0)] {
-        for card in [false, true] {
-            let case = format!("{height}, text x{scale}, card {card}");
-            let environment = Environment {
-                font_scale: scale,
-                ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
-            };
-            let (mut core, mut items) =
-                mount_panel_without_model::<false, true>(&environment, (Some(title), card));
-            let redock = REDOCK.take().expect("mounted dock");
-            for step in [Redock::Write(words), Redock::ReadOlder] {
-                redock.try_send(step).expect("a live answer, then a pause");
-                items.extend(settle_recovery_panel(&mut core));
-                items.extend(next_frame(&mut core));
-                follow_scrolls(&mut core, &mut items, 0);
-            }
-            let list = shared_parts(&items, title).list;
-            for _ in 0..3 {
-                let end = recovery_scroll_chain(&items, &[list])[0].1;
-                let moves = items.iter().filter(|item| {
-                    matches!(item, MountItem::ScrollBy { id, .. } | MountItem::Command {
+    for (height, scale, card) in [
+        (444.0, 2.25, false),
+        (444.0, 2.25, true),
+        (336.0, 1.5, false),
+        (336.0, 1.5, true),
+        (336.0, 1.0, true),
+    ] {
+        let case = format!("{height}, text x{scale}, card {card}");
+        let environment = Environment {
+            font_scale: scale,
+            ..shown_at(Os::Windows, size(px(520.0), px(height)), 1.0)
+        };
+        let (mut core, mut items) =
+            mount_panel_without_model::<false, true>(&environment, (Some(title), card));
+        let redock = REDOCK.take().expect("mounted dock");
+        for step in [Redock::Write(words), Redock::ReadOlder] {
+            redock.try_send(step).expect("a live answer, then a pause");
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+            follow_scrolls(&mut core, &mut items, 0);
+        }
+        let list = shared_parts(&items, title).list;
+        let mut scroll = |items: &mut Vec<MountItem>, back: f32| {
+            let end = recovery_scroll_chain(items, &[list])[0].1;
+            let moves = items.iter().filter(|item| {
+                matches!(item, MountItem::ScrollBy { id, .. } | MountItem::Command {
                         id, command: Command::ScrollTo { .. },
                     } if *id == list)
-                });
-                let applied = u32::try_from(moves.count()).expect("few moves");
-                core.set_scroll_offset(list, point(px(0.0), end), applied);
-                items.extend(settle_recovery_panel(&mut core));
-                items.extend(next_frame(&mut core));
-            }
-            let line = visible_frame(&core, items_text(&items, &format!("{words}\u{fffc}")));
-            let latest = visible_frame(&core, pressable(&items, "Kumo is answering ↓"));
-            assert!(
-                line.bottom() <= latest.top(),
-                "{case}: {latest:?} covers {line:?}"
-            );
+            });
+            let applied = u32::try_from(moves.count()).expect("few moves");
+            core.set_scroll_offset(list, point(px(0.0), end - px(back)), applied);
+            items.extend(settle_recovery_panel(&mut core));
+            items.extend(next_frame(&mut core));
+            let line = items_text(items, &format!("{words}\u{fffc}"));
+            let latest = pressable(items, "Kumo is answering ↓");
+            [line, latest, list].map(|part| visible_frame(&core, part))
+        };
+        for _ in 0..2 {
+            scroll(&mut items, 0.0);
+        }
+        let [line, latest, _] = scroll(&mut items, 0.0);
+        assert!(
+            line.bottom() <= latest.top(),
+            "{case}: {latest:?} covers {line:?} at the end"
+        );
+        for back in [12.0, 30.0] {
+            let [line, latest, view] = scroll(&mut items, back);
+            assert!(line.bottom() > latest.top(), "{case}: {back} back");
+            let rows_end = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { style, .. } => {
+                    let mask = style.effects.as_ref()?.mask_images.first()?;
+                    Some(*mask.stops.last().expect("the fade's end"))
+                }
+                _ => None,
+            });
+            let clear = (
+                nsh_core::color::transparent_black(),
+                latest.top() - view.top(),
+            )
+                .into();
+            assert_eq!(rows_end, Some(clear), "{case}: rows end above Latest");
         }
     }
 }
