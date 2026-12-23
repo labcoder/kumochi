@@ -454,4 +454,4 @@ fn drop_on(words: &Strings, label: &Label) -> String {
 
 #[cfg(test)]
 #[path = "away_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -25,7 +25,7 @@ use crate::platform::shell::seat::Perched;
 
 thread_local! {
     /// Every frame the window was sent to.
-    pub(super) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
+    pub(in crate::ui::kumo) static PLACED: RefCell<Vec<[i32; 4]>> = const { RefCell::new(Vec::new()) };
     /// The watches whose label was told as shown.
     pub(super) static LABELLED: RefCell<Vec<WatchGen>> = const { RefCell::new(Vec::new()) };
     /// Whether the system refuses to move it.
