@@ -38,6 +38,8 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     part.on_focus_out(move || {
         inside.replace(false);
     });
+    // shortcut: the field takes the focus a frame later, even from a control focused meanwhile, and
+    // a second change in that frame loses it. Use OSC-1946's focus check before `TYPED_SCREEN` is on.
     effect(move || {
         drawn.with(|_| ());
         if inside.get() {
