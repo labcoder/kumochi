@@ -23,8 +23,8 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points};
 
-use super::super::Conversation;
 use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
+use super::super::{Conversation, List};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::control::focus_ring;
@@ -176,10 +176,18 @@ pub(super) fn card(
         });
     });
     let words = Rc::clone(strings);
+    let (list, height, under) = (use_context::<List>(), stored(Points(0.0)), element_ref());
     view()
         .w_full()
         .element_ref(&frame)
-        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            width.set(bounds.size.width);
+            if height.replace(bounds.size.height) != bounds.size.height
+                && let Some((list, at)) = list.zip(at.get_untracked())
+            {
+                list.keep_in_view(at, under);
+            }
+        })
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
@@ -193,7 +201,8 @@ pub(super) fn card(
                     let sized = grows.get() || large.get().is_some();
                     sized && face.with(Option::is_some)
                 };
-                buttons(&words, pictures, at, reads, large, computed(sized))
+                let buttons = buttons(&words, pictures, at, reads, large, computed(sized));
+                view().element_ref(&under).child(buttons)
             },
         ))
 }
@@ -211,9 +220,13 @@ fn buttons(
         let words = Rc::clone(words);
         move |text| words.get(text)
     };
+    let list = use_context::<List>();
     let press = move |act: fn(Pictures, Place)| {
         move || {
             if let Some(at) = at.get_untracked() {
+                if let Some(list) = list {
+                    list.pressed(at);
+                }
                 act(pictures, at);
             }
         }
