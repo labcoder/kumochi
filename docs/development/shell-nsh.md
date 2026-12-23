@@ -2007,8 +2007,9 @@ one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an An
 refused or out of credit) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
 box's own picker, as the plan card's does, in Kumo's chat and in a task.
-A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message a
-newer one replaced before it was sent (`Replaced`) and no recorded cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
+A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
+stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
+add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
 have shown; its delivery line says Not sent. Not sent and Not delivered go, with their cause, once
 a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
@@ -3374,6 +3375,7 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
+- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
