@@ -103,6 +103,8 @@ pub(crate) struct Perch<H: Hosts> {
     candidates: Candidates,
     carry: Option<Carry<H::Watch>>,
     seat: Option<(Seat, H::Watch)>,
+    /// The pull that has him off his seat, which it can still give back.
+    lifted: Option<u64>,
     /// Grows with everything that changes where he sits, so a place worked out before is told
     /// from one worked out since.
     revision: u64,
@@ -116,6 +118,7 @@ impl<H: Hosts> Perch<H> {
             candidates: Candidates::default(),
             carry: None,
             seat: None,
+            lifted: None,
             revision: 0,
         }
     }
@@ -124,9 +127,10 @@ impl<H: Hosts> Perch<H> {
         self.revision
     }
 
-    /// The window he sits on.
+    /// The window he sits on, unless a pull has him off it.
     pub(crate) fn host(&self) -> Option<HostId> {
-        self.seat.as_ref().map(|(seat, _)| seat.host())
+        let (seat, _) = self.seat.as_ref().filter(|_| self.lifted.is_none())?;
+        Some(seat.host())
     }
 
     /// Where he sits on it; none while covered.
@@ -142,6 +146,27 @@ impl<H: Hosts> Perch<H> {
     /// Whether a watch told something nobody has read yet.
     pub(crate) fn waiting(&self) -> bool {
         self.notices.waiting()
+    }
+
+    /// Whether he has a seat, though a pull may have him off it.
+    pub(crate) fn seated(&self) -> bool {
+        self.seat.is_some()
+    }
+
+    /// Whether the pull `stamp` has him off his seat.
+    pub(crate) fn has_lifted(&self, stamp: u64) -> bool {
+        self.lifted == Some(stamp)
+    }
+
+    /// The pull `stamp`, pressed on him as he sat at `revision`, takes him off his seat, which is
+    /// kept for as long as the pull may put him back. Whether he was still there to take.
+    pub(crate) fn lift(&mut self, stamp: u64, revision: u64) -> bool {
+        if self.host().is_none() || self.body().is_none() || self.revision != revision {
+            return false;
+        }
+        self.lifted = Some(stamp);
+        self.revision += 1;
+        true
     }
 
     /// The pull `stamp` moved to `at`; whether what it offers changed.
@@ -223,9 +248,14 @@ impl<H: Hosts> Perch<H> {
     }
 
     /// The pull `stamp` was let go at `at`: where he sits, or none and he goes home. Only the
-    /// window the label named by then can take him.
+    /// window the label named by then can take him, and the seat he was lifted from is over.
     pub(crate) fn released(&mut self, stamp: u64, at: [i32; 2]) -> Option<Body> {
-        let (seat, watch) = self.land(stamp, at)?;
+        let landed = self.land(stamp, at);
+        if self.lifted.take_if(|lifted| *lifted == stamp).is_some() && landed.is_none() {
+            self.seat = None;
+            self.revision += 1;
+        }
+        let (seat, watch) = landed?;
         let body = seat.body();
         self.seat = Some((seat, watch));
         self.revision += 1;
@@ -255,15 +285,40 @@ impl<H: Hosts> Perch<H> {
         (!matches!(answer, Answer::Home | Answer::Covered)).then_some((seat, watch))
     }
 
-    /// The pull `stamp` ended any other way, which chose nothing.
-    pub(crate) fn ended(&mut self, stamp: u64) {
+    /// The pull `stamp` ended any other way, which chose nothing: he is back on the seat it took
+    /// him from if that window still has room, else he goes home.
+    pub(crate) fn cancelled(&mut self, stamp: u64) -> Look {
         if self.carry.take_if(|carry| carry.stamp == stamp).is_some() {
             self.over(Generation::new(stamp));
         }
+        if self.lifted != Some(stamp) {
+            return if self.seat.is_some() {
+                Look::Stay(false)
+            } else {
+                Look::Home
+            };
+        }
+        self.read();
+        self.lifted = None;
+        self.revision += 1;
+        match &self.seat {
+            Some((seat, _)) => seat.body().map_or(Look::Covered, Look::Move),
+            None => Look::Home,
+        }
     }
 
-    /// Answers everything the watches told about his window since the last look.
+    /// Answers everything the watches told about his window since the last look. While a pull has
+    /// him his seat is kept up to date and asks nothing: he is in the hand.
     pub(crate) fn look(&mut self) -> Look {
+        let look = self.read();
+        if self.lifted.is_some() {
+            Look::Stay(false)
+        } else {
+            look
+        }
+    }
+
+    fn read(&mut self) -> Look {
         self.drain();
         let Some((seat, _)) = &mut self.seat else {
             return Look::Stay(false);
@@ -306,7 +361,7 @@ impl<H: Hosts> Perch<H> {
     /// Ends the pull and the seat with their watches.
     pub(crate) fn quit(&mut self) {
         self.candidates.end();
-        (self.carry, self.seat) = (None, None);
+        (self.carry, self.seat, self.lifted) = (None, None, None);
         self.revision += 1;
     }
 
