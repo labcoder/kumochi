@@ -3,6 +3,7 @@
 //! How it works: docs/development/kumo.md, "The seat".
 
 use std::cell::RefCell;
+use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -54,7 +55,7 @@ impl Notices {
 }
 
 /// The window the carried Kumo would be dropped on, for the label to name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Offer {
     pub(crate) watch: WatchGen,
     pub(crate) label: Label,
@@ -71,6 +72,14 @@ pub(crate) enum Look {
     Covered,
     /// The seat is over.
     Home,
+}
+
+/// The label is screen text: only its length shows.
+impl fmt::Debug for Offer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let units = self.label.units().len();
+        write!(f, "Offer({:?}, {units} units)", self.watch)
+    }
 }
 
 /// The pull under way.

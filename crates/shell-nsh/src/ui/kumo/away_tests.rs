@@ -50,7 +50,8 @@ fn floor(place: Place, frame: [i32; 4], scale: f64) -> [f64; 2] {
     [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.frame[i] + place.k[i]) * scale)
 }
 
-/// Mutations: round the window at home; size it for the hand alone; keep his width in pixels.
+/// Mutations: round the window at home; size it for the hand alone, or without his label; keep his
+/// width in pixels.
 #[test]
 fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() {
     for scale in [1.0_f32, 1.25, 1.5, 2.0] {
@@ -58,6 +59,12 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
         let home = pull_body(g).expect("open");
         let sheet = Sheet::new(home, scale);
         let wide = f64::from(scale);
+        let [label, high, gap] = LABEL.map(|part| part * wide);
+        let ([x, y], [width, height]) = (sheet.foot, sheet.size.map(f64::from));
+        assert!(
+            x >= label / 2.0 && x + label / 2.0 <= width && y + gap + high <= height,
+            "room for the label"
+        );
         let frame = sheet.frame(home);
         assert!(
             frame
@@ -114,8 +121,8 @@ struct Desktop {
     window: Option<NodeId>,
     /// Each layer's floor centre across its box and his unit, the peek's first.
     layers: Vec<(NodeId, [f32; 2])>,
-    /// Every text on screen.
-    texts: Vec<(NodeId, String)>,
+    /// Every text on screen, and its height in points.
+    texts: Vec<(NodeId, String, f32)>,
     /// The shader source each layer was last sent.
     sources: HashMap<NodeId, u64>,
     /// Whether the renderer has drawn a frame of his window's layer.
@@ -211,12 +218,15 @@ impl Desktop {
                     assert_eq!(got.transparent, Some(true));
                     self.window = Some(id);
                 }
-                MountItem::Text { id, text, .. } => {
-                    self.texts.retain(|(node, _)| *node != id);
-                    self.texts.push((id, text.text.clone()));
+                MountItem::Text {
+                    id, text, content, ..
+                } => {
+                    self.texts.retain(|(node, ..)| *node != id);
+                    self.texts
+                        .push((id, text.text.clone(), content.size.height.0));
                 }
                 MountItem::Delete { id } => {
-                    self.texts.retain(|(node, _)| *node != id);
+                    self.texts.retain(|(node, ..)| *node != id);
                     self.layers.retain(|(node, _)| *node != id);
                     self.window.take_if(|window| *window == id);
                 }
@@ -449,7 +459,8 @@ fn he_outlives_the_peek_he_was_pulled_from_until_he_is_home() {
     );
 }
 
-/// Mutations: name the window before his own shows; leave the name up over nothing.
+/// Mutations: name the window before his own shows; leave the name up over nothing; keep its size in
+/// points where his window keeps pixels.
 #[test]
 fn the_label_shows_with_him_while_a_window_would_take_him() {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
@@ -463,25 +474,63 @@ fn the_label_shows_with_him_while_a_window_would_take_him() {
     let mut desktop = Desktop::mounted(clock);
     let named = |desktop: &Desktop| {
         let name = "Drop on SENTINEL-TITLE-7f3a";
-        desktop.texts.iter().any(|(_, text)| text == name)
+        let label = desktop.texts.iter().find(|(_, text, _)| text == name);
+        label.map(|(.., height)| *height)
     };
     tell.try_send(|pulls, _| pulls.offered(7, Some(offer())))
         .expect("pumped");
     desktop.run(5);
-    assert!(!named(&desktop), "his window isn't up yet");
+    assert_eq!(named(&desktop), None, "his window isn't up yet");
     #[expect(
         clippy::cast_precision_loss,
         clippy::as_conversions,
         reason = "a small window"
     )]
-    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+    let width = Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32;
+    desktop.shown(width);
     desktop.draws = true;
     desktop.run(5);
-    assert!(named(&desktop));
+    let height = named(&desktop).expect("named");
+    desktop.shown(width / 2.0);
+    desktop.run(1);
+    let there = named(&desktop).expect("still named");
+    assert!(
+        (there * 2.0 - height).abs() < 0.1,
+        "as many pixels on a display of twice the scale: {height}, {there}"
+    );
     tell.try_send(|pulls, _| pulls.offered(7, None))
         .expect("pumped");
     desktop.run(5);
-    assert!(!named(&desktop), "over nothing");
+    assert_eq!(named(&desktop), None, "over nothing");
+}
+
+/// Mutation: hang the label by the points of the display he is over, in a window that keeps its
+/// pixels.
+#[test]
+fn his_label_stays_inside_the_one_window_across_displays_of_other_scales() {
+    for opened in [1.0_f32, 1.5, 2.0] {
+        let g = peek(Position::TopCenter, opened);
+        let sheet = Sheet::new(pull_body(g).expect("open"), opened);
+        let [wide, high] = sheet.size.map(f64::from);
+        let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
+        let body = Body {
+            floor: [900.0, 400.0],
+            width: 48.0 * f64::from(opened),
+        };
+        for here in [1.0_f32, 1.5, 2.0] {
+            let drawn = sheet.place(body, perch.k[3], f64::from(here));
+            let [left, top, width, height] =
+                hung(drawn, opened / here).map(|part| f64::from(part * here));
+            let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+            assert!(near(width, 320.0 * f64::from(opened)), "{opened} on {here}");
+            assert!(
+                left > -0.01 && left + width < wide + 0.01,
+                "{opened} on {here}"
+            );
+            assert!(near(top, sheet.foot[1] + 10.0 * f64::from(opened)));
+            assert!(top + height <= high, "{opened} on {here}");
+        }
+    }
 }
 
 /// Mutation: name an app that gave no name.

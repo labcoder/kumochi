@@ -210,8 +210,8 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   refuses one while he is in the hand, settling or flying home, and while his window is open with
   nobody seated or he sits with none (`KumoPull::blocks_capture`). It refuses a pull while a capture
   may still take a frame or its windows aren't restored, so no window of his opens under one.
-- shortcut: he keeps the size in pixels that the dock's display gave him, and he can't be picked up
-  from another app's window yet. Both are settled before the switch goes on.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, and he can't
+  be picked up from another app's window yet. Both are settled before the switch goes on.
 
 ## The label
 
