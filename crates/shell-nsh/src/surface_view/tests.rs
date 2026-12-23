@@ -63,7 +63,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
         state.tasks(),
         move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
         natives.clone(),
-        state.fence(),
+        state.presses(),
     );
     let (root, b) = create_root(|| {
         window.chat_mount(
@@ -75,7 +75,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
                     .then_some(chat::Host::Window(generation))
             },
             natives,
-            state.fence(),
+            state.presses(),
         )
     });
     assert!(reports.is_empty());
@@ -161,7 +161,7 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
             }
         },
         natives,
-        state.fence(),
+        state.presses(),
     );
     for id in [1, 2] {
         opening.set(Some(id));
@@ -442,7 +442,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
-            state.fence(),
+            state.presses(),
         );
         let editor = BoxEditor::new(state.editors());
         editor.connect(ChatMount::composing(Some(&mount), state.editors()));
@@ -531,7 +531,7 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
-            state.fence(),
+            state.presses(),
         );
         let editor = BoxEditor::card(state.editors());
         let reply = ChatMount::replying(Some(&mount), state.editors());
@@ -623,7 +623,7 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
-            state.fence(),
+            state.presses(),
         )
     });
     let post = ChatMount::composing(Some(&mount), state.editors());

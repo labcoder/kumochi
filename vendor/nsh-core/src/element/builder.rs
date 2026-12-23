@@ -1,4 +1,4 @@
-// Modified for Kumochi: retained text bindings for appends (docs/development/shell-nsh.md).
+// Modified for Kumochi: retained text bindings for appends; reactive native IDs (docs/development/shell-nsh.md).
 //! The elements a view is made of ([`view`], [`text`], [`image`], other
 //! components, slots and children).
 
@@ -2632,8 +2632,10 @@ pub trait Interactive: Element {
 
     /// `nativeID`: names the view for others: inputs find an input accessory
     /// by it, and the embedding app a scroll view it watches (`watchScroll`).
-    fn native_id(mut self, id: &str) -> Self {
-        super::host::set(self.node(), Prop::NativeId(Some(id.into())));
+    fn native_id(mut self, id: impl IntoReactive<String>) -> Self {
+        super::host::bind_prop(self.node(), id, |id: String| {
+            Prop::NativeId(Some(id.into_boxed_str()))
+        });
         self
     }
 

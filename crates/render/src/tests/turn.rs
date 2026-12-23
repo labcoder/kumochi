@@ -399,10 +399,22 @@ fn a_retire_queued_behind_an_open_for_its_host_is_answered_after_it() {
     else {
         panic!("an open, then a retire: {reports:?}");
     };
+    let Turn::Idle(due) = turn else {
+        panic!("nothing is left to take: {turn:?}");
+    };
     assert_eq!(
-        (turn, first, opened, result.is_ok(), second, retired, gone),
         (
-            Turn::Idle(None),
+            due.is_some(),
+            first,
+            opened,
+            result.is_ok(),
+            second,
+            retired,
+            gone
+        ),
+        (
+            // Only a host that opened had a device, whose memory is due back.
+            cfg!(windows),
             open,
             host,
             cfg!(windows),

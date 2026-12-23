@@ -831,6 +831,13 @@ fn a_held_turn_whose_write_fails_sends_nothing_and_fails_the_run() {
             ..
         })
     )));
+    assert!(
+        effects.contains(&Effect::Control(ControlToShell::TurnKept {
+            run: R,
+            kept: false
+        })),
+        "its words are the shell's to give back"
+    );
     assert_eq!(core.current_run(), None);
     assert_eq!(core.handle(Input::TurnStored { run: R }), Err(Stale));
 }

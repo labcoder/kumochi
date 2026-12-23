@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{Deleted, EventId, ThreadId};
 
-use super::{R, T, build_context, ends_failed, engine, fresh, request};
+use super::{R, T, build_context, ends_failed, engine, fresh, kept, request};
 use crate::context::{Built, Origin};
 use crate::coordinator::{
     BuildContext, BuildKey, CompactBuilt, CompactContext, ContextBuilt, Coordinator, Effect, Input,
@@ -170,7 +170,7 @@ fn compacting() -> Coordinator {
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }),
-        Ok(vec![build_context(R, T, 1)])
+        Ok(vec![kept(R), build_context(R, T, 1)])
     );
     assert_eq!(
         core.handle(too_large(1, Some(ROOM))),
@@ -585,7 +585,7 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }),
-        Ok(vec![{
+        Ok(vec![kept(R), {
             let mut expected = build_context(R, T, 1);
             if let Effect::Store(StoreOp::BuildContext(build)) = &mut expected {
                 build.arrived = crate::coordinator::Arrived::of(kind, ConnectionTag(3));

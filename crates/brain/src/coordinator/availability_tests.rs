@@ -7,7 +7,9 @@ use kumochi_protocol::message::{
     RunId, ThreadId, UserError,
 };
 
-use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call};
+use super::{
+    BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call, kept,
+};
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, Route, RunSnapshot, ToolSchema};
 use crate::coordinator::availability::{connection_needed, local_moved, model_unavailable};
 use crate::coordinator::{
@@ -328,10 +330,32 @@ fn a_sign_out_before_the_turn_is_stored_ends_the_run_and_a_new_account_never_ans
         Ok(told(Some(sign_in())))
     );
     assert_eq!(core.handle(ready(8, &["m"])), Ok(Vec::new()));
-    assert_eq!(
-        core.handle(Input::TurnStored { run: R }),
-        Ok(written(not_sent()))
+    let mut stored = vec![kept(R)];
+    stored.extend(written(not_sent()));
+    assert_eq!(core.handle(Input::TurnStored { run: R }), Ok(stored));
+}
+
+/// A run that failed while its turn was still being written fails again, for the same reason, once
+/// the write fails too, so the shell hears a failure after it hears that the turn was never kept.
+/// Mutation: tell a failure once.
+#[test]
+fn a_run_that_failed_before_its_turns_write_did_fails_again_after_the_word() {
+    let mut core = typed(Some(ready(7, &["m"])));
+    let signed_out = Input::Engines(
+        kumochi_protocol::message::ConnectionKind::ChatGpt,
+        Availability::Unavailable(sign_in()),
     );
+    assert_eq!(core.handle(signed_out), Ok(told(Some(sign_in()))));
+    let effects = core.handle(Input::StoreFailed { run: R }).expect("pending");
+    let controls: Vec<_> = (effects.into_iter())
+        .filter(|effect| matches!(effect, Effect::Control(_)))
+        .collect();
+    let unkept = Effect::Control(ControlToShell::TurnKept {
+        run: R,
+        kept: false,
+    });
+    assert_eq!(controls[0], unkept);
+    assert_eq!(controls[1..], told(Some(sign_in()))[..1]);
 }
 
 /// M143-1: a turn sent while signed out stays refused when a sign-in lands before its write.

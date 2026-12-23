@@ -15,7 +15,7 @@ use nsh_core::element::{
     cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
     scroll, signal, stored, text, untracked, use_context, view, when,
 };
-use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
+use nsh_core::{EllipsizeMode, LiveRegion, StampedEdit, SubmitBehavior};
 
 use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
 use crate::platform::shell::chat::TasksInput;
@@ -425,6 +425,7 @@ pub(crate) fn task_header(
                                             },
                                             Kind::Link,
                                             ButtonSize::Default,
+                                            EllipsizeMode::Tail,
                                             || false,
                                         ),
                                         ButtonSize::Default,
