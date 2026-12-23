@@ -95,8 +95,9 @@ range when it commits; a cancelled composition reports none. The box
 keeps a record for every source it sent from until a write lands, which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
 from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
-of the last edit that emptied the field, which a write doesn't end. Neither desktop's field
-says its ranges yet (OSC-1852), so every edit is unknown today.
+of the last edit that emptied the field, which a write doesn't end. The Mac field says its
+ranges (shell-nsh.md, "The NativeShell pin"); the Windows one doesn't yet (OSC-1852), so every
+edit there is unknown.
 
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'

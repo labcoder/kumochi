@@ -1,4 +1,4 @@
-// Modified for Kumochi: check staged clears and undoable joins in a multiline editor.
+// Modified for Kumochi: check staged clears, undoable joins and the range each edit says it replaced in a multiline editor.
 //! Run on macOS: `cargo test --locked --offline -p nsh-platform-macos --test ime -- --appkit`
 //! Separate because the full native target needs `nsh_gpu`, omitted from this copy's dev-dependencies.
 //!
@@ -23,7 +23,7 @@ use nsh_core::{
 };
 use nsh_platform_macos as platform;
 use platform::{
-    objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send, rc::Retained},
+    objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send, rc::Retained, sel},
     objc2_app_kit::{
         NSAccessibility, NSApplication, NSBackingStoreType, NSTextField, NSTextInputClient,
         NSTextView, NSView, NSWindow, NSWindowStyleMask,
@@ -36,6 +36,9 @@ static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The test sets it for the app to blur the single line.
 static BLUR: AtomicBool = AtomicBool::new(false);
 static WRITE: Mutex<Option<StampedValue>> = Mutex::new(None);
+/// A draft edit: the text after it and the range it said it replaced.
+type Edit = (String, Option<(u32, u32, u32)>);
+static EDITS: Mutex<Vec<Edit>> = Mutex::new(Vec::new());
 
 /// The standalone target opens its window only on explicit request.
 pub fn main() {
@@ -95,6 +98,8 @@ fn Fields() -> impl IntoElement {
                 .h(px(40.0))
                 .stamped_value(move || draft.get())
                 .on_stamped_change(|e: &StampedEdit| {
+                    let range = e.splice.map(|s| (s.start, s.end, s.inserted));
+                    EDITS.lock().unwrap().push((e.text.clone(), range));
                     record(format!("draft edit {} {}", e.stamp, e.text))
                 })
                 .on_composition_change(|c: &Composition| {
@@ -418,6 +423,66 @@ fn staged_join(window: &NSWindow, root: &NSView) {
     });
 }
 
+/// The draft's edits since the last call, once its events have reached the app.
+fn edits() -> Vec<Edit> {
+    pump(100);
+    std::mem::take(&mut *EDITS.lock().unwrap())
+}
+
+/// Each edit says the range of the text before it that it replaced, in UTF-16 units, and how
+/// much it put there: typing, the same letter over a selection, a deletion, text outside the
+/// basic plane, and a composition as the one range all its marks and its commit replaced. The
+/// app's own write is no edit, and a cancelled composition says no range.
+fn edit_ranges(window: &NSWindow, root: &NSView) {
+    let field = editor(window);
+    let edit = |text: &str, range| vec![(text.to_owned(), Some(range))];
+    shown(root, 20, "ab", None);
+    edits();
+    field.setSelectedRange(NSRange::new(2, 0));
+    assert_eq!(commit(window, "c"), "abc");
+    assert_eq!(edits(), edit("abc", (2, 2, 1)), "typed at the end");
+    field.setSelectedRange(NSRange::new(0, 1));
+    assert_eq!(commit(window, "a"), "abc");
+    assert_eq!(edits(), edit("abc", (0, 1, 1)), "the same letter over itself");
+    field.setSelectedRange(NSRange::new(1, 2));
+    assert_eq!(commit(window, "😀"), "a😀");
+    assert_eq!(edits(), edit("a😀", (1, 3, 2)), "an emoji over a selection");
+    field.setSelectedRange(NSRange::new(1, 2));
+    // SAFETY: NSResponder's action on the text view that edits, on the main thread.
+    let _: () = unsafe { msg_send![&*field, deleteBackward: None::<&NSView>] };
+    assert_eq!(editor_text(window), "a");
+    assert_eq!(edits(), edit("a", (1, 3, 0)), "a deleted selection");
+
+    // A composition over the sent word: its marks and its commit are one edit of one range.
+    shown(root, 21, "sent", None);
+    edits();
+    field.setSelectedRange(NSRange::new(0, 4));
+    mark(window, &NSString::from_str("に"));
+    mark(window, &NSString::from_str("にほ"));
+    assert_eq!(commit(window, "日本"), "日本");
+    assert_eq!(edits(), edit("日本", (0, 4, 2)), "a composition over it all");
+
+    // Escape during a composition over a selection commits nothing: what it leaves says no
+    // range, and a composition cancelled at the caret is no edit at all.
+    shown(root, 22, "ab", None);
+    edits();
+    field.setSelectedRange(NSRange::new(2, 0));
+    mark(window, &NSString::from_str("x"));
+    // SAFETY: NSResponder's method on the text view that edits, on the main thread.
+    let _: () = unsafe { msg_send![&*field, doCommandBySelector: sel!(cancelOperation:)] };
+    assert_eq!(editor_text(window), "ab");
+    assert_eq!(edits(), Vec::<Edit>::new(), "cancelled at the caret");
+    field.setSelectedRange(NSRange::new(0, 1));
+    mark(window, &NSString::from_str("x"));
+    // SAFETY: as above.
+    let _: () = unsafe { msg_send![&*field, doCommandBySelector: sel!(cancelOperation:)] };
+    assert_eq!(editor_text(window), "b");
+    assert_eq!(edits(), [("b".to_owned(), None)], "cancelled over a selection");
+    field.setSelectedRange(NSRange::new(1, 0));
+    assert_eq!(commit(window, "c"), "bc");
+    assert_eq!(edits(), edit("bc", (1, 1, 1)), "the edit after a cancel");
+}
+
 /// Checks composition reporting and commit through real native editors.
 // `AppOptions` is non-exhaustive: its fields are set after `default()`.
 #[allow(clippy::field_reassign_with_default)]
@@ -513,6 +578,8 @@ pub fn run() {
     println!(
         "ime: staged clears wait for conversion; joins preserve selection, undo and the caret"
     );
+    edit_ranges(&window, &root);
+    println!("ime: each edit says the range it replaced; a cancelled composition says none");
 
     println!("ime: a composition is committed and reported when its input loses the focus");
     surface.stop();

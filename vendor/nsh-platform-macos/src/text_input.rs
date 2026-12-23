@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; an edit says the range it replaced; sensitive inputs; auto focus as its batch ends; a held return submits once (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -72,8 +72,8 @@ use std::{
 
 use block2::RcBlock;
 use nsh_core::{
-    Bounds, Color, EventKind, EventPayload, InputConfig, PayloadValue, Points, SubmitBehavior,
-    TextAlign, ValueFate, ViewKind,
+    Bounds, Color, EventKind, EventPayload, InputConfig, InputSplice, PayloadValue, Points,
+    SubmitBehavior, TextAlign, ValueFate, ViewKind,
     geometry::{Point, Size, px},
     tailwind::state,
     text_edit::{char_len, clip_chars},
@@ -466,6 +466,10 @@ pub(crate) struct InputState {
     /// (`onChangeText`) or set from JS. A callback that sees another text
     /// comes before the change that reports it.
     known: RefCell<String>,
+    /// What the user's edits since `known` replaced, joined into one range of it: `None`
+    /// with no edit since, `Some(None)` when one of them said no range that joins
+    /// (Modified for Kumochi).
+    replaced: Cell<Option<Option<InputSplice>>>,
     /// The text an input method is composing, while a composition is in
     /// progress.
     composition: RefCell<Option<String>>,
@@ -595,6 +599,8 @@ impl Ctx {
         let Some((surface, view, input)) = self.get() else {
             return;
         };
+        // What the edits this reports replaced; a change the app made reports none.
+        let splice = input.replaced.take().flatten();
         if input.sensitive() {
             return;
         }
@@ -622,7 +628,7 @@ impl Ctx {
         surface.event(
             view.id(),
             EventKind::ChangeText,
-            EventPayload::Text { text, count, stamp, splice: None },
+            EventPayload::Text { text, count, stamp, splice },
         );
         if !composing {
             self.composition_changed();
@@ -1159,6 +1165,7 @@ impl Ctx {
             if range.length > 0 {
                 self.key_press("Backspace");
             }
+            input.replacing(range, 0);
             return true;
         }
         // A single line never holds a line break: pasted ones become
@@ -1182,6 +1189,7 @@ impl Ctx {
             self.key_press(key_of(fit));
         }
         if fit.len() == text.len() && !flattened {
+            input.replacing(range, replacement.length());
             return true;
         }
         // The edit as asked never happens (a clipped one, made here, is
@@ -1194,6 +1202,7 @@ impl Ctx {
             input.clipping.set(true);
             if text_view.shouldChangeTextInRange_replacementString(range, Some(&fit)) {
                 text_view.replaceCharactersInRange_withString(range, &fit);
+                input.replacing(range, fit.length());
                 text_view.didChangeText();
             }
             input.clipping.set(false);
@@ -1243,6 +1252,8 @@ impl Ctx {
                     text_view.unmarkText();
                     input.clipping.set(was);
                 }
+                // A cancelled composition committed nothing: what it leaves says no range.
+                input.replaced.set(None);
                 if input.editor.borrow().text() != *input.known.borrow() {
                     self.changed();
                 } else {
@@ -2788,6 +2799,9 @@ fn undo_replayed() {
         let text = input.editor.borrow().text();
         if text != *input.known.borrow() {
             cx.changed();
+        } else {
+            // Nothing to report, so nothing was replaced (Modified for Kumochi).
+            input.replaced.set(None);
         }
     }
 }
@@ -3214,8 +3228,26 @@ impl InputState {
 
     /// Sets the text without reporting it, keeping the caret where it was
     /// (at the end if it was there).
+    /// The user is replacing `range` of the editor's text with `inserted` UTF-16 units
+    /// (Modified for Kumochi).
+    fn replacing(&self, range: NSRange, inserted: usize) {
+        let unit = |n: usize| u32::try_from(n).ok();
+        let edit = (|| {
+            Some(InputSplice {
+                start: unit(range.location)?,
+                end: unit(range.location.checked_add(range.length)?)?,
+                inserted: unit(inserted)?,
+            })
+        })();
+        self.replaced.set(Some(match self.replaced.get() {
+            Some(before) => before.zip(edit).and_then(|(a, b)| a.then(b)),
+            None => edit,
+        }));
+    }
+
     fn replace_text(&self, text: &str) {
         *self.known.borrow_mut() = text.to_owned();
+        self.replaced.set(None);
         let editor = self.editor.borrow().clone();
         let old_len = editor.ns_text().length() as u32;
         let caret = editor.selection().map(|(_, end)| end);
@@ -3440,6 +3472,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             pressing: Cell::new(false),
             focus_click: Cell::new(false),
             known: RefCell::new(String::new()),
+            replaced: Cell::new(None),
             composition: RefCell::new(None),
             pending_value: RefCell::new(None),
             rejected: Cell::new(None),
