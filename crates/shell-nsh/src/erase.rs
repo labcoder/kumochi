@@ -16,7 +16,7 @@ use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
     Interactive, IntoElement, KeyEvent, ParentElement, Signal, Styled, computed, dynamic, effect,
-    element_ref, font_scale, open_url, px, scroll, signal, spawn, text, view, when,
+    element_ref, open_url, px, scroll, signal, spawn, text, view, when,
 };
 use nsh_core::keymap::Modifiers;
 
@@ -30,7 +30,7 @@ use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
-use crate::ui::setting::large_text_label_min;
+use crate::ui::setting::{large_text, large_text_label_min};
 use crate::ui::text::{body, caption, heading, muted};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
@@ -605,10 +605,7 @@ pub(super) fn erase_row(
         .flex_row()
         .items_center()
         .gap(px(12.0))
-        .style_when(
-            || font_scale() > 1.0,
-            |style| style.flex_wrap().gap_y(px(8.0)),
-        )
+        .style_when(large_text, |style| style.flex_wrap().gap_y(px(8.0)))
         .child(
             view()
                 .flex_1()

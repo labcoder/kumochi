@@ -3,14 +3,15 @@
 
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View,
-    font_scale, px, text, view,
+    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View, px,
+    text, view,
 };
 
 use kumochi_shell_core::button::motion;
 use nsh_core::PointerEvents;
 
 use super::control::{clear, focus_ring, hovered, pressed};
+use super::setting::large_text;
 use super::theme::{Size, length};
 
 /// The width a card asks for at larger text, taking the next line where it has less.
@@ -33,10 +34,9 @@ pub(crate) fn card(
     let [x1, y1, x2, y2] = motion::EASE_OUT;
     chosen(checked.clone(), disabled, pick)
         .flex_1()
-        .style_when(
-            || font_scale() > 1.0,
-            |style| style.basis(px(LARGE_TEXT_MIN)).min_w(px(0.0)),
-        )
+        .style_when(large_text, |style| {
+            style.basis(px(LARGE_TEXT_MIN)).min_w(px(0.0))
+        })
         .gap(px(8.0))
         .rounded(|| px(length(Size::RadiusCard, 12.0)))
         .group()
@@ -133,6 +133,5 @@ fn label_text(label: String, ink: impl Fn() -> AdaptiveColor + 'static) -> impl 
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(ink)
-        .flex_shrink(1.0)
-        .min_w(px(0.0))
+        .style_when(large_text, |style| style.flex_shrink(1.0).min_w(px(0.0)))
 }

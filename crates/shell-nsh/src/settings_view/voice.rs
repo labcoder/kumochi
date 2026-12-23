@@ -21,7 +21,7 @@ use super::{Mode, line};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::{dropdown, fitting_dropdown};
-use crate::ui::setting::{Placement, action_strip, row, row_with_placement, title};
+use crate::ui::setting::{Placement, action_strip, large_text, row, row_with_placement, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -384,9 +384,9 @@ fn preview(
         |_| {
             view()
                 .flex_row()
-                .flex_wrap()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
+                .style_when(large_text, |style| {
+                    style.flex_wrap().flex_shrink(1.0).min_w(px(0.0))
+                })
                 .gap(px(8.0))
                 .child(play)
                 .child(voice)

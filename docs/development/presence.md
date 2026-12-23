@@ -88,10 +88,12 @@ screen-parameters notification, so the reader refuses as `Lagging` a primary scr
 isn't Quartz's primary display at the origin, and the dock reads again on that notification
 (`DisplayWatch`). One read gives the work area, the scale and the primary display's height in
 points, which flips the dock's frame back to AppKit's bottom-left points. The mapping takes Quartz
-displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
-same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
-or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
-arrangement with no display at the Quartz origin. So the shell never places onto a desktop whose
+displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It is
+one function, `kumochi_protocol::geometry::quartz::displays`, which the screen worker's
+`capture/layout.rs` calls too, so a physical point names the same pixel to both. It refuses a
+mirrored display, a fractional
+or mixed scale, a fractional or overflowing rectangle, or overlapping displays. The shell also refuses an
+arrangement with no display at the Quartz origin, and the worker one with no display. So the shell never places onto a desktop whose
 picture the worker would refuse. A pointer is given to its display in points, before scaling. The same mapping gives the
 NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) and the primary
 display with the desktop's scale (`primary_display`), each read from Quartz on any thread with no
@@ -504,7 +506,10 @@ read back where it was asked. At other scales nothing is moved. Sizes below are 
 - **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
   the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
-- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
+- **Kumo.** A 64 square centred on the card's upper side. Kumo owns no input pixels while his pull
+  is off ([kumo.md](kumo.md#the-pull)). With it on, each row is his from the cloud's left edge to its
+  right, over the corridor and card. That outline leaves out the drawn body's soft joins, and on the
+  peek it stays within a physical pixel of it, either way.
   On a side edge, the card moves down only as far as needed to make room for Kumo above it,
   stopping at the card's lower margin if the work area is too short for both. The bar stays put,
   and Kumo keeps the same place on the card at either end. A place whose Kumo square would

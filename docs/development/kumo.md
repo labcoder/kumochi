@@ -157,9 +157,32 @@ The cost per pixel is about 110 to 160 ns, highest in the smallest regions, like
 
 ## The pull
 
-NativeShell's pump can route a stamped pull to a mounted owner. Neither the view nor the
-Windows input source is connected yet. The peek still has no Kumo hit area, and the pull
-cannot request capture or take plain Esc. The following sections describe the GPUI adapter.
+NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/shell/pull.rs` is
+`false`, so Kumo takes no press on the peek and the pump admits none, and no input surface asks
+for one yet.
+
+- **One owner.** `KumoPull` holds the press's stamp, the perch it took Kumo from (`Origin`) and
+  his pose. The pump decides it and the peek's view draws it, so a view that goes ends nothing
+  and the next one draws him where he is. A pull from the dock holds the peek open and the dock
+  in place; one from another app holds neither.
+- **The press.** An input surface asks with the press's stamp (`PeekPointer::ask_kumo`), and takes
+  the pointer and plain Esc only when the pump's grant (`Dock::grant_pull`) finds that press still
+  waiting. A press that ends first is `Aborted`. A held one ends once: `Up`, `Escaped`, or `Lost`
+  for anything else. A step with another stamp does nothing.
+- **Shutdown.** `Dock::cancel_pull` gives back the pointer and Esc before the quit waits on
+  anything, and the pump drops the picture at the next step it hears.
+- **Esc.** `Hold::pull_escape` runs before the ending is told: it ends a hold under way, or revokes
+  a released one's audio tail, and wants a fresh chord either way.
+- **The body.** `Lift`, in `crates/shell-core/src/presence/kumo/lift.rs`, keeps the grabbed point
+  under the pointer while his width springs to 48 points, then springs him home from the pose he
+  had. A grab on the way home holds the point it took on the body as shown. A pose is worked out
+  from the instant, so no frame rate changes it, and reduced motion goes straight to the end. While
+  the body moves, every refresh draws, whatever Kumo's rate (`Presenter::set_carried`); a grip held
+  still asks for no frame.
+- shortcut: he is drawn in the dock's own window, which cuts him off at its edge, and every ending
+  sends him home. A window of his own and a drop come before the switch goes on.
+
+The following sections describe the GPUI adapter.
 
 `pull.rs`'s `Pull` is what a drag does to Kumo, frame by frame. `DragOwner`, in `crates/shell-core/src/presence/drag.rs`, decides when the drag ends. Both are pure, and C2a wires them to the peek and the dock overlay.
 

@@ -54,14 +54,14 @@ impl Component for FullSettings {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let (section, other) = SHOWN.get();
+        let (section, _) = SHOWN.get();
         let (send, _reports) = async_channel::unbounded();
         let panel = Panel::make(
             send,
             Owner::current(),
             None,
             None,
-            Some(settings(other)),
+            Some(settings()),
             ViewState::new(),
         );
         panel.window_life.set(Some(1));
@@ -90,8 +90,9 @@ impl Component for FullSettings {
     }
 }
 
-fn settings(other: bool) -> Settings {
+fn settings() -> Settings {
     const BYTES: [u64; 2] = [670_478_772, 65_051_089];
+    let (_, other) = SHOWN.get();
     let on = || Preference {
         choice: Some(true),
         ..Preference::default()
@@ -209,6 +210,10 @@ struct Page {
 }
 
 impl Page {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the test names both directions and forms"
+    )]
     fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
         SHOWN.set(shown);
         let extent = size(px(width), px(600.0));
@@ -527,6 +532,30 @@ fn no_question_settings_asks_is_cut_at_any_text_size() {
         found.len(),
         found.join("\n")
     );
+}
+
+/// In the narrowest panel the longest titles still break.
+#[test]
+fn a_section_title_keeps_to_one_line_beside_the_list() {
+    for width in [520.0, 920.0] {
+        for scale in [1.0, 1.5, 2.25] {
+            for (section, name) in SECTIONS.into_iter().filter(|(_, name)| *name != "About") {
+                let page = Page::mount((section, false), width, scale, false);
+                let scroll = page.scroll();
+                let (_, at, _) = page
+                    .texts()
+                    .into_iter()
+                    .find(|(id, _, words)| {
+                        words == name && path_from_root(&page.items, *id).contains(&scroll)
+                    })
+                    .expect("the section's title");
+                assert!(
+                    at.size.height <= Points(26.0 * scale) + SLACK,
+                    "{name} breaks in {width} at {scale}×: {at:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

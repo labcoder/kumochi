@@ -9,6 +9,7 @@ use nsh_core::element::{
 
 use super::button::{Kind, action};
 use super::control::RING_REACH;
+use super::setting::large_text;
 use super::text::heading;
 use super::theme::{Size, length};
 
@@ -63,7 +64,7 @@ pub(crate) fn question(
                             view()
                                 .flex_shrink_0()
                                 .flex_row()
-                                .flex_wrap()
+                                .style_when(large_text, Styled::flex_wrap)
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(
