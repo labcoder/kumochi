@@ -52,7 +52,7 @@ use tests::display_at;
 #[derive(Clone, Copy)]
 struct Shown {
     display: Signal<Option<Display>>,
-    /// The frame the system last took the sheet to.
+    /// The frame the latest move took the sheet to, where the system took it.
     placed: Signal<Option<[i32; 4]>>,
     puffs: Signal<Puffs>,
     words: Signal<Words>,
@@ -93,6 +93,7 @@ impl Behind {
             }
             if let Some(bounds) = self.follow(body)
                 && held
+                && !self.refused
             {
                 self.trail.accept(now, self.body.centre, bounds);
             }
@@ -306,9 +307,14 @@ fn content(
     });
     // This opening's own answers: one for a window since closed is told to nobody.
     let (tell, answers) = async_channel::unbounded();
+    // The number of the latest move asked for: an earlier one's answer says nothing by now.
+    let asked = Rc::new(Cell::new(0_u64));
+    let latest = Rc::clone(&asked);
     spawn(async move {
-        while let Ok(at) = answers.recv().await {
-            shown.placed.set(Some(at));
+        while let Ok((request, there)) = answers.recv().await {
+            if request == latest.get() {
+                shown.placed.set(there);
+            }
         }
     });
     let sent = Cell::new(None);
@@ -320,14 +326,15 @@ fn content(
         let at = frame(rect);
         // Again once his window shows, to go behind it.
         if on_screen && sent.replace(Some((at, under))) != Some((at, under)) {
+            let request = asked.get() + 1;
+            asked.set(request);
+            shown.placed.set(None);
             let tell = tell.clone();
             drop(run_on_main_thread(move || {
                 let there = Os::place_puffs(at, scale);
                 #[cfg(test)]
                 let there = tests::placed(at) || there;
-                if there {
-                    tell.try_send(at).ok();
-                }
+                tell.try_send((request, there.then_some(at))).ok();
             }));
         }
     });

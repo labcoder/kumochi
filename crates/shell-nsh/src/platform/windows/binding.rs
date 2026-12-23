@@ -24,11 +24,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, RegisterClassExW, SET_WINDOW_POS_FLAGS,
-    SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetParent,
-    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_HWNDNEXT, GetAncestor,
+    GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, RegisterClassExW,
+    SET_WINDOW_POS_FLAGS, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSEXW, WS_DISABLED,
+    WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -268,15 +269,22 @@ fn moved(kind: Kind, under: Option<HWND>, frame: [i32; 4]) -> bool {
     } else {
         SWP_NOZORDER
     };
+    let there = || {
+        bounds(window) == Some(frame)
+            && under.is_none_or(|above| {
+                // SAFETY: a read of the z-order below this thread's own live window.
+                unsafe { GetWindow(above, GW_HWNDNEXT) }.ok() == Some(window)
+            })
+    };
     for _ in 0..2 {
-        if under.is_none() && bounds(window) == Some(frame) {
+        if under.is_none() && there() {
             return true;
         }
         let flags = order | SWP_NOACTIVATE;
         // SAFETY: both markers name this thread's own live top-level windows.
         unsafe { SetWindowPos(window, under, x, y, width, height, flags) }.ok();
     }
-    bounds(window) == Some(frame)
+    there()
 }
 
 fn panel_like(kind: Kind) -> Option<HWND> {
@@ -703,7 +711,13 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         }));
     }
     if message == WM_NCDESTROY {
-        for kind in [Kind::Panel, Kind::Window, Kind::Quit, Kind::Kumo] {
+        for kind in [
+            Kind::Panel,
+            Kind::Window,
+            Kind::Quit,
+            Kind::Kumo,
+            Kind::Puffs,
+        ] {
             let current = life(kind);
             if let Some(life) = current.get().filter(|entry| entry.window == Some(hwnd)) {
                 witness(kind).with_borrow(|gone| gone.set(true));
@@ -853,8 +867,6 @@ pub(super) mod tests {
     /// Mutation: move the sheet and leave it above his window.
     #[test]
     fn the_puffs_sheet_goes_directly_behind_kumo_s_window() {
-        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
-
         let (kumo, sheet) = (Window::top_level(), Window::top_level());
         let _kumo = adopted_as(Kind::Kumo, kumo.0);
         let _sheet = adopted_as(Kind::Puffs, sheet.0);
@@ -863,6 +875,52 @@ pub(super) mod tests {
         // SAFETY: a read of the z-order below this thread's own live window.
         let below = unsafe { GetWindow(kumo.0, GW_HWNDNEXT) }.expect("a window below his");
         assert_eq!(below, sheet.0);
+    }
+
+    /// Leaves its window where it is in the z-order, as a system that refuses that move would.
+    extern "system" fn pinned(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        use windows::Win32::UI::WindowsAndMessaging::{WINDOWPOS, WM_WINDOWPOSCHANGING};
+
+        if message == WM_WINDOWPOSCHANGING {
+            let address = lparam.0.cast_unsigned();
+            let place = std::ptr::with_exposed_provenance_mut::<WINDOWPOS>(address);
+            // SAFETY: Windows passes this message a WINDOWPOS the procedure may change.
+            unsafe { (*place).flags |= SWP_NOZORDER };
+        }
+        // SAFETY: forwarding the message as Windows gave it to this live subclass.
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    /// Mutation: call the sheet placed on its bounds alone.
+    #[test]
+    fn a_puffs_sheet_left_above_kumo_s_window_is_not_placed() {
+        let (kumo, sheet) = (Window::top_level(), Window::top_level());
+        let _kumo = adopted_as(Kind::Kumo, kumo.0);
+        let _sheet = adopted_as(Kind::Puffs, sheet.0);
+        // SAFETY: a subclass on this thread's own window, which goes with it.
+        let pinned = unsafe { SetWindowSubclass(sheet.0, Some(pinned), 1, 0) };
+        assert!(pinned.as_bool());
+        assert!(!place_puffs([10, 20, 400, 300]), "still above his");
+        assert_eq!(bounds(sheet.0), Some([10, 20, 400, 300]), "though it moved");
+    }
+
+    /// Mutation: leave the sheet's marker out of the teardown, so its drop destroys a dead handle.
+    #[test]
+    fn the_puffs_marker_forgets_a_window_destroyed_with_the_sheet() {
+        let sheet = Window::top_level();
+        let marker = adopted_as(Kind::Puffs, sheet.0);
+        let gone = witness(Kind::Puffs).with_borrow(Rc::clone);
+        drop(sheet);
+        assert!(gone.get());
+        assert!(PUFFS.get().is_some_and(|life| life.window.is_none()));
+        drop(marker);
     }
 
     #[test]

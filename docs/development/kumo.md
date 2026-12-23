@@ -401,7 +401,7 @@ focus and sits directly under his (`Dock::place_puffs`).
 - **When it is there.** It opens with the pull and stays while he is held, since a window takes
   longer to show than a puff lives. Once he is let go it closes with the last puff. While it is
   open no capture runs, because nothing leaves it out of one.
-- **When it draws.** Nothing shows until the window is on screen and the system took its move.
+- **When it draws.** Nothing shows until the window is on screen and the system took the latest move, under his window once that shows.
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
   costs no shading. With nothing left to fade, no frame is asked for and nothing redraws.
 - **Another display.** The sheet moves there with a fresh trail, since what was out was left in the

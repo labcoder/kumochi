@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::access::{Access, Capabilities};
-use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowState};
+use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowPointerEvents, WindowState};
 use nsh_core::element::{Environment, Root, point, px, size};
 use nsh_core::geometry::Bounds;
 use nsh_core::platform::Os as System;
@@ -155,7 +155,7 @@ impl Desktop {
                         let got = &open.options.attributes;
                         assert_eq!((got.focusable, got.activate), (Some(false), Some(false)));
                         assert_eq!(got.transparent, Some(true));
-                        assert!(got.pointer_events.is_some(), "clicks pass through");
+                        assert_eq!(got.pointer_events, Some(WindowPointerEvents::None));
                     }
                     self.windows.push((open.options.id.clone(), id));
                 }
@@ -367,13 +367,54 @@ fn a_sheet_that_cannot_be_placed_shows_nothing() {
     assert_eq!(held.desktop.puffs(), []);
 }
 
-/// Mutation: age the puffs only where a sheet shows them, so a refused one is owed frames for
-/// good.
+/// Mutation: keep the first move's answer when the one under his window fails.
+#[test]
+fn a_sheet_that_cannot_go_under_his_window_shows_nothing() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    let at = held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+    REFUSED.set(true);
+    PLACED.take();
+    held.desktop.shown("kumo", 200.0);
+    held.desktop.run(2);
+    assert_eq!(
+        PLACED.take().len(),
+        1,
+        "moved again, to go under his window"
+    );
+    held.carry(at[0]);
+    assert_eq!(held.desktop.puffs(), []);
+}
+
+/// Mutation: count an answer for an earlier move as one for the move since refused.
+#[test]
+fn an_answer_for_an_earlier_move_does_not_stand_for_a_refused_one() {
+    let [left, right] = [0, 1440].map(|x| {
+        let origin = [x, 0];
+        let size = [1440, 900];
+        (PhysicalRect { origin, size }, 1.0)
+    });
+    let mut held = Held::new(Motion::Full, &[left, right]);
+    held.desktop.shown("kumo-puffs", 1440.0);
+    let at = held.carry(300);
+    assert_ne!(held.desktop.puffs(), []);
+    REFUSED.set(true);
+    held.step(PullInput::Move([1600, 400]), 2);
+    held.step(PullInput::Move(at), 2);
+    held.carry(at[0]);
+    assert_eq!(held.desktop.puffs(), []);
+}
+
+/// Mutations: earn puffs with no sheet to show them; and then age them only where one does,
+/// which leaves frames owed for good.
 #[test]
 fn a_sheet_that_cannot_open_asks_for_no_frame_once_he_is_home() {
     let mut held = Held::declaring(Capabilities::default(), Motion::Full, &[DISPLAY]);
     let at = held.carry(300);
     assert_eq!(held.desktop.open("kumo-puffs"), 0, "refused");
+    held.desktop.run(2);
+    assert!(!held.desktop.core.wants_frame(), "nowhere to draw them");
     held.step(PullInput::Up(at), 90);
     assert!(!held.desktop.core.wants_frame(), "nothing left to step");
 }
