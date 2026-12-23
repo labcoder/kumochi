@@ -259,15 +259,22 @@ fn a_handover_between_hosts_moves_the_words_once() {
 
 /// A sent press's clear lands as B8 says: on a field untouched since the press it empties it; on
 /// one typed on after the sent words it keeps only what was typed, as one edit; on one changed
-/// otherwise it changes nothing. Each answers once, with where the field stands. Mutation: apply a
-/// conditional clear whatever the field, or count what it keeps as no edit.
+/// otherwise, or by an edit that didn't say what it replaced, it changes nothing. Each answers
+/// once, with where the field stands. Mutation: apply a conditional clear whatever the field,
+/// or count what it keeps as no edit.
 #[test]
 fn a_clear_takes_only_the_sent_words_off_the_field() {
+    let after = |inserted| InputSplice {
+        start: 5,
+        end: 5,
+        inserted,
+    };
     for (typed, left, edits) in [
         (None, "", Some(0)),
-        (Some("hello there"), "there", Some(1)),
-        (Some("hello  "), "", Some(0)),
-        (Some("bye"), "bye", None),
+        (Some(("hello there", Some(after(6)))), "there", Some(1)),
+        (Some(("hello  ", Some(after(2)))), "", Some(0)),
+        (Some(("bye", None)), "bye", None),
+        (Some(("hello there", None)), "hello there", None),
     ] {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
@@ -280,8 +287,8 @@ fn a_clear_takes_only_the_sent_words_off_the_field() {
         let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
             panic!("the press sends");
         };
-        if let Some(typed) = typed {
-            assert!(field.edited(typed));
+        if let Some((typed, splice)) = typed {
+            assert!(field.edited_by(typed, field.stamp(), splice));
         }
         let clear = desk.custody.sent(permit, 1, "hello".into()).clear;
         let write = clear.expect("the field is cleared");
@@ -395,7 +402,12 @@ fn an_erase_before_the_press_leaves_an_appended_draft_to_the_clear() {
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!("the press sends");
     };
-    assert!(field.edited("apple"));
+    let added = InputSplice {
+        start: 1,
+        end: 1,
+        inserted: 4,
+    };
+    assert!(field.edited_by("apple", field.stamp(), Some(added)));
     let clear = desk
         .custody
         .sent(permit, 1, "a".into())
@@ -559,14 +571,23 @@ fn a_late_clear_removes_only_the_original_sent_range() {
 }
 
 /// The sent words go only while every edit since the press left them whole at the start of the
-/// field; replaced, the draft is new words and stays, counted as an edit; changed in part, the
-/// clear declines. Ranges count UTF-16 units, so one emoji is two. Mutations: count characters,
-/// take the last edit's range for all of them, strip a prefix a paste cut into, or forget what
-/// an edit showed when the next says nothing.
+/// field; replaced, the draft is new words and stays, counted as an edit; changed in part, or
+/// after an edit that didn't say what it replaced, the clear declines and the box keeps every
+/// word: it may repeat sent ones and never loses new ones (OSC-1852: sent "a", retyped as
+/// "apple", kept "pple"). Ranges count UTF-16 units, so one emoji is two. Mutations: count
+/// characters, take the last edit's range for all of them, strip a prefix a paste cut into,
+/// forget what an edit showed when the next says nothing, or take a draft that begins with the
+/// sent words for them and an append.
 #[test]
 fn a_clear_follows_what_each_edit_replaced() {
     let (grin, twice) = ("\u{1F600}", "\u{1F600}\u{1F600}");
-    let rows: [(&str, &[Edit<'_>], Option<u32>, &str); 9] = [
+    let rows: [(&str, &[Edit<'_>], Option<u32>, &str); 12] = [
+        // An edit that says nothing, whether it added after the sent word or typed over it.
+        ("a", &[("apple", None)], None, "apple"),
+        // An append that said its range, then an edit that says nothing.
+        ("a", &[("ab", Some((1, 1, 1))), ("abc", None)], None, "abc"),
+        // An edit that says nothing, then an append that says its range.
+        ("a", &[("ab", None), ("abc", Some((2, 2, 1)))], None, "abc"),
         // Added after an emoji, and the second of two emoji typed over itself.
         (grin, &[("\u{1F600}!", Some((2, 2, 1)))], Some(1), "!"),
         (twice, &[(twice, Some((2, 4, 2)))], None, twice),
@@ -658,18 +679,59 @@ fn a_clear_keeps_words_written_after_the_sent_ones_were_typed_over() {
     assert_eq!(field.draft.get_untracked(), "apple");
 }
 
-/// A range that isn't the edit between the two texts says nothing, and until both desktops'
-/// fields say their ranges such an edit is decided as before them: a draft that begins with the
-/// sent words loses them. Mutation: trust a range that claims more than the text changed.
+/// A range that isn't the edit between the two texts says nothing, so the clear declines as it
+/// does for an edit with no range. Mutation: trust a range that claims more than the text
+/// changed.
 #[test]
 fn a_range_that_is_not_the_edit_says_nothing() {
     for wrong in [(0, 1, 4), (0, 2, 5), (1, 0, 4)] {
         let edits = [("apple", Some(wrong))];
         assert_eq!(
             cleared_after("a", &edits),
-            (Some(1), "pple".into()),
+            (None, "apple".into()),
             "{wrong:?}"
         );
+    }
+}
+
+/// The box follows the sent words of its last sixteen presses. A press custody refuses never
+/// hears of a clear, so the oldest record goes when one more is made, and the clear of a press
+/// the box no longer follows declines and keeps every word. Mutation: keep every record, or let
+/// a clear with no record take a draft that begins with the sent words for them and an append.
+#[test]
+fn a_clear_declines_for_a_press_the_box_no_longer_follows() {
+    for (later, kept) in [(15, ""), (16, "a")] {
+        let left = format!("{kept}{}", "b".repeat(later as usize));
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let field = desk.mount();
+        desk.show(field, 0);
+        assert!(field.edited("a"));
+        field.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        // Each later press is from a new source: one more letter, added after the rest.
+        let mut words = String::from("a");
+        for at in 1..=later {
+            words.push('b');
+            let added = InputSplice {
+                start: at,
+                end: at,
+                inserted: 1,
+            };
+            assert!(field.edited_by(&words, field.stamp(), Some(added)));
+            field.press(Seen::default());
+        }
+        let clear = desk.custody.sent(permit, 1, "a".into()).clear;
+        let told = BoxTold::Clear {
+            write: clear.expect("the field is cleared"),
+            sent: "a".into(),
+        };
+        assert_eq!(desk.editors.told(told), None);
+        assert_eq!(field.draft.get_untracked(), left, "{later} later presses");
     }
 }
 
@@ -678,9 +740,9 @@ fn a_range_that_is_not_the_edit_says_nothing() {
 /// though it spells the same. Where one of them says no range and another does, they don't
 /// join: the draft takes what came before as an edit of its own, there, so what each range showed
 /// is kept, and words typed over themselves stay new though the composition ends on the same
-/// text. Only a composition none of whose ranges touched the sent words is decided as before
-/// them. Mutations: keep only the last marked edit's range, or drop the ranges an edit that
-/// says nothing can't join.
+/// text. After an edit that says nothing the clear declines, unless an edit before it showed
+/// the sent words replaced. Mutations: keep only the last marked edit's range, or drop the
+/// ranges an edit that says nothing can't join.
 #[test]
 fn a_composition_says_what_all_its_edits_replaced() {
     const AT_END: [bool; 3] = [false, false, true];
@@ -718,8 +780,8 @@ fn a_composition_says_what_all_its_edits_replaced() {
         // One sent letter typed over itself, then an edit that says nothing: the clear declines.
         ("ab", [("ab", Some((0, 1, 1))), ("abc", None)], SPLIT, "abc"),
         // Added after the sent letter, then an edit that says nothing; and none saying anything.
-        ("a", [("ab", Some((1, 1, 1))), ("abc", None)], SPLIT, "bc"),
-        ("a", [("ap", None), ("apple", None)], AT_END, "pple"),
+        ("a", [("ab", Some((1, 1, 1))), ("abc", None)], SPLIT, "abc"),
+        ("a", [("ap", None), ("apple", None)], AT_END, "apple"),
         // The sent letter typed over itself, then an edit that says nothing and leaves the same
         // text: the retyped letter is new, and the draft is told of it where the two part.
         (
@@ -1332,7 +1394,11 @@ fn a_clear_rejected_after_an_edit_or_cancelled_mark_is_decided_again() {
             assert!(field.native_edit(&nsh_core::StampedEdit {
                 text: format!("sent{suffix}"),
                 stamp: shown,
-                splice: None,
+                splice: Some(InputSplice {
+                    start: 4,
+                    end: 4,
+                    inserted: 2,
+                }),
             }));
         }
         assert!(!first.stage.unwrap().claim());
@@ -1596,7 +1662,12 @@ fn a_key_typed_before_a_late_write_or_a_clear_shows_joins_its_words() {
     let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
         panic!("the press sends");
     };
-    assert!(field.edited("hello there"));
+    let added = InputSplice {
+        start: 5,
+        end: 5,
+        inserted: 6,
+    };
+    assert!(field.edited_by("hello there", field.stamp(), Some(added)));
     let shown = field.stamp();
     let clear = desk.custody.sent(permit, 1, "hello".into()).clear;
     let told = BoxTold::Clear {
