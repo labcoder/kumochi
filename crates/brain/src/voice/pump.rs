@@ -11,12 +11,13 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId};
+use kumochi_protocol::message::{RunId, SegmentId, SpokenLanguage};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::gpu::Resident;
-use super::tts::{Speak, TtsError, TtsEvent, TtsHandle};
+use super::supertonic;
+use super::tts::{OPENING, Speak, TtsError, TtsEvent, TtsHandle};
 
 /// TTS events one Speak's channel holds before the TTS thread parks [guess].
 const CHANNEL: usize = 4;
@@ -42,6 +43,9 @@ struct Active {
     segment: SegmentId,
     generation: u32,
     events: mpsc::Receiver<TtsEvent>,
+    /// The Supertonic this Speak uses, if it does: once that retires, no more of its audio is
+    /// forwarded, however long ago it was made.
+    supertonic: Option<Weak<supertonic::Resident>>,
     first_pcm: Option<Instant>,
     /// The rate and text to speak again on the CPU if the GPU fails; `None` once that can't happen.
     retry: Option<(u32, String)>,
@@ -52,9 +56,16 @@ pub(crate) struct Pump {
     output: OutputMode,
     /// The run whose speech the pump serves; only a Speak changes it.
     run: Option<RunId>,
+    /// The language the run speaks, kept if the setting changes during it.
+    language: SpokenLanguage,
     /// The GPU voice the run speaks with, or `None` for the CPU's. Weak: only the voice's owner
     /// keeps it, and its container, alive.
     gpu: Option<Weak<Resident>>,
+    /// The CPU voice for what Phonon can't speak, as the runtime last found it. Weak for the same
+    /// reason.
+    supertonic: Option<Weak<supertonic::Resident>>,
+    /// How long a GPU voice has to make a reply's [`OPENING`]: as long as that takes to play.
+    opening: Duration,
     /// Whether any of the run's audio was forwarded, after which it never changes voice.
     heard: bool,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
@@ -84,7 +95,10 @@ impl Pump {
             tts,
             output: OutputMode::Legacy,
             run: None,
+            language: SpokenLanguage::default(),
             gpu: None,
+            supertonic: None,
+            opening: OPENING,
             heard: false,
             credit: 0,
             active: None,
@@ -96,22 +110,35 @@ impl Pump {
         self.output = output;
     }
 
+    /// Gives a GPU voice `limit` for a reply's opening, however slowly a test runs.
+    #[cfg(test)]
+    pub(crate) fn set_opening(&mut self, limit: Duration) {
+        self.opening = limit;
+    }
+
+    /// The voice the next Speaks use for what Phonon can't speak.
+    pub(crate) fn set_supertonic(&mut self, voice: Option<&Arc<supertonic::Resident>>) {
+        self.supertonic = voice.map(Arc::downgrade);
+    }
+
     /// The TTS handle the pump reads, for loads and unloads.
     pub(crate) fn tts(&self) -> &TtsHandle {
         &self.tts
     }
 
-    /// Hands TTS one segment of `run` at the output `rate`, ending any Speak still held.
+    /// Hands TTS one segment of `run` at the output `rate`, ending any Speak still held. A run's
+    /// first segment sets its language and its voice.
     pub(crate) fn speak(
         &mut self,
         run: RunId,
         segment: SegmentId,
         rate: u32,
         text: String,
+        language: SpokenLanguage,
         available_gpu: Option<Arc<Resident>>,
     ) {
         let available_gpu = available_gpu.filter(|gpu| gpu.usable());
-        self.serve(run, available_gpu.as_ref());
+        self.serve(run, language, available_gpu.as_ref());
         self.stop();
         self.dispatch(segment, rate, text);
     }
@@ -122,19 +149,28 @@ impl Pump {
         let generation = self.tts.generation();
         // A lost GPU voice or a busy owner drops the Speak, which closes `events`: the segment
         // fails like any stream that ends early.
+        let mut supertonic = None;
         let dispatched = match self.gpu.as_ref().map(Weak::upgrade) {
             Some(None) => {
                 tracing::warn!("the reply's GPU voice is gone; the segment fails");
                 false
             }
             gpu => {
+                let gpu = gpu.flatten();
+                supertonic = self
+                    .supertonic
+                    .clone()
+                    .filter(|_| gpu.is_none() && self.language != SpokenLanguage::English);
                 let speak = Speak {
                     segment: segment.0,
                     generation,
                     rate,
                     text,
+                    language: self.language,
                     out,
-                    gpu: gpu.flatten(),
+                    gpu,
+                    opening: retry.is_some().then_some(self.opening),
+                    supertonic: supertonic.as_ref().and_then(Weak::upgrade),
                 };
                 let sent = self.tts.try_speak(speak).is_ok();
                 if !sent {
@@ -147,6 +183,7 @@ impl Pump {
             segment,
             generation,
             events,
+            supertonic,
             first_pcm: (dispatched && self.output == OutputMode::Conducted)
                 .then(|| Instant::now() + FIRST_PCM_LIMIT),
             retry,
@@ -232,8 +269,18 @@ impl Pump {
                 active.first_pcm = None;
                 self.held = Some(event);
             }
-            if self.credit == 0 && matches!(self.held, Some(TtsEvent::Pcm { .. })) {
-                return future::pending().await;
+            if matches!(self.held, Some(TtsEvent::Pcm { .. })) {
+                let retired = |voice: &Weak<supertonic::Resident>| {
+                    voice.upgrade().is_none_or(|voice| !voice.usable())
+                };
+                if active.supertonic.as_ref().is_some_and(retired) {
+                    let segment = active.segment;
+                    self.stop();
+                    return (run, closed(segment));
+                }
+                if self.credit == 0 {
+                    return future::pending().await;
+                }
             }
             let mut event = self.held.take().expect("an event was just held");
             match &mut event {
@@ -247,6 +294,9 @@ impl Pump {
                 TtsEvent::Failed { error, .. } => {
                     let (segment, retry) = (active.segment, active.retry.take());
                     self.active = None;
+                    // shortcut: a slow or failed GPU voice unloads and reloads by itself once a
+                    // session, so two slow replies leave it off until a restart or Retry; reload it
+                    // when the card frees up if that happens in practice.
                     if let Some((rate, text)) = retry {
                         tracing::warn!("the GPU voice failed before any sound; the CPU speaks");
                         self.gpu = None;
@@ -262,10 +312,16 @@ impl Pump {
         }
     }
 
-    fn serve(&mut self, run: RunId, available_gpu: Option<&Arc<Resident>>) {
+    fn serve(
+        &mut self,
+        run: RunId,
+        language: SpokenLanguage,
+        available_gpu: Option<&Arc<Resident>>,
+    ) {
         if self.run != Some(run) {
             self.stop();
             self.run = Some(run);
+            self.language = language;
             self.gpu = available_gpu.map(Arc::downgrade);
             self.heard = false;
             self.credit = 0;

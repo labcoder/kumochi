@@ -247,7 +247,7 @@ fn a_newer_schema_is_refused() {
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {
             found: 99,
-            known: 21
+            known: 23
         })
     ));
 }
@@ -328,7 +328,7 @@ fn a_v19_store_keeps_its_bound_tags_and_gains_the_tag_table() {
         )
         .expect("a bound thread");
     drop(Store::open(&db).expect("the store migrates"));
-    assert_eq!(user_version(&db), 21);
+    assert_eq!(user_version(&db), 23);
     let raw = Connection::open(&db).expect("raw open");
     let bound: Option<Vec<u8>> = raw
         .query_row(
@@ -364,7 +364,7 @@ fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
     let scratch = Scratch::new("schema-v11");
     let db = store_at(scratch.dir(), 11);
     drop(Store::open_existing(&db).expect("the existing store"));
-    assert_eq!(user_version(&db), 21);
+    assert_eq!(user_version(&db), 23);
     let cutoffs: i64 = Connection::open(&db)
         .expect("raw open")
         .query_row("SELECT count(*) FROM chatgpt_recovery_context", [], |row| {
@@ -372,6 +372,25 @@ fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
         })
         .expect("the cutoff table exists");
     assert_eq!(cutoffs, 0);
+}
+
+#[test]
+fn a_v21_stores_tasks_are_linked_to_no_app() {
+    let scratch = Scratch::new("schema-v21");
+    let db = store_at(scratch.dir(), 21);
+    Connection::open(&db)
+        .expect("raw open")
+        .execute_batch("INSERT INTO threads (title, created_ms, updated_ms) VALUES ('old', 1, 1)")
+        .expect("an older task");
+    let store = Store::open_existing(&db).expect("the existing store");
+    assert_eq!(user_version(&db), 23);
+    let linked: Option<String> = store
+        .conn
+        .query_row("SELECT app FROM threads WHERE title = 'old'", [], |row| {
+            row.get(0)
+        })
+        .expect("the older task");
+    assert_eq!(linked, None);
 }
 
 #[test]
@@ -412,7 +431,7 @@ fn a_recovered_v12_store_keeps_its_cutoff_at_v13() {
         )
         .expect("a store the recovery operation took to v12");
     let store = Store::open_existing(&db).expect("the recovered store");
-    assert_eq!(user_version(&db), 21);
+    assert_eq!(user_version(&db), 23);
     let row: (Vec<u8>, i64, i64) = store
         .conn
         .query_row("SELECT * FROM chatgpt_recovery_context", [], |row| {
@@ -441,7 +460,7 @@ fn a_store_another_connection_holds_is_not_migrated() {
     assert!(matches!(opened, Err(StoreError::Shared)));
     drop(old);
     drop(Store::open_existing(&db).expect("alone, the store opens"));
-    assert_eq!(user_version(&db), 21);
+    assert_eq!(user_version(&db), 23);
 }
 
 #[test]
@@ -519,7 +538,7 @@ fn a_store_under_the_old_name_is_adopted_once_and_swept_at_each_start() {
     let old = old_name(&db);
     let store = Store::open(&db).expect("the adopted store");
     assert_eq!(titles(&store), ["kept"]);
-    assert_eq!(user_version(&db), 21);
+    assert_eq!(user_version(&db), 23);
     store.leftovers().remove().expect("the old file goes");
     assert!(!old.exists());
     drop(store);
@@ -1223,6 +1242,35 @@ fn a_deletion_that_fails_again_at_start_stays_hidden_and_is_reported() {
     let listed: Vec<_> = rows.iter().map(|row| row.kind).collect();
     assert_eq!(listed, [ThreadKind::Main], "only the main thread is listed");
     assert_eq!(store.pages().search_ids(MARKER).expect("search").len(), 0);
+}
+
+/// Deleting a linked task takes its app's name out of every file. Mutation: keep the name in a
+/// table the delete doesn't clear.
+#[test]
+fn a_deleted_tasks_app_leaves_every_file() {
+    let scratch = Scratch::new("delete-app");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (high, run) = store.high_water().expect("high water");
+    let (task, run) = (ThreadId(high.0 + 1), RunId(run.0 + 1));
+    let app = kumochi_protocol::message::AppName::new(MARKER).expect("a name");
+    store
+        .begin_linked_turn(
+            (task, Some("t"), Some(&app)),
+            run,
+            ("hi", true),
+            None,
+            None,
+            super::threads::Claim::Cloud,
+        )
+        .expect("turn");
+    store.end_run(task, run, &[], RunEnd::Done).expect("ended");
+    assert!(contains_marker(&scratch.db()), "the name was stored");
+    store.begin_delete(task).expect("begin");
+    store.finish_delete(task).expect("finish");
+    assert_eq!(purge(&mut store), Swap::Done);
+    assert!(!contains_marker(&scratch.db()), "found while open");
+    drop(store);
+    assert!(!contains_marker(&scratch.db()), "found after close");
 }
 
 /// The deleted rows are zeroed in every file. At this scale no page splits and no FTS segment

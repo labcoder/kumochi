@@ -33,9 +33,9 @@ use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SavedChoice,
-    SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind,
-    ThreadRow, UserError, WorkingTask,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, ModelName, Phase, RunId, RunOrigin,
+    SavedChoice, SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId,
+    ThreadKind, ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -114,7 +114,7 @@ struct PendingStop {
 /// Failures that may restore a submission before its run starts answering, whether or not the brain
 /// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
 /// image that could no longer go before any send.
-const RECONNECT: [ErrorKey; 11] = [
+const RECONNECT: [ErrorKey; 13] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -125,6 +125,8 @@ const RECONNECT: [ErrorKey; 11] = [
     ErrorKey::LocalNotAnswering,
     ErrorKey::LocalModelGone,
     ErrorKey::LocalTooLong,
+    ErrorKey::LocalRemote,
+    ErrorKey::LocalOllamaOld,
     ErrorKey::ImageUnavailable,
 ];
 /// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
@@ -136,7 +138,8 @@ const UNPROVEN: [ErrorKey; 4] = [
     ErrorKey::LocalUnreadable,
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
-/// named for New was never made.
+/// named for New was never made. A box's claimed turn goes by `TurnKept` instead, whatever the error;
+/// the GPUI shell, which goes at cut-over (OSC-874), has only these.
 const UNKEPT: [ErrorKey; 3] = [
     ErrorKey::ConfigUnreadable,
     ErrorKey::LocalOff,
@@ -425,6 +428,8 @@ pub struct Runs {
     turns_sent: u32,
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
+    /// The newest run that moved to a model on this computer, and that model's name.
+    moved: Option<(RunId, ModelName)>,
     expression: Option<reply_mood::Expression>,
     /// The newest hold's run that a newer run replaced as the live one before both its endings
     /// were in. The screen watch may still show its marks or expect them, so its end is still
@@ -450,6 +455,8 @@ pub struct Runs {
     /// The newest named run's submission, until that run's first terminal `RunState`.
     named: Option<(RunId, Submitted)>,
     recovery: Option<(RunId, Submitted)>,
+    /// The run whose turn the brain said it never kept, just before that run's failure.
+    unkept: Option<RunId>,
     /// How many of the oldest submitted turns Esc cancelled.
     cancelled: usize,
     /// Data frames, with their size, for runs not named yet. Their credit is withheld, so the
@@ -485,6 +492,7 @@ impl fmt::Debug for Runs {
             .field("hold", &self.hold)
             .field("turns_sent", &self.turns_sent)
             .field("live", &self.live)
+            .field("moved", &self.moved)
             .field("replaced", &self.replaced)
             .field("superseded", &self.superseded)
             .field("stopped_by", &self.stopped_by)
@@ -493,6 +501,7 @@ impl fmt::Debug for Runs {
             .field("submitted", &self.submitted)
             .field("named", &self.named)
             .field("recovery", &self.recovery)
+            .field("unkept", &self.unkept)
             .field("cancelled", &self.cancelled)
             .field("held", &self.held.len())
             .field("target", &self.target)
@@ -1007,6 +1016,19 @@ impl Runs {
         self.recovery = None;
     }
 
+    /// The model on this computer now answers `run`.
+    pub fn moved_to_local(&mut self, run: RunId, model: ModelName) {
+        self.moved = Some((run, model));
+    }
+
+    /// The model on this computer that is answering, when the live run moved to it.
+    pub fn answering_locally(&self) -> Option<&str> {
+        let (run, model) = self.moved.as_ref()?;
+        self.live
+            .is_some_and(|live| live.run == *run && !live.state_ended && *run > self.fence)
+            .then(|| model.as_str())
+    }
+
     /// The notice for a drawing `run` of `thread` that didn't come back. A typed run whose draw
     /// calls left nothing on screen keeps its text for Retry, as a failed run's does, while it's
     /// still the named, unfenced run and its thread and selection are current. The brain sends
@@ -1428,8 +1450,8 @@ impl Runs {
         self.pending_stops.clear();
         self.forget_texts(|_| true);
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
-        // shortcut: a new thread stopped or failed before answering loses its target here even
-        // when its turn was stored; a stored-turn ack in RunState would keep it.
+        // shortcut: the GPUI shell doesn't read `TurnKept`, so there a new thread stopped or failed
+        // before answering loses its target here even when its turn was stored; it goes at cut-over.
         if !self.durable {
             self.back_to_kumo();
         }
@@ -1642,6 +1664,7 @@ impl Runs {
             shown.pacing.stopped();
         }
         self.live = None;
+        self.moved = None;
         self.replaced = None;
         self.superseded = None;
         self.stopped_by = None;
@@ -1652,11 +1675,22 @@ impl Runs {
         self.submitted.clear();
         self.named = None;
         self.recovery = None;
+        self.unkept = None;
         self.repeating = None;
         self.cancelled = 0;
         self.held.clear();
         self.gone.clear();
         self.drawing.disconnected();
+    }
+
+    /// The brain never kept `run`'s turn; its failure comes next.
+    pub fn turn_unkept(&mut self, run: RunId) {
+        self.unkept = Some(run);
+    }
+
+    /// The brain kept `run`'s turn, so the thread it named for New is made, however the run ends.
+    pub fn turn_kept(&mut self, run: RunId) {
+        self.durable |= self.selected_admission == Some(run);
     }
 
     /// A `RunState`. A run newer than any before answers only its matching typed turn once,
@@ -1810,6 +1844,7 @@ impl Runs {
             shown.thread = Some(thread);
             shown.done = true;
         }
+        let unkept = phase == Phase::Failed && self.unkept == Some(run);
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
             self.end(run, |live| live.state_ended = true);
             if let Some(old) = self.superseded.as_mut().filter(|old| old.run == run) {
@@ -1828,11 +1863,12 @@ impl Runs {
                 && self.thread() == Some(thread)
             {
                 if !submitted.answering
-                    && error.is_some_and(|error| {
-                        [&UNKEPT[..], &RECONNECT, &UNPROVEN]
-                            .iter()
-                            .any(|keys| keys.contains(&error.key()))
-                    })
+                    && (unkept
+                        || error.is_some_and(|error| {
+                            [&UNKEPT[..], &RECONNECT, &UNPROVEN]
+                                .iter()
+                                .any(|keys| keys.contains(&error.key()))
+                        }))
                 {
                     applied.restore = submitted.text.filter(|_| !submitted.claimed);
                 } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
@@ -1847,7 +1883,7 @@ impl Runs {
                 .chain(self.named.as_ref().map(|(_, submitted)| submitted))
                 .any(|submitted| submitted.thread == Some(thread));
             if phase == Phase::Failed
-                && error.is_some_and(|error| UNKEPT.contains(&error.key()))
+                && (unkept || error.is_some_and(|error| UNKEPT.contains(&error.key())))
                 && !self.durable
                 && self.target == Target::Task(thread)
                 && !owed

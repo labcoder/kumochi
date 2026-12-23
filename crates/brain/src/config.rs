@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, ConnectionKind, DEFAULT_WARN_ON_WORKING_QUIT,
     DockPosition, ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, ModelChoice,
     OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
-    ShortcutView, SttUnload, ThreadId, UserName,
+    ShortcutView, SpokenLanguage, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -57,6 +57,7 @@ const SCREEN_HOLDS: &str = "screen_holds";
 const SHOW_SCREEN: &str = "show_screen";
 const INSTALLED: &str = "installed";
 const REMOVING: &str = "removing";
+const SPOKEN_LANGUAGE: &str = "spoken_language";
 
 /// Why a settings change was refused.
 #[derive(Debug, thiserror::Error)]
@@ -323,13 +324,30 @@ impl Config {
         &self.view
     }
 
-    pub(crate) fn implicit_talk_back(&self) -> bool {
+    /// Whether installing `part` turns talk-back on now, which only a user who never chose gets.
+    pub(crate) fn turns_on_talk_back(&self, part: VoicePart) -> bool {
+        part.turns_on_talk_back() && self.implicit_talk_back()
+    }
+
+    fn implicit_talk_back(&self) -> bool {
         self.table.as_ref().is_ok_and(|table| {
             table
                 .get(VOICE)
                 .and_then(Value::as_table)
                 .is_none_or(|voice| !voice.contains_key(TALK_BACK))
         })
+    }
+
+    /// Whether the user's Off for show-screen is known to be on disk: a stored `false` under its own
+    /// key, or under `screen_holds` when it has none. A file that can't be read, a value that isn't
+    /// a boolean and a write whose outcome isn't known all read as off without being one.
+    pub(crate) fn show_screen_saved_off(&self) -> bool {
+        let Ok(table) = &self.table else {
+            return false;
+        };
+        let voice = table.get(VOICE).and_then(Value::as_table);
+        let stored = voice.and_then(|voice| voice.get(SHOW_SCREEN).or(voice.get(SCREEN_HOLDS)));
+        !self.unconfirmed && stored.and_then(Value::as_bool) == Some(false)
     }
 
     pub(crate) fn queued_hold_preferences_known(&self) -> bool {
@@ -572,12 +590,13 @@ impl Config {
             SettingsOp::SetSttUnload(unload) => {
                 voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), stt_unload_value(unload));
             }
+            SettingsOp::SetSpokenLanguage(language) => set_spoken_language(&mut table, language),
             SettingsOp::InstallVoice(_)
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
-            // Taken before it's staged: a check writes nothing.
-            SettingsOp::CheckLocalServer => {}
+            // Taken before they're staged: neither writes anything.
+            SettingsOp::CheckLocalServer | SettingsOp::ListLocalModels(_) => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })
@@ -632,14 +651,14 @@ impl Config {
     }
 
     /// Stages `part`'s install: it joins `installed`, and every other name stays. The first
-    /// spoken replies install also turns talk-back on, unless the user already chose.
+    /// install of a CPU voice also turns talk-back on, unless the user already chose.
     ///
     /// # Errors
     /// As [`Config::stage`].
     pub(crate) fn stage_activate(&self, part: VoicePart) -> Result<Pending, ConfigError> {
         let (path, mut table) = self.editable()?;
         let voice = voice_mut(&mut table);
-        if part == VoicePart::SpokenReplies && self.implicit_talk_back() {
+        if self.turns_on_talk_back(part) {
             voice.insert(TALK_BACK.to_owned(), Value::Boolean(true));
         }
         listed_add(voice, INSTALLED, part);
@@ -901,7 +920,24 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         microphone: microphone_of(table),
         warn_on_working_quit,
         help_instructions,
+        spoken_language: spoken_language_of(table),
     }
+}
+
+/// The language spoken replies use; an absent or unknown one is English.
+fn spoken_language_of(table: &Table) -> SpokenLanguage {
+    let Some(value) = table
+        .get(VOICE)
+        .and_then(Value::as_table)
+        .and_then(|voice| voice.get(SPOKEN_LANGUAGE))
+    else {
+        return SpokenLanguage::default();
+    };
+    SpokenLanguage::ALL
+        .into_iter()
+        .find(|language| value.as_str() == Some(language.tag()))
+        .or_else(|| invalid(SPOKEN_LANGUAGE))
+        .unwrap_or_default()
 }
 
 /// The saved help instructions; an invalid value reads as none and stays until the user sets it.
@@ -933,6 +969,11 @@ fn stored_bool<const DEFAULT: bool>(table: &Table, key: &str) -> bool {
         Some(Value::Boolean(value)) => *value,
         Some(_) => invalid(key).unwrap_or(DEFAULT),
     }
+}
+
+fn set_spoken_language(table: &mut Table, language: SpokenLanguage) {
+    let tag = Value::String(language.tag().to_owned());
+    voice_mut(table).insert(SPOKEN_LANGUAGE.to_owned(), tag);
 }
 
 fn set_microphone(table: &mut Table, id: Option<MicrophoneId>) {

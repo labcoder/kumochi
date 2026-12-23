@@ -205,12 +205,18 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
   window outlives a peek that closes, and he then flies into the bar. The label for the window under
   him hangs below his floor in the same window.
-- **Captures.** No exclusion slot covers that window, so the pump refuses a capture while he is off
-  the peek, or his window or the puffs' sheet is still open (`KumoPull::away`), and refuses a pull while a capture may
-  still take a frame or its windows aren't restored.
-- shortcut: he and his label keep the size in pixels that the dock's display gave them, he can't be
-  picked up from another app's window yet, and captures are refused for as long as he sits
-  there. All three are settled before the switch goes on.
+- **Captures.** Sitting on another app's window he is left out of a capture: `Slot::Kumo` covers his
+  window, hidden or shown, and a capture that can't find or cover it is refused. Windows drops a
+  window's exclusion as it hides, so one hidden under a capture stays hidden until that is over
+  (`stand_kumo`), and then stands where he belongs by then (`seat::uncovered`). The pump also
+  refuses one while he is in the hand, settling or flying home, while the puffs' sheet is open, and
+  while his window is open with nobody seated or he sits with none (`KumoPull::blocks_capture`). It
+  refuses a pull while a capture may still take a frame or its windows aren't restored, so neither
+  window opens under one. The handle on a seated Kumo (below) has no slot: it is off the screen
+  before his window is covered, or the capture is refused, and it is back once that is over.
+- shortcut: he and his label keep the size in pixels that the dock's display gave them, and on the
+  Mac he can't be picked up from another app's window yet. Both are settled before the switch goes
+  on.
 
 ## The label
 
@@ -274,6 +280,18 @@ sequenceDiagram
 - **Refused.** The system can refuse to move his window or to put it above the host's. Either is
   looked at once more, since a host sliding off with its Space refuses too, and a second refusal
   sends him home: he is never said to be where his window isn't.
+- **Picked up again.** His window passes every click through, so on Windows a second one, the
+  handle, takes the press (`platform/windows/dock/handle.rs`). It is as big as his body, has pixels
+  only where his body is, so a press beside him reaches the app, and sits between his window and
+  the host's. It is there only while he sits still where he can be seen (`Hosts::grip`). If it can't
+  be put there he keeps his seat, and the next change of the host tries again. It goes with his own
+  window, and one that Windows won't hide loses its pixels instead, so nothing he isn't on takes a
+  press. The press asks for a pull as one on the peek does, naming the seat's revision. Once
+  granted, the dock's proxy holds the pointer for the rest of the drag. The pull's first step takes
+  the handle away and raises him above every window, before the puffs' sheet goes behind him.
+- **Given back.** `Perch::lift` keeps the seat and its watch while he is in the hand. Esc or a lost
+  press gives it back where the host is by then, unless that window is gone or the dock is open. A
+  release that lands nowhere ends it, and he goes home.
 - **The end.** The host closing or being minimized, a title bar too small for him, and the dock
   opening its peek or its panel each end the seat (`Perched(None)`). He flies home from where he
   is, above every window again.

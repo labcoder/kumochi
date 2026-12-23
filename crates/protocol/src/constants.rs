@@ -29,10 +29,14 @@ pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/
 pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
 
 /// Kumochi's own documents: where the repository keeps each, and the name the package gives
-/// it. About opens them by that name.
-pub const DOCUMENTS: [(&str, &str); 2] = [
+/// it. About opens the first two by that name.
+pub const DOCUMENTS: [(&str, &str); 3] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
+    (
+        "assets/licenses/BigScience-Open-RAIL-M.txt",
+        "supertonic-license.txt",
+    ),
 ];
 
 /// The assistant's name until the user picks their own.
@@ -660,6 +664,10 @@ pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 /// no setting, saved choice or job can reach one until a release turns it on.
 pub const LOCAL_CHAT: bool = false;
 
+/// The oldest Ollama that can answer: the first that takes a name it runs only on this computer
+/// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.
+pub const OLDEST_OLLAMA: &str = "0.18.0";
+
 /// Whether a typed send may ask for the screen. Off: the shell offers no screen check and the
 /// brain admits no typed screen turn; both sides flip together when it ships (OSC-1105 E/F).
 // shortcut: dormant until the owner accepts typed screen (OSC-1105).
@@ -675,6 +683,11 @@ pub const ATTACH_IMAGES: bool = false;
 /// stays its code block and no drawing worker starts. macOS has no contained worker yet, so
 /// diagrams stay code there either way.
 pub const DIAGRAM_PICTURES: bool = true;
+
+/// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
+/// drawn and no file is opened (OSC-961).
+// shortcut: dormant until the desk checks on Windows and the Mac pass (OSC-961).
+pub const CHAT_VIDEO: bool = false;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.

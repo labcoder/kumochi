@@ -4,8 +4,12 @@
 
 use std::rc::Rc;
 
+use crate::platform::attach_view::{Attaching, image_row, picture_button, send_off};
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
-use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
+use crate::platform::screen_view::screen_button;
+use crate::platform::shell::chat::compose::{
+    self, Composer, Said, Trailing, and_picture, kept_line,
+};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
     control::{Pressable, RING_REACH, clear, focus_ring},
@@ -13,17 +17,18 @@ use crate::ui::{
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
-    text::{before_buttons, body, muted_on_card},
+    text::{before_buttons, body, muted_on_card, note},
     theme::{Size, Tone, text_input},
 };
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
+use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
-use nsh_core::element::desktop::current_window;
+use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Stored, Styled, View, after_render,
@@ -521,6 +526,29 @@ pub(crate) struct BoxState {
     pub(crate) seat: Memo<u64>,
     /// The box's name and placeholder: who it addresses.
     pub(crate) hint: Memo<String>,
+    pub(crate) presses: Stored<Presses>,
+    /// What the image's row takes of the box, which keeps room for it above the words.
+    pub(crate) image_height: Signal<Points>,
+}
+
+impl BoxState {
+    /// The box's least height: its picture's row, a line of words and row two.
+    fn composer_min(&self) -> Points {
+        self.image_height.get() + field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
+    }
+
+    pub(crate) fn minimum_room(&self) -> Points {
+        self.composer_min() + px(2.0 * RING_REACH)
+    }
+}
+
+/// What a box's presses use on their way to the pump.
+#[derive(Default)]
+pub(crate) struct Presses {
+    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
+    pub(crate) fence: Option<InputFence>,
+    /// The window the picture button was last pressed in, until its file window opens over it.
+    pub(crate) over: Option<WindowRef>,
 }
 
 #[cfg(test)]
@@ -551,6 +579,8 @@ impl BoxState {
             refusal: nsh_core::element::signal(None),
             seat: computed(|| 0),
             hint: computed(|| catalog().get(Text::MessageHint)),
+            presses: stored(Presses::default()),
+            image_height: signal(px(0.0)),
         }
     }
 }
@@ -605,6 +635,10 @@ impl FooterScroll {
                     .flatten()
             },
             move |sample| {
+                // A hidden page's footer has no height, so its end isn't one to go to or keep.
+                if sample.size.height <= px(0.0) {
+                    return;
+                }
                 let end = (sample.content_size.height - sample.size.height).max(px(0.0));
                 let (_, previous_end) = scroll.position.replace((sample.offset.y, end));
                 if end != previous_end && scroll.reminder.with(Option::is_none) {
@@ -687,6 +721,7 @@ pub(crate) fn field(
         dismiss,
         compose: compose.clone(),
     };
+    let unlink = compose.clone();
     editor.connect(compose);
     // A shown box enters the slot the pump projects; a hidden one keeps what it had (B2).
     effect(move || {
@@ -745,6 +780,7 @@ pub(crate) fn field(
                 .child(question(state, field, inset))
                 .child(held_row(state, inset))
                 .child(refusal)
+                .child(linked_row(state, field, inset, unlink))
                 .child(
                     composer_plate(field, state, inset, keyed, footer.focused, events)
                         .mt(px(RING_REACH)),
@@ -767,15 +803,17 @@ fn composer_plate(
     >,
 ) -> View {
     let compose = events.compose.clone();
+    let shown = *state;
     let BoxState {
         editor,
         admitted,
         composer,
         ..
-    } = *state;
+    } = shown;
+    let attaching = Attaching::new(state, field, compose.clone());
     view()
         .mx(inset)
-        .min_h(composer_min)
+        .min_h(move || shown.composer_min())
         .flex_shrink(1.0)
         .flex_col()
         .rounded(px(16.0))
@@ -788,13 +826,14 @@ fn composer_plate(
                 .outline_offset(px(2.0))
                 .outline_color(|| theme().primary)
         })
+        .child(image_row(&attaching))
         .child(field_input(field, state, seat, had_focus, events))
         .child(answers(editor, field, move || {
             if admitted.get_untracked() {
                 editor.press(composer.with_untracked(Composer::seen));
             }
         }))
-        .child(send_row(state, field, compose))
+        .child(send_row(state, field, &attaching, compose))
         .child(view().h(px(8.0)).min_h(px(ACTION_GAP_MIN)).flex_shrink(1.0))
 }
 
@@ -804,14 +843,6 @@ fn leading() -> nsh_core::Points {
 
 fn field_min() -> nsh_core::Points {
     leading() * nsh_core::element::font_scale() + px(2.0 * FIELD_PAD)
-}
-
-fn composer_min() -> nsh_core::Points {
-    field_min() + px(ACTION_HEIGHT + ACTION_GAP_MIN + 2.0)
-}
-
-pub(crate) fn minimum_room() -> nsh_core::Points {
-    composer_min() + px(2.0 * RING_REACH)
 }
 
 /// The native field, made again for each address the box takes (`BoxState::seat`) once its box
@@ -856,7 +887,13 @@ fn field_input(
             .auto_focus(had_focus.get_untracked())
             // The name a screen reader says as Chat opens and focuses it.
             .label(move || SharedString::from(hint.get()))
-            .placeholder(move || hint.get())
+            .placeholder(move || {
+                if composer.with(Composer::awaits_words) {
+                    catalog().get(Text::AttachHint)
+                } else {
+                    hint.get()
+                }
+            })
             // Read-only only while a key would reach no draft (`BoxEditor::hears`).
             .readonly(move || !editor.hears())
             .multiline(true)
@@ -1045,6 +1082,7 @@ fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
 fn send_row(
     state: &BoxState,
     field: ElementRef,
+    attaching: &Attaching,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -1056,27 +1094,14 @@ fn send_row(
     let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
-    let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
+    let off = move || composer.with(|c| editor.draft.with(|d| send_off(c, d)));
+    let sendable = move || admitted.get() && off().is_none();
     let pick = compose.clone();
     let stop_with = compose;
-    let (named, offline) = (
-        strings.get(Text::MessageSend),
-        strings.get(Text::MessageSendOffline),
-    );
     let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
         !(shows(Trailing::Send)() && sendable())
     })
-    .accessibility_label(move || {
-        Some(
-            if composer.with(|c| c.online) {
-                &named
-            } else {
-                &offline
-            }
-            .clone()
-            .into(),
-        )
-    })
+    .accessibility_label(move || Some(catalog().get(off().unwrap_or(Text::MessageSend)).into()))
     .on_press(move || {
         if shows(Trailing::Send)() && sendable() {
             editor.press(composer.with_untracked(Composer::seen));
@@ -1132,6 +1157,9 @@ fn send_row(
                 .h_full()
                 .flex_row()
                 .items_center()
+                .gap(px(4.0))
+                .child(picture_button(attaching.clone()))
+                .child(screen_button(attaching))
                 .child(picker::model_chip(
                     computed(move || composer.with(|c| c.chip.clone())),
                     move || admitted.get(),
@@ -1141,7 +1169,14 @@ fn send_row(
                 )),
         )
         .child(keys)
-        .child(end(shows(Trailing::Send), send))
+        .child(end(
+            shows(Trailing::Send),
+            view()
+                .tooltip(note(move || {
+                    off().map_or_default(|off| catalog().get(off).into())
+                }))
+                .child(send),
+        ))
         .child(end(shows(Trailing::Stop), stop))
 }
 
@@ -1254,16 +1289,23 @@ fn held_row(
         composer,
         ..
     } = *state;
-    let held = computed(move || composer.with(|c| c.held.map(|why| (why, c.held_for))));
+    let held = computed(move || composer.with(|c| Some((c.held?, c.held_for, c.held_pictured))));
     let holds = move || held.with(Option::is_some);
     let live = said_once(composer, holds);
     let strings = catalog();
-    let why = move || match held.get() {
-        Some((Why::DeliveryUnknown, reason)) => {
-            kept_line(&strings, Text::TurnDeliveryUnknown, reason)
-        }
-        Some((Why::NotSent, reason)) => kept_line(&strings, Text::TurnUnsentKept, reason),
-        None => String::new(),
+    let why = move || {
+        held.get().map_or_default(|(why, reason, pictured)| {
+            let text = match why {
+                Why::DeliveryUnknown => Text::TurnDeliveryUnknown,
+                Why::NotSent => Text::TurnUnsentKept,
+            };
+            let said = kept_line(&strings, text, reason);
+            if pictured {
+                and_picture(&strings, &said)
+            } else {
+                said
+            }
+        })
     };
     view()
         .flex_shrink_0()
@@ -1294,6 +1336,63 @@ fn held_row(
                 move || !admitted.get() || editor.phase.get() != Phase::Writes,
             )
             .on_press(move || editor.restore())
+        }))
+}
+
+/// The app a new task will be linked to, directly over the box, and the button that removes it.
+fn linked_row(
+    state: &BoxState,
+    field: ElementRef,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    compose: impl Fn(compose::Input) + Clone + 'static,
+) -> impl IntoElement {
+    let BoxState {
+        admitted, composer, ..
+    } = *state;
+    let app = computed(move || composer.with(|c| c.app.clone()));
+    let linked = move || app.with(Option::is_some);
+    let live = said_once(composer, linked);
+    let strings = catalog();
+    view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mx(inset)
+        .h(move || {
+            if linked() {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(
+            text(move || {
+                app.with(|app| {
+                    app.as_ref()
+                        .map_or_default(|app| strings.linked_app(app.as_str()))
+                })
+            })
+            .accessibility_live_region(move || live.get())
+            .flex_1()
+            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+            .text_color(|| theme().foreground),
+        )
+        .child(when(linked, move || {
+            let compose = compose.clone();
+            compact(
+                catalog().get(Text::TasksUnlink),
+                Kind::Secondary,
+                move || !admitted.get(),
+            )
+            .on_press(move || {
+                if let Some((slot, _)) = composer.with_untracked(|c| c.slot) {
+                    compose(compose::Input::Unlink(slot));
+                }
+                // The pressed button goes, so the words get its focus.
+                field.focus();
+            })
         }))
 }
 
@@ -2577,6 +2676,7 @@ pub(super) mod tests {
                 text: "hello there".into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             };
             core.component_event(input, EventKind::ChangeText, &typed);
             assert_eq!(ASKED.with_borrow(Clone::clone), closed);
@@ -2599,6 +2699,7 @@ pub(super) mod tests {
             text: "hello".into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
@@ -2619,6 +2720,7 @@ pub(super) mod tests {
             text: "for task".into(),
             count: 1,
             stamp: core.input_stamp(input) - 1,
+            splice: None,
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
         assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
@@ -2641,6 +2743,7 @@ pub(super) mod tests {
                 text: words.into(),
                 count: 1,
                 stamp: core.input_stamp(input),
+                splice: None,
             };
             core.component_event(input, EventKind::SubmitEditing, &submit);
         }
@@ -2835,10 +2938,15 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// What the draft says, the unsent item with the brain's reason, and the line that shows.
-    type Unsent = (Option<Said>, Option<(Why, Option<ErrorKey>)>, &'static str);
+    /// What the draft says, the unsent item with the brain's reason and whether a picture was lost
+    /// with it, and the line that shows.
+    type Unsent = (
+        Option<Said>,
+        Option<(Why, Option<ErrorKey>, bool)>,
+        &'static str,
+    );
 
-    const UNSENT: [Unsent; 4] = [
+    const UNSENT: [Unsent; 8] = [
         (
             Some(Said::Text(Text::HoldLostRestored)),
             None,
@@ -2851,12 +2959,33 @@ pub(super) mod tests {
         ),
         (
             None,
-            Some((Why::NotSent, None)),
+            Some((Why::NotSent, None, false)),
             "Not sent. Your message is kept.",
         ),
         (
             None,
-            Some((Why::NotSent, Some(ErrorKey::LocalUnsent))),
+            Some((Why::NotSent, None, true)),
+            "Not sent. Your message is kept. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::PictureNotKept)),
+            None,
+            "The picture wasn't kept.",
+        ),
+        (
+            Some(Said::Text(Text::TurnNotSentPictured)),
+            None,
+            "Not sent. Try again. The picture wasn't kept.",
+        ),
+        (
+            Some(Said::ErrorPictured(ErrorKey::LocalUnsent)),
+            None,
+            "The model changed, so this wasn't sent. You wrote it for the model on this computer. \
+             The picture wasn't kept.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, Some(ErrorKey::LocalUnsent), false)),
             "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
              it for the model on this computer.",
         ),
@@ -2873,13 +3002,15 @@ pub(super) mod tests {
         use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, SlotKey};
 
-        let on = |slot, given_back, held: Option<(Why, Option<ErrorKey>)>| compose::Composer {
-            slot: Some((slot, Custody::default().pane())),
-            given_back,
-            held: held.map(|(why, _)| why),
-            held_for: held.and_then(|(_, reason)| reason),
-            ..compose::Composer::default()
-        };
+        let on =
+            |slot, given_back, held: Option<(Why, Option<ErrorKey>, bool)>| compose::Composer {
+                slot: Some((slot, Custody::default().pane())),
+                given_back,
+                held: held.map(|(why, ..)| why),
+                held_for: held.and_then(|(_, reason, _)| reason),
+                held_pictured: held.is_some_and(|(.., pictured)| pictured),
+                ..compose::Composer::default()
+            };
         for (given_back, held, copy) in UNSENT {
             let (send, updates) = async_channel::unbounded();
             PROJECTED.set(Some(updates));
@@ -3391,6 +3522,7 @@ pub(super) mod tests {
                     text: "mine".into(),
                     count: 0,
                     stamp: core.input_stamp(input),
+                    splice: None,
                 };
                 core.component_event(input, EventKind::SubmitEditing, &text);
             }
@@ -3595,6 +3727,7 @@ pub(super) mod tests {
             text: text.into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         core.run_component_tasks();
@@ -3622,6 +3755,7 @@ pub(super) mod tests {
             text: late.into(),
             count: 1,
             stamp: shown,
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
     }
@@ -3703,6 +3837,7 @@ pub(super) mod tests {
                     text: text.into(),
                     count,
                     stamp,
+                    splice: None,
                 },
             );
             assert_eq!(values(&mut core, input), []);
@@ -3800,6 +3935,7 @@ pub(super) mod tests {
             text: "ab".into(),
             count: 1,
             stamp: core.input_stamp(input),
+            splice: None,
         };
         core.component_event(input, EventKind::ChangeText, &typed);
         assert_eq!(

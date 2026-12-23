@@ -28,7 +28,9 @@ field stood when it was made.
 One holder at a time:
 - a mounted editor's field holds the live draft of its slot;
 - the slot holds them while no editor is mounted (`parked`), and holds the one unsent item;
-- a sent turn's claim holds its words until its run answers or ends, or a veto or a newer send drops it.
+- a sent turn's claim holds its words until the brain says whether it kept the turn. Esc, Stop and a newer
+  send don't drop them; a delete, a clear and an erase do. A hold's claim holds what the brain heard of it
+  by the same rules, whatever ended the hold.
 
 | Move | Transition |
 |---|---|
@@ -76,6 +78,27 @@ takeover of words the window had shown (`kumo abc`) into the dock's older field 
 (`kumo adef`); with a drop and re-send in its place, keys typed at once kept only the first
 (`kumo abcd`) (OSC-939).
 
+**What an edit replaced.** Two edits can leave the same text: typing `apple` over a sent `a`
+and adding `pple` after it both leave `apple`, and typing `a` over `a` leaves the text as it
+was. So an edit can also say the range of the text before it that it replaced, in UTF-16 units,
+and how much it put there (`StampedEdit::splice`). From each source it sends from, the box
+follows what the edits since made of the words it held there (`Sent`): still whole at the start
+of the field, every one replaced, changed in part, or unknown after an edit that gave no range.
+What an edit showed stays shown: a later edit with no range never turns replaced or changed
+words back to unknown. The box checks an edit's range against the two texts and ignores one
+that isn't the edit between them. An edit that puts the same words over a range counts as an
+edit. A composition's edits reach the draft as one, with the one range that covers them; that
+range is checked against the text before and after the composition, not each step. Where one of
+a composition's edits gives no range and the one beside it does, the two can't join, so the
+draft takes what came before as an edit of its own, there, and the rest is counted from it. Neither desktop's field
+reports a range for a composition, committed or cancelled. The box
+keeps a record for every source it sent from until a write lands, which changes the words under
+every range and ends them, all but the records of sent words already replaced: those are gone
+from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
+of the last edit that emptied the field, which a write doesn't end. Both desktops' fields say
+the ranges they are sure of (shell-nsh.md, "The NativeShell pin"); an edit that says none is
+unknown.
+
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
 words the field hasn't reported on, and an edit on an older one is sent the draft again unmerged.
@@ -122,8 +145,9 @@ sequenceDiagram
   before. Declined, nothing changes. Erase and a delete instead forget every editor on what they clear, so
   no answer is heard; the view mounts again, and the takeover replaces the field.
 - **A declined clear blocks an immediate resend.** The box's clear takes just the sent words off a field
-  typed on after them and keeps the rest, so it declines only when an edit went inside or before them
-  and the field no longer begins with them. Then the sent words stay in the field: until the user's next
+  typed on after them and keeps the rest, and a draft that replaced every sent word stays whole as new
+  words. It declines when an edit changed part of them or put words before them. Then the sent words
+  stay in the field: until the user's next
   edit, a press there is `Kept(Sent)` and Restore waits; this follows the words into another editor
   through `leave`. The field still shows them, so a send after that edit repeats them (shortcut: custody
   can't see the text; upgrade if a repeat after such an edit bites). A pictured
@@ -141,11 +165,11 @@ stateDiagram-v2
   Field --> Reserved: press (Permit)
   Reserved --> Field: unsent (Link refused)
   Reserved --> Claimed: sent
-  Claimed --> Field: refused or restorable failure, untouched spent generation, write applied
-  Claimed --> Item: refused or restorable failure, field moved on
+  Claimed --> Field: refused, never kept or pair lost, untouched spent generation, write applied
+  Claimed --> Item: refused, never kept or pair lost, field moved on
   Claimed --> Parked: refused, untouched, no editor mounted
   Item --> Field: restore, write applied
-  Claimed --> [*]: answering, done, other end, veto, newer same-slot send
+  Claimed --> [*]: kept, answering, done, delete, main clear, erase
   Item --> [*]: delete, main clear, erase
 ~~~
 
@@ -261,9 +285,13 @@ already merges.
   edit each time, until a write lands; change nothing of the field's own draft.
 - Apply a conditional write only while the field is still at its source. A late one also lands on a
   field typed on since at the same generation, merged from the words of the write applied there. A
-  box's clear also lands on a field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
-  otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
-  Any other field declines.
+  box's clear also lands on a field typed on since the press, by what its edits made of the sent
+  words ("The write handshake"): replaced or erased, the new draft stays whole; still whole at the
+  start, the clear takes them off and keeps the rest; changed in part, it declines. Shortcut:
+  with no word of what the edits replaced (one gave no range, or a write landed since), a draft
+  that still begins with the sent words is taken for them and an append, so one typed over them
+  without an erase loses them (sent `a`, retyped as `apple`, keeps `pple`). Decline it instead
+  once both desktops' fields say their ranges.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
 - Every `enter` is answered. The pump answers one for a visit that isn't current as `Stale`, and the view
   answers one it has no visit to post with the same way; a refused box enters again as its host's next visit
@@ -319,7 +347,7 @@ that were for the local model, so they never follow a changed model to a cloud o
   it comes home, the words are the local model's again and the next press gets the line, for the same model
   too.
 - A claim records whether the local model may have had its words, and every way home keeps that: the field,
-  a parked draft, the item and Restore, a lost pair, and a hold's words. `End::Unproven` marks them always,
+  a parked draft, the item and Restore, a lost pair, and a hold's words. `End::UnkeptLocal` marks them always,
   since only the local server fails so. An unknown reader counts as local while a default could be.
 - A late edit keeps the local mark of the field it came from, even if the new writer emptied its
   field before the edit arrived. This holds both for a join and for words kept behind Restore.
@@ -358,9 +386,27 @@ focused field (`answers`), which drops a held key's repeats, takes the new press
 turn it refuses it or names its run in the same step. But taking it can wait past a round trip, behind
 scene-store write debt, sixteen ending runs, queued data over its cap, registration or a typed picture, so
 no time bound is promised. Until the brain names the slot's turn, a second press there shows "Still
-answering…". Once it is named, a newer send from the same slot goes, and disposes of the earlier turn's
-claim: `Sent::disposed` names it. A send Link refused disposes of nothing, and a send never disposes of
-another slot's claim.
+answering…". Once it is named or stopped, a newer send from the same slot goes, and the earlier turn's
+claim keeps its words until the brain's word on it, so a slot can have several claims. Words that then come
+home find the field moved on and wait behind Restore.
+
+### A new task's link
+
+A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-app-a-task-is-linked-to)).
+`Boxes` (`shell-nsh/src/shell/chat/boxed.rs`) keeps the link beside custody, keyed by the draft's
+`SlotKey`. Nothing sets one yet.
+
+- **The box shows what will go.** "Linked to Notes" and **Remove link** sit over the box while its next
+  words would carry the link. Only a New draft has one, and a second app replaces the first.
+- **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
+  if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
+  task or after an erase, so neither does the link.
+- **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
+  counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
+  if its words come home after.
+- **Setting one takes a waiting send back**, since it was pressed before the box showed the link. Removing
+  one doesn't: the send goes on without it.
+- A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
 
 ### An attached image
 
@@ -459,13 +505,14 @@ already held is dropped.
 |---|---|---|
 | `TurnRefused` | pair, turn and the wire target exactly (`None` included), once | Home as not sent |
 | Named | pair and turn, once | A New draft becomes `Task(thread)` (`Told::Moved`) unless that task already has a slot; the promotion is provisional. |
-| Named, then failed before answering with an `UNKEPT` key (`End::Unkept`) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends, is lost or is dropped by Esc. |
-| Named, then before answering a sign-in failure, or a model server on this computer the turn never reached (`End::Unsent`) | pair and run | Home as not sent. The task stays: the brain may have stored the turn. |
-| Named, then before answering a failure of that server that may have come after it had the turn (`End::Unproven`) | pair and run | Home as delivery unknown. The task stays. |
+| Kept (`TurnKept` with `kept`; `HoldStored` for a hold's, by gesture) | pair and run | The claim ends: the words are in the chat, whatever the answer does next. The promotion to the thread its own run named is confirmed, and no other: a turn stopped before its name may have moved with a later one from the same New draft. |
+| Never kept (`TurnKept` without it), then failed (`End::Unkept`; `End::UnkeptLocal` when the error is the model server's on this computer, whose words they then stay) | pair and run | Home as not sent. The promotion is proven never stored: it rolls back to its own `NewId` (`Told::Moved`) as soon as no claim addresses the task, now or when the last one is refused, ends or is lost. |
 | The pair is lost | pair | Unconfirmed promotions go back to their New drafts first (`Told::Moved`), so a thread number the next brain reuses never shows them. Its waiting permits are released as refused, and every claim comes home as delivery unknown. Nothing is sent. |
 | The pair is lost with a clear of Kumo's chat or an erase unanswered (`forget_sent`, told first) | slot | It may have happened, so what it covers never comes home: the claims of Kumo's slot, or of every slot for an erase, end with nothing to return, and their unsent items go. It may not have, so editors and drafts stay. A refused clear or erase covers nothing. |
-| Answering, done, any other end | pair and run | The claim ends. Answering or done also confirms a promoted New. |
-| Esc, the box's Stop, delete, main clear, erase (`veto`) | — | The claims end with nothing to return. Delete, main clear and erase also drop the slot's item. Esc and Stop return the rollbacks they settle. Esc retires any hold and the waiting intent; Stop (`Veto::StopFor`) ends only its pair's claims for turns sent by the press, so a later turn keeps its words; it retires only the hold it was pressed for, by gesture and pair, and leaves the waiting intent to `withdraw_of`. |
+| Answering or done | pair and run | The claim ends, and a promoted New is confirmed. |
+| Failed or interrupted before the brain's word (`End::Other`) | pair and run | The claim waits: the word can still come, since a stopped or replaced run ends before its write is answered. A canned press's ends. |
+| Esc, the box's Stop (`veto`) | — | A sent turn's claim is marked stopped and waits for the same word, a refusal or the pair's loss; it no longer counts as the slot's un-named turn, and a run that names it promotes no New draft. Esc covers every claim, retires any hold and closes the waiting intent; Stop (`Veto::StopFor`) covers only its pair's turns sent by the press; it retires only the hold it was pressed for, by gesture and pair, and leaves the waiting intent to `withdraw_of`. |
+| Delete, main clear, erase (`veto`) | — | The claims end with nothing to return, stopped and replaced ones too, and the slot's item goes. While a confirmed clear or erase is unanswered, a turn it covers that is refused or never kept ends the same way (`heard_under`). |
 
 **Home** is one rule. If the slot is still at the generation the send spent, untouched, with no item, no
 write in flight and nothing parked: with no editor mounted the words are parked; with one, they are offered
@@ -477,8 +524,8 @@ box that typed in the draft and emptied it gets them as the item, not refilled.
 `idle(slot)` says a slot holds nothing at all (no editor, draft, item, permit or sent turn), so the pump
 can stop showing it without losing words.
 `restore(source, field)` offers the item's words, then a blank line, then the field's words, and the item
-stays reserved until the answer. Nothing evicts an item: a press is refused while one is held and a slot has
-at most one claim. Canned words (Carry on, Repeat) never come home.
+stays reserved until the answer. Nothing evicts an item: a press is refused while one is held, and words that come home
+to a slot that has one join it. Canned words (Carry on, Repeat) never come home.
 
 **Where the pump learns of a rekey.** `heard`, `lost` and `veto` report every rekey as
 `Told::Moved { from, to }`, before any words that come home in the same call, so the pump never mirrors
@@ -522,9 +569,21 @@ cancel.
 `adopted` from a New box promotes the box to the run's task as a typed name does: provisionally, reported
 as `Told::Moved`, and rolled back by the same rule.
 
-A hold's words never pass through custody while the brain has them. If the brain is lost before it stores
-the turn, shell-core's voice state gives back its copy for the box's slot, and `spoken_home(slot, words, to)`
-brings it home, with who the hold was for. Custody can't see a field's text, so these words never replace a draft:
+The words outlive the hold. `listens`, once the recognition is enqueued, opens a claim on the hold's slot
+with who the hold was for, and `words` fills it when the brain says what it heard (`HoldWords`, at most
+16 KiB). From there it is a sent turn's claim ("A sent turn's outcomes"): a Stop, an Esc, a move to another
+conversation or a newer hold retires the hold and leaves the claim, and a rekey, a clear, an erase, a delete
+and a lost pair treat it as any other. It differs in this:
+- it never holds up a press, and a run named after its hold was retired promotes no New draft;
+- `adopted` gives it its run, also once the hold was retired;
+- `stored` ends it. `refused`, a Cancelled or Failed status before any run, and a run whose turn was never
+  kept bring its words home (`Told::Spoken`) with the brain's reason if it gave one. Empty ends it;
+- the refusal comes on the control pipe and the words on the data pipe. Refused first, the claim waits for
+  them, holding nothing up; the next hold's words end it, since the brain tells holds' words in order.
+
+A hold stopped before the brain recognized it has no words to give back.
+
+`spoken_home(slot, words, to)` brings them home. Custody can't see a field's text, so these words never replace a draft:
 - with no editor, no item, no write or permit out and nothing parked, they are parked at a fresh
   generation;
 - with a quiet writer (no item, write, permit or sent words in its field), a fill conditioned on the
@@ -543,9 +602,14 @@ this computer"), whatever becomes of the press under it; a press the brain then 
 The pump gives the brain's reason with `turned_down`, for the words its `heard` just brought home. An item
 turned down keeps the reason (`held_for`) until Restore brings both into the field. The
 item has one reason for all its words, so a lost hold's words that share it with a turned-down message are
-said under that message's reason; on their own there they begin no line. A
+said under that message's reason; on their own there they begin no line, unless their hold had a picture. A
 field's edits reach custody only as it presses, answers or leaves, so the box also stops saying it itself at
 the first edit.
+
+A hold's picture never comes home, and the box says so wherever the hold's words are: `given_back_pictured`
+for the draft, `held_pictured` for the item, whose line says it until Restore, and then for the draft the
+words joined. There it is all that's said (`Back::Restored`), unless the brain turned the words down. Each slot has its own record, so a loss elsewhere changes nothing. The item counts its lost
+pictures, so a carry spends only those of the words it took.
 
 A carry (a refill or a Restore) spends only the item it went out with: words that joined the item while
 it was out stay held.
@@ -554,14 +618,15 @@ it was out stay held.
 
 NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides nothing itself:
 
-- A run state for the open session becomes a `Heard` only through `Runs::heard`, the one owner of which
-  failure brings words home (`UNKEPT` as `Unkept`, `RECONNECT` as `SignIn`, any other end as `Other`).
+- A run state for the open session becomes a `Heard` only through `Runs::heard`. A failure brings words
+  home only when `TurnKept` said the brain never kept that run's turn; the error alone never does, since a
+  kept turn's answer can fail with the same one.
 - Every settle calls `box_settle(pair)`, which first gives back any permit the pump dropped untaken, then
   calls `paired(pair)` with the generation of the session the shell still has: whatever custody holds on
   any other pair comes home as delivery unknown. A dead pair's session closes, and wakes the pump, before
   the link's loss is heard, and the brain's last frames can still be queued then. So a closed session
-  stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and a
-  hold on it isn't ended before `Shell::hold_lost` can give its words back.
+  stays the shell's until `LinkEvent::State`, a new `Connected` or the shell's own end of the pair, and
+  neither a hold on it nor its words are lost before that.
 - A permit's frame goes only while `Runs` still targets the permit's thread on the permit's pair, through
   `Runs::submit_claimed`; then `sent` takes the words. A refused frame and a box's press while a card's
   reply holds the target give the permit back through `unsent`, which frees the slot. A permit waiting on the
@@ -598,7 +663,7 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
 - On `TurnRefused`, `Runs::refused`, then `heard(Refused)`; a card's reply is a claimed turn like the
   box's, so its words come home the same way. `Told::Home` names the field that sent them (`from`),
   so a card says its reply came back even once its field closed. Esc, main
-  clear, erase and a hiding delete are `veto`es; Esc ends the claims whether or not anything moved.
+  clear, erase and a hiding delete are `veto`es; Esc marks the claims stopped whether or not anything moved.
   Esc and a committed main clear also take back a press waiting on the drain: its permit goes
   back through `unsent`, so nothing is sent after the cancel. They take back a press waiting for its
   pair's `TextReady` too (`withdraw`), a card's as well as a box's, so its ticket resumes nothing.
@@ -618,6 +683,12 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   cut on a drawing shell, else `tell_stop`), so its speaker stop follows, or a refusal seals the pair.
   A retired hold's cancel debt is gesture-scoped (`Runs::cancel_hold_of`, `owner::enqueue` with its
   gesture), so it never cancels a newer hold.
+- `TurnKept` goes to custody as `Heard::Kept` and to `Runs::turn_kept`, which keeps the task New became as
+  the target whatever its run ends with. For a turn never kept it goes to `Runs::turn_unkept`, which
+  keeps the run until its failure, which `Runs::heard` then reads as unkept, typed or spoken.
+- `HoldWords`, `HoldStored` and a hold's status go to its claim. When its words come home to the slot the
+  box shows, the peek says so too (`Shell::spoken_told`); of another conversation's it says nothing. At a
+  loss the peek is told at once (`spoken_lost`), and the words follow at the settle.
 - The box shows the slot `Runs` targets. While a card's reply holds the target, it shows the detail
   the Tasks view has open, or Kumo's chat, never the lent task's slot.
 - Carry on and a repeat are canned presses (`shell/chat/canned.rs`). The pump keeps the press with the

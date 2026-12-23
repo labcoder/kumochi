@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; focus rings in scroll views (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; reclaimed list cells; owned file selection; focus rings in scroll views; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use super::*;
@@ -6065,6 +6065,35 @@ fn hit_testing_a_list_row_follows_its_instant_scroll() {
         c.press_target(2, point(px(10.0), px(25.0))),
         Some((row, point(px(10.0), px(25.0))))
     );
+}
+
+#[test]
+fn scroll_to_end_measures_a_row_that_grew_while_its_cell_was_spare() {
+    let mut c = core();
+    estimated_list(&mut c);
+    c.apply(Op::SetProp {
+        id: 2,
+        prop: Prop::Count(12),
+    })
+    .unwrap();
+    c.commit();
+    render_binds(&mut c, &mut 100, &mut Vec::new(), 50.0);
+    c.commit();
+    let last = cell_showing(&c, 2, 11);
+
+    c.apply(style_op(2, &[("height", StyleValue::Number(100.0))]))
+        .unwrap();
+    c.commit();
+    c.apply(style_op(last, &[("height", StyleValue::Number(350.0))]))
+        .unwrap();
+    c.commit();
+    c.apply(Op::Command {
+        id: 2,
+        command: Command::ScrollToEnd { animated: false },
+    })
+    .unwrap();
+    let batch = c.commit().unwrap();
+    assert_eq!(scrolled(&batch, 0.0), 11.0 * 50.0 + 350.0 - 100.0);
 }
 
 #[test]
@@ -16961,6 +16990,69 @@ fn media_sources_load_the_url_the_check_granted() {
     );
 }
 
+/// A video has one source: an open file replaces a URL, and a URL the file, refused or not.
+#[test]
+fn a_video_has_one_source() {
+    let path = std::env::temp_dir().join(format!("nsh-one-source-{}", std::process::id()));
+    std::fs::write(&path, b"\0\0\0\x08ftyp").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    let file = crate::VideoFile::mp4(file).unwrap().unwrap();
+    let mut c = core();
+    c.set_access(Arc::new(crate::access::Access {
+        declared: crate::access::Capabilities::from_json(
+            &serde_json::json!({ "network": { "hosts": ["docs.example.com"] } }),
+        )
+        .unwrap(),
+        granted: None,
+    }));
+    apply(
+        &mut c,
+        vec![
+            Op::Create {
+                id: 2,
+                tag: Tag::Video,
+            },
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 2,
+                before: None,
+            },
+        ],
+    );
+    let mut shown = |prop: NativeProp| {
+        apply(
+            &mut c,
+            vec![Op::SetProp {
+                id: 2,
+                prop: Prop::Native(prop),
+            }],
+        );
+        let batch = c.commit().unwrap();
+        batch
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::NativeProps {
+                    id: 2,
+                    props: crate::NativeProps::Video(p),
+                } => Some((p.source.as_deref().map(str::to_owned), p.file.clone())),
+                _ => None,
+            })
+            .expect("the video's props")
+    };
+    let url = "https://docs.example.com/v.mp4";
+    let of_url = (Some(url.to_owned()), None);
+    let of_file = (None, Some(file.clone()));
+    let uri = |uri: &str| NativeProp::Source(crate::WebSource::Uri(uri.into()));
+    assert_eq!(shown(uri(url)), of_url);
+    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
+    assert_eq!(shown(NativeProp::Src(Some(url.into()))), of_url);
+    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
+    assert_eq!(shown(uri("file:///clips/other.mp4")), (None, None));
+}
+
 /// In a native app (no base), a relative image or video source loads
 /// nothing for an app with capabilities: the platforms read it against the
 /// working directory.
@@ -21522,6 +21614,7 @@ mod components {
                 text: "Ada".into(),
                 count: 1,
                 stamp: 0,
+                splice: None,
             }
         ));
         assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
@@ -21726,17 +21819,24 @@ mod components {
         assert_ne!(input, first[0].0, "the input is made again");
         assert_eq!((text.as_str(), stamp), ("", 7));
         c.input_changed(input, "a", 1);
+        let splice = Some(crate::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 1,
+        });
         let typed = EventPayload::Text {
             text: "a".into(),
             count: 1,
             stamp: 7,
+            splice,
         };
         assert!(c.component_event(input, EventKind::ChangeText, &typed));
         assert_eq!(
             RESTAMPED.with_borrow(Clone::clone),
             [crate::StampedEdit {
                 text: "a".into(),
-                stamp: 7
+                stamp: 7,
+                splice,
             }]
         );
     }
@@ -21753,7 +21853,8 @@ mod components {
         assert_eq!(ValueFate::of(2, 1, false), ValueFate::Apply);
     }
 
-    /// A stamped value's Debug and a stamped edit's show no text, and a sensitive input keeps none.
+    /// A stamped value's Debug, a stamped edit's and that of the event that carries an edit show
+    /// no text, and a sensitive input keeps none.
     #[test]
     fn a_stamped_value_hides_its_text_and_a_sensitive_input_refuses_it() {
         let value = crate::StampedValue {
@@ -21767,10 +21868,41 @@ mod components {
         let edit = crate::StampedEdit {
             text: "SENTINEL-8".into(),
             stamp: 4,
+            splice: Some(crate::InputSplice {
+                start: 0,
+                end: 2,
+                inserted: 10,
+            }),
         };
         let shown = format!("{:?}", [edit]);
-        assert_eq!(shown, "[StampedEdit { len: 10, stamp: 4 }]");
+        assert_eq!(
+            shown,
+            "[StampedEdit { len: 10, stamp: 4, \
+             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) }]"
+        );
         assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-8"));
+        // The event that carries the edit from the input, and the queue entry that carries it on.
+        let event = crate::element::JsEvent::Event(
+            2,
+            EventKind::ChangeText,
+            EventPayload::Text {
+                text: "SENTINEL-9".into(),
+                count: 1,
+                stamp: 4,
+                splice: Some(crate::InputSplice {
+                    start: 0,
+                    end: 2,
+                    inserted: 10,
+                }),
+            },
+        );
+        let shown = format!("{event:?}");
+        assert_eq!(
+            shown,
+            "Event(2, ChangeText, Text { len: 10, count: 1, stamp: 4, \
+             splice: Some(InputSplice { start: 0, end: 2, inserted: 10 }) })"
+        );
+        assert!(!shown.as_bytes().windows(10).any(|w| w == b"SENTINEL-9"));
         let mut c = input_core();
         apply(
             &mut c,
@@ -21812,6 +21944,27 @@ mod components {
             inserted: 1,
         };
         assert_eq!(replace.selection((3, 6)), (2, 5));
+    }
+
+    #[test]
+    fn two_edits_join_into_the_one_range_that_covers_both() {
+        let edit = |start, end, inserted| crate::InputSplice {
+            start,
+            end,
+            inserted,
+        };
+        // A letter typed over itself, then four more after it.
+        assert_eq!(edit(0, 1, 1).then(edit(1, 1, 4)), Some(edit(0, 1, 5)));
+        // An append, then a Backspace inside it.
+        assert_eq!(edit(1, 1, 4).then(edit(4, 5, 0)), Some(edit(1, 1, 3)));
+        // The later edit before the earlier one.
+        assert_eq!(edit(2, 3, 1).then(edit(0, 1, 1)), Some(edit(0, 3, 3)));
+        // The later edit after it: the text between counts as replaced by itself.
+        assert_eq!(edit(0, 1, 2).then(edit(4, 5, 0)), Some(edit(0, 4, 4)));
+        assert_eq!(edit(0, 0, u32::MAX).then(edit(1, 1, 1)), None);
+        let last = edit(u32::MAX, u32::MAX, 0);
+        assert_eq!(last.then(edit(u32::MAX, u32::MAX, 1)), None);
+        assert_eq!(edit(3, 2, 0).then(edit(0, 0, 1)), None);
     }
 
     #[test]
@@ -26062,7 +26215,7 @@ mod components {
                 desktop::{WindowRef, current_window, main_window, window},
                 pick_path_for,
             },
-            file_dialog::{FileRequest, PickBackend, PickTicket},
+            file_dialog::{FileFilter, FileRequest, OpenDialog, PickBackend, PickTicket},
         };
         use std::{
             sync::{Arc, mpsc},
@@ -26096,13 +26249,13 @@ mod components {
         fn enable(c: &mut Core<FakeEngine>) -> (PickBackend, mpsc::Receiver<EventPayload>) {
             let (tx, rx) = mpsc::channel();
             let backend: PickBackend = Arc::new(move |event| drop(tx.send(event)));
-            c.components.pick_backend = Some(backend.clone());
+            c.set_pick_backend(backend.clone());
             (backend, rx)
         }
 
         fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPath, u32, PickTicket) {
             let _entered = c.components.runtime.enter();
-            let pick = pick_path_for(window);
+            let pick = pick_path_for(window, OpenDialog::files());
             c.apply_actions();
             let mut items = file_requests(c.commit().unwrap().items);
             assert_eq!(items.len(), 1);
@@ -26126,7 +26279,7 @@ mod components {
         fn refuses_without_a_backend_or_the_original_mounted_window() {
             let (mut c, window) = mounted();
             let _entered = c.components.runtime.enter();
-            let mut unsupported = pick_path_for(&window);
+            let mut unsupported = pick_path_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut unsupported),
@@ -26136,7 +26289,7 @@ mod components {
             let (_backend, _rx) = enable(&mut c);
             let (_other, foreign) = mounted();
             let refuse = |invalid: WindowRef| {
-                let mut choice = pick_path_for(&invalid);
+                let mut choice = pick_path_for(&invalid, OpenDialog::files());
                 assert_eq!(
                     poll_once(&mut choice),
                     Poll::Ready(Err("file selection needs a mounted window".into()))
@@ -26158,7 +26311,7 @@ mod components {
             let (backend, rx) = enable(&mut c);
             {
                 let _entered = c.components.runtime.enter();
-                drop(pick_path_for(&window));
+                drop(pick_path_for(&window, OpenDialog::files()));
             }
             c.apply_actions();
             assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
@@ -26171,6 +26324,28 @@ mod components {
             assert!(held.start(&backend, || panic!()).is_none());
             drop(held);
             deliver(&mut c, &rx, id);
+        }
+
+        /// Mutation: pass the caller's dialog on as it is.
+        #[test]
+        fn a_ticket_carries_its_title_and_types_and_asks_for_one_file() {
+            let (mut c, window) = mounted();
+            let (_backend, _rx) = enable(&mut c);
+            let images = FileFilter::new("Images", ["png", "jpg"]);
+            let asked = OpenDialog::folders()
+                .multiple(true)
+                .title("Choose an image")
+                .filter(images.clone());
+            let _entered = c.components.runtime.enter();
+            let pick = pick_path_for(&window, asked);
+            c.apply_actions();
+            let (_, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
+            let FileRequest::OwnedOpen(ticket) = request else {
+                panic!()
+            };
+            let one = OpenDialog::files().title("Choose an image").filter(images);
+            assert_eq!(ticket.dialog(), &one);
+            drop(pick);
         }
 
         #[test]
@@ -26333,6 +26508,19 @@ mod components {
             assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
         }
 
+        /// What a platform reads just before it shows a dialog it has already started.
+        #[test]
+        fn a_window_that_closes_after_the_start_revokes_its_choice() {
+            let (mut c, window) = mounted();
+            let (backend, _rx) = enable(&mut c);
+            let (_pick, _, ticket) = ask(&mut c, &window);
+            let _running = ticket.start(&backend, || {}).unwrap();
+            assert!(!ticket.control().revoked());
+            c.detach_id(ticket.owner());
+            c.commit();
+            assert!(ticket.control().revoked());
+        }
+
         #[test]
         fn a_first_ask_under_a_retained_detached_host_is_refused() {
             let (mut c, window) = mounted();
@@ -26345,7 +26533,7 @@ mod components {
             c.detach_id(c.nodes[host as usize].id);
             c.commit();
             assert!(!c.in_tree(key));
-            let mut pick = pick_path_for(&window);
+            let mut pick = pick_path_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut pick),
@@ -26369,7 +26557,7 @@ mod components {
             deliver(&mut c, &rx, id);
             assert_eq!(poll_once(&mut held), Poll::Ready(Ok(None)));
             let _entered = c.components.runtime.enter();
-            let mut fresh = pick_path_for(&window);
+            let mut fresh = pick_path_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut fresh),
@@ -26521,7 +26709,7 @@ mod components {
             c.commit().unwrap();
             let control = {
                 let _entered = c.components.runtime.enter();
-                let pick = pick_path_for(&WINDOW.take().unwrap());
+                let pick = pick_path_for(&WINDOW.take().unwrap(), OpenDialog::files());
                 let control = pick.control();
                 waiter.replace(Some(pick));
                 control
@@ -26537,7 +26725,7 @@ mod components {
             let (_backend, rx) = enable(&mut c);
             let mut pick = {
                 let _entered = c.components.runtime.enter();
-                pick_path_for(&window)
+                pick_path_for(&window, OpenDialog::files())
             };
             let id = c.components.next_file_request;
             let root = c.slots.remove(ROOT_ID as usize).unwrap();
@@ -26765,7 +26953,7 @@ mod components {
             {
                 let _entered = c.components.runtime.enter();
                 let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drop(pick_path_for(&window));
+                    drop(pick_path_for(&window, OpenDialog::files()));
                 }));
                 assert!(asked.is_err());
             }
@@ -34668,6 +34856,61 @@ mod views {
         c.run_frame(crate::time::now());
         let shown = texts(&c.commit().unwrap());
         assert!(shown.contains(&"log in out in out".into()), "{shown:?}");
+    }
+
+    #[test]
+    fn a_focus_fallback_runs_only_for_unclaimed_focus_in_the_removal_batch() {
+        use crate::tailwind::state::FOCUSED;
+
+        let recoveries = |move_focus: fn(&mut Core<FakeEngine>, NodeId, NodeId)| {
+            let mut c = core();
+            c.mount_root(&Root::new::<FocusRemount>(|| ()));
+            let batch = c.commit().unwrap();
+            let field = native_parent(&c, text_node(&batch, "field")).unwrap();
+            let toggle = native_parent(&c, text_node(&batch, "toggle")).unwrap();
+            c.set_states(field, FOCUSED);
+            c.commit();
+            let count = std::rc::Rc::new(Cell::new(0));
+            {
+                let _entered = c.components.runtime.enter();
+                let calls = count.clone();
+                crate::element::if_focus_unclaimed(move || calls.set(calls.get() + 1));
+            }
+            assert!(c.component_event(toggle, EventKind::Press, &EventPayload::None));
+            move_focus(&mut c, field, toggle);
+            c.commit();
+            assert!(c.key(field).is_err());
+            let at_removal = count.get();
+            c.set_states(toggle, FOCUSED);
+            c.commit();
+            c.set_states(toggle, 0);
+            c.run_frame(crate::time::now());
+            c.commit();
+            assert_eq!(count.get(), at_removal, "no late retry");
+            at_removal
+        };
+        assert_eq!(recoveries(|_, _, _| {}), 1);
+        assert_eq!(recoveries(|c, _, to| c.set_states(to, FOCUSED)), 0);
+        assert_eq!(recoveries(|c, from, _| c.set_states(from, 0)), 0);
+        let at_root = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.set_states(ROOT_ID, FOCUSED);
+        });
+        let at_frame = recoveries(|c, from, _| {
+            c.set_states(from, 0);
+            c.run_frame(crate::time::now());
+        });
+        assert_eq!((at_root, at_frame), (0, 0), "focus left before removal");
+        assert_eq!(
+            recoveries(|c, _, id| {
+                c.apply(Op::Command {
+                    id,
+                    command: Command::Focus,
+                })
+                .unwrap();
+            }),
+            0
+        );
     }
 
     #[derive(Clone, PartialEq, Props)]
@@ -78351,6 +78594,11 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
         text: "sk-secret".into(),
         count: 3,
         stamp: 0,
+        splice: Some(crate::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 9,
+        }),
     };
     assert_eq!(c.seal_sensitive(2, EventKind::ChangeText, &text), None);
     assert_eq!(
@@ -78360,6 +78608,7 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
             text: String::new(),
             count: 3,
             stamp: 0,
+            splice: None,
         })
     );
     // An ordinary input's events pass as they are, without a copy.
@@ -78454,6 +78703,7 @@ mod sensitive_components {
             text: "sk-marker".into(),
             count: 1,
             stamp: 0,
+            splice: None,
         };
         assert!(c.component_event(input, EventKind::ChangeText, &changed));
         for key in ["k", "Enter"] {

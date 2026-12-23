@@ -81,6 +81,7 @@ pub(in crate::platform::shell) fn ready_on(
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     shell.apply(settings);
@@ -443,6 +444,7 @@ pub(in crate::platform::shell) fn admitted(
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         },
     });
     warm(shell, gesture, now);
@@ -782,7 +784,19 @@ pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
 /// Hold 1 listened, was released and is sent, with no run named for it yet.
 pub(in crate::platform::shell) fn sent(shell: &mut Shell) {
     let now = Instant::now();
-    let Join { mut mic, token, .. } = listening(shell, G1, now);
+    let join = listening(shell, G1, now);
+    let_go(shell, join, now);
+}
+
+/// `join`'s keys release hold 1, and its microphone's receipt sends it.
+pub(in crate::platform::shell) fn let_go(shell: &mut Shell, join: Join, now: Instant) {
+    keys_up(shell, now);
+    collected(shell, join, now);
+    assert!(shell.link.input_is(G1));
+}
+
+/// Hold 1's keys come up.
+pub(in crate::platform::shell) fn keys_up(shell: &mut Shell, now: Instant) {
     shell.link.microphone_gate().release(G1);
     key(
         shell,
@@ -797,6 +811,11 @@ pub(in crate::platform::shell) fn sent(shell: &mut Shell) {
         },
         now,
     );
+}
+
+/// `join`'s microphone, released with hold 1's keys, hands over its receipt.
+pub(in crate::platform::shell) fn collected(shell: &mut Shell, join: Join, now: Instant) {
+    let Join { mut mic, token, .. } = join;
     assert!(joined(&mut mic).is_ok(), "the fake microphone joined");
     shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
     shell.native(
@@ -808,7 +827,6 @@ pub(in crate::platform::shell) fn sent(shell: &mut Shell) {
         }),
         now,
     );
-    assert!(shell.link.input_is(G1));
 }
 
 /// As `thinking_in_chat`, with the hold's run named on `thread`.

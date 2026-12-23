@@ -14,9 +14,13 @@ use crate::runs::{Asking, Shown};
 use crate::strings::Text;
 
 mod card;
+mod fell_back;
 mod handoff;
+mod wants;
 
 pub use card::{Card, CardFacts, Connected, card};
+pub use fell_back::fell_back_line;
+pub use wants::{Edges, Wants};
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,6 +80,8 @@ pub struct Mine {
     pub for_local: bool,
     /// A later message repeated this one.
     pub asked_below: bool,
+    /// The person typed or spoke it, as the page says.
+    pub written: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +190,8 @@ pub enum Notice {
     TurnsLeftOut,
     /// Older turns no longer fit the context of the model on this computer.
     OlderLeftOut,
+    /// The model on this computer took the turn before it, and why.
+    FellBack,
     Screen,
 }
 
@@ -802,11 +810,16 @@ fn project_event(
                 Row::Notice,
             ));
         }
+        PageEventKind::FellBack { .. } => {
+            return Some((
+                RowKey::Notice(Notice::FellBack, Some(event.id)),
+                Row::Notice,
+            ));
+        }
         PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::SceneStep
-        | PageEventKind::NoVisual { .. }
-        | PageEventKind::FellBack { .. } => return None,
+        | PageEventKind::NoVisual { .. } => return None,
     };
     let screen = match &event.kind {
         PageEventKind::HeldTurn { screen } | PageEventKind::FailedHeldTurn { screen } => {
@@ -832,6 +845,7 @@ fn project_event(
             asking,
             for_local: matches!(event.kind, PageEventKind::FailedLocal { .. }),
             asked_below: matches!(event.kind, PageEventKind::Repeated { .. }),
+            written: event.written,
         }),
     ))
 }

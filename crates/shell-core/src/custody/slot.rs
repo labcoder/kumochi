@@ -5,7 +5,7 @@
 use std::fmt;
 use std::mem;
 
-use kumochi_protocol::message::{Content, ErrorKey, RunId, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId};
 
 use super::reader::{Audience, Reader, Reminded};
 use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
@@ -22,24 +22,23 @@ pub enum Why {
 /// What brought back the words a slot's draft or item still is, for the line beside the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Back {
-    /// The brain was lost with a hold's spoken words.
+    /// The brain was lost with a hold's spoken words, or never kept them and gave no reason.
     Hold,
     /// The brain turned the turn down, for this reason if it gave one.
     Turn(Option<ErrorKey>),
+    /// A Restore, of a lost hold's words whose picture didn't come back.
+    Restored,
 }
 
 /// How a named run ended, as the pump classifies its terminal state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Done,
-    /// Refused before the brain kept the turn (`UNKEPT`): a New thread was never made.
+    /// Failed, and the brain never kept the turn (`TurnKept`): a New thread was never made.
     Unkept,
-    /// A sign-in failure, a local server never reached, or an attached image lost before any send,
-    /// before answering (`RECONNECT`); the turn may already be stored.
-    Unsent,
-    /// A local server failure before answering (`UNPROVEN`); the server may already have the turn.
-    Unproven,
-    /// Any other end: the run, or its Retry, owns what follows.
+    /// The same, for a turn of the model server on this computer.
+    UnkeptLocal,
+    /// Any other end: the brain's word on the turn, before or after it, says where the words are.
     Other,
 }
 
@@ -49,13 +48,39 @@ pub(super) struct Claim {
     pub(super) slot: SlotKey,
     pub(super) pair: u64,
     pub(super) turn: u32,
+    /// The thread it was sent to; for a New draft, the one its run names.
     pub(super) target: Option<ThreadId>,
     /// The generation the send left the slot at; words refill the field only while it stands.
     pub(super) spent: Gen,
     pub(super) kind: Kind,
     pub(super) field: Field,
     pub(super) run: Option<RunId>,
+    /// Esc or Stop ended it, so it holds nothing up; its words wait only for the brain's word.
+    pub(super) stopped: bool,
     pub(super) sent: Draft,
+    /// A hold's turn, not a press's: `sent` is empty until the brain says what it heard.
+    pub(super) spoken: Option<Spoken>,
+}
+
+/// What a hold's claim has beside its words.
+#[derive(Clone, Debug)]
+pub(super) struct Spoken {
+    pub(super) gesture: GestureId,
+    pub(super) to: Reader,
+    pub(super) pictured: bool,
+    /// The brain refused the hold or never kept its turn, and its words, on the other pipe, aren't
+    /// here yet.
+    pub(super) over: Option<Back>,
+    /// The peek was told that the brain's loss brings them home.
+    pub(super) told: bool,
+}
+
+impl Claim {
+    /// Whether a turn is still out for `slot`. A hold that is over waits only for words that may
+    /// never come, so it holds nothing up.
+    pub(super) fn out_for(&self, slot: SlotKey) -> bool {
+        self.slot == slot && self.spoken.as_ref().is_none_or(|s| s.over.is_none())
+    }
 }
 
 /// Words on their way home, and whose they were.
@@ -77,8 +102,10 @@ impl fmt::Debug for Claim {
             .field("kind", &self.kind)
             .field("field", &self.field)
             .field("run", &self.run)
+            .field("stopped", &self.stopped)
             .field("local", &self.sent.local)
             .field("len", &self.sent.words.len())
+            .field("spoken", &self.spoken)
             .finish()
     }
 }
@@ -91,6 +118,8 @@ pub(super) struct Unsent {
     local: bool,
     /// What brought them back, if the brain turned them down.
     back: Option<Back>,
+    /// How many of the holds whose words these are had a picture, which didn't come back.
+    pictures: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +161,10 @@ struct Out {
     carried: Content,
     /// `words` hold some that were for the model on this computer, which the draft then holds too.
     local: bool,
+    /// What brought back a fill's words.
+    back: Back,
+    /// The pictures lost with a fill's words, or with a carry's item as it went out.
+    pictures: u32,
 }
 
 impl Out {
@@ -186,8 +219,8 @@ pub(super) struct Slot {
     /// does not change whose words the old field still holds.
     last_leave: Option<(Source, Gen, bool)>,
     /// What brought the draft back, and the generation its words became the draft at: an edited or
-    /// replaced draft stands at another one or counts edits.
-    pub(super) given_back: Option<(Gen, Back)>,
+    /// replaced draft stands at another one or counts edits. Last, whether a picture was lost with it.
+    pub(super) given_back: Option<(Gen, Back, bool)>,
     /// The draft, parked or in the field, holds words that were for the model on this computer.
     /// Edits keep it so; an emptied field ends it.
     pub(super) local: bool,
@@ -262,6 +295,8 @@ impl Slot {
             prior: Content::default(),
             carried: Content::default(),
             local: false,
+            back: Back::Hold,
+            pictures: 0,
         });
         Write {
             id,
@@ -305,27 +340,48 @@ impl Slot {
     }
 
     /// What brought the draft back, while it is those words, untouched as far as custody has heard.
-    pub(super) fn given_back(&self) -> Option<Back> {
-        let (at, back) = self.given_back?;
-        (at == self.generation && self.seen == 0).then_some(back)
+    /// With it, whether a hold's picture was lost with them.
+    pub(super) fn given_back(&self) -> Option<(Back, bool)> {
+        let (at, back, pictured) = self.given_back?;
+        (at == self.generation && self.seen == 0).then_some((back, pictured))
     }
 
     /// The brain's reason for turning down the unsent item.
     pub(super) fn held_for(&self) -> Option<ErrorKey> {
         match self.unsent.as_ref()?.back? {
             Back::Turn(reason) => reason,
-            Back::Hold => None,
+            Back::Hold | Back::Restored => None,
         }
     }
 
     /// The brain turned down the words that just came home: they are the item, also while a write
-    /// carries it into the field, or else the draft.
+    /// carries it into the field, a fill on its way there, or else the draft.
     pub(super) fn turned_down(&mut self, reason: Option<ErrorKey>) {
         let back = Back::Turn(reason);
-        match &mut self.unsent {
-            Some(item) => item.back = Some(back),
-            None => self.given_back = Some((self.generation, back)),
+        match (&mut self.unsent, &mut self.out) {
+            (Some(item), _) => item.back = Some(back),
+            (None, Some(out)) if out.purpose == Purpose::Fill => out.back = back,
+            (None, _) => self.given_back = Some((self.generation, back, false)),
         }
+    }
+
+    /// The hold whose words just came home had a picture, which didn't: it is told of wherever
+    /// [`Self::turned_down`] would keep a reason.
+    pub(super) fn picture_lost(&mut self) {
+        match (&mut self.unsent, &mut self.out) {
+            (Some(item), _) => item.pictures += 1,
+            (None, Some(out)) if out.purpose == Purpose::Fill => out.pictures += 1,
+            (None, _) => {
+                if let Some((_, _, pictured)) = &mut self.given_back {
+                    *pictured = true;
+                }
+            }
+        }
+    }
+
+    /// Whether the unsent item holds words of a hold whose picture didn't come back.
+    pub(super) fn held_pictured(&self) -> bool {
+        self.unsent.as_ref().is_some_and(|item| item.pictures > 0)
     }
 
     /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
@@ -391,7 +447,9 @@ impl Slot {
                             out.prior,
                         ));
                     }
-                    Purpose::Fill => self.given_back = Some((self.generation, Back::Hold)),
+                    Purpose::Fill => {
+                        self.given_back = Some((self.generation, out.back, out.pictures > 0));
+                    }
                     // What was sent left the field, so whose it was went with it.
                     Purpose::Clear => self.unmark_local(),
                     Purpose::Resync if out.words.is_empty() => self.unmark_local(),
@@ -404,18 +462,18 @@ impl Slot {
                     self.out = Some(out);
                     return None;
                 }
-                if out.purpose == Purpose::Fill
-                    || matches!(answer, Answer::Conflict(_))
-                        && matches!(out.purpose, Purpose::Late | Purpose::Followed)
-                        && source.basis == self.generation
+                let purpose = out.purpose;
+                if purpose == Purpose::Fill {
+                    self.keep_fill(out);
+                } else if matches!(answer, Answer::Conflict(_))
+                    && matches!(purpose, Purpose::Late | Purpose::Followed)
+                    && source.basis == self.generation
                 {
-                    let local = out.local;
-                    let words = out.words.clone();
-                    self.keep(Why::NotSent, Draft { words, local });
+                    self.keep(Why::NotSent, out.home());
                 }
                 if source.basis == self.generation {
                     self.seen = self.seen.max(source.edits);
-                    if out.purpose == Purpose::Clear {
+                    if purpose == Purpose::Clear {
                         // shortcut: this blocks only an immediate resend; the field still shows the
                         // sent words, so a resend after an edit repeats them, and a field emptied
                         // before it declined still counts as holding them until one more key. The
@@ -472,7 +530,7 @@ impl Slot {
                     && source.basis != out.generation
                     && !(source == out.cond && words.is_empty()) =>
             {
-                self.keep(Why::NotSent, out.home());
+                self.keep_fill(out);
                 own = true;
                 words
             }
@@ -489,7 +547,7 @@ impl Slot {
                     self.spent_carry(&out);
                 }
                 if out.purpose == Purpose::Fill {
-                    self.given_back = Some((out.generation, Back::Hold));
+                    self.given_back = Some((out.generation, out.back, out.pictures > 0));
                 }
                 if out.local {
                     self.mark_local();
@@ -773,6 +831,9 @@ impl Slot {
         let carried = (self.unsent.as_ref())
             .filter(|_| purpose == Purpose::Carry)
             .map_or_default(|item| item.words.clone());
+        let pictures = (self.unsent.as_ref())
+            .filter(|_| purpose == Purpose::Carry)
+            .map_or(0, |item| item.pictures);
         let local = match purpose {
             Purpose::Carry => self.unsent.as_ref().is_some_and(|i| i.local),
             Purpose::Late => self.last_leave.is_some_and(|(_, _, local)| local),
@@ -787,6 +848,8 @@ impl Slot {
             prior,
             carried,
             local,
+            back: Back::Hold,
+            pictures,
         });
         write
     }
@@ -798,11 +861,15 @@ impl Slot {
             let Some(rest) = item.words.as_str().strip_prefix(out.carried.as_str()) else {
                 return Some(item);
             };
-            self.given_back = item.back.map(|back| (out.generation, back));
+            let pictured = out.pictures > 0;
+            self.given_back = (item.back.or(pictured.then_some(Back::Restored)))
+                .map(|back| (out.generation, back, pictured));
             let rest = rest.strip_prefix("\n\n").unwrap_or(rest);
             (!rest.is_empty()).then(|| Unsent {
                 words: rest.into(),
                 back: None,
+                // Never below zero: ending an item withdraws its carry, and one kept only gains.
+                pictures: item.pictures - out.pictures,
                 ..item
             })
         });
@@ -846,6 +913,7 @@ impl Slot {
             why,
             local,
             back: None,
+            pictures: 0,
         });
         Some(self.offer(
             id,
@@ -897,12 +965,24 @@ impl Slot {
                 }
                 self.parked = draft.words;
                 self.adopt(generation);
-                self.given_back = Some((generation, Back::Hold));
+                self.given_back = Some((generation, Back::Hold, false));
                 None
             }
             None => {
                 self.keep(Why::NotSent, draft);
                 None
+            }
+        }
+    }
+
+    /// A fill's words, which the field didn't take, join the unsent item with what brought them back.
+    fn keep_fill(&mut self, out: Out) {
+        let (back, pictures) = (out.back, out.pictures);
+        self.keep(Why::NotSent, out.home());
+        if let Some(item) = &mut self.unsent {
+            item.pictures += pictures;
+            if let Back::Turn(_) = back {
+                item.back.get_or_insert(back);
             }
         }
     }
@@ -916,12 +996,14 @@ impl Slot {
                 why: item.why,
                 local: item.local || local,
                 back: item.back,
+                pictures: item.pictures,
             },
             None => Unsent {
                 words,
                 why,
                 local,
                 back: None,
+                pictures: 0,
             },
         });
     }

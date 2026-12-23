@@ -331,6 +331,7 @@ mod tests {
             microphone: None,
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: kumochi_protocol::message::SpokenLanguage::English,
         };
         let row = ThreadRow {
             id: ThreadId(2),
@@ -340,6 +341,7 @@ mod tests {
             choice: None,
             task: None,
             last_line: String::new(),
+            app: None,
         };
         vec![
             Ok(Frame::Control(ControlToShell::Settings {

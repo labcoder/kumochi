@@ -981,12 +981,13 @@ fn serve_op(
         }
         StoreOp::NoteTaskStopped { thread, task, run } => {
             purger.op_arriving();
-            if store
+            match store
                 .reconnect()
                 .and_then(|()| store.note_task_stopped(thread, task, run))
-                .is_err()
             {
-                tracing::warn!("Kumo's note that a task stopped wasn't stored");
+                Ok(true) => answer(acks, Input::LineNoted { thread }),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("Kumo's note that a task stopped wasn't stored"),
             }
             purger.op_arrived(store);
             false
@@ -1075,8 +1076,10 @@ fn serve_op(
         StoreOp::BeginTurn {
             thread,
             title,
+            app,
             run,
             text,
+            written,
             screen,
             local_default,
             audience,
@@ -1098,10 +1101,10 @@ fn serve_op(
                         let title = title.as_deref();
                         let claim = claim(local.as_ref(), &audience);
                         let ties = local.is_some() && store.untied(thread)?;
-                        match store.begin_routed_turn(
-                            (thread, title),
+                        match store.begin_linked_turn(
+                            (thread, title, app.as_ref()),
                             run,
-                            &text,
+                            (&text, written),
                             screen,
                             replaced,
                             claim,

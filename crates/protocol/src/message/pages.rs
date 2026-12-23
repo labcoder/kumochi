@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ModelChoice, RunId, ThreadId, ThreadKind};
+use super::{AppName, ModelChoice, RunId, ThreadId, ThreadKind};
 
 /// One stored event, ordered within a thread by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -168,6 +168,9 @@ pub struct ThreadRow {
     /// User content: the first line of a listed task's last message as plain text, at most
     /// [`MAX_LAST_LINE_BYTES`]. Empty for Kumo's chat, a task with no message, and the bar's notice.
     pub last_line: String,
+    /// The app a listed task was started from, a label that permits nothing. `None` for Kumo's
+    /// chat, a task started another way, and the bar's notice.
+    pub app: Option<AppName>,
 }
 
 /// The most bytes of [`ThreadRow::last_line`].
@@ -412,6 +415,8 @@ pub enum PageEventKind {
         from: super::ConnectionKind,
         /// The model on this computer, as its picker shows it.
         model: super::ModelName,
+        /// The turn was held to share the screen, and went on without its screenshot.
+        without_screen: bool,
     },
 }
 
@@ -419,11 +424,12 @@ pub enum PageEventKind {
 /// these names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FallbackReason {
-    /// The connection is signed out, or its saved sign-in can't be used.
+    /// The connection is signed out, or its sign-in or saved key can't be used, though the account may
+    /// still show as signed in.
     SignedOut,
     /// The plan's usage limit was reached.
     PlanUsedUp,
-    /// The account can't use its plan in this app.
+    /// The account's plan can't be used here, or wasn't turned on.
     PlanUnavailable,
     /// The provider refused the key.
     KeyRefused,
@@ -431,7 +437,7 @@ pub enum FallbackReason {
     OutOfCredit,
     /// No connection to the provider could be opened.
     Unreachable,
-    /// The provider answered that it isn't taking requests now.
+    /// The provider turned this message away for an outage or a rate limit.
     Outage,
     /// Claude Code can't be started.
     NotWorking,
@@ -464,6 +470,9 @@ pub struct PageEvent {
     pub text: String,
     /// The frame budget cut the text at a character boundary.
     pub cut: bool,
+    /// The person typed or spoke the text. False for every event that isn't their message, for a
+    /// message Kumochi composed, and for one stored before the store kept this.
+    pub written: bool,
 }
 
 impl fmt::Debug for PageEvent {
@@ -473,6 +482,7 @@ impl fmt::Debug for PageEvent {
             .field("run", &self.run)
             .field("kind", &self.kind)
             .field("cut", &self.cut)
+            .field("written", &self.written)
             .finish_non_exhaustive()
     }
 }
@@ -526,6 +536,7 @@ mod tests {
                     },
                     text: String::new(),
                     cut: false,
+                    written: true,
                 };
                 crate::message::MAX_PAGE_ROWS
             ],
@@ -534,7 +545,7 @@ mod tests {
         let encoded = frame::encode(&page, Pipe::Data).expect("bounded Page frame");
         assert_eq!(
             encoded.len(),
-            frame::HEADER_LEN + 1 + 5 + 10 + 1 + 50 * 44 + 11
+            frame::HEADER_LEN + 1 + 5 + 10 + 1 + 50 * 45 + 11
         );
         assert!(
             encoded.len() <= crate::message::MAX_PAGE_BYTES,
@@ -662,6 +673,7 @@ mod tests {
                     kind,
                     text: "user text".to_owned(),
                     cut: false,
+                    written: false,
                 }
             })
             .collect();
@@ -836,10 +848,12 @@ mod tests {
         .into_iter()
         .enumerate()
         {
+            let without_screen = why == FallbackReason::Outage;
             let line = PageEventKind::FellBack {
                 why,
                 from: ConnectionKind::ChatGpt,
                 model: ModelName::new("Qwen").expect("a name"),
+                without_screen,
             };
             let bytes = [
                 18,
@@ -850,6 +864,7 @@ mod tests {
                 b'w',
                 b'e',
                 b'n',
+                u8::from(without_screen),
             ];
             assert_eq!(postcard::to_allocvec(&line).expect("line"), bytes);
             assert_eq!(postcard::from_bytes::<PageEventKind>(&bytes), Ok(line));
@@ -878,6 +893,7 @@ mod tests {
                 kind: stopped,
                 text: String::new(),
                 cut: false,
+                written: false,
             }],
             next: None,
         };
@@ -932,6 +948,7 @@ mod tests {
                     state: TaskState::NeedsYou,
                 }),
                 last_line: said.to_owned(),
+                app: None,
             };
             let event = PageEvent {
                 id: EventId(3),
@@ -940,6 +957,7 @@ mod tests {
                 kind: PageEventKind::User,
                 text: text.to_owned(),
                 cut: false,
+                written: false,
             };
             let issue = PageEvent {
                 id: EventId(1),
@@ -950,6 +968,7 @@ mod tests {
                 },
                 text: issue_title.to_owned(),
                 cut: false,
+                written: false,
             };
             let issue_debug = format!("{issue:?}");
             format!(

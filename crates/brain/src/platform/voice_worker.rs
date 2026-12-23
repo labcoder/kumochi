@@ -4,9 +4,10 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use kumochi_protocol::frame::FrameError;
+use kumochi_protocol::message::SpokenLanguage;
 
 use crate::platform::voice_wire::{
-    End, Lang, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, Ready, SpeakFailure, VoiceReply,
+    End, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, Ready, SpeakFailure, VoiceReply,
     VoiceRequest, check_text,
 };
 use crate::supervise::{Kind as _, read_request, write_message};
@@ -31,11 +32,16 @@ pub(crate) trait Speaker {
 #[cfg(any(test, target_arch = "x86_64"))]
 const WARM_UP_WINDOWS: usize = 125;
 
-/// Speaks a word nobody hears, so the driver builds its shaders during the load, not during the
+/// About as long as an answer's sentence: after a single word, a fresh container's first sentence on
+/// an RTX 3090 still took 2.6 s to 2.8 s to its first PCM, and later ones about 45 ms [measured].
+#[cfg(any(test, target_arch = "x86_64"))]
+const WARM_UP: &str = "Good morning, I hope you slept well, and your notes for today are ready.";
+
+/// Speaks a sentence nobody hears, so the driver builds its shaders during the load, not during the
 /// first answer.
 #[cfg(any(test, target_arch = "x86_64"))]
 fn warm_up(voice: &mut impl Speaker) -> Result<(), SpeakFailure> {
-    voice.start(&prompt(Lang::English, "Hello."))?;
+    voice.start(&prompt(SpokenLanguage::English, WARM_UP))?;
     for _ in 0..WARM_UP_WINDOWS {
         if voice.window()?.is_none() {
             break;
@@ -258,21 +264,32 @@ fn speak(
 }
 
 /// The pinned backbone's "tts" chat template, its `tokenizer.chat_template.tts`, rendered as
-/// llama.cpp renders it (b12774 `common/chat.cpp` lines 945-955) in American English with the
-/// female voice, before and after the text.
-const BEFORE: &str = "<|startoftext|><|im_start|>system\nPerform TTS in American English using a \
-                      female voice.<|im_end|>\n<|im_start|>user\n";
+/// llama.cpp renders it (b12774 `common/chat.cpp` lines 945-955) with the female voice: before the
+/// language's name, between it and the text, and after the text.
+const BEFORE: &str = "<|startoftext|><|im_start|>system\nPerform TTS in ";
+const VOICE: &str = " using a female voice.<|im_end|>\n<|im_start|>user\n";
 const AFTER: &str = "<|im_end|>\n<|im_start|>assistant\n<|audio_start|>";
-/// The template's bytes, which bound its tokens.
+/// The template's bytes with English's name, the longest, which bound its tokens.
 #[cfg(any(test, target_arch = "x86_64"))]
-pub(crate) const TEMPLATE_BYTES: usize = BEFORE.len() + AFTER.len();
+pub(crate) const TEMPLATE_BYTES: usize =
+    BEFORE.len() + template_name(SpokenLanguage::English).len() + VOICE.len() + AFTER.len();
+
+/// The template's name for `language`, from the table llama.cpp's converter writes into it (b12774
+/// `conversion/lfm3.py`). It has one Portuguese.
+const fn template_name(language: SpokenLanguage) -> &'static str {
+    match language {
+        SpokenLanguage::English => "American English",
+        SpokenLanguage::Spanish => "Spanish",
+        SpokenLanguage::French => "French",
+        SpokenLanguage::BrazilianPortuguese => "Portuguese",
+    }
+}
 
 /// The prompt for `text`. Every `<` in the text gets a space after it: each of the backbone's 140
 /// special tokens starts with `<`, so the text can't name one.
-fn prompt(lang: Lang, text: &str) -> String {
-    match lang {
-        Lang::English => format!("{BEFORE}{}{AFTER}", text.replace('<', "< ")),
-    }
+fn prompt(language: SpokenLanguage, text: &str) -> String {
+    let text = text.replace('<', "< ");
+    format!("{BEFORE}{}{VOICE}{text}{AFTER}", template_name(language))
 }
 
 /// F32 samples as 16-bit little-endian PCM, clamped to full scale and rounded; NaN is silence.

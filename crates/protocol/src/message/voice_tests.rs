@@ -140,6 +140,7 @@ fn voice_tags_are_pinned() {
                 key: ErrorKey::VoiceCorrupt,
                 installed: false,
             },
+            multilingual: None,
         },
         VoiceView {
             speech_input: PartState::Failed {
@@ -147,6 +148,7 @@ fn voice_tags_are_pinned() {
                 installed: true,
             },
             spoken_replies: downloading,
+            multilingual: Some(downloading),
         },
     ] {
         let bytes = postcard::to_allocvec(&view).expect("encodes");
@@ -423,4 +425,20 @@ fn debug_and_the_tap_show_no_audio_or_text() {
             "voice recording contains a payload"
         );
     }
+}
+
+#[test]
+fn spoken_language_tags_stay_put() {
+    use crate::message::SpokenLanguage;
+    for (wire, language) in (0..).zip(SpokenLanguage::ALL) {
+        assert_eq!(
+            postcard::to_allocvec(&language).expect("encodes"),
+            [wire],
+            "{language:?}"
+        );
+    }
+    assert_eq!(
+        SpokenLanguage::ALL.map(SpokenLanguage::tag),
+        ["en", "es", "fr", "pt-BR"]
+    );
 }

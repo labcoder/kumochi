@@ -25,7 +25,7 @@ fn a_draft_is_a_local_write_in_the_callers_thread_without_account_or_consent() {
         }
     );
     assert_eq!(call.tool, "draft_issue");
-    assert_eq!(call.then, Some(Then::IssueDrafted));
+    assert_eq!(call.then, Some(Then::IssueDrafted(T)));
     assert_eq!(
         call.output,
         text("Saved a local issue draft for user review. Nothing was filed on GitHub.")

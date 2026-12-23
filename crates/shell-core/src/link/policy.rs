@@ -30,15 +30,19 @@ impl LinkEvent {
             | Self::TaskCounts { generation, .. }
             | Self::ThreadDeleted { generation, .. }
             | Self::TurnRefused { generation, .. }
+            | Self::TurnKept { generation, .. }
             | Self::VoiceHold { generation, .. }
             | Self::CaptureDone { generation, .. }
             | Self::ScreenHolds { generation, .. }
             | Self::ScreenOfferAnswered { generation, .. }
             | Self::HoldScreen { generation, .. }
             | Self::DrawingNotice { generation, .. }
+            | Self::MovedToLocal { generation, .. }
             | Self::ModelChoice { generation, .. }
             | Self::MainChatCleared { generation, .. }
             | Self::LinkPreview { generation, .. }
+            | Self::LocalServer { generation, .. }
+            | Self::LocalModels { generation, .. }
             | Self::HistoryCleanupPending { generation, .. }
             | Self::ProfileErase { generation, .. }
             | Self::VoicePreview { generation, .. }

@@ -89,6 +89,7 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
                 choice: None,
                 task: None,
                 last_line: String::new(),
+                app: None,
             }],
         ),
         bytes: 30,
@@ -206,6 +207,10 @@ pub(super) fn wall_ms() -> i64 {
     i64::try_from(since.as_millis()).expect("fits")
 }
 
+fn app(name: &str) -> kumochi_protocol::message::AppName {
+    kumochi_protocol::message::AppName::new(name).expect("a name")
+}
+
 pub(super) fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
     ThreadRow {
         id: ThreadId(id),
@@ -222,6 +227,7 @@ pub(super) fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
             state,
         }),
         last_line: String::new(),
+        app: None,
     }
 }
 
@@ -433,6 +439,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             title: MARK.into(),
             group: Some(Group::NeedsYou),
             stopped: None,
+            app: None,
         },
         ..Cards::default()
     };
@@ -1672,6 +1679,20 @@ pub(super) fn openable() -> (
     (shell, visit, sent, heard)
 }
 
+#[test]
+fn an_open_task_says_the_app_its_row_is_linked_to() {
+    let (mut shell, visit, _sent) = shown_on(LinkHandle::recording());
+    let mut linked = task(4, TaskState::Done, wall_ms());
+    linked.app = Some(app("Notes"));
+    listed(&mut shell, 1, vec![linked]);
+    let opened = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert!(matches!(opened, Some(Opened::Task { app: Some(said), .. }) if *said == app("Notes")));
+}
+
 /// Sends the tab's intent, and returns what the overview last said is open.
 pub(super) fn intend(shell: &mut Shell, visit: &Visit, input: TasksInput) -> Option<Opened> {
     let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
@@ -1741,6 +1762,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
             title: "task 4".into(),
             group: Some(Group::Done),
             stopped: None,
+            app: None,
         })
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
@@ -1771,6 +1793,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
                 kind: kumochi_protocol::message::PageEventKind::User,
                 text: "Make the deck".into(),
                 cut: false,
+                written: false,
             }],
             next: None,
         },
@@ -2422,7 +2445,7 @@ fn a_new_task_becomes_its_task_when_named_and_one_left_unnamed_returns_to_the_ov
 /// shows New again, holding the words as not sent. Mutation: home an unkept end as delivered.
 #[test]
 fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
-    use kumochi_shell_core::custody::{SlotKey, Why};
+    use kumochi_shell_core::custody::Why;
     let (mut shell, visit, _sent, _) = openable();
     let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
     typed_in_box(&mut shell, "plan the trip");
@@ -2439,7 +2462,18 @@ fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
     shell.chat_settle(Instant::now());
     shell.owed.clear();
     let off = Some(kumochi_protocol::message::ErrorKey::LocalOff.into());
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: false,
+    });
     let _ = shell.apply(state(Phase::Failed, off));
+    assert_eq!(new_again(&mut shell), Some(Why::NotSent));
+}
+
+/// The box shows New again: why it holds an unsent item.
+fn new_again(shell: &mut Shell) -> Option<kumochi_shell_core::custody::Why> {
+    use kumochi_shell_core::custody::SlotKey;
     shell.chat_settle(Instant::now());
     let shown = shell.owed.iter().rev().find_map(|owed| match owed {
         Owed::Next(Next::Composer(shown)) => Some((shown.slot, shown.held)),
@@ -2448,7 +2482,73 @@ fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
     let Some((Some((SlotKey::New(_), _)), held)) = shown else {
         panic!("the box shows New again: {shown:?}");
     };
-    assert_eq!(held, Some(Why::NotSent));
+    held
+}
+
+/// A new task whose first turn the brain never kept was never made, whatever the error: the box is
+/// New's again, not a task's nobody can open. Mutation: return New only for the known refusals.
+#[test]
+fn a_new_task_the_brain_never_kept_gives_its_words_back_to_new() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::custody::Why;
+    for error in [
+        None,
+        Some(ErrorKey::ModelUnavailable),
+        Some(ErrorKey::LocalMoved),
+    ] {
+        let (mut shell, visit, _sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+        typed_in_box(&mut shell, "plan the trip");
+        shell.chat_settle(Instant::now());
+        let state = |phase, error: Option<ErrorKey>| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(9),
+            thread: ThreadId(9),
+            phase,
+            error: error.map(Into::into),
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        let _ = shell.apply(state(Phase::Thinking, None));
+        shell.chat_settle(Instant::now());
+        shell.owed.clear();
+        let _ = shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(9),
+            kept: false,
+        });
+        let _ = shell.apply(state(Phase::Failed, error));
+        assert_eq!(new_again(&mut shell), Some(Why::NotSent), "{error:?}");
+    }
+}
+
+/// A new task whose first turn the brain kept stays open, even when that turn then fails with an error
+/// that otherwise comes before the turn is kept. Mutation: go by the error.
+#[test]
+fn a_new_task_the_brain_kept_stays_open_whatever_the_error() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::custody::SlotKey;
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    let state = |phase, error: Option<ErrorKey>| LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase,
+        error: error.map(Into::into),
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    };
+    let _ = shell.apply(state(Phase::Thinking, None));
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: true,
+    });
+    let _ = shell.apply(state(Phase::Failed, Some(ErrorKey::LocalOff)));
+    shell.chat_settle(Instant::now());
+    let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+    assert_eq!(slot, Some(SlotKey::Task(ThreadId(9))));
 }
 
 #[test]
@@ -2926,6 +3026,7 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
                 by: StoppedBy::Task("sentinel name".into()),
                 refused: Some(Text::TurnBusy),
             }),
+            app: Some(Box::new(app("sentinel app"))),
         }
     );
     assert!(!debug.contains("sentinel"), "{debug}");
@@ -2973,6 +3074,7 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
             kind: PageEventKind::Issue { draft: DraftId(7) },
             text: "Saved title".into(),
             cut: false,
+            written: false,
         }],
         next: None,
     }));
@@ -3314,9 +3416,9 @@ fn a_reply_custody_keeps_lends_nothing() {
 }
 
 /// Esc, or the task's delete once the brain confirms it, ends a card's turn the brain hasn't
-/// named: the lend goes back to Kumo once, a late refusal brings nothing home, and the delete
-/// goes once. Mutation: keep a lend
-/// while its card's vetoed turn is owed.
+/// named: the lend goes back to Kumo once, and the delete goes once. A late refusal brings the
+/// words home after Esc, never after the delete. Mutation: keep a lend while its card's vetoed turn
+/// is owed.
 #[test]
 fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
     for delete in [false, true] {
@@ -3355,9 +3457,10 @@ fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
             thread: Some(ThreadId(3)),
             reason: None,
         });
+        let refused = (ThreadId(3), Submission::Refused(Text::TurnUnsentKept));
         assert_eq!(
             card_told(&mut shell, &visit, Does::Settle).0,
-            [],
+            Vec::from_iter((!delete).then_some(refused)),
             "delete {delete}"
         );
         assert!(!shell.chat.runs_mut().turn_owed(), "delete {delete}");

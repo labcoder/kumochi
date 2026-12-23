@@ -53,8 +53,8 @@ fn attach(scratch: &Scratch, saved: &str, input_short: Option<u64>) -> Rig {
     brain.attach_voice(
         models.clone(),
         &[],
-        (Some(stt), Some(tts), None),
-        [stt_heard, tts_heard, Reports::new().1],
+        (Some(stt), Some(tts), None, None),
+        [stt_heard, tts_heard, Reports::new().1, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
     #[cfg(not(windows))]
@@ -139,6 +139,7 @@ async fn persisted_off_boot_and_manual_load_leave_input_unloaded_but_not_output(
         let idle = VoiceView {
             speech_input: PartState::Unloaded,
             spoken_replies: PartState::Ready,
+            multilingual: None,
         };
         assert_eq!(opening(&mut shell).await, idle);
         shell
@@ -169,7 +170,7 @@ async fn persisted_off_boot_and_manual_load_leave_input_unloaded_but_not_output(
                 ..idle
             }))
         );
-        assert_eq!(wanted(), Some(4));
+        assert_eq!(wanted(), Some(5));
         release.send(()).unwrap();
         assert_eq!(
             shell.control().await,

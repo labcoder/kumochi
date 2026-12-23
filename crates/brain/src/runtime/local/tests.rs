@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, ErrorKey, LocalModelId, ModelInfo, ModelName};
+use kumochi_protocol::message::{
+    ConnectionKind, ErrorKey, LocalModelId, ModelInfo, ModelName, ModelSlug,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -190,37 +192,6 @@ async fn a_server_that_is_not_running_is_unavailable_as_not_answering() {
     brain.close().await;
 }
 
-/// The picker shows a model's id, but only the file's name of one that is a path, so no folder shows;
-/// an Ollama name keeps its registry and namespace.
-#[test]
-fn a_model_shows_as_its_id_or_its_files_name() {
-    let long = "é".repeat(200);
-    for (model, shown) in [
-        ("local-model", "local-model"),
-        ("openbmb/minicpm5-2b:q4_K_M", "openbmb/minicpm5-2b:q4_K_M"),
-        (r"C:\Users\Zoë\models\Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
-        ("D:/models/Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
-        ("/home/zoe/models/a b.gguf", "a b.gguf"),
-        ("~/models/a.gguf", "a.gguf"),
-        ("/models/dir/", "dir"),
-        ("./models/zoe/m.gguf", "m.gguf"),
-        ("../zoe/m", "m"),
-        (r".\zoe\m.gguf", "m.gguf"),
-        (r"C:zoe\m.gguf", "m.gguf"),
-        ("C:zoe/m", "m"),
-        (r"zoe\m", "m"),
-        ("models/zoe/m.GGUF", "m.GGUF"),
-        ("hf.co/zoe/m-GGUF:Q4_K_M", "hf.co/zoe/m-GGUF:Q4_K_M"),
-        ("zoe/m", "zoe/m"),
-        ("q:4b", "q:4b"),
-        ("///", "///"),
-        (" spaced ", "spaced"),
-        (&long, &long[..160]),
-    ] {
-        assert_eq!(super::shown(&id(model)).as_str(), shown, "{model:?}");
-    }
-}
-
 /// `local-model` at `endpoint`, listed as taking pictures.
 fn seeing(endpoint: LoopbackEndpoint) -> Availability {
     let Availability::Ready(ready) = ready(endpoint) else {
@@ -389,7 +360,7 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
             &brain.coordinator,
             Some((ConnectionKind::LocalChat, &slug)),
             true,
-            true,
+            super::super::screen_gate::Consent::Standing,
         )
     };
     assert_eq!(now(&brain), Availability::Finding);
@@ -412,7 +383,7 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     brain.close().await;
 }
 
-/// The size a server's list gives counts from the moment the server is Ready, and a later check of
+/// The size a server's list gives is kept from the moment the server is Ready, and a later check of
 /// the same server replaces it, whether or not anything else about it changed.
 #[tokio::test]
 async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
@@ -440,8 +411,6 @@ async fn a_listed_size_arrives_with_readiness_and_follows_each_check() {
         };
         brain.account_input(checked, None).expect("handled");
         assert_eq!(size(&brain), context);
-        let arrival = brain.local.server.as_ref().expect("a server").arrival();
-        assert_eq!(brain.coordinator.local_arrival(), Some(&arrival));
     }
     brain.close().await;
 }
@@ -744,7 +713,7 @@ fn arrival(
         endpoint,
         model: model.clone(),
         screen: false,
-        window: Some(crate::context::window::Window::of(Some(32_768))),
+        served: Some(crate::coordinator::Served::plain(model.as_str())),
     }
 }
 
@@ -914,6 +883,28 @@ fn told(
         .collect()
 }
 
+/// Every local model list sent so far, with its image answer.
+fn lists(
+    queue: &std::cell::RefCell<crate::runtime::data::DataQueue>,
+) -> Vec<(Vec<ModelInfo>, Option<Vec<ModelSlug>>)> {
+    use kumochi_protocol::frame;
+    use kumochi_protocol::message::DataToShell;
+
+    let mut queue = queue.borrow_mut();
+    queue.grant(u32::MAX);
+    std::iter::from_fn(|| queue.pop(std::time::Instant::now()))
+        .map(|bytes| frame::decode::<DataToShell>(&bytes[frame::HEADER_LEN..]).expect("decodes"))
+        .filter_map(|message| match message {
+            DataToShell::Models {
+                connection: ConnectionKind::LocalChat,
+                models,
+                images,
+            } => Some((models, images)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Changes one setting and settles its write.
 async fn change(
     brain: &mut Brain,
@@ -957,6 +948,75 @@ fn stands_in(
     let default = view.default_model.as_ref().map(|choice| choice.connection);
     assert_eq!(default, Some(ConnectionKind::LocalChat));
     rest
+}
+
+/// The shell is sent the saved server's model by name as it's saved, whether it takes pictures once
+/// a check answers, the list again only when either changes or a shell connects, and an empty one
+/// once it's removed. While the switch is off it's sent none.
+#[tokio::test]
+async fn the_shell_is_sent_the_saved_servers_model_and_whether_it_takes_pictures() {
+    use std::cell::RefCell;
+
+    use kumochi_protocol::message::{LocalServer, LoopbackAddress, SettingsOp};
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::runtime::Link;
+    use crate::runtime::data::DataQueue;
+
+    for switch in [false, true] {
+        let scratch = Scratch::new("local-list");
+        let (listener, endpoint) = bound().await;
+        let mut brain = with_saved(&scratch, endpoint);
+        brain
+            .coordinator
+            .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(switch));
+        let (out, _frames) = mpsc::channel(64);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready = Notify::new();
+        let mut tap = crate::tap::Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready, &mut tap);
+        brain.open(&mut link).expect("a shell connected");
+        assert_eq!(lists(&queue), [], "local chat is off");
+
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        serve_list(listener, LLAMA_VISION, 2);
+        let row = |model: &str, name: &str| ModelInfo {
+            slug: named(endpoint, &id(model)).slug,
+            display_name: ModelName::new(name).expect("a name"),
+            supported_efforts: None,
+        };
+        let local = row("local-model", "local-model");
+        change(&mut brain, &mut link, SettingsOp::CheckLocalServer).await;
+        assert_eq!(lists(&queue), [(vec![local.clone()], None)]);
+        checked(&mut brain, &mut link).await;
+        let takes = Some(switch.then(|| local.slug.clone()).into_iter().collect());
+        let known = [(vec![local], takes)];
+        assert_eq!(lists(&queue), known);
+        change(&mut brain, &mut link, SettingsOp::CheckLocalServer).await;
+        checked(&mut brain, &mut link).await;
+        assert_eq!(lists(&queue), [], "nothing changed");
+        let mut again = Link::new(&out, &queue, &ready, &mut tap);
+        brain.open(&mut again).expect("another shell connected");
+        assert_eq!(lists(&queue), known);
+
+        let path = "C:\\Users\\Ana\\models\\tiny.gguf";
+        let server = LocalServer {
+            address: LoopbackAddress::new(&endpoint.to_string()).expect("an address"),
+            model: id(path),
+            pictures: true,
+        };
+        change(
+            &mut brain,
+            &mut again,
+            SettingsOp::SetLocalServer(Some(server)),
+        )
+        .await;
+        let file = (vec![row(path, "tiny.gguf")], None);
+        assert_eq!(lists(&queue).last(), Some(&file), "without its folders");
+        change(&mut brain, &mut again, SettingsOp::SetLocalServer(None)).await;
+        assert_eq!(lists(&queue).last(), Some(&(Vec::new(), None)));
+        brain.close().await;
+    }
 }
 
 /// Saving a server checks it and says where it stands; asking again checks it again; removing it
@@ -1064,4 +1124,196 @@ async fn a_server_is_saved_checked_again_and_removed_from_settings() {
     assert!(brain.local.check.is_none());
     assert!(brain.config.local_server().is_none());
     brain.close().await;
+}
+
+/// A model is a suggested one by its whole name, not by as much of it as is shown.
+#[test]
+fn a_longer_name_that_shows_as_a_suggested_model_is_not_one() {
+    use super::{LocalTier, suggested};
+
+    let file = "LFM3-VL-2B-Q4_K_M.gguf";
+    let padded = format!("/models/{file}{}-other-Q8.gguf", " ".repeat(400));
+    assert_eq!(id(&padded).shown().as_str(), file);
+    assert_eq!(suggested(&id(&padded)), None);
+    let exact = format!("/models/{file}");
+    assert_eq!(suggested(&id(&exact)), Some(LocalTier::Light));
+    assert_eq!(suggested(&id("gemma4:12b")), Some(LocalTier::Balanced));
+}
+
+fn row(model: &str) -> kumochi_protocol::message::LocalModelRow {
+    kumochi_protocol::message::LocalModelRow {
+        model: id(model),
+        name: id(model).shown(),
+        text_only: false,
+        remote: false,
+        tier: super::suggested(&id(model)),
+    }
+}
+
+/// Handles events until no list is being read.
+async fn read_out(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
+    timeout(BOUND, async {
+        while brain.local.list.is_some() {
+            let event = brain.account.next().await;
+            brain.account_input(event, Some(link)).expect("handled");
+        }
+    })
+    .await
+    .expect("the list was read");
+}
+
+/// Settings reads a server's models without saving anything. A newer request closes the one before
+/// it, and only the last is answered, to the connection that made it. While the switch is off nothing is contacted.
+#[tokio::test]
+async fn settings_lists_a_servers_models_and_saves_nothing() {
+    use std::cell::RefCell;
+
+    use kumochi_protocol::message::{ControlToShell, LocalModelList, LoopbackAddress, SettingsOp};
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::runtime::Link;
+    use crate::runtime::data::DataQueue;
+
+    let scratch = Scratch::new("local-list");
+    let mut brain = test_support::brain(&scratch, "");
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let address = |endpoint: LoopbackEndpoint| {
+        LoopbackAddress::new(&endpoint.to_string()).expect("an address")
+    };
+    let list = |endpoint| SettingsOp::ListLocalModels(address(endpoint));
+    let (listener, endpoint) = bound().await;
+
+    change(&mut brain, &mut link, list(endpoint)).await;
+    assert_eq!(
+        told(&mut frames),
+        [ControlToShell::Error(ErrorKey::LocalOff.into())]
+    );
+    assert!(brain.local.list.is_none());
+    assert!(timeout(QUIET, listener.accept()).await.is_err());
+
+    brain.local.endpoint = LoopbackEndpoint::switched_on;
+    // The recorded list, then a refusal: `llama-server` knows no `/api/tags`.
+    tokio::spawn(async move {
+        for answer in [LLAMA, b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n"] {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            crate::connections::local::tests::read_request(&mut stream).await;
+            stream.write_all(answer).await.expect("write");
+        }
+    });
+    let (silent, replaced) = bound().await;
+    change(&mut brain, &mut link, list(replaced)).await;
+    let (mut asking, _) = timeout(BOUND, silent.accept())
+        .await
+        .expect("asked")
+        .expect("accept");
+    crate::connections::local::tests::read_request(&mut asking).await;
+    change(&mut brain, &mut link, list(endpoint)).await;
+    // Sooner than its own deadline would end it.
+    let closed = timeout(Duration::from_secs(2), asking.read(&mut [0; 8])).await;
+    assert_eq!(closed.expect("closed").unwrap_or(0), 0, "the replaced one");
+    read_out(&mut brain, &mut link).await;
+    let only = kumochi_protocol::message::LocalModelRow {
+        text_only: true,
+        ..row("local-model")
+    };
+    assert_eq!(
+        told(&mut frames),
+        [ControlToShell::LocalModels {
+            address: address(endpoint),
+            result: Ok(LocalModelList {
+                rows: vec![only],
+                more: false,
+                memory: crate::platform::installed_memory(),
+            }),
+        }]
+    );
+    assert!(brain.config.local_server().is_none());
+    assert_eq!(
+        now(&brain),
+        Availability::Unavailable(ErrorKey::LocalOff.into())
+    );
+
+    let (_held, off) = crate::connections::local::tests::unheard();
+    change(&mut brain, &mut link, list(off)).await;
+    read_out(&mut brain, &mut link).await;
+    let unheard = ControlToShell::LocalModels {
+        address: address(off),
+        result: Err(ErrorKey::LocalNotAnswering.into()),
+    };
+    assert_eq!(told(&mut frames), [unheard]);
+
+    change(&mut brain, &mut link, list(off)).await;
+    let replaced = Event::LocalListed {
+        generation: brain.local.generation - 1,
+        result: Err(ErrorKey::LocalOff.into()),
+    };
+    brain
+        .account_input(replaced, Some(&mut link))
+        .expect("handled");
+    assert!(brain.local.list.is_some(), "the newer one is still out");
+    assert_eq!(told(&mut frames), []);
+
+    brain.epoch += 1;
+    read_out(&mut brain, &mut link).await;
+    assert_eq!(told(&mut frames), [], "another connection asked");
+    brain.close().await;
+}
+
+/// A long list is cut to what Settings is sent, keeping the saved and suggested models, and one of
+/// long ids to what one frame holds, so an answer always arrives.
+#[test]
+fn a_long_model_list_keeps_the_saved_and_suggested_models() {
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::{ControlToShell, LocalModelList, LoopbackAddress};
+
+    let address = LoopbackAddress::new("127.0.0.1:9").expect("an address");
+    let cut = |models: &[String], saved: Option<&str>| {
+        let list = LocalModelList {
+            rows: models.iter().map(|model| row(model)).collect(),
+            more: false,
+            memory: super::Memory::Unknown,
+        };
+        let message = super::cut(address, list, saved.map(id).as_ref());
+        frame::encode(&message, Pipe::Control).expect("one frame holds it");
+        let ControlToShell::LocalModels {
+            result: Ok(list), ..
+        } = message
+        else {
+            panic!("a list");
+        };
+        let rows = list.rows.iter().map(|row| row.model.as_str().to_owned());
+        (rows.collect::<Vec<_>>(), list.more)
+    };
+    let mut models: Vec<String> = (0..64).map(|n| format!("m{n}")).collect();
+    assert_eq!(cut(&models, Some("m63")), (models.clone(), false));
+    models.push("gemma4:12b".to_owned());
+    let mut kept = vec!["m63".to_owned(), "gemma4:12b".to_owned()];
+    kept.extend_from_slice(&models[..62]);
+    assert_eq!(cut(&models, Some("m63")), (kept, true));
+
+    // Copies of a light one push out neither the saved model nor a stronger one.
+    let path = |n: usize, file: &str| {
+        let folder = format!("/{n:04}");
+        let rest = "f".repeat(1_024 - folder.len() - file.len() - 1);
+        format!("{folder}{rest}/{file}")
+    };
+    let mut models: Vec<String> = (0..62).map(|n| path(n, "LFM3-VL-2B-Q4_K_M.gguf")).collect();
+    models.push(path(62, "Inkling-2-Mini-UD-Q2_K_XL.gguf"));
+    models.push(path(63, "mine.gguf"));
+    let (rows, more) = cut(&models, Some(&models[63]));
+    assert!(more);
+    assert_eq!(rows[..2], [models[63].clone(), models[62].clone()]);
+    assert_eq!(rows[2..], models[..rows.len() - 2]);
+
+    let long = |n: usize| format!("{n:04}{}", "l".repeat(1_020));
+    let models: Vec<String> = (0..64).map(long).collect();
+    let (rows, more) = cut(&models, Some(&models[63]));
+    assert!(more);
+    assert_eq!(rows[0], models[63]);
+    assert!(rows.len() > 50, "{}", rows.len());
+    assert_eq!(rows[1..], models[..rows.len() - 1]);
 }

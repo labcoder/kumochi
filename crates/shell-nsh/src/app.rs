@@ -456,10 +456,9 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
-                // Dormant: no view opens a file window yet, so none is left waiting on one (OSC-857).
                 Next::PickImage(id) => {
-                    let failed = shell::chat::attach::FilePicked::Failed;
-                    drop(poster.try_send(NativeEvent::ImagePicked(id, failed)));
+                    let natives = poster.clone();
+                    root.run(|| shared_view.pick_image(id, natives));
                 }
                 Next::SealImage(seal) => {
                     let route = poster.clone();
@@ -501,7 +500,10 @@ impl Component for EmptyApp {
                     );
                 }
                 Next::Heard(level) => hold_level.set(level),
-                Next::ChordDown => chords.update(|count| *count += 1),
+                Next::ChordDown => {
+                    chords.update(|count| *count += 1);
+                    conversation.hush();
+                }
                 Next::Screen(next) => show(next),
                 Next::Connections(next) => {
                     if settings

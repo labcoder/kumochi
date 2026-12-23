@@ -71,7 +71,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kumochi_protocol::constants;
 use kumochi_protocol::message::{
-    Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
+    AppName, Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
@@ -302,6 +302,9 @@ pub struct FellBack {
     pub(crate) why: kumochi_protocol::message::FallbackReason,
     pub(crate) from: kumochi_protocol::message::ConnectionKind,
     pub(crate) model: kumochi_protocol::message::ModelName,
+    /// Its hold's screenshot didn't go with it.
+    #[serde(default)]
+    pub(crate) without_screen: bool,
 }
 
 /// An event to append. Its `Debug` shows only the kind, so a log line can't carry content.
@@ -589,6 +592,7 @@ impl Store {
 
     /// Stores a user turn in one transaction: the thread when `title` names a new one, the run,
     /// and the user's text. Ids come from the caller and must be above [`Store::high_water`].
+    /// The turn isn't marked as the person's words: only [`Store::begin_linked_turn`] can say so.
     ///
     /// # Errors
     /// Fails with [`StoreError::NoThread`] when an existing thread isn't live, and with
@@ -654,6 +658,24 @@ impl Store {
         replaced: Option<WorkingTask>,
         claim: Claim<'_>,
     ) -> Result<LocalBind, StoreError> {
+        let words = (text, false);
+        self.begin_linked_turn((thread, title, None), run, words, screen, replaced, claim)
+    }
+
+    /// [`Store::begin_routed_turn`], with the app the thread `title` makes is linked to, and
+    /// whether the person typed or spoke `text`.
+    ///
+    /// # Errors
+    /// As [`Store::begin_turn`].
+    pub(crate) fn begin_linked_turn(
+        &mut self,
+        (thread, title, app): (ThreadId, Option<&str>, Option<&AppName>),
+        run: RunId,
+        (text, written): (&str, bool),
+        screen: Option<HeldScreen>,
+        replaced: Option<WorkingTask>,
+        claim: Claim<'_>,
+    ) -> Result<LocalBind, StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
             sql_id(run.0, StoreError::NoRun)?,
@@ -664,10 +686,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(title) = title {
             let inserted = tx.execute(
-                "INSERT INTO threads (id, title, created_ms, updated_ms)
-                 SELECT ?1, ?2, ?3, ?3
+                "INSERT INTO threads (id, title, created_ms, updated_ms, app)
+                 SELECT ?1, ?2, ?3, ?3, ?4
                  WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'threads'), 0)",
-                params![thread, title, now],
+                params![thread, title, now, app.map(AppName::as_str)],
             )?;
             if inserted == 0 {
                 return Err(StoreError::StaleId);
@@ -680,7 +702,8 @@ impl Store {
             }
         }
         note_left_out(&tx, thread, claim, now)?;
-        insert_turn(&tx, (thread, run, replaced), claim, text, screen, now)?;
+        let words = (text, written);
+        insert_turn(&tx, (thread, run, replaced), claim, words, screen, now)?;
         tx.commit()?;
         Ok(LocalBind::Bound)
     }
@@ -1078,13 +1101,14 @@ fn note_left_out(
     Ok(())
 }
 
-/// A turn's run, marked with who it's for and what a hold carried into it, and its user text, in
-/// a live thread, then Kumo's note when the run it replaced was a task's.
+/// A turn's run, marked with who it's for, what a hold carried into it and whether the person wrote
+/// its words, and its user text, in a live thread, then Kumo's note when the run it replaced was a
+/// task's.
 fn insert_turn(
     conn: &Connection,
     (thread, run, replaced): (i64, i64, Option<WorkingTask>),
     claim: Claim<'_>,
-    text: &str,
+    (text, written): (&str, bool),
     screen: Option<HeldScreen>,
     now: i64,
 ) -> Result<(), StoreError> {
@@ -1098,10 +1122,10 @@ fn insert_turn(
     };
     let screen = screen.map(held::begun);
     let inserted = conn.execute(
-        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag, sent_on)
-         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7
+        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag, sent_on, written)
+         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8
          WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0)",
-        params![run, thread, now, screen, cloud, local_tag, sent_on],
+        params![run, thread, now, screen, cloud, local_tag, sent_on, written],
     )?;
     if inserted == 0 {
         return Err(StoreError::StaleId);
@@ -1115,24 +1139,25 @@ fn insert_turn(
         None,
         now,
     )?;
-    note_stopped_task(conn, thread, replaced, now)
+    note_stopped_task(conn, thread, replaced, now)?;
+    Ok(())
 }
 
 /// Kumo's note that a turn in its thread stopped a working task: written only for the exact run
 /// the coordinator named as replaced, when it is stored ended `replaced` in a task. Run ids can be
-/// issued again after a restart, so nothing is inferred from them.
+/// issued again after a restart, so nothing is inferred from them. Whether it was written.
 fn note_stopped_task(
     conn: &Connection,
     thread: i64,
     replaced: Option<WorkingTask>,
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let Some((Ok(task), Ok(stopped))) =
         replaced.map(|r| (i64::try_from(r.thread.0), i64::try_from(r.run.0)))
     else {
-        return Ok(());
+        return Ok(false);
     };
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO events (thread, run, kind, body, created_ms)
          SELECT ?1, NULL, 'task_stopped', json_object('thread', s.thread, 'run', s.id), ?4
          FROM runs s JOIN threads t ON t.id = s.thread AND t.kind = 'thread'
@@ -1141,19 +1166,19 @@ fn note_stopped_task(
          AND EXISTS (SELECT 1 FROM threads m WHERE m.id = ?1 AND m.kind = 'main')",
         params![thread, task, stopped, now],
     )?;
-    Ok(())
+    Ok(written > 0)
 }
 
 impl Store {
     /// Kumo's note that a turn in `thread` stopped `task`'s working run, written after that
     /// run's outcome is stored. Nothing is written unless the run is stored ended `replaced` in
-    /// a task thread and `thread` is Kumo's chat.
+    /// a task thread and `thread` is Kumo's chat. Whether it was written.
     pub(crate) fn note_task_stopped(
         &mut self,
         thread: ThreadId,
         task: ThreadId,
         run: RunId,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let thread = sql_id(thread.0, StoreError::NoThread)?;
         let stopped = WorkingTask { thread: task, run };
         note_stopped_task(&self.conn, thread, Some(stopped), now_ms())

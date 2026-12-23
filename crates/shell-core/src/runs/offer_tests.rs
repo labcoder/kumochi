@@ -154,6 +154,70 @@ fn an_obsolete_global_refusal_drains_without_replacing_the_live_broadcast() {
     assert_eq!(ask(&mut runs, target, now), Some(luna_ask()));
 }
 
+/// A typed-only answer offers its own model to typed messages and reads as the switch for holds
+/// and for any other target, and a hold under it stays voice only. Mutations: read it as `On` for
+/// a hold; keep it across a move; drop the switch's refusal with it.
+#[test]
+fn a_typed_only_offer_is_for_its_own_model_and_never_for_a_hold() {
+    let now = Instant::now();
+    let mut runs = ready();
+    let name = ModelName::new("Catalog name").unwrap();
+    let brain = ModelName::new("Brain name").unwrap();
+    let target = own(&name);
+    let typed_only = ScreenHolds::TypedOnly {
+        model: brain.clone(),
+        connection: LUNA.connection,
+        slug: LUNA.model.clone(),
+        revision: FIRST,
+    };
+    assert_eq!(ask(&mut runs, target, now), Some(luna_ask()));
+    runs.set_screen_holds(typed_only.clone());
+    assert_eq!(runs.typed_screen_notice(target), ScreenNotice::NotReady);
+    assert!(runs.screen_answered(1, target, typed_only.clone(), now));
+    assert_eq!(runs.typed_screen_notice(target), ScreenNotice::On(&brain));
+    runs.set_screen_holds(typed_only);
+    assert_eq!(runs.typed_screen_notice(target), ScreenNotice::On(&brain));
+    assert_eq!(runs.screen_notice(target), ScreenNotice::TurnedOff);
+    let gesture = GestureId(1);
+    assert_eq!(
+        runs.begin_screen_hold(gesture, 9, target, Some(FIRST)),
+        Ok(ControlToBrain::VoiceHoldRecognized {
+            gesture,
+            thread: Some(ThreadId(1)),
+            selection: 1,
+        })
+    );
+    let default = on_sol(&name);
+    runs.observe_screen_target(default);
+    assert_eq!(runs.typed_screen_notice(default), ScreenNotice::NotReady);
+    assert!(runs.holds_turned_off());
+}
+
+/// With the switch off, a typed message hears its own model's reason while a hold hears the
+/// switch, and a switch that isn't known to be off is the reason for both. Mutations: refuse such
+/// an answer; read it as the switch for a typed message on another target.
+#[test]
+fn a_typed_message_hears_why_its_own_model_cant_take_the_screen() {
+    let now = Instant::now();
+    let mut runs = ready();
+    let name = ModelName::new("Catalog name").unwrap();
+    let target = own(&name);
+    assert_eq!(ask(&mut runs, target, now), Some(luna_ask()));
+    let blind = ScreenHolds::TypedOff(ScreenOff::ModelCantSee);
+    assert!(runs.screen_answered(1, target, blind, now));
+    assert_eq!(
+        runs.typed_screen_notice(target),
+        ScreenNotice::ModelCantSee(&name)
+    );
+    assert_eq!(runs.screen_notice(target), ScreenNotice::TurnedOff);
+    let default = on_sol(&name);
+    runs.observe_screen_target(default);
+    assert_eq!(runs.typed_screen_notice(default), ScreenNotice::NotReady);
+    assert_eq!(runs.screen_notice(default), ScreenNotice::TurnedOff);
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::TurnedOff));
+    assert_eq!(runs.typed_screen_notice(default), ScreenNotice::TurnedOff);
+}
+
 #[test]
 fn another_route_or_slug_never_answers_and_only_a_correlated_off_names_the_model() {
     let now = Instant::now();

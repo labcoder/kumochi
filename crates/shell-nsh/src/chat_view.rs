@@ -3,19 +3,19 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
-    constants::{DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
+    constants::{CHAT_VIDEO, DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
     message::{DraftId, EventId, PageEventKind, ScreenRecipient, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
 };
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
-    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
+    ListLayout, Memo, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString, Signal,
+    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
     provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
@@ -40,6 +40,8 @@ use crate::words::catalog;
 mod answer;
 #[path = "chat_view/card.rs"]
 mod card;
+#[path = "chat_view/clip.rs"]
+mod clip;
 pub(crate) use answer::LINK_SCHEMES;
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
@@ -115,7 +117,6 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 /// One list cell's inputs.
 #[derive(Clone, PartialEq)]
 struct Cell {
-    index: usize,
     key: RowKey,
     row: Row,
     previous: Option<Row>,
@@ -130,8 +131,10 @@ struct Page {
     mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
+    list_keys: HashMap<RowKey, RowKey>,
     tail: Tail,
     older: bool,
+    newer: bool,
     assistant: String,
     writing: bool,
     card: Option<Card>,
@@ -143,13 +146,15 @@ impl Page {
     }
 }
 
-/// What a change to the conversation already waits for.
+/// What a change to the conversation already waits for, and the visits it had.
 #[derive(Default)]
 struct Pace {
     /// The life whose growing answer is read out next.
     speaking: Option<(u64, ThreadId)>,
     /// A publish on the next frame.
     scheduled: bool,
+    /// Visits to the conversation so far, which number the next.
+    visits: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -167,21 +172,24 @@ pub(crate) struct Conversation {
     pace: Stored<Pace>,
     /// Activity rows the reader opened or closed, by key, until the reading life ends.
     opened: Stored<HashMap<RowKey, bool>>,
-    visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
     today: Signal<Day>,
     pictures: Pictures,
+    /// None while videos are off: no message is read for a path.
+    clips: Stored<Option<clip::Clips>>,
 }
 
 impl Conversation {
     pub(crate) fn new(chat: Chat) -> Self {
         let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
-        Self::with_pictures(chat, Pictures::new(draw))
+        let open = CHAT_VIDEO.then(clip::on_this_device);
+        Self::with_media(chat, Pictures::new(draw), open)
     }
 
-    fn with_pictures(chat: Chat, pictures: Pictures) -> Self {
-        let page = signal(Self::page(&chat));
+    fn with_media(chat: Chat, pictures: Pictures, open: Option<clip::Open>) -> Self {
+        let page = signal(Self::page(&chat, None));
         pictures.follow(chat.stretch());
+        let clips = stored(open.map(|open| clip::Clips::new(open, chat.stretch())));
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -195,10 +203,18 @@ impl Conversation {
             spoken: signal(0),
             pace: stored(Pace::default()),
             opened: stored(HashMap::new()),
-            visits: stored(0),
             strings: stored(catalog()),
             today,
             pictures,
+            clips,
+        }
+    }
+
+    /// The talk keys went down, so a video's sound stays out of what the person says. It doesn't
+    /// start again by itself.
+    pub(crate) fn hush(self) {
+        if let Some(clips) = self.clips.get() {
+            clips.hush();
         }
     }
 
@@ -213,20 +229,20 @@ impl Conversation {
         self.life.get().map(|(_, thread)| thread)
     }
 
-    fn page(chat: &Chat) -> Page {
-        let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
+    fn page(chat: &Chat, previous: Option<&Page>) -> Page {
+        let (mapping, rows, tail, older, newer, assistant) = chat.read(|threads, rows, _| {
             let tail = threads.chat_tail();
+            let ready = !threads.reading()
+                && !rows
+                    .rows()
+                    .iter()
+                    .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
             (
                 rows.mapping(),
                 rows.rows().to_vec(),
                 tail,
-                tail != Tail::Unknown
-                    && threads.before.is_some()
-                    && !threads.reading()
-                    && !rows
-                        .rows()
-                        .iter()
-                        .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _))),
+                ready && tail != Tail::Unknown && threads.before.is_some(),
+                ready && tail == Tail::Evicted,
                 threads
                     .settings
                     .as_ref()
@@ -234,22 +250,41 @@ impl Conversation {
                     .to_owned(),
             )
         });
+        let life = chat.reading_life();
+        let alias = chat.handoff();
+        let mut list_keys = HashMap::new();
+        if let Some(handoff) = &alias {
+            list_keys.extend(handoff.keys.iter().map(|&(live, stored)| (stored, live)));
+        }
+        if let Some(old) = previous.filter(|old| old.life == life && !old.list_keys.is_empty()) {
+            for &(key, _) in &rows {
+                if let Some(&live) = old.list_keys.get(&key) {
+                    list_keys.insert(key, live);
+                }
+            }
+        }
         Page {
-            life: chat.reading_life(),
+            life,
             sent: chat.sent(),
             mapping,
             rows,
             tail,
             older,
+            newer,
             assistant,
-            alias: chat.handoff(),
+            alias,
+            list_keys,
             writing: chat.writing(),
             card: chat.card(),
         }
     }
 
     pub(crate) fn changed(self) {
-        let left = self.pictures.follow(self.chat.with(|chat| chat.stretch()));
+        let stretch = self.chat.with(|chat| chat.stretch());
+        let left = self.pictures.follow(stretch);
+        if let Some(clips) = self.clips.get() {
+            clips.follow(stretch);
+        }
         let (life, writing, sent) = self
             .chat
             .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
@@ -291,7 +326,12 @@ impl Conversation {
     fn publish(self) {
         let page = self.chat.with(|chat| {
             let version = chat.version();
-            (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
+            (self.version.get_untracked() != version).then(|| {
+                (
+                    version,
+                    self.page.with_untracked(|old| Self::page(chat, Some(old))),
+                )
+            })
         });
         if let Some((version, page)) = page {
             let retired = self.page.with_untracked(|old| old.life != page.life);
@@ -395,6 +435,9 @@ impl Conversation {
         if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
         }
+        if matches!(key, RowKey::Notice(Notice::ModelChanged, Some(_))) {
+            self.version.get();
+        }
         self.chat.with(|chat| {
             chat.read(|threads, _, shown| match key {
                 RowKey::Day(day) => (
@@ -419,8 +462,6 @@ impl Conversation {
                         .into(),
                     false,
                 ),
-                // shortcut: a line drawn before its connection's catalog arrives keeps the model's
-                // id until the row is drawn again; make the catalog a signal if that shows.
                 RowKey::Notice(Notice::ModelChanged, Some(id)) => threads
                     .events
                     .iter()
@@ -441,6 +482,12 @@ impl Conversation {
                         ),
                         _ => Default::default(),
                     }),
+                RowKey::Notice(Notice::FellBack, Some(id)) => threads
+                    .events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .and_then(|e| self.strings.with(|s| fell_back_line(s, &e.kind)))
+                    .map_or_default(|line| (line.into(), false)),
                 RowKey::Event(id) | RowKey::Notice(_, Some(id)) => threads
                     .events
                     .iter()
@@ -509,7 +556,9 @@ struct List {
     cursor: Signal<Option<RowKey>>,
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
-    serial: Stored<u64>,
+    /// Counts what moves the reader, and the presses, page keys and wheel notches, with the diagram
+    /// whose button was pressed since the last of those and its rows.
+    serial: Stored<(u64, u64, Option<pictures::Pressed>)>,
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,
@@ -573,12 +622,14 @@ impl List {
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
+        let more = computed(move || conversation.page.with(|p| p.older || p.newer));
         effect(move || {
             let active = self.active.get();
             let visit = self.visit.get();
             let width = self.width.get();
             let height = self.height.get();
             let mapping = mapping.get();
+            more.get();
             let layout = visit.map(|visit| RowLayout {
                 visit,
                 mapping,
@@ -601,7 +652,7 @@ impl List {
                         && self.width.get_untracked() == width
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
-                        && self.serial.get() == stamp
+                        && self.serial.get().0 == stamp
                     {
                         let reading = conversation.reading.get_untracked();
                         match self
@@ -617,7 +668,10 @@ impl List {
                             {
                                 self.remeasure();
                             }
-                            _ => self.restore(),
+                            _ => {
+                                self.restore();
+                                self.look();
+                            }
                         }
                     }
                 });
@@ -649,7 +703,6 @@ impl List {
         self.conversation.page.with(|p| {
             let &(key, row) = p.rows.get(index)?;
             Some(Cell {
-                index,
                 key,
                 row,
                 previous: index.checked_sub(1).map(|i| p.rows[i].1),
@@ -659,10 +712,14 @@ impl List {
         })
     }
 
-    fn cell(self, cell: &Cell, first_visible: Signal<bool>) -> impl IntoElement + use<> {
+    fn cell(
+        self,
+        at: Position,
+        cell: &Cell,
+        first_visible: Signal<bool>,
+    ) -> impl IntoElement + use<> {
         let visit = self.visit.get();
         let &Cell {
-            index,
             key,
             row,
             previous,
@@ -675,7 +732,7 @@ impl List {
             _ => 8.0,
         };
         let mut view = view()
-            .native_id(&self.tag.with(|host| format!("{host}:{index}")))
+            .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
@@ -697,16 +754,19 @@ impl List {
                 list: self.element,
                 active: self.active,
             });
+            provide_context(self);
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
                 move |at| {
                     let cell = computed(move || self.cell_of(at.index()));
-                    dynamic(move || cell.with(|c| c.as_ref().map(|c| self.cell(c, first_visible))))
+                    dynamic(move || {
+                        cell.with(|c| c.as_ref().map(|c| self.cell(at, c, first_visible)))
+                    })
                 },
             )
             .element_ref(&self.element)
-            .native_id(&self.tag.get())
+            .native_id(self.tag)
             .viewability(Viewability {
                 item_visible_threshold: Some(percentage(1.0)),
                 ..Default::default()
@@ -722,7 +782,7 @@ impl List {
                 c.page.with(|p| {
                     p.rows
                         .iter()
-                        .map(|&(key, _)| p.alias.as_ref().map_or(key, |alias| alias.live(key)))
+                        .map(|&(key, _)| p.list_keys.get(&key).copied().unwrap_or(key))
                         .collect::<Vec<_>>()
                 })
             })
@@ -773,6 +833,7 @@ impl List {
                     self.scrolled(event);
                 }
             })
+            .on_wheel(move |event: &nsh_core::WheelEvent| self.wheel(visit, event))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.visit.get_untracked() == visit {
                     self.height.set(bounds.size.height);
@@ -828,9 +889,9 @@ pub(crate) fn content(
         }
         let visit = authority.get()?;
         submission.get();
-        let id = conversation.visits.with(|v| {
-            *v = v.wrapping_add(1);
-            *v
+        let id = conversation.pace.with(|pace| {
+            pace.visits = pace.visits.wrapping_add(1);
+            pace.visits
         });
         Some((id, visit))
     });
@@ -861,7 +922,7 @@ pub(crate) fn content(
         cursor: signal(None),
         active_message: signal(None),
         sizes: stored(HashMap::new()),
-        serial: stored(0),
+        serial: stored((0, 0, None)),
         send: stored(Rc::new(move |input| {
             if let Some((_, visit)) = scope.get_untracked() {
                 send(visit, input);

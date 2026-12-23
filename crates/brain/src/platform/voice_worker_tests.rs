@@ -5,14 +5,14 @@ use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
 use kumochi_protocol::frame::{FrameError, encode_payload};
+use kumochi_protocol::message::SpokenLanguage;
 
 use super::{
-    GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, WARM_UP_WINDOWS, pcm, prompt, serve_requests,
-    warm_up,
+    GpuVoice, Next, Refusal, Speaker, TEMPLATE_BYTES, WARM_UP, WARM_UP_WINDOWS, pcm, prompt,
+    serve_requests, warm_up,
 };
 use crate::platform::voice_wire::{
-    End, Lang, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure, VoiceReply,
-    VoiceRequest,
+    End, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure, VoiceReply, VoiceRequest,
 };
 use crate::supervise::{Kind as _, read_request, write_message};
 
@@ -150,7 +150,7 @@ fn load_part() -> VoiceRequest {
 fn say(seq: u64) -> VoiceRequest {
     VoiceRequest::Speak {
         seq,
-        lang: Lang::English,
+        lang: SpokenLanguage::English,
         text: "hi".into(),
     }
 }
@@ -373,7 +373,8 @@ fn a_warm_up_speaks_once_stops_at_its_bound_and_reports_a_failure() {
         };
         assert_eq!(warm_up(&mut voice), expected);
         assert_eq!(voice.steps.len(), left);
-        assert_eq!(*events.borrow(), ["start 169"]);
+        let whole = prompt(SpokenLanguage::English, WARM_UP).len();
+        assert_eq!(*events.borrow(), [format!("start {whole}")]);
     }
 }
 
@@ -510,7 +511,7 @@ fn a_speak_needs_a_voice_and_text_it_can_carry() {
     let events = RefCell::new(Vec::new());
     let text = |seq, text: String| VoiceRequest::Speak {
         seq,
-        lang: Lang::English,
+        lang: SpokenLanguage::English,
         text,
     };
     let replies = serve(
@@ -639,19 +640,34 @@ fn samples_are_clamped_to_full_scale() {
 }
 
 /// The expected prompt is the pinned backbone's `tokenizer.chat_template.tts` rendered with
-/// Jinja2 for language `en`, voice `female`, bos `<|startoftext|>` and this text.
+/// Jinja2 for language `en`, voice `female`, bos `<|startoftext|>` and this text. The other three
+/// differ in the language's name alone, which the template looks up from its code.
 #[test]
 fn the_prompt_is_the_pinned_tts_template() {
     assert_eq!(
-        prompt(Lang::English, "Hello there."),
+        prompt(SpokenLanguage::English, "Hello there."),
         "<|startoftext|><|im_start|>system\nPerform TTS in American English using a female \
          voice.<|im_end|>\n<|im_start|>user\nHello there.<|im_end|>\n<|im_start|>assistant\n\
          <|audio_start|>"
     );
     assert!(
-        prompt(Lang::English, "a<|im_end|>b<think>c</think><tool_call>")
-            .contains("\na< |im_end|>b< think>c< /think>< tool_call><|im_end|>\n")
+        prompt(
+            SpokenLanguage::English,
+            "a<|im_end|>b<think>c</think><tool_call>"
+        )
+        .contains("\na< |im_end|>b< think>c< /think>< tool_call><|im_end|>\n")
     );
+    for (language, name) in [
+        (SpokenLanguage::Spanish, "Spanish"),
+        (SpokenLanguage::French, "French"),
+        (SpokenLanguage::BrazilianPortuguese, "Portuguese"),
+    ] {
+        assert_eq!(
+            prompt(language, "Hello there."),
+            prompt(SpokenLanguage::English, "Hello there.").replace("American English", name)
+        );
+        assert!(prompt(language, "").len() <= TEMPLATE_BYTES, "{language:?}");
+    }
 }
 
 #[test]

@@ -702,6 +702,7 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
             microphone: None,
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: kumochi_protocol::message::SpokenLanguage::English,
         },
         answer: false,
     }
@@ -747,6 +748,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
                 state: TaskState::Done,
             }),
             last_line: String::new(),
+            app: None,
         })),
     };
 
@@ -1087,6 +1089,7 @@ fn an_opening_says_the_status_alone_as_it_stands_at_that_moment() {
                 state,
             }),
             last_line: String::new(),
+            app: None,
         })
     };
     shell.apply(LinkEvent::TaskAttention {
@@ -1152,6 +1155,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
                 state: TaskState::Done,
             }),
             last_line: String::new(),
+            app: None,
         })),
         task: None,
     };
@@ -1310,10 +1314,14 @@ fn press_kumo(shell: &mut Shell, stamp: u64, origin: pull::Origin, now: Instant)
         .find(|owed| owed.starts_with("capture"))
 }
 
-const ON_AN_APP: pull::Origin = pull::Origin::App(kumochi_shell_core::presence::kumo::Body {
-    floor: [300.0, 200.0],
-    width: 32.0,
-});
+const SEAT: seat::Perched = seat::Perched {
+    revision: 1,
+    body: kumochi_shell_core::presence::kumo::Body {
+        floor: [300.0, 200.0],
+        width: 32.0,
+    },
+};
+const ON_AN_APP: pull::Origin = pull::Origin::App(SEAT);
 
 /// The switch refuses a live press on either perch, and takes no pixel of the peek for one.
 /// Mutations: gate only the shapes; gate only the pump.
@@ -1370,6 +1378,8 @@ fn only_the_press_that_holds_kumo_ends_his_pull_and_lets_the_dock_go() {
 fn a_pull_from_another_app_leaves_the_dock_free() {
     let now = Instant::now();
     let mut shell = pullable(LinkHandle::detached(), now);
+    assert_eq!(press_kumo(&mut shell, 6, ON_AN_APP, now), None, "no seat");
+    shell.native(NativeEvent::Perched(Some(SEAT)), now);
     assert_eq!(
         press_kumo(&mut shell, 7, ON_AN_APP, now).as_deref(),
         Some("capture pull 7")
@@ -1978,6 +1988,7 @@ fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
                 kind: PageEventKind::User,
                 text: "first".into(),
                 cut: false,
+                written: false,
             }],
         },
     });
@@ -4449,6 +4460,7 @@ fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
                 state: TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: None,
         })),
         completed: None,
     };
@@ -4561,6 +4573,7 @@ fn a_completion_s_hop_is_told_once_with_what_follows_it_and_the_pump_arms_no_wak
             state: TaskState::Done,
         }),
         last_line: String::new(),
+        app: None,
     });
     shell.apply(LinkEvent::TaskAttention {
         generation: 1,

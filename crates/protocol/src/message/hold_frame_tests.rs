@@ -158,6 +158,17 @@ fn a_repeat_sent_on_by_name_appends_a_data_tag() {
 }
 
 #[test]
+fn a_tasks_app_appends_a_data_tag() {
+    let linked = DataToBrain::TaskApp {
+        turn: 4,
+        app: super::AppName::new("Notes").unwrap(),
+    };
+    let bytes = [19, 4, 5, b'N', b'o', b't', b'e', b's'];
+    assert_eq!(postcard::to_allocvec(&linked).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), linked);
+}
+
+#[test]
 fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     use super::{
         DeliveryProof, ErrorKey, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
@@ -209,10 +220,12 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::AnthropicRetention, 70),
         (ErrorKey::LocalUnsent, 71),
         (ErrorKey::LocalTooLong, 72),
+        (ErrorKey::LocalRemote, 73),
+        (ErrorKey::LocalOllamaOld, 74),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalTooLong));
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalOllamaOld));
 }
 
 #[test]
@@ -297,6 +310,7 @@ fn task_titles_stay_out_of_control_diagnostics_and_recordings() {
                 state: super::TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: Some(super::AppName::new(title).unwrap()),
         })),
     };
     let payload = postcard::to_allocvec(&message).unwrap();
@@ -385,11 +399,12 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: crate::message::SpokenLanguage::English,
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);
-    round_trip(&message, Pipe::Control, 39);
-    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 39);
+    round_trip(&message, Pipe::Control, 40);
+    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 40);
     let debug = format!("{message:?}");
     assert!(!debug.contains(name));
     assert!(!debug.contains(&format!("{:?}", name.as_bytes())));
@@ -404,23 +419,49 @@ fn fixture_engine_appends_a_fieldless_control_tag() {
 }
 
 #[test]
+fn a_kept_or_unkept_turn_appends_a_control_tag() {
+    for (kept, tag) in [(false, 0), (true, 1)] {
+        let message = ControlToShell::TurnKept {
+            run: super::RunId(5),
+            kept,
+        };
+        assert_eq!(postcard::to_allocvec(&message).unwrap(), [51, 5, tag]);
+        round_trip(&message, Pipe::Control, 3);
+    }
+}
+
+#[test]
 fn screen_hold_states_append_a_redacted_control_tag() {
     let model =
         super::ModelName::new(&"\u{1F600}".repeat(super::MAX_MODEL_NAME_CHARS)).expect("valid");
+    let slug = super::ModelSlug::new(&"a".repeat(super::MAX_SLUG_BYTES)).expect("valid");
+    let offered = 1 + 1 + 2 + 4 * super::MAX_MODEL_NAME_CHARS + 1 + 1 + super::MAX_SLUG_BYTES + 10;
+    let typed = super::ScreenHolds::TypedOnly {
+        model: model.clone(),
+        connection: super::ConnectionKind::ClaudeCode,
+        slug: slug.clone(),
+        revision: super::NoticeRevision(std::num::NonZeroU64::MAX),
+    };
+    assert_eq!(postcard::to_allocvec(&typed).expect("encodes")[0], 2);
     for (state, size) in [
         (
             super::ScreenHolds::On {
                 model,
                 connection: super::ConnectionKind::ClaudeCode,
-                slug: super::ModelSlug::new(&"a".repeat(super::MAX_SLUG_BYTES)).expect("valid"),
+                slug,
                 revision: super::NoticeRevision(std::num::NonZeroU64::MAX),
             },
-            1 + 1 + 2 + 4 * super::MAX_MODEL_NAME_CHARS + 1 + 1 + super::MAX_SLUG_BYTES + 10,
+            offered,
         ),
+        (typed, offered),
         (super::ScreenHolds::Off(super::ScreenOff::ModelCantSee), 3),
         (super::ScreenHolds::Off(super::ScreenOff::NotReady), 3),
         (super::ScreenHolds::Off(super::ScreenOff::Unsupported), 3),
         (super::ScreenHolds::Off(super::ScreenOff::TurnedOff), 3),
+        (
+            super::ScreenHolds::TypedOff(super::ScreenOff::ModelCantSee),
+            3,
+        ),
     ] {
         let message = ControlToShell::ScreenHolds(state.clone());
         assert_eq!(postcard::to_allocvec(&message).expect("encodes")[0], 31);
@@ -435,6 +476,11 @@ fn screen_hold_states_append_a_redacted_control_tag() {
         postcard::to_allocvec(&super::ScreenHolds::Off(super::ScreenOff::TurnedOff))
             .expect("encodes"),
         [1, 3]
+    );
+    assert_eq!(
+        postcard::to_allocvec(&super::ScreenHolds::TypedOff(super::ScreenOff::NotReady))
+            .expect("encodes"),
+        [3, 1]
     );
     assert!(postcard::from_bytes::<super::NoticeRevision>(&[0]).is_err());
     assert_eq!(
@@ -1133,6 +1179,39 @@ fn withdraw_attached_appends_control_tag_fifty_one_and_is_tapped_in_full() {
             payload: Some(vec![51, 7]),
         }
     );
+}
+
+/// A held task's app appends control tag 52, and neither Debug nor the tap shows the name. A build
+/// without the tag refuses the frame, as this one does a tag it doesn't know or a broken name.
+/// Mutations: a tag other than 52; list it as content-free; take the name unchecked.
+#[test]
+fn a_held_tasks_app_appends_control_tag_fifty_two_and_its_name_is_never_shown() {
+    let named = ControlToBrain::HoldApp {
+        gesture: GestureId(4),
+        app: super::AppName::new("Notes").unwrap(),
+    };
+    let bytes = [52, 4, 5, b'N', b'o', b't', b'e', b's'];
+    assert_eq!(postcard::to_allocvec(&named).unwrap(), bytes);
+    assert_eq!(frame::decode::<ControlToBrain>(&bytes).unwrap(), named);
+    redacted(&named, Direction::ToBrain, "HoldApp", bytes.len());
+    assert!(!format!("{named:?}").contains("Notes"));
+    for (case, refused) in [
+        (
+            "a tag this build doesn't know",
+            &[0x7f, 4, 5, b'N', b'o', b't', b'e', b's'][..],
+        ),
+        ("cut short", &bytes[..bytes.len() - 1]),
+        ("no name", &[52, 4, 0]),
+        ("a name that breaks its rule", &[52, 4, 1, b'-']),
+    ] {
+        assert!(
+            matches!(
+                frame::decode::<ControlToBrain>(refused),
+                Err(frame::FrameError::Malformed(_))
+            ),
+            "{case}"
+        );
+    }
 }
 
 /// B8. The ask for a hold's screen offer appends control tag 45 after `CancelPictured`'s 44, the

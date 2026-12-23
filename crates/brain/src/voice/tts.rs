@@ -7,7 +7,9 @@
 //! newer ask is freed here and reported `Discarded`, and `unload` only touches its own ask.
 
 mod gpu;
+pub(crate) use gpu::OPENING;
 mod phonon;
+mod supertonic;
 #[cfg(test)]
 mod tests;
 
@@ -15,15 +17,15 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 
-use super::gpu::Resident;
-use super::{LoadEvent, Reports};
+use super::{LoadEvent, Reports, gpu as gpu_voice, supertonic as cpu_voice};
 use kumochi_audio::Resampler;
-use kumochi_protocol::message::MAX_SEGMENT_SECONDS;
+use kumochi_protocol::message::{MAX_SEGMENT_SECONDS, SpokenLanguage};
 
 pub(crate) const SAMPLE_RATE: u32 = 24_000;
 pub(crate) use kumochi_protocol::message::MAX_SAY_BYTES;
@@ -42,6 +44,8 @@ pub(crate) enum TtsError {
     NotLoaded,
     #[error("the text can't be spoken")]
     Text,
+    #[error("no loaded voice speaks this language")]
+    Language,
     #[error("spoken replies failed to load")]
     Load,
     #[error("the speech model path is unsafe")]
@@ -86,8 +90,14 @@ pub(crate) struct Speak {
     /// The output rate the audio is resampled to; a checked rate.
     pub rate: u32,
     pub text: String,
+    pub language: SpokenLanguage,
     pub out: mpsc::Sender<TtsEvent>,
-    pub gpu: Option<Arc<Resident>>,
+    pub gpu: Option<Arc<gpu_voice::Resident>>,
+    /// While nothing of the reply was heard: how long `gpu` has to make its first [`OPENING`] of
+    /// audio, all of it held until then, before the Speak fails with nothing sent.
+    pub opening: Option<Duration>,
+    /// The voice for what Phonon can't speak, or `None` while it isn't ready.
+    pub supertonic: Option<Arc<cpu_voice::Resident>>,
 }
 
 impl Speak {
@@ -319,10 +329,9 @@ impl Owner {
                         }
                     }
                 }
-                Next::Speak(speak) => match &engine {
-                    Some((_, loaded)) => self.speak(loaded, &speak),
-                    None => speak.fail(TtsError::NotLoaded),
-                },
+                Next::Speak(speak) => {
+                    self.speak(engine.as_ref().map(|(_, loaded)| loaded), &speak);
+                }
             }
         }
     }
@@ -375,7 +384,7 @@ impl Owner {
     }
 
     /// Returning drops the stream, which stops and joins Phonon's workers on this thread.
-    fn speak<E: Engine>(&mut self, engine: &E, speak: &Speak) {
+    fn speak<E: Engine>(&mut self, engine: Option<&E>, speak: &Speak) {
         let mine = speak.generation;
         if self.moved(mine) {
             return;
@@ -386,7 +395,7 @@ impl Owner {
         {
             Some(TtsError::Text)
         } else if let Some(voice) = &speak.gpu {
-            let text = crate::voice_gpu::text::english(&speak.text);
+            let text = crate::voice_gpu::text::spelled(speak.language, &speak.text);
             let runtime = self.runtime.clone();
             let _entered = runtime.enter();
             let stream = gpu::frames(
@@ -401,11 +410,23 @@ impl Owner {
                 voice.lost();
             }
             failure
-        } else {
+        } else if speak.language != SpokenLanguage::English {
+            match &speak.supertonic {
+                Some(voice) => {
+                    let text = crate::voice_gpu::text::spelled(speak.language, &speak.text);
+                    let (runtime, generation) = (self.runtime.clone(), self.generation.clone());
+                    let stream = supertonic::frames(voice, &text, speak, runtime, generation);
+                    self.synthesize(speak, (voice.rate, 1.0), stream)
+                }
+                None => Some(TtsError::Language),
+            }
+        } else if let Some(engine) = engine {
             match engine.stream(&speak.text) {
                 Ok(stream) => self.synthesize(speak, engine.format(), stream),
                 Err(error) => Some(error),
             }
+        } else {
+            Some(TtsError::NotLoaded)
         };
         if let Some(error) = failure {
             self.deliver(&speak.out, mine, failed(speak.segment, error));

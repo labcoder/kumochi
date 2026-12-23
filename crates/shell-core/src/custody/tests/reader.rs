@@ -222,7 +222,7 @@ fn every_way_home_remembers() {
     let unproven: Way = |c| {
         sent_to(c, &cloud("a"));
         let _ = c.heard(named(1, 5, MAIN));
-        let write = home_write(c.heard(ended(5, MAIN, End::Unproven))).expect("into the field");
+        let write = home_write(c.heard(ended(5, MAIN, End::UnkeptLocal))).expect("into the field");
         apply(c, &write)
     };
     let spoken: Way = |c| {

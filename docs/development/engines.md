@@ -126,6 +126,8 @@ every build against every delete it accepts, so no generation stamps are needed:
 - **Exposure.** Each build keeps the threads it may have read before their delete: those with a
   delete pending when it began, and every delete accepted after. The set outlives the deletes'
   answers, so a delete answered before the result arrives still voids it.
+  A compact drawing call still queued when a source is deleted is dropped with that attempt;
+  neither its drawing nor its tool result is written.
 - **Admission.** A result whose sources meet that set, or a delete still pending, is dropped. If
   the delete is still pending, the rebuild waits for its answer, so its read sees it; otherwise
   the rebuild starts at once. A clean result starts the engine with `RunRequest { origin,
@@ -791,6 +793,33 @@ before-and-after on the reference machine. The workload is the ignored test
 through a fresh reader 20,000 times, printing nanoseconds per stream. Its `#[ignore]` names the
 optimized command.
 
+## The local tiers
+
+Kumochi suggests three chat models for this computer. `fitting` in
+`crates/protocol/src/local_tier.rs` is the one place that decides which of them to offer: every tier
+up to the heaviest its memory holds, and none above. The heaviest that fits is the default. The brain
+reads the memory (`platform::installed_memory`) with each model list Settings asks for and sends it
+along, for the shell to call `fitting` with. No screen shows it yet.
+
+| Tier | Model | Offered from, graphics card | Offered from, unified memory |
+|---|---|---|---|
+| Light | LFM3-VL-2B `Q4_K_M`, on the processor | always | always |
+| Balanced | Gemma 4 12B `Q4_K_M` | 10,025 MiB | 24 GiB |
+| Strong | Inkling 2 Mini `UD-Q2_K_XL` | 15,637 MiB | 32 GiB |
+
+- **The card sizes** are what each model used at a 32K context on the reference machine (8,468 and
+  14,080 MiB) plus the 1,557 MiB its desktop used [measured]. That machine has a 24 GiB card: neither
+  model has run on a smaller one.
+- **The unified sizes** are guesses. No tier has run on a Mac.
+- **A server's model is one of the three by its exact name** (`LocalTier::named`), in any case: the
+  measured file's, its Hugging Face name, or a tag Ollama lists the same quantization under
+  (`gemma4:12b`, `lfm3-vl:2b`). That's the whole name, not the shortened one that's shown. The file
+  itself isn't compared. Ollama's own `inkling-2-mini` is a larger build, so it isn't Strong.
+- **Installed memory counts, not free memory**, so the offer doesn't change while another app uses
+  some. With several cards the largest counts, never their sum. Memory that can't be read offers
+  Light alone. Windows gives each card's dedicated memory through DXGI, and Apple silicon its one
+  memory as `hw.memsize`. An Intel Mac's isn't read.
+
 ## The local Chat Completions transport
 
 `connections/local/` sends one streamed request of the [Chat Completions
@@ -919,13 +948,16 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
 | --- | --- | --- | --- |
 | Not reported, taken as 4,096 | 1,024 | 9,216 bytes | Compact |
 | 16,384 | 4,096 | 36,864 bytes | Compact |
-| 32,768 | 4,096 | 86,016 bytes | Full |
+| 32,768 | 4,096 | 86,016 bytes | Compact |
 
-- The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is a guess on the low
-  side, since a server either refuses an overlong request or cuts it without saying so.
-- `window::drawing` picks the full `draw` if it fits in half the request, the compact `draw`
-  otherwise if it fits, or neither. Without a tool, the request says nothing of
-  drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't draw here and why.
+- The answer gets a quarter, up to `MAX_OUTPUT_TOKENS`. Three bytes a token is on the low
+  side, since a server either refuses an overlong request or cuts it without saying so:
+  `qwen2.5` on `llama-server` measured 3.5 with compact drawing and 3.05 with the full `draw`.
+- `window::drawing` offers the compact `draw` at every size if it fits in half the request, and
+  nothing otherwise. The full `draw` is never offered: a request holding it is about 44 KB, and a
+  computer with no GPU took three minutes to answer "say hello" to one. Without a tool, the request
+  says nothing of drawings on screen, and `prompts/no-drawing.md` tells the model to say it can't
+  draw here and why.
 - Older whole runs go first. The first request that leaves one out stores an `older_left_out` line
   ([store.md](store.md)), which the chat shows once until the thread's model changes. A run whose
   turn came before such a change stores none after it. The read of the history stops at a run
@@ -1036,6 +1068,7 @@ a cloud recovery:
 | `Incomplete` | `LocalIncomplete` |
 | `Protocol` | `LocalUnreadable` |
 | `Unreachable` | `LocalNotAnswering` |
+| `OldOllama` | `LocalOllamaOld` |
 | `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
 
 `Unreachable` means nothing accepted the connection within its 3 s cap, so nothing was sent: the
@@ -1059,6 +1092,12 @@ answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. I
 when a server is saved and whenever a check starts or ends, and is `None` once the server is removed.
 `Ready`'s `pictures` is what the server will be sent, so it can be off when the user said yes and the
 server's list says the model reads text alone.
+
+After it goes the saved model as the local route's [`Models`](ipc.md#account) list, when that list
+changed: its slug and shown name whether or not the server answers, so the chip keeps its name
+while the server is checked or not running, and its image answer once a check makes it Ready. The
+list is empty once the server is removed, and isn't sent while `LOCAL_CHAT` is off. It goes to the
+shell alone.
 
 **Two names.** The server's own id for its model is a `LocalModelId`, kept exactly as the server
 lists it: 1 to 1,024 bytes on one line, not all spaces, with no control characters. `llama-server`
@@ -1101,7 +1140,7 @@ sequenceDiagram
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
   Serde reads only `data[].id`, `data[].architecture.input_modalities` and `data[].meta.n_ctx`,
   from objects (a positional array, or a repeated `data` or `id`, is `Protocol`), and counts
-  every entry against 64 as it reads, before any is skipped or repeated. `architecture` and
+  every entry against 1,024 as it reads, before any is skipped or repeated. `architecture` and
   `input_modalities` may be absent or null; when given, the modalities are a list of strings,
   and the model reads text alone unless one is exactly `image`. An `architecture` in any other
   shape (a repeated `architecture` or `input_modalities`, a non-object, modalities that aren't a
@@ -1113,35 +1152,93 @@ sequenceDiagram
   smallest counts when several are given. A missing `data`, a missing or non-string id, nesting
   deeper than 128 levels or malformed JSON is `Protocol`. The model counts as listed only by its
   exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
-  The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`), so
-  no server id reaches an event, a log or an error. `llama-server` lists `["text","image","video"]`
-  with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
+  The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`). Server ids
+  reach an event only in the list Settings asks for (below), and never a log or an error.
+  `llama-server` lists `["text","image","video"]` with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
   reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
   decides.
-- **The context size.** A list that gives it makes the server Ready with it, and the next check of
-  the same server replaces it. Ollama's list has none, so each run asks for it instead, and nothing
-  keeps the answer past the run. Its first build finds the size unknown (`Unbuilt::Unsized`) and
-  builds nothing. The coordinator, once it has accepted that build, has the runtime ask
-  (`Effect::SizeLocal`) for the loaded model's `context_length` in
-  [`GET /api/ps`](https://docs.ollama.com/api/ps), and the answer (`LocalSized`) builds the run's
-  request.
+- **An Ollama too old to answer.** Every request to Ollama uses a name that Ollama before v0.18.0 refuses
+  (below), so an older one would list its model and then fail each turn. The check therefore reads
+  `GET /api/version` in what's left of its 5 s, and a version under `OLDEST_OLLAMA`
+  (`protocol::constants`) ends it as `LocalOllamaOld`, never Ready. The sentence names that same version.
+  - Only a listed model whose entry gives no context size leads to the question. `llama-server` gives
+    one, so it isn't asked.
+  - Some other servers answer Ollama's paths with an old version of their own, as KoboldCpp does with
+    `0.7.0`, and Applerum greets with `Ollama is running` too. So an old version counts only when `GET /`
+    gives that greeting and `POST /api/show` then answers the name a run would use, `<id>:local`, with
+    500. That's what Ollama from 0.5.4 to 0.17.7 says of a name it can't read (0.17.7 seen, the others
+    from its source).
+  - Any other answer isn't counted: a 404 only says the name is unknown, and a 429 or 503 says nothing
+    of it. By its source an Ollama as old as 0.5.0 answers 404, so it still shows Ready and then fails
+    each turn.
+  - Accepted limit: another server with an old version and the same greeting that answers 500 there for
+    a reason of its own is called an old Ollama too, until a check it answers otherwise.
+  - Anything but three numbers, a development build's `0.0.0`, and a server that refuses the path or
+    doesn't answer it all count as new enough.
+- **The list Settings picks from.** `SettingsOp::ListLocalModels(address)` reads `/v1/models` and then
+  `/api/tags` for the address in Settings, saved or not, both within one 5 s deadline
+  (`catalog::offers`). It saves nothing and leaves the saved server and its check alone. It's refused
+  as `LocalOff` while `LOCAL_CHAT` is off. A newer request closes the one before it, and only the last
+  is answered, in `ControlToShell::LocalModels`, to the connection that asked.
+  - Each row has the server's exact id, the name to show for it, whether the list says it reads text
+    alone, whether it runs on Ollama's servers, and which suggested model it is
+    ([The local tiers](#the-local-tiers)). An id or a name prints only its length.
+  - A model runs on Ollama's servers when any `/api/tags` entry of its exact name has a `remote_host`
+    or `remote_model`, or when its tag is `cloud` or ends in `-cloud`. The tag counts only on a server
+    that answers `/api/tags`; one that refuses it with a 4xx, or whose answer isn't that list, marks
+    no model. This is what was true when it was read, and each run still asks again.
+  - At most 64 rows are sent, and fewer when long ids would fill the control pipe's 64 KiB frame. When
+    some are left out, `more` says so and the saved model comes first, then the suggested ones from the
+    strongest down.
+- **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds
+  nothing. The coordinator, once it has accepted that build, has the runtime ask
+  (`Effect::SizeLocal`), and the answer (`LocalSized`) builds the run's request. Nothing keeps it past
+  the run, so no run goes by what an earlier one was told.
+  - **Where the model runs.** Ollama passes some models on to its own servers, under any name, and
+    `/v1/models` doesn't say which. So each run first reads
+    [`GET /api/tags`](https://docs.ollama.com/api/tags): a model with a `remote_host` or `remote_model`
+    fails the run as `LocalRemote`. So does one Ollama passes on by name alone, whose tag is `cloud` or
+    ends in `-cloud`. It's read even for a model `/api/ps` lists, which can still be a loaded model
+    whose name was since given to a remote one, and for a server whose list gave a size, since another
+    server may have taken its port.
+  - A server that answers either `/api/tags` or `/api/ps` is taken for Ollama. There, a model that
+    `/api/tags` doesn't list fails the run as `LocalModelGone`, and a `/api/tags` that can't be read as
+    `LocalUnreadable`. A server that knows neither path, such as `llama-server`, goes on.
+  - **Every request stays on this computer.** Ollama looks a model up again for each request, so a name
+    can come to stand for a remote model after the check, even between two rounds of a run. So each
+    request to Ollama, the load and every round, asks for the model with `:local` after its name, as in
+    `qwen3:8b:local`. Ollama refuses that with a 404 once the model is remote, before it passes anything
+    on, and the run fails as `LocalRefused`. Nothing is tried again by the plain name. Read in Ollama's
+    `internal/modelref/modelref.go` and `server/routes.go` at v0.18.0, v0.40.19 and 8a71c43:
+    `/api/chat` and `/v1/chat/completions` share the one handler that does this. It came with v0.18.0
+    (March 2026). Older versions refuse any such name as invalid with a 400 before they look a model up,
+    so local chat needs v0.18.0 or later. `Served::name` carries the name through the run. Any other
+    server is asked by the model's own id.
+  - **The context size** is the one the server's list gave at its last check. Ollama's list has none, so
+    it's the loaded model's `context_length` in [`GET /api/ps`](https://docs.ollama.com/api/ps).
+  - Known limits: nothing here can tell what any other program on a loopback address passes on, or that
+    another program took the server's port while a run was answering. One that imitates Ollama's lists
+    has to take the `:local` name too.
+  - Ollama gives a size only for a loaded model. One that isn't loaded is loaded first, by the empty
+    `POST /api/chat` Ollama
+    [documents for it](https://github.com/ollama/ollama/blob/main/docs/api.md#load-a-model), and
+    asked about again. That request holds the model's name and nothing of the turn. The turn would
+    load the model anyway, and nothing Kumochi sends with it changes the size Ollama picks, so this
+    adds no second load.
   - The question carries its build's key, so an answer to another build is stale. It holds the run's
     engine slot and the server's own fence, so it ends, its connection closed, with a stopped or
     replaced run and with a retired server.
-  - A server that doesn't know `/api/ps`, or gives no size there, is taken to have 4,096 tokens,
-    Ollama's default on a computer with under 24 GiB of graphics memory. One that can't be reached
-    or doesn't finish its answer fails the run with that reason, before anything of the turn is sent
-    or left out. It has `FIRST_OUTPUT` to answer, as it has for the turn itself.
+  - A server that doesn't know `/api/ps` is asked to load nothing. It, or one that gives no size there,
+    is taken to have 4,096 tokens, Ollama's default on a computer with under 24 GiB of graphics memory.
+    One that can't be reached or doesn't finish its answer, or that refuses to load the model, fails
+    the run with that reason, before anything of the turn is sent or left out. It has one
+    `FIRST_OUTPUT` for all of it, the load included, as it has for the turn itself.
 - **One slot's size.** `llama-server`'s `meta.n_ctx` is already a single slot's, not the whole
   context divided among several, and never over the model's training size, which is `n_ctx_train`
   beside it. Read in llama.cpp's `tools/server/server-context.cpp` at b12774 and v1.2.0:
   `get_res_model_info` fills it from `slot_n_ctx`, which is `n_ctx_slot()`. With a unified cache,
   the default when no slot count is given, the slots share one pool and each reports all of it.
   Kumochi sends one request at a time, so only another program using the server could crowd it.
-- **Known limit.** Ollama gives a size only for a loaded model. So a first message over about 9 KB
-  to one that isn't loaded is refused as `LocalTooLong` each time, whatever the model's real context,
-  and a first answer can leave older turns out, with the line that says so, though later answers
-  read them. To be fixed before `LOCAL_CHAT` turns on.
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.

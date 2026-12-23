@@ -195,8 +195,8 @@ impl Coordinator {
                 }
                 return Ok(());
             }
-            Input::SpokenReplies { loaded } => {
-                self.spoken = loaded;
+            Input::SpokenReplies { language } => {
+                self.spoken = language;
                 return Ok(());
             }
             Input::DrainTimeout { run, epoch } => {
@@ -503,11 +503,16 @@ pub(super) fn speech_effect(
         }),
         Speech::Pcm(pcm) => Effect::Data(DataToShell::SpeechPcm(pcm)),
         Speech::DecisionTaken(key) => Effect::Control(ControlToShell::SpeechDecisionTaken(key)),
-        Speech::Speak { segment, text } => Effect::Speak {
+        Speech::Speak {
+            segment,
+            text,
+            language,
+        } => Effect::Speak {
             run: id,
             segment,
             rate,
             text: text.into(),
+            language,
         },
         Speech::Credit(samples) => Effect::Credit { run: id, samples },
         Speech::Cancel => Effect::CancelSpeech { run: id },

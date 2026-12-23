@@ -198,6 +198,7 @@ fn outer_page_carriers_never_print_search_or_page_content() {
             kind: kumochi_protocol::message::PageEventKind::User,
             text: marker.into(),
             cut: false,
+            written: false,
         }],
         next: None,
     };
@@ -246,8 +247,10 @@ async fn session_eof_cancels_a_page_still_waiting_at_the_store_barrier() {
     assert!(brain.store.as_ref().unwrap().send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("task".into()),
+        app: None,
         run: RunId(1),
         text: "text".into(),
+        written: true,
         screen: None,
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -352,6 +355,10 @@ async fn queue_turn(turns: &mpsc::Sender<crate::runtime::Turn>, turn: u32, text:
         thread: None,
         text: text.into(),
     };
+    let turn = crate::runtime::Turn {
+        app: None,
+        input: turn,
+    };
     turns.send(turn).await.expect("turn");
 }
 
@@ -452,27 +459,33 @@ fn page_forwarding_leaves_the_current_run_and_its_pending_writes_alone() {
     assert_eq!(coordinator.ending_runs(), 0);
     assert_eq!(
         coordinator.handle(Input::TurnStored { run: RunId(1) }),
-        Ok(vec![Effect::Store(StoreOp::BuildContext(BuildContext {
-            control: crate::recall::control::Control::new(
-                std::time::Instant::now() + crate::coordinator::WALL_CLOCK
-            ),
-            key: BuildKey {
+        Ok(vec![
+            Effect::Control(ControlToShell::TurnKept {
                 run: RunId(1),
-                round: 1,
-                attempt: 1,
-            },
-            thread: ThreadId(2),
-            origin: Origin::Task(ThreadId(2)),
-            snapshot: None,
-            first: true,
-            arrived: crate::coordinator::Arrived::of(
-                kumochi_protocol::message::ConnectionKind::ChatGpt,
-                crate::context::ConnectionTag(0),
-            ),
-            drawings: crate::drawing::Digest::default(),
-            picture_models: Vec::new(),
-            key_results: Vec::new(),
-        }))])
+                kept: true
+            }),
+            Effect::Store(StoreOp::BuildContext(BuildContext {
+                control: crate::recall::control::Control::new(
+                    std::time::Instant::now() + crate::coordinator::WALL_CLOCK
+                ),
+                key: BuildKey {
+                    run: RunId(1),
+                    round: 1,
+                    attempt: 1,
+                },
+                thread: ThreadId(2),
+                origin: Origin::Task(ThreadId(2)),
+                snapshot: None,
+                first: true,
+                arrived: crate::coordinator::Arrived::of(
+                    kumochi_protocol::message::ConnectionKind::ChatGpt,
+                    crate::context::ConnectionTag(0),
+                ),
+                drawings: crate::drawing::Digest::default(),
+                picture_models: Vec::new(),
+                key_results: Vec::new(),
+            }))
+        ])
     );
 }
 
@@ -1243,8 +1256,10 @@ async fn a_page_read_after_the_sent_marker_waits_for_the_mark_and_shows_the_acti
     assert!(brain.store.as_ref().unwrap().send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("task".into()),
+        app: None,
         run: RunId(1),
         text: "text".into(),
+        written: true,
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),

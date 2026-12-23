@@ -47,13 +47,9 @@ type Entry = CFDictionary<CFString, CFType>;
 pub(crate) fn host_at(point: [i32; 2]) -> Option<HostFacts> {
     let mtm = MainThreadMarker::new()?;
     let desktop = Desktop::map(&screens().ok()?).ok()?;
-    let list = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        0,
-    )?;
     let own = i32::try_from(std::process::id()).ok()?;
     seen(
-        &under(&listed(list), own, points(&desktop, point))?,
+        &under(&on_screen(), own, points(&desktop, point))?,
         &desktop,
         mtm,
     )
@@ -74,7 +70,7 @@ pub(crate) fn read(id: HostId) -> Option<Reading> {
         Shown::Seen(caption) => Reading::Seen(HostFacts {
             id,
             caption,
-            label: app_name(window.owner),
+            label: label(window.owner),
         }),
         Shown::Covered => Reading::Covered,
     })
@@ -218,7 +214,7 @@ fn seen(window: &Listed, desktop: &Desktop, mtm: MainThreadMarker) -> Option<Hos
             thread: 0,
         },
         caption: facts(window.bounds, desktop, &visible(mtm))?,
-        label: app_name(window.owner),
+        label: label(window.owner),
     })
 }
 
@@ -238,43 +234,59 @@ fn visible(mtm: MainThreadMarker) -> Vec<[f64; 4]> {
         .collect()
 }
 
-/// The app's name as the system shows it; empty when it has none.
-fn app_name(process: i32) -> Label {
-    let name = NSRunningApplication::runningApplicationWithProcessIdentifier(process)
-        .and_then(|app| app.localizedName())
-        .map_or_default(|name| name.to_string());
+/// The app's name as the system shows it, if it has one.
+fn name_of(process: i32) -> Option<String> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process)?;
+    Some(app.localizedName()?.to_string())
+}
+
+/// That name for the drop label; empty when it has none.
+fn label(process: i32) -> Label {
+    let name = name_of(process).unwrap_or_default();
     Label::new(&name.encode_utf16().collect::<Vec<_>>())
+}
+
+/// The name of the app whose window is `id`, if the window is still that app's once it's read.
+pub(crate) fn app_name(id: HostId) -> Option<String> {
+    let name = name_of(i32::try_from(id.process).ok()?)?;
+    one(id).map(|_| name)
 }
 
 /// One look for a watch: window `id`'s entry, and the nearest window of ours in front of it
 /// while it's on screen. One read of the on-screen list answers both; off screen, the window is
 /// read alone.
 pub(super) fn looked(id: HostId) -> Option<(Listed, Option<u32>)> {
-    let number = u32::try_from(id.window).ok()?;
-    let owner = i32::try_from(id.process).ok()?;
     let own = i32::try_from(std::process::id()).ok()?;
-    let list = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        0,
-    )
-    .map_or_default(listed);
-    match list
-        .iter()
-        .find(|window| window.number == number && window.owner == owner && window.layer == 0)
-    {
-        Some(window) => Some((*window, ours_above(&list, number, own))),
+    let list = on_screen();
+    match entry(&list, id) {
+        Some(window) => Some((window, ours_above(&list, window.number, own))),
         None => one(id).map(|window| (window, None)),
     }
 }
 
-/// Window `id`'s entry, while it's listed, ordinary and still its process's.
-fn one(id: HostId) -> Option<Listed> {
+/// Window `id`'s entry in `list`, while it's ordinary and still its process's.
+pub(super) fn entry(list: &[Listed], id: HostId) -> Option<Listed> {
     let number = u32::try_from(id.window).ok()?;
     let owner = i32::try_from(id.process).ok()?;
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, number)?;
-    listed(list)
-        .into_iter()
+    list.iter()
+        .copied()
         .find(|window| window.number == number && window.owner == owner && window.layer == 0)
+}
+
+/// The windows on screen now, front to back.
+pub(super) fn on_screen() -> Vec<Listed> {
+    CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )
+    .map_or_default(listed)
+}
+
+/// Window `id`'s entry, on screen or not.
+fn one(id: HostId) -> Option<Listed> {
+    let number = u32::try_from(id.window).ok()?;
+    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, number)?;
+    entry(&listed(list), id)
 }
 
 /// The list's windows in its order, front to back. An entry missing a field is skipped.

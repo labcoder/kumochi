@@ -7,14 +7,16 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, ErrorKey, GestureId, RunId, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{
+    AppName, Content, ErrorKey, GestureId, HoldStatus, RunId, ScreenRecipient, ThreadId,
+};
 use kumochi_shell_core::attach::{self, Attachments, Press, Recipient};
 use kumochi_shell_core::custody::{
     self, Answer, Audience, Back, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane,
     Permit, Pressed, Reader, Reminder, Retirement, Shown, SlotKey, Source, Ticket, Veto, Write,
     WriteId,
 };
-use kumochi_shell_core::link::Session;
+use kumochi_shell_core::link::{Outgoing, Session};
 use kumochi_shell_core::presence::typing::{
     self, Admission, Decision, ScreenCheck, Submission, Ticked, Unpictured,
 };
@@ -269,31 +271,63 @@ pub(super) struct Boxes {
     pub(super) custody: Custody,
     /// The New draft opening New shows, until a run names it.
     new: Option<SlotKey>,
+    links: Vec<Link>,
     /// New drafts a rollback gave back while `new` held words, oldest first.
     queued: Vec<SlotKey>,
     /// Permits an [`OwedPermit`] dropped unanswered, freed at the next settle.
     dropped: Rc<RefCell<Vec<Permit>>>,
     /// The hold custody retired, until the shell carries it out (`Shell::carry_out`).
     pub(super) retired: Option<Retirement>,
-    /// Where the newest lost hold's words went, and what the peek said of them.
-    lost: Option<(SlotKey, Text)>,
+    /// What the peek says next of a hold's words that came back to the box.
+    spoken: Option<Text>,
+}
+
+/// What a hold's words that came back say, in the peek and beside the box.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the hold asked for a picture"
+)]
+pub(in crate::platform::shell) const fn spoken_says(pictured: bool) -> Text {
+    if pictured {
+        Text::HoldLostRestoredPictured
+    } else {
+        Text::HoldLostRestored
+    }
 }
 
 impl Boxes {
     /// What to say of `slot`'s draft while it is words that came back, untouched: what became of a
     /// lost hold, or why the brain turned the turn down.
     pub(super) fn given_back(&self, slot: SlotKey) -> Option<Said> {
+        let pictured = self.custody.given_back_pictured(slot);
         Some(match self.custody.given_back(slot)? {
-            // shortcut: a newer loss elsewhere takes the picture's half of an older one's line;
-            // keep one per slot if that bites.
-            Back::Hold => (self.lost)
-                .filter(|(lost, _)| *lost == slot)
-                .map_or(Text::HoldLostRestored, |(_, says)| says)
-                .into(),
+            Back::Hold => spoken_says(pictured).into(),
+            Back::Restored => Text::PictureNotKept.into(),
+            Back::Turn(Some(reason)) if pictured => Said::ErrorPictured(reason),
             Back::Turn(Some(reason)) => Said::Error(reason),
+            Back::Turn(None) if pictured => Text::TurnNotSentPictured.into(),
             Back::Turn(None) => Text::TurnNotSent.into(),
         })
     }
+}
+
+/// The app a new task's draft is linked to. It keeps the draft's own key, which a rollback gives back
+/// after a run named a task for it.
+struct Link {
+    slot: SlotKey,
+    app: AppName,
+    at: LinkAt,
+}
+
+/// Where a link is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkAt {
+    /// With the draft: its next words take it.
+    Draft,
+    /// Told to the brain with this hold's release: the draft's again if the hold ends unnamed.
+    Hold(GestureId),
+    /// It went with the draft's words, so only their coming home brings it back.
+    Sent,
 }
 
 /// A permit held past one call. Its only way out is [`OwedPermit::take`]; one dropped instead goes
@@ -356,8 +390,48 @@ impl DrainSend {
 }
 
 impl Boxes {
-    /// Custody rekeyed a draft, and its image goes with it. A New draft that holds only an image
-    /// isn't empty, which custody can't know.
+    fn new_slot(&mut self) -> SlotKey {
+        *(self.new).get_or_insert_with(|| self.custody.new_draft())
+    }
+
+    /// The app the next words from `slot` link their new task to.
+    pub(super) fn app(&self, slot: SlotKey) -> Option<&AppName> {
+        let held = self.custody.holding().map(|(gesture, _)| gesture);
+        (self.links.iter())
+            .find(|link| link.slot == slot)
+            .filter(|link| match link.at {
+                LinkAt::Draft => true,
+                LinkAt::Hold(gesture) => held != Some(gesture),
+                LinkAt::Sent => false,
+            })
+            .map(|link| &link.app)
+    }
+
+    /// The app to send with `permit`'s words, read as they go.
+    pub(super) fn app_with(&self, permit: &Permit) -> Option<AppName> {
+        self.app(self.custody.slot_of_permit(permit)?).cloned()
+    }
+
+    /// Words went from `slot`, with its link if it had one left. One that went before is forgotten.
+    fn link_went(&mut self, slot: SlotKey) {
+        self.links.retain_mut(|link| {
+            link.slot != slot || std::mem::replace(&mut link.at, LinkAt::Sent) != LinkAt::Sent
+        });
+    }
+
+    /// Words came home to `slot`, and the link that went with them.
+    fn link_home(&mut self, slot: SlotKey) {
+        if let Some(link) = self.links.iter_mut().find(|link| link.slot == slot) {
+            link.at = LinkAt::Draft;
+        }
+    }
+
+    fn unlink(&mut self, slot: SlotKey) {
+        self.links.retain(|link| link.slot != slot);
+    }
+
+    /// Custody rekeyed a draft, and its image goes with it. A New draft that holds only an image or a
+    /// link isn't empty, which custody can't know.
     fn moved(&mut self, from: SlotKey, to: SlotKey, attached: &mut Attachments) {
         self.queued.retain(|key| *key != from);
         match (from, to) {
@@ -365,7 +439,10 @@ impl Boxes {
                 self.new = (!self.queued.is_empty()).then(|| self.queued.remove(0));
             }
             (SlotKey::Task(_), SlotKey::New(_)) => {
-                let empty = |new| self.custody.idle(new) && attached.shown(new).is_none();
+                let empty = |new| {
+                    let bare = attached.shown(new).is_none() && self.app(new).is_none();
+                    bare && self.custody.idle(new)
+                };
                 if self.new.is_none_or(empty) {
                     self.new = Some(to);
                 } else {
@@ -394,9 +471,8 @@ impl super::Chat {
         call(&mut self.0.borrow_mut().compose.boxes.custody)
     }
 
-    /// A lost brain gave back a hold's words for `target`, the box's target now: they come home
-    /// through custody, and a fill goes to its box, which says what the peek `says` of them. `to`
-    /// is who the hold was for.
+    /// A hold's words come home for `target`, as after a loss. `to` is who the hold was for.
+    #[cfg(test)]
     pub(in crate::platform::shell) fn hold_home(
         &self,
         target: Target,
@@ -409,12 +485,54 @@ impl super::Chat {
             Target::Task(thread) => SlotKey::Task(thread),
             Target::New => return,
         };
+        let pictured = says == Text::HoldLostRestoredPictured;
         let mut m = self.0.borrow_mut();
-        m.compose.boxes.lost = Some((slot, says));
-        if let Some(fill) = m.compose.boxes.custody.spoken_home(slot, words, to) {
-            m.tell(BoxTold::Fill(fill));
+        let custody = &mut m.compose.boxes.custody;
+        let write = custody.spoken_home(slot, words, to);
+        if pictured {
+            custody.picture_lost(slot);
         }
+        let told = custody::Told::Spoken {
+            slot,
+            why: custody::Why::DeliveryUnknown,
+            write,
+            pictured,
+        };
+        m.box_told(vec![told]);
         m.refresh();
+    }
+
+    /// The brain's status for a hold: a negative one brings its words home.
+    pub(in crate::platform::shell) fn hold_status(
+        &self,
+        gesture: GestureId,
+        pair: u64,
+        status: HoldStatus,
+    ) {
+        let mut m = self.0.borrow_mut();
+        let covers = m.unanswered();
+        let custody = &mut m.compose.boxes.custody;
+        custody.status(gesture, pair, status);
+        let told = custody.refused(gesture, pair, status, covers);
+        m.box_told(told);
+    }
+
+    /// What the brain heard of a hold.
+    pub(in crate::platform::shell) fn hold_words(
+        &self,
+        gesture: GestureId,
+        pair: u64,
+        words: Content,
+    ) {
+        let mut m = self.0.borrow_mut();
+        let covers = m.unanswered();
+        let told = (m.compose.boxes.custody).words(gesture, pair, words, covers);
+        m.box_told(told);
+    }
+
+    /// What the peek owes of the words that just came back to the box.
+    pub(in crate::platform::shell) fn take_spoken(&self) -> Option<Text> {
+        self.0.borrow_mut().compose.boxes.spoken.take()
     }
 
     /// The pair is ending: words a clear or erase still unanswered may have removed don't come home.
@@ -427,6 +545,25 @@ impl super::Chat {
             None => return,
         };
         m.compose.boxes.custody.forget_sent(slot);
+    }
+
+    /// Links the New draft to `app`, in place of any other. A send of it that waits is taken back:
+    /// it was pressed before the box showed the link.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the seat's double tap links it (OSC-184)")
+    )]
+    pub(in crate::platform::shell) fn link_new(&self, app: AppName) {
+        let mut m = self.0.borrow_mut();
+        let boxes = &mut m.compose.boxes;
+        let slot = boxes.new_slot();
+        boxes.unlink(slot);
+        boxes.links.push(Link {
+            slot,
+            app,
+            at: LinkAt::Draft,
+        });
+        m.attach_changed(slot);
     }
 
     /// Custody follows the box before a hold is admitted for it.
@@ -453,9 +590,24 @@ impl super::Chat {
         retired.take_if(|r| gesture.is_none_or(|gesture| r.gesture() == Some(gesture)))
     }
 
+    /// The app the live hold `gesture`'s words link their new task to, which goes with its release.
+    pub(in crate::platform::shell) fn hold_app(&self, gesture: GestureId) -> Option<AppName> {
+        let boxes = &mut self.0.borrow_mut().compose.boxes;
+        let slot = boxes.custody.hold_slot(gesture)?;
+        let app = boxes.app(slot)?.clone();
+        let link = boxes.links.iter_mut().find(|link| link.slot == slot)?;
+        link.at = LinkAt::Hold(gesture);
+        Some(app)
+    }
+
     /// A spoken run named its hold: a New box becomes the run's task.
     pub(in crate::platform::shell) fn adopted(&self, gesture: GestureId, pair: u64, run: RunTail) {
         let mut m = self.0.borrow_mut();
+        for link in &mut m.compose.boxes.links {
+            if link.at == LinkAt::Hold(gesture) {
+                link.at = LinkAt::Sent;
+            }
+        }
         let told = m.compose.boxes.custody.adopted(gesture, pair, run);
         m.box_told(told);
         m.follow_sent(Some(run.thread));
@@ -463,6 +615,16 @@ impl super::Chat {
 }
 
 impl Model {
+    /// The slots a clear or erase the user confirmed, still unanswered, covers.
+    fn unanswered(&self) -> impl Fn(SlotKey) -> bool + use<> {
+        let unconfirmed = self.runs.unconfirmed();
+        move |slot| match unconfirmed {
+            Some(Unconfirmed::Everything) => true,
+            Some(Unconfirmed::MainChat(_)) => slot == SlotKey::Kumo,
+            None => false,
+        }
+    }
+
     /// Where box presses go now. Opening New shows its one draft until a run names it.
     /// The Tasks overview shows, with no box for a hold to go to.
     fn overview_shown(&self) -> bool {
@@ -483,10 +645,7 @@ impl Model {
         match target {
             Target::Kumo => Shown::Chat,
             Target::Task(thread) => Shown::Detail(SlotKey::Task(thread)),
-            Target::New => {
-                let boxes = &mut self.compose.boxes;
-                Shown::Detail(*boxes.new.get_or_insert_with(|| boxes.custody.new_draft()))
-            }
+            Target::New => Shown::Detail(self.compose.boxes.new_slot()),
         }
     }
 
@@ -509,6 +668,26 @@ impl Model {
                 custody::Told::Moved { from, to } => {
                     (self.compose.boxes).moved(from, to, &mut self.compose.attached);
                 }
+                custody::Told::Spoken {
+                    slot,
+                    why,
+                    write,
+                    pictured,
+                } => {
+                    // shortcut: words typed here after the hold was stopped may have taken the link, so
+                    // it shows again and can be removed; tie it to its hold's claim if that misleads.
+                    self.compose.boxes.link_home(slot);
+                    let says = spoken_says(pictured);
+                    // The loss told the peek itself, before the pair went.
+                    let shown = self.compose.boxes.custody.box_slot() == Some(slot);
+                    if shown && why == custody::Why::NotSent {
+                        self.compose.boxes.spoken = Some(says);
+                    }
+                    if let Some(fill) = write {
+                        self.tell(BoxTold::Fill(fill));
+                    }
+                    self.refresh();
+                }
                 custody::Told::Home {
                     slot,
                     why,
@@ -517,6 +696,7 @@ impl Model {
                     kind,
                 } => {
                     self.box_write(write);
+                    self.compose.boxes.link_home(slot);
                     if kind == Kind::Attached {
                         self.compose.attached.came_back(slot);
                     }
@@ -550,8 +730,9 @@ impl Model {
     /// the words that come home.
     pub(super) fn box_heard(&mut self, heard: Option<Heard>, reason: Option<ErrorKey>) {
         if let Some(heard) = heard {
+            let covers = self.unanswered();
             let custody = &mut self.compose.boxes.custody;
-            let told = custody.heard(heard);
+            let told = custody.heard_under(heard, reason, covers);
             for home in &told {
                 if let custody::Told::Home { slot, .. } = home {
                     custody.turned_down(*slot, reason);
@@ -561,7 +742,15 @@ impl Model {
         }
     }
 
+    /// The link's remove button on `slot`'s box. A send that waits goes on, without it.
+    pub(super) fn unlink(&mut self, slot: SlotKey) {
+        self.compose.boxes.unlink(slot);
+    }
+
     pub(super) fn veto(&mut self, veto: Veto) {
+        if matches!(veto, Veto::Erase) {
+            self.compose.boxes.links.clear();
+        }
         let (told, retired) = self.compose.boxes.custody.veto(veto);
         self.retired(retired);
         self.box_told(told);
@@ -616,19 +805,20 @@ impl Model {
         }
     }
 
-    /// `slot`'s image, and what a press on it is now.
+    /// `slot`'s image and the ticked check, and what a press on them is now.
     pub(super) fn seen_now(&self, slot: SlotKey, now: &attach::Context) -> Seen {
         let attached = &self.compose.attached;
         Seen {
             id: attached.shown(slot).map(|(id, _)| id),
             press: attached.press(slot, now),
+            screen: self.compose.screen,
         }
     }
 
-    /// What a press in `editor`, on the image `seen` there, sends. An image or a ticked check makes
-    /// the press its kind, so custody decides it like any press, and a resume or confirm once
-    /// either came or went is `Changed`, never plain. None when the conversation's image can't go:
-    /// the box says why.
+    /// What a press in `editor`, on the picture `seen` there, sends. An image or a ticked check
+    /// makes the press its kind, so custody decides it like any press, and a resume or confirm
+    /// once either came or went is `Changed`, never plain. None when the conversation's image
+    /// can't go, or the box showed another picture than there is now: the box says why.
     fn press_kind(
         &mut self,
         route: Route,
@@ -642,6 +832,9 @@ impl Model {
             (Route::Box, Some(seen)) => seen.holds(is),
             _ => is.press,
         };
+        if route == Route::Box && !matches!(press, Press::Kept(_)) {
+            self.compose.screen_gone.retain(|gone| Some(*gone) != slot);
+        }
         let text = match (route, press) {
             (Route::Box, Press::Plain) if self.compose.screen.is_some() => {
                 return Some(Kind::Pictured);
@@ -659,8 +852,9 @@ impl Model {
         None
     }
 
-    /// `slot`'s image came, went or changed: a question asked about its words closes, and its
-    /// send is taken back, whether it waits to be decided, for speech to end or for its cover.
+    /// `slot`'s image or the box's check came, went or changed: a question asked about its words
+    /// closes, and its send is taken back, whether it waits to be decided, for speech to end or
+    /// for its cover.
     pub(super) fn attach_changed(&mut self, slot: SlotKey) {
         let on = |m: &Self, editor| m.compose.boxes.custody.slot_of(editor) == Some(slot);
         if matches!(&self.compose.asking, Some((_, Question::Boxed(at, ..))) if on(self, at.editor))
@@ -897,9 +1091,10 @@ impl Model {
         let to = shell.reader(self, route);
         let session =
             session.and_then(|s| Some((s, self.compose.boxes.custody.goes(&permit, &to)?)));
+        let app = self.compose.boxes.app_with(&permit);
         let sent = match (&session, permit.kind()) {
             (Some((session, audience)), Kind::Attached) => {
-                self.write_attached(shell, session, &permit, (&words, audience))
+                self.write_attached(shell, session, &permit, (&words, audience, app))
             }
             (Some((session, audience)), Kind::Plain | Kind::Canned | Kind::Pictured) => {
                 let frame = consent.map_or(Claimed::Plain, Claimed::Replacing);
@@ -909,7 +1104,7 @@ impl Model {
                         shell.link.audio_session(),
                         frame,
                         audience,
-                        |message| shell.link.send_data(session, message),
+                        |message| (shell.link).send_data(session, Outgoing::linked(message, app)),
                     )
                     .map_err(refusal)
             }
@@ -935,6 +1130,12 @@ impl Model {
     }
 
     pub(super) fn sent(&mut self, permit: Permit, turn: u32, words: Content) -> custody::Sent {
+        let boxes = &mut self.compose.boxes;
+        if permit.target().is_none()
+            && let Some(slot) = boxes.custody.slot_of_permit(&permit)
+        {
+            boxes.link_went(slot);
+        }
         self.follow_sent(permit.target());
         self.compose.boxes.custody.sent(permit, turn, words)
     }
@@ -947,7 +1148,7 @@ impl Model {
         shell: &Shell,
         session: &Session,
         permit: &Permit,
-        (words, audience): (&str, &Audience),
+        (words, audience, app): (&str, &Audience, Option<AppName>),
     ) -> Result<u32, Option<Text>> {
         let now = shell.attach_now(self);
         let audio = shell.link.audio_session();
@@ -960,7 +1161,7 @@ impl Model {
                     runs.submit_claimed(words, audio, Claimed::Attached(to), audience, |message| {
                         let sending = image.take().expect("one write a send");
                         (shell.link)
-                            .send_attached(session, message, sending)
+                            .send_attached(session, Outgoing::linked(message, app), sending)
                             .map_err(|(denied, back)| {
                                 image = Some(back);
                                 denied

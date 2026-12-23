@@ -432,7 +432,7 @@ async fn a_repeat_on_a_local_model_ties_its_task() {
             endpoint: server,
             model,
             screen: false,
-            window: None,
+            served: None,
         }),
         replaced: None,
     }));
@@ -510,8 +510,10 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
             StoreOp::BeginTurn {
                 thread: main,
                 title: None,
+                app: None,
                 run,
                 text: "next".into(),
+                written: true,
                 screen: None,
                 local_default,
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -542,6 +544,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
 
 /// The note an admitted repeat queues after the stopped run's ending is written once, and a note
 /// for a run that merely ended writes nothing: the stored run must be `replaced` in a task thread.
+/// Only the written one is answered, naming Kumo's chat so the shell rereads it.
 #[tokio::test]
 async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     let scratch = Scratch::new("stopped-note-once");
@@ -567,7 +570,7 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
     store
         .end_run(finished, RunId(2), &[], RunEnd::Done)
         .expect("done");
-    let (acks, _replies) = mpsc::unbounded_channel();
+    let (acks, mut replies) = mpsc::unbounded_channel();
     let custody = crate::test_support::custody(&store);
     let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
     // The op an admitted repeat queues after the stopped run's ending, and the same op for a run
@@ -583,6 +586,8 @@ async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
         run: RunId(2),
     }));
     thread.close().await.expect("closed");
+    let answered: Vec<_> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
+    assert_eq!(answered, [Input::LineNoted { thread: main }]);
     let conn = Connection::open(scratch.db()).expect("raw open");
     let mut notes = conn
         .prepare("SELECT thread, body FROM events WHERE kind = 'task_stopped'")
@@ -637,8 +642,10 @@ async fn a_turn_for_a_local_server_that_is_not_ready_is_never_stored() {
     let turn = |thread, title: Option<&str>, run, text: &str, local_default| StoreOp::BeginTurn {
         thread,
         title: title.map(Into::into),
+        app: None,
         run,
         text: text.into(),
+        written: true,
         screen: None,
         local_default,
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1106,8 +1113,10 @@ async fn an_op_fails_while_the_store_cant_reopen_and_the_next_is_stored_once_it_
     let turn = |run, text: &str| StoreOp::BeginTurn {
         thread: ThreadId(3),
         title: Some("new".into()),
+        app: None,
         run,
         text: text.into(),
+        written: true,
         screen: None,
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1637,8 +1646,10 @@ fn every_operation_gets_one_reply_in_order() {
         StoreOp::BeginTurn {
             thread,
             title: Some("t".into()),
+            app: None,
             run,
             text: "hi".into(),
+            written: true,
             screen: None,
             local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1746,8 +1757,10 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
         StoreOp::BeginTurn {
             thread,
             title: Some("t".into()),
+            app: None,
             run: RunId(1),
             text: "hi".into(),
+            written: true,
             screen: None,
             local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1760,8 +1773,10 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
         StoreOp::BeginTurn {
             thread,
             title: None,
+            app: None,
             run: RunId(2),
             text: "again".into(),
+            written: true,
             screen: None,
             local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1774,8 +1789,10 @@ fn a_round_the_reader_would_refuse_fails_its_run_and_the_thread_goes_on() {
         StoreOp::BeginTurn {
             thread,
             title: None,
+            app: None,
             run: RunId(3),
             text: "once more".into(),
+            written: true,
             screen: None,
             local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1850,8 +1867,10 @@ fn a_heard_point_is_stored_and_answers_nothing() {
     let turn = |title: Option<&str>, run, text: &str| StoreOp::BeginTurn {
         thread,
         title: title.map(Into::into),
+        app: None,
         run,
         text: text.into(),
+        written: true,
         screen: None,
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1936,8 +1955,10 @@ fn a_held_turns_screen_is_stored_with_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread,
         title: Some("t".into()),
+        app: None,
         run,
         text: "hi".into(),
+        written: true,
         screen: Some(HeldScreen::NotIncluded(ScreenClass::TooLarge)),
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -1974,8 +1995,10 @@ fn a_typed_screen_turn_is_written_only_at_its_reads_generation() {
     let turn = |run, title: Option<&str>, generation, screen| StoreOp::BeginTurn {
         thread,
         title: title.map(Into::into),
+        app: None,
         run,
         text: "hi".into(),
+        written: true,
         screen,
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -2351,8 +2374,10 @@ fn measure_delete_during_a_purge() {
             assert!(thread.send(StoreOp::BeginTurn {
                 thread: turn.0,
                 title: Some("t".into()),
+                app: None,
                 run: turn.1,
                 text: "a measured turn".into(),
+                written: true,
                 screen: None,
                 local_default: crate::config::DefaultIntent::Other(None),
                 local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -2418,8 +2443,10 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread,
         title: Some("t".into()),
+        app: None,
         run,
         text: "hi".into(),
+        written: true,
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -2457,8 +2484,10 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread,
         title: Some("t".into()),
+        app: None,
         run,
         text: "hi".into(),
+        written: true,
         screen: Some(HeldScreen::Screen),
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -2470,8 +2499,10 @@ fn an_unsent_screen_is_recorded_after_its_turn() {
     assert!(store.send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("u".into()),
+        app: None,
         run: other,
         text: "hey".into(),
+        written: true,
         screen: Some(HeldScreen::Attached),
         local_default: crate::config::DefaultIntent::Other(None),
         local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -2602,8 +2633,10 @@ fn a_job_key_picture_authorization_is_refused_without_touching_the_store() {
         assert!(store.send(StoreOp::BeginTurn {
             thread: ThreadId(id),
             title: Some("t".into()),
+            app: None,
             run: RunId(id),
             text: "hi".into(),
+            written: true,
             screen: Some(HeldScreen::Screen),
             local_default: crate::config::DefaultIntent::Other(None),
             local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
@@ -2798,8 +2831,10 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
     let turn = |run, text: &str, local: Option<(u64, bool)>, screen| StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: None,
+        app: None,
         run,
         text: text.into(),
+        written: true,
         screen,
         local_default: crate::config::DefaultIntent::Other(None),
         local: local.map_or(Err(ErrorKey::LocalNotAnswering.into()), |(tag, screen)| {
@@ -2808,7 +2843,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
                 endpoint: server,
                 model: model.clone(),
                 screen,
-                window: Some(crate::context::window::Window::of(Some(32_768))),
+                served: Some(crate::coordinator::Served::plain(model.as_str())),
             })
         }),
         audience: crate::coordinator::Audience::Any,

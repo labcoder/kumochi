@@ -52,9 +52,10 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort, HeldScreen,
-    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
-    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
+    AppName, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort,
+    HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, RunOrigin, SceneId, SegmentId,
+    SpeechDecision, SpeechDispatch, SpeechRetirement, SpokenLanguage, Step, ThreadId, ThreadOp,
+    UserError, WorkingTask,
 };
 
 use crate::config::DefaultIntent;
@@ -80,7 +81,7 @@ pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
-pub use store_op::{Audience, LocalArrival, ReplyText, StoreOp, SummaryText};
+pub use store_op::{Audience, LocalArrival, ReplyText, Served, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
 pub use typed::{Picked, TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
@@ -319,8 +320,8 @@ pub enum Input {
     LocalSized {
         /// The build that waits for it.
         key: BuildKey,
-        /// The size, none from a server that doesn't say, or why the server didn't answer.
-        size: Result<Option<u32>, UserError>,
+        /// What it said, or why the run can't go on.
+        served: Result<Served, UserError>,
     },
     /// The transport is about to send this build's or job's body and waits for `Grant` or
     /// `Rebuild`.
@@ -379,8 +380,8 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// `thread` holds a new line: the default model's in Kumo's conversation, or that older turns
-    /// were left out.
+    /// `thread` holds a new line: the default model's or a stopped task's in Kumo's conversation,
+    /// or that older turns were left out.
     LineNoted {
         /// The conversation it landed in.
         thread: ThreadId,
@@ -618,11 +619,11 @@ pub enum Input {
         /// The generation withdrawn.
         generation: OutputGeneration,
     },
-    /// Spoken replies were loaded or unloaded; a run admitted while they're loaded, with an output
-    /// device, speaks its answer.
+    /// Whether spoken replies are loaded, and their language, changed; a run admitted while
+    /// they're loaded, with an output device, speaks its whole answer in that language.
     SpokenReplies {
-        /// They're loaded.
-        loaded: bool,
+        /// The language they're loaded for.
+        language: Option<SpokenLanguage>,
     },
     /// The user turned showing the screen off: every run's screen picture is withdrawn.
     ShowScreenOff,
@@ -741,8 +742,8 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
-    /// Ask a local server for its model's context size, which its list doesn't give; it reports
-    /// `LocalSized`. `CancelEngine` ends it.
+    /// Ask a local server whether its model runs on this computer and how large its context is; it
+    /// reports `LocalSized`. `CancelEngine` ends it.
     SizeLocal {
         /// The build that waits for it.
         key: BuildKey,
@@ -861,6 +862,8 @@ pub enum Effect {
         rate: u32,
         /// What to say.
         text: Content,
+        /// The language the run was admitted to speak.
+        language: SpokenLanguage,
     },
     /// Let the pump forward `samples` more of `run`'s audio.
     Credit {
@@ -933,9 +936,11 @@ struct Start {
     audience: Audience,
 }
 
-/// What a new turn's user event holds: words just typed, or a stored message's words again.
+/// What a new turn's user event holds: words the person just typed or spoke, words Kumochi composed
+/// for them, or a stored message's words again.
 enum Words {
     Typed(Content),
+    Composed(Content),
     Repeat(
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
@@ -1175,6 +1180,11 @@ impl Run {
         self.build.as_ref().is_some_and(admission::Build::admitted)
     }
 
+    /// The shell hears of it: it goes on, or ended with that shell there.
+    fn told(&self) -> bool {
+        (self.ending.as_ref()).is_none_or(|ending| ending.notify == Notify::Shell)
+    }
+
     fn outstanding(&self) -> bool {
         !self.turn_stored || self.acked < self.sent() || self.tools.writing()
     }
@@ -1232,6 +1242,8 @@ pub struct Coordinator {
     model_choices: model_choice::ModelChoices,
     /// The turns taken on this connection.
     turns_read: u32,
+    /// The app named for a typed turn's new task, until the next typed turn or the pair's end.
+    task_app: Option<(u32, AppName)>,
     /// A delete on this connection was refused, so its thread wasn't hidden.
     refused_delete: bool,
     /// Build attempts started, so each has its own serial.
@@ -1266,8 +1278,8 @@ pub struct Coordinator {
     output: Option<(u32, OutputGeneration, ReportMode)>,
     /// The newest generation the shell withdrew on this connection; it never announces again.
     withdrawn: Option<OutputGeneration>,
-    /// Spoken replies are loaded.
-    spoken: bool,
+    /// The language spoken replies are loaded for.
+    spoken: Option<SpokenLanguage>,
     /// The registered queued pair's narration; `None` on a Legacy pair or before registration.
     narration: Option<Narration>,
     preview: preview::Preview,
@@ -1362,9 +1374,10 @@ impl Coordinator {
             signed_out: None,
             output: None,
             withdrawn: None,
-            spoken: false,
+            spoken: None,
             narration: None,
             preview: preview::Preview::default(),
+            task_app: None,
         }
     }
 
@@ -1427,6 +1440,12 @@ impl Coordinator {
     /// How many ended runs still wait on the store.
     pub fn ending_runs(&self) -> usize {
         self.ending.len()
+    }
+
+    /// The app's name that came with the typed turn taken next, and the turn it's for. A turn that
+    /// came with none clears an earlier one's.
+    pub(crate) fn name_app(&mut self, app: Option<(u32, AppName)>) {
+        self.task_app = app;
     }
 
     /// Acts on one input, once a bound Claude Code launch that lost its authority is revoked, so
@@ -1613,7 +1632,7 @@ impl Coordinator {
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
-            Input::LocalSized { key, size } => self.local_sized(key, size, &mut effects)?,
+            Input::LocalSized { key, served } => self.local_sized(key, served, &mut effects)?,
             Input::SendReady { key, hold } => {
                 self.request_send(key, hold, None, &mut effects);
             }
@@ -1794,11 +1813,11 @@ impl Coordinator {
             }
             input @ (Input::Delete { .. } | Input::Deleted { .. }) => {
                 self.deletion(&input, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::MainChatStored { key, outcome } => {
                 self.main_chat_stored(key, outcome, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::ThreadOp(op) => self.thread_op(op, &mut effects),
             Input::Engines(kind, now) => self.available(kind, now, &mut effects),
@@ -1811,11 +1830,18 @@ impl Coordinator {
                         then,
                         Some(
                             crate::dispatch::Then::Created { .. }
-                                | crate::dispatch::Then::IssueDrafted
+                                | crate::dispatch::Then::IssueDrafted(_)
                         )
                     );
                     if refresh {
                         effects.push(Effect::Control(ControlToShell::ThreadsChanged));
+                    }
+                    // A run still going has its page read again as it ends; read sooner, the card
+                    // would stand above live text that came before it.
+                    if let Some(crate::dispatch::Then::IssueDrafted(thread)) = then
+                        && self.current(key.run).is_err()
+                    {
+                        effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
                     }
                     match self.call_committed(&key, then, &mut effects) {
                         Err(Stale) if refresh => {}
@@ -1895,6 +1921,11 @@ impl Coordinator {
         found.turn_stored = true;
         if let Some(hold) = &found.hold {
             effects.push(Effect::HoldStored(hold.key));
+        } else if found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: true,
+            }));
         }
         if found.ending.is_some() {
             self.settle(run, effects);
@@ -2111,19 +2142,43 @@ impl Coordinator {
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
-        (text, audience): (Content, Audience),
+        (words, audience): (Words, Audience),
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.start_turn(
             kumochi_protocol::message::RunOrigin::Typed { turn },
             thread,
-            Words::Typed(text),
+            words,
             Start {
                 audience,
                 ..Start::default()
             },
             effects,
         )
+    }
+
+    /// The thread a turn goes in. A new one comes with its title and the app named for this turn,
+    /// which a hold brings as `held_app`.
+    fn place(
+        &mut self,
+        thread: Option<ThreadId>,
+        words: &Words,
+        origin: RunOrigin,
+        held_app: Option<AppName>,
+    ) -> (ThreadId, Option<Content>, Option<AppName>) {
+        if let Some(thread) = thread {
+            return (thread, None, None);
+        }
+        self.last_thread = ThreadId(self.last_thread.0 + 1);
+        let (Words::Typed(text) | Words::Composed(text)) = words else {
+            return (self.last_thread, None, None);
+        };
+        let app = self
+            .task_app
+            .take_if(|(turn, _)| origin == RunOrigin::Typed { turn: *turn })
+            .map(|(_, app)| app)
+            .or(held_app);
+        (self.last_thread, Some(title(text).into()), app)
     }
 
     fn start_turn(
@@ -2157,16 +2212,8 @@ impl Coordinator {
         });
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
-        let (thread, title) = if let Some(thread) = thread {
-            (thread, None)
-        } else {
-            self.last_thread = ThreadId(self.last_thread.0 + 1);
-            let title = match &words {
-                Words::Typed(text) => Some(title(text).into()),
-                Words::Repeat(..) => None,
-            };
-            (self.last_thread, title)
-        };
+        let held_app = hold.as_mut().and_then(|hold| hold.app.take());
+        let (thread, title, app) = self.place(thread, &words, origin, held_app);
         if let Some(hold) = &mut hold {
             hold.defaults.origin = admission::origin(thread, self.main_thread);
         }
@@ -2190,12 +2237,15 @@ impl Coordinator {
                     && self.pictured(screen.route, screen.model.as_ref())
             })
         };
+        let written = matches!(words, Words::Typed(_));
         let begin = match words {
-            Words::Typed(text) => StoreOp::BeginTurn {
+            Words::Typed(text) | Words::Composed(text) => StoreOp::BeginTurn {
                 thread,
                 title,
+                app,
                 run,
                 text,
+                written,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
                 local_default: DefaultIntent::Unknown,
                 audience,
@@ -2325,9 +2375,10 @@ impl Coordinator {
             ending: None,
             reply: self
                 .output
-                .filter(|_| self.spoken && !self.preview_busy())
-                .map(|(rate, generation, mode)| {
-                    crate::voice::reply::Reply::new(run, rate, generation, mode)
+                .zip(self.spoken)
+                .filter(|_| !self.preview_busy())
+                .map(|((rate, generation, mode), language)| {
+                    crate::voice::reply::Reply::new(run, language, rate, generation, mode)
                 }),
         }
     }
@@ -2412,6 +2463,7 @@ impl Coordinator {
     /// The oldest unanswered operation of `run` failed: the turn, a step, or the outcome.
     /// A run whose turn or write wasn't stored fails; `reason`, when the store refused the turn,
     /// goes with the failure an already ending run is told, so a stopped run's shell learns it too.
+    /// The shell is told first when it was the turn itself that wasn't kept.
     fn store_failed(
         &mut self,
         run: RunId,
@@ -2434,8 +2486,20 @@ impl Coordinator {
             }));
             return Ok(());
         }
-        if self.find(run)?.begin.is_some() {
+        let found = self.find(run)?;
+        if found.begin.is_some() {
             return Err(Stale);
+        }
+        // A run may have failed, and said so, before its turn's write did: the word and a failure go
+        // together, so it fails again.
+        let again = !found.turn_stored
+            && (found.ending.as_ref())
+                .is_some_and(|ending| matches!(ending.outcome, RunEnd::Failed(_)));
+        if !found.turn_stored && found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: false,
+            }));
         }
         if let Ok(current) = self.current(run) {
             if !current.outstanding() {
@@ -2463,14 +2527,13 @@ impl Coordinator {
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
             && !ending.quieting
-            && !ending.failed
-            && !matches!(ending.outcome, RunEnd::Failed(_));
+            && (again || !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)));
         if tell_end {
             effects.push(Effect::Control(ControlToShell::RunState {
                 run: id,
                 thread,
                 phase: Phase::Failed,
-                error: reason,
+                error: reason.or_else(|| ended.error.clone()),
                 origin: None,
             }));
         }

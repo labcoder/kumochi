@@ -284,9 +284,13 @@ impl Installer {
     }
 
     pub(crate) fn view(&self) -> VoiceView {
+        let multilingual = &self.parts[index(VoicePart::SpokenRepliesMultilingual)];
         VoiceView {
             speech_input: self.parts[index(VoicePart::SpeechInput)].state(),
             spoken_replies: self.parts[index(VoicePart::SpokenReplies)].state(),
+            // A voice this brain never started has neither a handle nor a model it couldn't release.
+            multilingual: (multilingual.available || !multilingual.models.is_empty())
+                .then(|| multilingual.state()),
         }
     }
 
@@ -674,7 +678,7 @@ impl Installer {
             _ => {}
         }
         self.release_off_input(part);
-        if part == VoicePart::SpokenRepliesGpu {
+        if holds_its_files(part) {
             self.advance();
         }
         self.take()
@@ -864,7 +868,7 @@ impl Installer {
             .filter(|(part, entry)| {
                 entry.available
                     && matches!(entry.phase, Phase::Queued { .. })
-                    && (*part != VoicePart::SpokenRepliesGpu || entry.models.is_empty())
+                    && (!holds_its_files(*part) || entry.models.is_empty())
             })
             .min_by_key(|(_, entry)| entry.token);
         if let Some((part, entry)) = next
@@ -920,12 +924,21 @@ impl Installer {
     }
 }
 
+/// Whether `part`'s worker keeps its model files held until it has exited, so a fetch waits for it.
+fn holds_its_files(part: VoicePart) -> bool {
+    matches!(
+        part,
+        VoicePart::SpokenRepliesGpu | VoicePart::SpokenRepliesMultilingual
+    )
+}
+
 /// A part's place in `VoicePart::ALL`.
 pub(crate) fn index(part: VoicePart) -> usize {
     match part {
         VoicePart::SpeechInput => 0,
         VoicePart::SpokenReplies => 1,
         VoicePart::SpokenRepliesGpu => 2,
+        VoicePart::SpokenRepliesMultilingual => 3,
     }
 }
 

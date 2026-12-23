@@ -16,6 +16,7 @@ use nsh_core::{
     ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size,
 };
 
+use super::super::away::tests::PLACED as HIS;
 use super::super::tests::{PULL, Peek, open as peek};
 use super::*;
 use crate::platform::app::app_capabilities;
@@ -434,6 +435,38 @@ fn the_sheet_goes_as_he_lands_on_a_window() {
     };
     held.step(PullInput::Landed(Perched { revision: 1, body }), 2);
     assert_eq!(held.desktop.open("kumo-puffs"), 0);
+}
+
+/// Off a seat his own window is down at that app's level, and only his first pose in the hand puts
+/// it above every window. Mutations: send no pose for the lift; place the sheet as it opens; leave
+/// it open while he sits.
+#[test]
+fn a_lift_off_his_seat_moves_his_window_before_the_sheet_goes_behind_it() {
+    const SEAT: Perched = Perched {
+        revision: 1,
+        body: Body {
+            floor: [700.0, 300.0],
+            width: 32.0,
+        },
+    };
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.desktop.shown("kumo", 400.0);
+    held.sheet_shown();
+    held.carry(300);
+    held.step(PullInput::Landed(SEAT), 90);
+    assert_eq!(held.desktop.open("kumo-puffs"), 0, "seated");
+    PLACED.take();
+    HIS.take();
+
+    held.tell
+        .try_send(|pulls, at| assert!(pulls.grab(8, Origin::App(SEAT), [700, 290], at)))
+        .expect("pumped");
+    held.desktop.run(2);
+    assert_eq!(held.desktop.open("kumo-puffs"), 1);
+    assert!(!HIS.with_borrow(Vec::is_empty), "his window was told");
+    assert!(PLACED.with_borrow(Vec::is_empty), "and the sheet was not");
+    held.sheet_shown();
+    assert_eq!(PLACED.take(), [[-200, -100, 1840, 1100]]);
 }
 
 /// Mutation: let the puffs fade on a sheet sized while the dock had another scale.

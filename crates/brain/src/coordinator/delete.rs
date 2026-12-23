@@ -143,7 +143,8 @@ impl Coordinator {
             return;
         }
         if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
-            self.turn(turn, thread, (text, audience), effects);
+            let words = super::Words::Typed(text);
+            self.turn(turn, thread, (words, audience), effects);
         } else {
             let refused = ControlToShell::TurnRefused {
                 turn,
@@ -429,7 +430,7 @@ impl Coordinator {
         }
         self.expose(thread, &mut effects);
         self.fence_mcp(&mut effects);
-        self.provider_sources_changed(&mut effects);
+        self.drawing_sources_changed(&mut effects);
         effects.push(Effect::RetirePreviews {
             thread: Some(thread),
         });

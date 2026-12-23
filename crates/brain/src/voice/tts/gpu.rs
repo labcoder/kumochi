@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,13 @@ use crate::voice_gpu::{DEADLINES, End, Speech, Spoken, text};
 /// a fresh worker's first Speak on the RTX 3090 took 103 ms and its second 52 ms [measured].
 const FIRST_PCM_LIMIT: Duration = Duration::from_secs(3);
 
+/// How much audio a reply's first sentence needs before any of it plays, made at least as fast as it
+/// plays: so much in at most as long, or the CPU speaks the reply. On an RTX 3090 a free card took
+/// about 0.1 s and a full one 2.6 s or more [worked out from first PCM, total time and an even pace].
+// shortcut: it judges only the start, so a card that fills up mid-reply can still leave gaps; time
+// later sentences too, once a reply can change voice after it was heard.
+pub(crate) const OPENING: Duration = Duration::from_millis(400);
+
 pub(super) fn frames<'a>(
     voice: &'a Arc<Resident>,
     text: &'a str,
@@ -26,16 +34,35 @@ pub(super) fn frames<'a>(
     let mut active: Option<Speech> = None;
     // Whether the Speak running has words that made no sound yet.
     let mut silent = false;
+    // The opening's deadline and the samples it still lacks, until it's whole or the text ends.
+    let mut opening = speak.opening.map(|limit| {
+        (
+            until.min(Instant::now() + limit),
+            samples(voice.rate, OPENING),
+        )
+    });
+    let mut held = VecDeque::new();
     std::iter::from_fn(move || {
         loop {
+            if opening.is_none()
+                && let Some(frame) = held.pop_front()
+            {
+                return Some(Ok(frame));
+            }
             if active.is_none() {
-                let next = chunks.next()?;
-                let Ok(speech) = voice.speak(next.to_owned()) else {
+                let Some(next) = chunks.next() else {
+                    opening.take()?;
+                    continue;
+                };
+                let Ok(speech) = voice.speak(speak.language, next.to_owned()) else {
                     return Some(Err(TtsError::Synthesis));
                 };
                 active = Some(speech);
                 silent = next.contains(char::is_alphanumeric);
-                due = until.min(Instant::now() + FIRST_PCM_LIMIT);
+                due = opening.map_or_else(
+                    || until.min(Instant::now() + FIRST_PCM_LIMIT),
+                    |(due, _)| due,
+                );
             }
             let speech = active.as_mut().expect("the next chunk has a Speak");
             let next = runtime.block_on(async {
@@ -46,14 +73,29 @@ pub(super) fn frames<'a>(
                     next = tokio::time::timeout_at(due, speech.next()) => next.ok().flatten().unwrap_or(Err(crate::voice_gpu::GpuVoiceError::WorkerLost)),
                 })
             });
-            match next? {
+            let next = next?;
+            // `timeout_at` still takes a reply that was ready by the time it was polled, so what
+            // came after the opening's deadline is refused here.
+            if opening.is_some() && Instant::now() >= due {
+                return Some(Err(TtsError::Synthesis));
+            }
+            match next {
                 Ok(Spoken::Pcm(pcm)) => {
-                    due = until;
                     silent = false;
-                    return Some(Ok(pcm
-                        .into_iter()
-                        .map(|sample| f32::from(sample) / -f32::from(i16::MIN))
-                        .collect()));
+                    if let Some((_, lacking)) = &mut opening {
+                        *lacking = lacking.saturating_sub(pcm.len());
+                        if *lacking == 0 {
+                            opening = None;
+                        }
+                    }
+                    if opening.is_none() {
+                        due = until;
+                    }
+                    held.push_back(
+                        pcm.into_iter()
+                            .map(|sample| f32::from(sample) / -f32::from(i16::MIN))
+                            .collect(),
+                    );
                 }
                 Ok(Spoken::Done(end)) => {
                     if speech.low_memory() {
@@ -71,4 +113,9 @@ pub(super) fn frames<'a>(
             }
         }
     })
+}
+
+fn samples(rate: u32, length: Duration) -> usize {
+    let samples = u128::from(rate) * length.as_millis() / 1_000;
+    usize::try_from(samples).unwrap_or(usize::MAX)
 }

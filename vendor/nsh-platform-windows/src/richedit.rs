@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; a contrast theme's selection colors; what an edit replaced (docs/development/shell-nsh.md).
 //! A windowless RichEdit control: the text services of `msftedit.dll`
 //! (`ITextServices2`, the editor Office and Windows' own windowless text
 //! boxes are built on) behind a text host of ours (`ITextHost2`).
@@ -55,10 +55,14 @@ use windows::{
                 TXTBACK_TRANSPARENT, TXTBACKSTYLE, TXTBIT_CLIENTRECTCHANGE, TXTBIT_RICHTEXT,
                 TXTVIEW_ACTIVE,
             },
-            Input::Ime::{HIMC, ImmGetContext, ImmReleaseContext},
+            Input::{
+                Ime::{HIMC, ImmGetContext, ImmReleaseContext},
+                KeyboardAndMouse::{VK_BACK, VK_DELETE},
+            },
             WindowsAndMessaging::{
-                HCURSOR, KillTimer, SetTimer, WM_CHAR, WM_IME_CHAR, WM_IME_ENDCOMPOSITION,
-                WM_IME_STARTCOMPOSITION, WM_PASTE, WM_TIMER, WM_UNICHAR,
+                HCURSOR, KillTimer, SetTimer, WM_CHAR, WM_CLEAR, WM_CUT, WM_IME_CHAR,
+                WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_PASTE, WM_TIMER,
+                WM_UNICHAR,
             },
         },
     },
@@ -356,6 +360,68 @@ pub(crate) struct Notes {
     /// (`WM_CHAR`, `WM_UNICHAR`, `WM_IME_CHAR`, `WM_PASTE`, `EM_REPLACESEL`)
     /// since the last `take_notes()`, computed in O(1) from pre/post `EM_EXGETSEL`.
     pub(crate) inserted: Option<(u32, u32)>,
+    /// What the edit messages since the last `take_notes()` replaced (Modified for Kumochi).
+    pub(crate) typed: Option<Typed>,
+}
+
+/// What a run of edit messages replaced, as the selection saw it: typing, a paste, Backspace,
+/// Delete or a cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Typed {
+    /// The selection before the first message and the caret after the last, each message
+    /// starting at the caret the one before it left.
+    Run { start: u32, end: u32, caret: u32 },
+    /// Messages that didn't follow one another, or a change no edit message made (a
+    /// composition, undo, a drop, the app's write): no range is sure.
+    Apart,
+}
+
+impl Typed {
+    /// After an edit message that found the selection `before` and left it `after`.
+    fn after(run: Option<Self>, before: (u32, u32), after: (u32, u32)) -> Option<Self> {
+        if after.0 != after.1 {
+            // An edit leaves a caret: a message the field refused leaves the selection as it was.
+            return if before == after {
+                run
+            } else {
+                Some(Self::Apart)
+            };
+        }
+        match run {
+            None => Some(Self::Run {
+                start: before.0,
+                end: before.1,
+                caret: after.1,
+            }),
+            Some(Self::Run { start, end, caret }) if before == (caret, caret) => Some(Self::Run {
+                start,
+                end,
+                caret: after.1,
+            }),
+            Some(_) => Some(Self::Apart),
+        }
+    }
+
+    /// The range it replaced in a text of `before` UTF-16 units and how much it put there, the
+    /// text now having `after`; `None` when no range is sure or the numbers don't add up.
+    pub(crate) fn splice(self, before: u32, after: u32) -> Option<nsh_core::InputSplice> {
+        let Self::Run { start, end, caret } = self else {
+            return None;
+        };
+        let from = start.min(caret);
+        let inserted = caret - from;
+        // The text grew by what went in less what came out.
+        let out = i64::from(inserted) + i64::from(before) - i64::from(after);
+        let to = from.checked_add(u32::try_from(out).ok()?)?;
+        // The selection it began on is part of what came out. One taken to the end of the
+        // text counts the paragraph's end too, which isn't text.
+        let edits = to >= end.min(before) && to <= before && (to > from || inserted > 0);
+        edits.then_some(nsh_core::InputSplice {
+            start: from,
+            end: to,
+            inserted,
+        })
+    }
 }
 
 impl Notes {
@@ -404,6 +470,9 @@ struct Host {
     /// Set synchronously while an IMM32 composition message sequence
     /// (`WM_IME_STARTCOMPOSITION` .. `WM_IME_ENDCOMPOSITION`) is active.
     ime_composing: Cell<bool>,
+    /// An edit message whose range is noted is being sent: a change made meanwhile is its own
+    /// (Modified for Kumochi).
+    tracked: Cell<bool>,
     /// The services (not counted: they hold the host), for timers and the
     /// queries notifications make. Null once they are released.
     services: Cell<*mut c_void>,
@@ -503,6 +572,7 @@ impl Editor {
             en_composing: Cell::new(false),
             active_comp_start: Cell::new(None),
             ime_composing: Cell::new(false),
+            tracked: Cell::new(false),
             services: Cell::new(std::ptr::null_mut()),
             drawing: Cell::new(false),
             visual_dirty: Cell::new(true),
@@ -775,7 +845,11 @@ impl Editor {
             msg,
             WM_CHAR | WM_UNICHAR | WM_IME_CHAR | WM_PASTE | EM_REPLACESEL
         ) && !self.is_composing();
-        let before = track_insert.then(|| self.raw_selection());
+        let deletes = (matches!(msg, WM_CUT | WM_CLEAR)
+            || msg == WM_KEYDOWN && [VK_BACK.0, VK_DELETE.0].map(usize::from).contains(&wparam))
+            && !self.is_composing();
+        let before = (track_insert || deletes).then(|| self.raw_selection());
+        let outer = self.host().tracked.replace(before.is_some());
         let mut result = LRESULT(0);
         // SAFETY: the vtable's call with an out value; S_FALSE (not
         // handled) is a success the binding would hide.
@@ -788,23 +862,34 @@ impl Editor {
                 &mut result,
             )
         };
+        self.host().tracked.set(outer);
         if msg == WM_IME_ENDCOMPOSITION {
             self.host().ime_composing.set(false);
         }
-        if let Some((start, _)) = before
+        if let Some(before) = before
             && !self.is_composing()
         {
-            let (_, end) = self.raw_selection();
-            if end > start {
-                let mut notes = self.host().notes.get();
+            let after = self.raw_selection();
+            let (start, end) = (before.0, after.1);
+            let mut notes = self.host().notes.get();
+            if track_insert && end > start {
                 notes.inserted = Some(match notes.inserted {
                     Some((s, e)) => (s.min(start), e.max(end)),
                     None => (start, end),
                 });
-                self.host().notes.set(notes);
             }
+            notes.typed = Typed::after(notes.typed, before, after);
+            self.host().notes.set(notes);
         }
         (result, hr == S_OK)
+    }
+
+    /// The changes so far were the app's write or are reported: they say nothing of the next
+    /// edit.
+    pub(crate) fn forget_typed(&self) {
+        let mut notes = self.host().notes.get();
+        notes.typed = None;
+        self.host().notes.set(notes);
     }
 
     /// Takes the notifications since the last time.
@@ -1048,9 +1133,10 @@ impl Editor {
     }
 
     /// The farthest the text scrolls down (pixels): the last line at the
-    /// client rectangle's bottom. From the services' own scroll range, the
-    /// one `EM_SETSCROLLPOS` clamps to, so it holds at any display scale
-    /// (a measurement through the screen's DC fell short at HiDPI, #3200).
+    /// client rectangle's bottom. From the services' own scroll range, so it
+    /// holds at any display scale (a measurement through the screen's DC fell
+    /// short at HiDPI, #3200). `EM_SETSCROLLPOS` clamps only to the text's
+    /// height, which leaves the box empty.
     pub(crate) fn scroll_limit(&self) -> i32 {
         let (min, max, _, page) = self.vscroll();
         let page = if page > 0 {
@@ -1877,6 +1963,10 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
     match code {
         EN_CHANGE => {
             notes.changed = true;
+            if !host.tracked.get() {
+                // No edit message made this change, so none can say what the turn replaced.
+                notes.typed = Some(Typed::Apart);
+            }
             host.visual_dirty.set(true);
             host.text_empty.set(None);
         }
@@ -1947,6 +2037,8 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
             } else {
                 notes.composition_ended_unseen = true;
             }
+            // Committed or cancelled, the field can't tell: a composition says no range.
+            notes.typed = Some(Typed::Apart);
         }
         _ => return S_OK,
     }

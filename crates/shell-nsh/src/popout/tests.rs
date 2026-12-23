@@ -496,11 +496,10 @@ fn a_reused_popout_is_not_shown_from_a_parked_hosts_old_visible_state() {
 
 #[test]
 fn a_queued_window_restore_loses_authority_when_the_session_retires() {
-    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
     use kumochi_protocol::message::Incarnation;
     use kumochi_shell_core::link::Session;
 
-    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
     let session = Session::detached(3, Incarnation(1));
     let request = ShortcutRestore {
         lease: PairedLease(
@@ -585,11 +584,10 @@ impl<const REFUSED_SHORTCUT: bool> Component for BackgroundRestore<REFUSED_SHORT
 }
 
 fn refuse_shortcut(popout: &Popout) {
-    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
     use kumochi_protocol::message::Incarnation;
     use kumochi_shell_core::link::Session;
 
-    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
     let request = ShortcutRestore {
         lease: PairedLease(
             Lease {
@@ -973,12 +971,11 @@ impl Component for RefusedLandingThenRestore {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+        use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
         use kumochi_protocol::message::Incarnation;
         use kumochi_shell_core::link::Session;
         use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
 
-        let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
         let (natives, _reports) = async_channel::unbounded();
         let view = ViewState::new();
         let popout = Popout::new(
@@ -1067,12 +1064,11 @@ impl Component for SettingsLandingBecomesRow {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+        use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
         use kumochi_protocol::message::Incarnation;
         use kumochi_shell_core::link::Session;
         use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
 
-        let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
         let (natives, _reports) = async_channel::unbounded();
         let view = ViewState::new();
         let popout = Popout::new(

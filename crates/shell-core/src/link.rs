@@ -21,10 +21,10 @@ use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionOp, ConnectionsView, ControlToBrain,
     ControlToShell, DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView,
-    HoldStatus, Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase,
-    RunId, RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
-    TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
-    VoicePreviewState,
+    HoldStatus, Incarnation, IssueSession, LocalModelList, LocalServerView, LoopbackAddress,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelName, Narration, Phase, RunId, RunOrigin,
+    SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TaskCounts,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
@@ -44,6 +44,7 @@ mod erase;
 mod history;
 mod microphone;
 mod narrated;
+mod outgoing;
 pub mod output;
 pub mod policy;
 mod queued;
@@ -51,6 +52,8 @@ mod reader;
 
 pub use history::PageSend;
 pub use narrated::Wake as NarrationWake;
+pub use outgoing::Outgoing;
+use outgoing::turn_of;
 use reader::read_data;
 pub use reader::scene_naming;
 
@@ -161,6 +164,17 @@ pub enum LinkEvent {
         generation: u64,
         request: u32,
         result: Result<PreviewText, PreviewFailure>,
+    },
+    /// The model server saved on this computer and where it stands, or none.
+    LocalServer {
+        generation: u64,
+        saved: Option<LocalServerView>,
+    },
+    /// What the server at `address` lists, or why that wasn't read.
+    LocalModels {
+        generation: u64,
+        address: LoopbackAddress,
+        result: Result<LocalModelList, UserError>,
     },
     HistoryCleanupPending {
         generation: u64,
@@ -296,6 +310,12 @@ pub enum LinkEvent {
         /// Why, when the brain said: a repeat the store refused.
         reason: Option<UserError>,
     },
+    /// Whether the brain kept this run's turn, from the control pipe. One it never kept fails next.
+    TurnKept {
+        generation: u64,
+        run: RunId,
+        kept: bool,
+    },
     /// The brain changed a listed thread, from the control pipe.
     ThreadsChanged,
     /// The current pair's committed notice, not a run phase or a list read.
@@ -308,6 +328,12 @@ pub enum LinkEvent {
     TaskCounts {
         generation: u64,
         counts: TaskCounts,
+    },
+    /// The model on this computer now answers `run`, from connection `generation`'s control pipe.
+    MovedToLocal {
+        generation: u64,
+        run: RunId,
+        model: ModelName,
     },
     /// A run asked to move the typed input, from connection `generation`'s control pipe.
     Focus {
@@ -631,6 +657,8 @@ enum Attendance {
 /// What the data writer sends.
 enum DataOut {
     Submit(DataToBrain),
+    /// The name of the app a new task is linked to, then the turn that starts it.
+    Linked(Box<[DataToBrain; 2]>),
     /// An attached turn, until [`LinkHandle::send_attached`] takes a refused one back.
     Attached(Option<Box<attached::Attached>>),
     /// Credit is waiting in the connection's [`SessionIo`].
@@ -2160,9 +2188,14 @@ impl LinkHandle {
     /// # Errors
     /// [`SendDenied::Busy`] when the pair is up but closed to this input now; [`SendDenied::Offline`]
     /// when the session, its outbox or its pipe is gone.
-    pub fn send_data(&self, session: &Session, message: DataToBrain) -> Result<(), SendDenied> {
+    pub fn send_data(
+        &self,
+        session: &Session,
+        message: impl Into<Outgoing>,
+    ) -> Result<(), SendDenied> {
         use kumochi_protocol::constants::TYPED_SCREEN;
         use kumochi_protocol::message::ScreenChoice;
+        let Outgoing { message, app } = message.into();
         let mic = if let DataToBrain::MicPcm(packet) = &message {
             Some(packet.gesture)
         } else {
@@ -2175,31 +2208,27 @@ impl LinkHandle {
                 ..
             } => return Err(SendDenied::Busy),
             DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::None,
+                screen: ScreenChoice::Include { .. },
                 ..
-            }
-            | DataToBrain::ReplaceTask { turn, .. }
-            | DataToBrain::LocalText { turn, .. }
-            | DataToBrain::Repeat { turn, .. }
-            | DataToBrain::RepeatSentOn { turn, .. }
-            | DataToBrain::AskAbout { turn, .. } => Some(*turn),
+            } if session.io.queued => return Err(SendDenied::Busy),
             DataToBrain::TextSubmit {
-                turn,
                 screen: ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..),
                 ..
-            } if TYPED_SCREEN => Some(*turn),
-            DataToBrain::TextSubmit { .. } if session.io.queued => {
-                return Err(SendDenied::Busy);
+            } if !TYPED_SCREEN => {
+                if session.io.queued {
+                    return Err(SendDenied::Busy);
+                }
+                None
             }
-            _ => None,
+            message => turn_of(message),
         };
-        self.queue_data(
-            session,
-            &mut Some(DataOut::Submit(message)),
-            queued_turn,
-            mic,
-        )
+        let out = match app.zip(turn_of(&message)) {
+            Some((app, turn)) => {
+                DataOut::Linked(Box::new([DataToBrain::TaskApp { turn, app }, message]))
+            }
+            None => DataOut::Submit(message),
+        };
+        self.queue_data(session, &mut Some(out), queued_turn, mic)
     }
 
     /// Queues `submit` with the image it names, as [`Self::send_data`] queues a typed turn: one
@@ -2210,11 +2239,11 @@ impl LinkHandle {
     pub fn send_attached(
         &self,
         session: &Session,
-        submit: DataToBrain,
+        submit: impl Into<Outgoing>,
         image: Attachment,
     ) -> Result<(), (SendDenied, Attachment)> {
-        let attached =
-            attached::Attached::new(submit, image).map_err(|image| (SendDenied::Busy, image))?;
+        let attached = attached::Attached::new(submit.into(), image)
+            .map_err(|image| (SendDenied::Busy, image))?;
         let turn = attached.turn();
         let mut out = Some(DataOut::Attached(Some(Box::new(attached))));
         // Before it's queued, so no answer or account change can come between.
@@ -2254,20 +2283,11 @@ impl LinkHandle {
                 {
                     return Err(SendDenied::Offline);
                 }
-                let turn = matches!(
-                    &out,
-                    Some(
-                        DataOut::Attached(_)
-                            | DataOut::Submit(
-                                DataToBrain::TextSubmit { .. }
-                                    | DataToBrain::ReplaceTask { .. }
-                                    | DataToBrain::LocalText { .. }
-                                    | DataToBrain::Repeat { .. }
-                                    | DataToBrain::RepeatSentOn { .. }
-                                    | DataToBrain::AskAbout { .. }
-                            )
-                    )
-                );
+                let turn = match &out {
+                    Some(DataOut::Attached(_) | DataOut::Linked(_)) => true,
+                    Some(DataOut::Submit(message)) => turn_of(message).is_some(),
+                    Some(DataOut::Credit) | None => false,
+                };
                 if turn && outbox.submits.load(Ordering::SeqCst) == u32::MAX {
                     self.shared.lose(session.generation, &session.alive);
                     self.shared
@@ -2347,6 +2367,9 @@ impl LinkHandle {
         Some(match out {
             Some(DataOut::Submit(message)) => {
                 keep(std::mem::replace(message, DataToBrain::Credit { bytes: 0 }))
+            }
+            Some(DataOut::Linked(frames)) => {
+                frames.iter().try_for_each(|frame| keep(frame.clone()))
             }
             Some(DataOut::Attached(Some(attached))) => {
                 attached.frames(|message| keep(message.clone()))
@@ -3876,6 +3899,18 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
+            Ok(Some(ControlToShell::TurnKept { run, kept })) => {
+                if events
+                    .send_blocking(LinkEvent::TurnKept {
+                        generation,
+                        run,
+                        kept,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             Ok(Some(ControlToShell::ThreadsChanged)) => {
                 if events.send_blocking(LinkEvent::ThreadsChanged).is_err() {
                     return;
@@ -3934,6 +3969,18 @@ fn watch<const SCOPED: bool>(
                         key: ErrorKey::DrawingReplacementFailed,
                         thread,
                         run,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::MovedToLocal { run, model })) => {
+                if events
+                    .send_blocking(LinkEvent::MovedToLocal {
+                        generation,
+                        run,
+                        model,
                     })
                     .is_err()
                 {
@@ -4183,12 +4230,29 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            // This shell never begins a key check, so there is no attempt to answer, and Settings has
-            // no row for a local server yet.
+            Ok(Some(ControlToShell::LocalServer(saved))) => {
+                if events
+                    .send_blocking(LinkEvent::LocalServer { generation, saved })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::LocalModels { address, result })) => {
+                if events
+                    .send_blocking(LinkEvent::LocalModels {
+                        generation,
+                        address,
+                        result,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            // This shell never begins a key check, so there is no attempt to answer.
             Ok(Some(
-                ControlToShell::NoVisual { .. }
-                | ControlToShell::AnthropicKeyCheck { .. }
-                | ControlToShell::LocalServer(_),
+                ControlToShell::NoVisual { .. } | ControlToShell::AnthropicKeyCheck { .. },
             )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]
@@ -4391,6 +4455,8 @@ fn write_data<const SCOPED: bool>(
                         && (!credit.queued || (open() && shared.input_is(packet.gesture)))
                 })
             }
+            DataOut::Linked(frames) => (frames.iter())
+                .try_for_each(|frame| write_data_frame(&mut writer, frame, &mut encoded, || true)),
             DataOut::Attached(attached) => attached.iter().try_for_each(|attached| {
                 let mut image = attached::Guarded::for_frames();
                 attached.frames(|message| {
@@ -4403,10 +4469,10 @@ fn write_data<const SCOPED: bool>(
             }),
             DataOut::Credit => Ok(()),
         };
-        // The brain ends a pair that begins another upload over one left open, so nothing follows
-        // part of an attached turn.
-        if let (DataOut::Attached(_), Err(error)) = (&out, &submitted) {
-            tracing::warn!(%error, "an attached turn wasn't written whole");
+        // The brain ends a pair that begins another upload over one left open, and keeps an app's
+        // name for the next turn of its number, so nothing follows part of either turn.
+        if let (DataOut::Attached(_) | DataOut::Linked(_), Err(error)) = (&out, &submitted) {
+            tracing::warn!(%error, "an attached or linked turn wasn't written whole");
             return match error {
                 FrameError::Io(error) => reader::DataEnd::from_io(error),
                 _ => reader::DataEnd::Partial,

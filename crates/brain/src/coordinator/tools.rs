@@ -261,6 +261,35 @@ impl super::Run {
             Caller::Model { run, call }
         }
     }
+
+    fn take_round_calls(
+        &mut self,
+        compact_build: Option<super::BuildKey>,
+    ) -> Vec<(CallId, ToolOutput)> {
+        let mut worked = false;
+        std::mem::take(&mut self.tools.open)
+            .into_iter()
+            .filter_map(|open| {
+                let mut output = open.output?;
+                if let Some(key) = compact_build
+                    && open.name == ToolName::Draw
+                    && matches!(output, ToolOutput::Text(_))
+                    && let Some(draw) = self.draw_calls.iter().find(|draw| {
+                        draw.build == Some(key) && draw.key.call.as_ref() == open.call.as_str()
+                    })
+                {
+                    if worked && draw.compact_busy {
+                        output = ToolOutput::Text(
+                            "An earlier drawing call in this reply worked. This call did not draw anything."
+                                .into(),
+                        );
+                    }
+                    worked |= draw.clean;
+                }
+                Some((open.call, output))
+            })
+            .collect()
+    }
 }
 
 impl Coordinator {
@@ -284,14 +313,7 @@ impl Coordinator {
         if let Some(key) = key {
             super::reply_mood::closed(current, key, effects);
         }
-        if calling
-            && round >= rounds
-            && (!current.tools.draws_only()
-                || current
-                    .build
-                    .as_ref()
-                    .is_some_and(super::admission::Build::offers_small_draw))
-        {
+        if calling && round >= rounds && !current.tools.draws_only() {
             return self.fail(run, Failure::Budget, effects);
         }
         if !calling && current.tools.items.is_empty() {
@@ -365,14 +387,15 @@ impl Coordinator {
             return self.fail(run, Failure::Engine, effects);
         };
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
-        let small_draw = current
+        let compact_build = current
             .build
             .as_ref()
-            .is_some_and(super::admission::Build::offers_small_draw);
+            .filter(|build| build.offers_small_draw())
+            .map(super::admission::Build::key);
         let calling = current.tools.calling();
         // A clean draw-only round ends the run: its says were the closing words.
         let closes = calling
-            && !small_draw
+            && compact_build.is_none()
             && current
                 .tools
                 .open
@@ -403,10 +426,7 @@ impl Coordinator {
                             .ledger
                             .stopped(&current.model_caller(open.call.clone()).key()))
             });
-        let mut calls: Vec<_> = std::mem::take(&mut current.tools.open)
-            .into_iter()
-            .filter_map(|open| Some((open.call, open.output?)))
-            .collect();
+        let mut calls = current.take_round_calls(compact_build.filter(|_| !refused));
         let recipient = current.picture_recipient.as_ref();
         let picture_model = recipient.map(|to| to.model.clone());
         if connection.kind == ConnectionKind::AnthropicKey && picture_model.is_some() {
@@ -434,7 +454,7 @@ impl Coordinator {
             text,
             items: items
                 .into_iter()
-                .map(|(_, item)| match (screen, small_draw) {
+                .map(|(_, item)| match (screen, compact_build.is_some()) {
                     (true, true) => crate::drawing::stored_small_item(item),
                     (true, false) => crate::drawing::stored_item(item),
                     (false, _) => item,

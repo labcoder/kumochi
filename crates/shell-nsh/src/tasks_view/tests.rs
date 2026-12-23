@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use kumochi_protocol::message::AppName;
 use kumochi_protocol::message::{TaskCounts, ThreadId};
 use kumochi_shell_core::custody::{
     Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, Shown, Source,
@@ -417,6 +418,7 @@ fn a_later_projection_reads_each_cards_time_again() {
         text: "on".into(),
         count: 1,
         stamp: core.input_stamp(clock),
+        splice: None,
     };
     core.component_event(clock, EventKind::ChangeText, &edit);
     let changed = core.commit().expect("the later projection").items;
@@ -801,6 +803,7 @@ fn a_mounted_reply_reports_only_the_committed_phrase() {
         text: text.into(),
         count,
         stamp,
+        splice: None,
     };
     core.component_event(field, EventKind::ChangeText, &typed(1, "に"));
     core.component_event(field, EventKind::SubmitEditing, &typed(1, "に"));
@@ -863,6 +866,7 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
             text: words.into(),
             count: 1,
             stamp: core.input_stamp(field),
+            splice: None,
         };
         core.component_event(field, EventKind::ChangeText, &typed);
         core.component_event(field, EventKind::SubmitEditing, &typed);
@@ -872,6 +876,7 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         text: "21 to 25".into(),
         count: 1,
         stamp: core.input_stamp(field) - 1,
+        splice: None,
     };
     core.component_event(field, EventKind::SubmitEditing, &older);
     drop(core.commit());
@@ -990,6 +995,7 @@ fn a_reply_that_takes_its_slot_back_replaces_a_refused_late_edit() {
         text: "x".into(),
         count: 1,
         stamp: core.input_stamp(field),
+        splice: None,
     };
     core.component_event(field, EventKind::ChangeText, &late);
     let back = values(
@@ -1160,6 +1166,7 @@ fn editing_a_reply_closes_the_question_that_shows_and_only_that() {
             text: "21 to 26".into(),
             count: 1,
             stamp: core.input_stamp(reply_field(&items)),
+            splice: None,
         };
         core.component_event(reply_field(&items), EventKind::ChangeText, &typed);
         assert_eq!(CLOSED.take(), closed);
@@ -1233,6 +1240,7 @@ impl Component for Opening {
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
                 stopped: None,
+                app: None,
             },
             ..shown()
         });
@@ -1312,7 +1320,7 @@ fn next_open_the_task_and_a_card_other_than_needs_you_open_their_task() {
     );
 }
 
-/// Task 4's head, Done, beside a field whose edit drops the task to Earlier.
+/// Task 4's head, Done, beside a field whose edit drops the task to Earlier and links it to Notes.
 struct Headed;
 
 impl Component for Headed {
@@ -1327,6 +1335,7 @@ impl Component for Headed {
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
                 stopped: None,
+                app: None,
             },
             ..shown()
         });
@@ -1340,6 +1349,7 @@ impl Component for Headed {
                     title: "Clouds deck".into(),
                     group: Some(Group::Earlier),
                     stopped: None,
+                    app: Some(Box::new(AppName::new("Notes").expect("a name"))),
                 };
                 state.cards.set(earlier);
             }))
@@ -1358,6 +1368,8 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
     let mut items = core.commit().expect("the head mounted").items;
     let said = texts(&items);
     assert!(said.contains(&"\u{2713}".to_owned()) && said.contains(&"Done".to_owned()));
+    let linked = |said: &[String]| said.iter().any(|text| text.starts_with("Linked"));
+    assert!(!linked(&said), "a task linked to no app says nothing");
     let later = items
         .iter()
         .find_map(|item| match item {
@@ -1373,6 +1385,7 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
         text: "on".into(),
         count: 1,
         stamp: core.input_stamp(later),
+        splice: None,
     };
     core.component_event(later, EventKind::ChangeText, &edit);
     items.extend(core.commit().expect("the head redrawn").items);
@@ -1382,6 +1395,7 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
         !said.contains(&"\u{2713}".to_owned()),
         "Earlier has no mark"
     );
+    assert!(said.contains(&"Linked to Notes".to_owned()), "{said:?}");
 }
 
 #[test]
@@ -1426,6 +1440,7 @@ fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
         title: String::new(),
         group: None,
         stopped: None,
+        app: None,
     };
     assert_eq!(next(&needs_you(open(2))), Some(ThreadId(5)));
     assert_eq!(next(&needs_you(open(4))), Some(ThreadId(2)));
@@ -1460,6 +1475,7 @@ impl Component for StoppedOpen {
                     by: StoppedBy::Task("Trip to Lisbon".into()),
                     refused: REFUSED.get(),
                 }),
+                app: None,
             },
             ..shown()
         });
@@ -1627,6 +1643,7 @@ fn a_stopped_task_says_what_stopped_it_and_carries_on_once_into_the_box() {
         text: "on".into(),
         count: 1,
         stamp: core.input_stamp(labelled_input(&items, "pump")),
+        splice: None,
     };
     core.component_event(labelled_input(&items, "pump"), EventKind::ChangeText, &edit);
     let _ = core.commit();
@@ -1738,7 +1755,7 @@ mod detail {
                 tasks,
                 move || state.owns(writer).then_some(chat::Host::Panel(1)),
                 natives,
-                state.fence(),
+                state.presses(),
             );
             header.admitted.set(true);
             effect(move || {
@@ -1913,6 +1930,7 @@ mod detail {
             text: words.into(),
             count: 1,
             stamp: core.input_stamp(field),
+            splice: None,
         };
         core.input_changed(field, words, 1);
         assert!(core.component_event(field, EventKind::ChangeText, &typed));
@@ -2156,6 +2174,7 @@ mod detail {
             text: "task words".into(),
             count: 1,
             stamp: core.input_stamp(field),
+            splice: None,
         };
         core.input_changed(field, "task words", 1);
         assert!(core.component_event(field, EventKind::ChangeText, &edit));
@@ -2217,6 +2236,7 @@ mod detail {
             text: "task words".into(),
             count: 1,
             stamp: core.input_stamp(old),
+            splice: None,
         };
         assert!(core.component_event(old, EventKind::ChangeText, &edit));
         core.set_states(old, nsh_core::tailwind::state::FOCUSED);
@@ -2226,6 +2246,7 @@ mod detail {
             text: "task words, late".into(),
             count: 2,
             stamp: core.input_stamp(old),
+            splice: None,
         };
         // Queued behind the press in the same turn: its box left, so the edit is late words for
         // task 3 and the Enter sends nothing.
@@ -2247,6 +2268,7 @@ mod detail {
             text: "task words, late.".into(),
             count: 3,
             stamp: core.input_stamp(old),
+            splice: None,
         };
         core.input_changed(old, "task words, late.", 3);
         assert!(core.component_event(old, EventKind::ChangeText, &queued));
@@ -2277,6 +2299,7 @@ mod detail {
             text: "task words, later".into(),
             count: 4,
             stamp: core.input_stamp(old),
+            splice: None,
         };
         assert!(!core.component_event(old, EventKind::ChangeText, &later));
         assert!(!core.component_event(old, EventKind::SubmitEditing, &later));

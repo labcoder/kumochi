@@ -472,6 +472,7 @@ than growing the window with the text. The existing Settings content region owns
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
+| `[voice] spoken_language` | `en`, `es`, `fr` or `pt-BR`; Settings changes it from the next answer | `en` |
 | `[voice] hold_to_talk` | boolean | `true` |
 | `[voice] show_screen` | boolean | `true`, or `false` when `screen_holds` was refused |
 | `help_instructions` | free text, 1–2000 characters, several lines | absent (none) |
@@ -509,7 +510,8 @@ installed part, and an install adds its part to `installed` under epoch 0 once i
 Missing `hold_to_talk` uses the named on-by-default choice; a present value of the wrong type
 fails closed to off without rewriting the file. Its setter changes no other voice preference.
 
-`show_screen` is whether a hold may also show the model a picture of the screen, taken when the
+`show_screen` is whether a hold (never a typed message that asks for the screen, which carries its
+own consent) may also show the model a picture of the screen, taken when the
 hold is released. `SetShowScreen` saves it. A press the link can't take keeps the saved value and
 shows the row's unavailable line, which a new press replaces and a disconnect clears. It has
 its own key so that `screen_holds`, a choice about the window under the pointer, is never read
@@ -517,7 +519,8 @@ as consent to the whole screen. A file without `show_screen` reads as `DEFAULT_S
 with one exception: someone who refused the window's picture isn't switched to the whole screen
 unasked, so a `screen_holds` that is stored off, or isn't a boolean and so reads as off, makes a
 missing `show_screen` off too. A value of the wrong type reads as off, and so does a file that
-can't be read. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
+can't be read. Only a stored `false`, under either key, counts as the user's own Off, which leaves typed
+messages their offer; the others offer nothing. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
 `screen_holds` keeps its key, and no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
 off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
@@ -585,7 +588,9 @@ and `None` removes it. The address is a `LoopbackAddress`, so a message naming a
 port of zero, doesn't decode. Once the file is written the brain checks the saved server; a removed one
 is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `LocalOff` and nothing is
 written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
-again and writes nothing. No screen sends either yet.
+again and writes nothing. `ListLocalModels(address)` appends tag 26: it reads what the server at that
+address lists, to pick from, and writes nothing either ([engines](engines.md#the-local-servers-check)).
+The shell's side is [below](#the-model-server-on-this-computer); no screen uses it yet.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no
@@ -647,8 +652,8 @@ no shell is connected, and Quit and close write what's left before they end.
   budget. Its waits for ended runs and for the store each keep their own 2 s, so closing as a
   whole can take longer.
 - A change becomes the settings only once the file is replaced, so a failed write changes
-  neither memory nor disk. An unconfirmed one (macOS only) is taken with the screen off, and
-  every later change is refused until a restart. A leftover `config.toml.tmp` is never read; the next write overwrites
+  neither memory nor disk. An unconfirmed one (macOS only) is taken with the screen off, typed
+  messages included, and every later change is refused until a restart. A leftover `config.toml.tmp` is never read; the next write overwrites
   it.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
@@ -661,14 +666,14 @@ full-width strip beneath the model status.
 
 `shell-core::settings::Settings::voice_section` projects the saved choices and the current
 brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
-Speak answers aloud saves talk-back, and Free up memory when idle sets the speech-input unload
+Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
 policy. All three retain the ordered Settings answer, pending and refusal behavior.
 
 Hearing you and Talking back read their exact installed model-file sizes from the shared
 catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
 downloading. The view passes the offered intent to `Save::Voice`; install and retry use
 `InstallVoice` so the existing downloader can reuse verified files and resume a partial.
-Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+Cancel remains one **global** setup action; when several parts can offer it, the first row
 gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
 it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
 Neither waits on the shell thread, and the row never infers completion from a request answer.
@@ -678,6 +683,12 @@ host-reported loss of Internet suppresses install and retry but not inspecting p
 cancelling, loading installed speech input, or removing an installed part. If reachability
 is unknown, an explicit install can still try and report the brain's actual failure. The
 host can use OS reachability; it never probes a remote endpoint for this section.
+
+**Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
+present, so nowhere while [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) is switched
+off. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
+language.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
@@ -692,11 +703,47 @@ a failed check says access couldn't be checked. On the Mac, a permission macOS c
 macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
 where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
 Welcome's Check microphone needs a listed microphone and a system whose capture runs
-(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
+(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off
 the UI thread.
+
+## The model server on this computer
+
+`shell_core::settings::local` holds what Settings › Models says of the user's own model server. A view
+draws `Settings::local_section()` and sends each press as `Save::Local(LocalPress)`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Address: none saved
+    Address --> Looking: Find, a loopback address
+    Looking --> Address: nothing answered, with the reason
+    Looking --> Picking: the list arrived
+    Picking --> Saved: Pick
+    Saved --> Saved: Pick, Pictures, Check
+    Saved --> Address: Remove
+```
+
+- **Finding saves nothing.** `Find` sends `ListLocalModels`, and only `Pick` sends `SetLocalServer`.
+- **A list counts only for the address it was read at.** One that arrives after the user typed another
+  address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
+  it sends that list, and from then on never sends an older one. So a list that arrives while a
+  request is unanswered is an older request's, even at the same address, and is dropped.
+- **Only a listed model is picked,** at the address its row was read at, and never one that runs on
+  Ollama's servers.
+- **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
+  that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **One read of an address at a time.** A list read has its own place in the queue of settings
+  answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
+  server and model the user saw, so it's dropped once another is saved. The yes is refused while the
+  list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
+  so with no list a yes can still be given; the brain then sends no pictures.
+- **The saved model always has a row,** even when its server is away or no longer lists it.
+- A dropped connection forgets the server and its list but keeps the typed address.
+- `Debug` prints no address, id or name, since an id can be a path with the user's name in it.
+  `LocalModelId::shown` gives the name to show: the id, or a path's file name.
 
 ## NativeShell appearance
 

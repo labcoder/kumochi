@@ -94,6 +94,13 @@ impl Ready {
         self.trusted_draw
     }
 
+    /// Whether `choice`'s model is one this kind lists. The dev fixture answers any.
+    pub(super) fn lists(&self, choice: Option<&ModelChoice>) -> bool {
+        self.trusted()
+            || choice
+                .is_some_and(|choice| self.models.iter().any(|model| model.slug == choice.model))
+    }
+
     #[cfg(not(any(test, debug_assertions, feature = "gate-fixture")))]
     #[expect(clippy::unused_self, reason = "a release build never trusts a draw")]
     fn trusted(&self) -> bool {
@@ -209,13 +216,15 @@ impl Arrived {
     /// The context size of the local server it arrived under; none while that isn't known yet.
     pub(crate) fn window(&self) -> Option<Window> {
         let local = self.2.as_ref();
-        local.map_or(Some(Window::of(None)), |local| local.window)
+        local.map_or(Some(Window::of(None)), |local| {
+            Some(local.served.as_ref()?.window)
+        })
     }
 
-    /// Takes what the server it arrived under said its context size is, if it said.
-    pub(super) fn sized(&mut self, size: Option<u32>) {
+    /// Takes what the server it arrived under said of its model.
+    pub(super) fn serve(&mut self, served: super::Served) {
         if let Some(local) = &mut self.2 {
-            local.window = Some(Window::of(size));
+            local.served = Some(served);
         }
     }
 
@@ -806,9 +815,7 @@ impl Coordinator {
         let Availability::Ready(ready) = self.availability_of(kind) else {
             return Some(sign_in_needed());
         };
-        let listed = choice
-            .is_some_and(|choice| ready.models.iter().any(|model| model.slug == choice.model));
-        (!listed && !ready.trusted()).then(model_unavailable)
+        (!ready.lists(choice)).then(model_unavailable)
     }
 
     pub(super) fn resolve_chatgpt_effort(

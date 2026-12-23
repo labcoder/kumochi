@@ -631,6 +631,7 @@ fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
         kind: PageEventKind::NoVisual { scene },
         text: String::new(),
         cut: false,
+        written: false,
     };
     let replies: Vec<DataToShell> = {
         let mut m = shell.chat.0.borrow_mut();
@@ -655,6 +656,7 @@ fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
                             choice: None,
                             task: None,
                             last_line: String::new(),
+                            app: None,
                         }],
                         next: None,
                     },

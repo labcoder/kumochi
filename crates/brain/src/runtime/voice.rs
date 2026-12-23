@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use kumochi_protocol::message::{
-    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SttUnload, VoicePreviewAction, VoiceView,
+    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SpokenLanguage, SttUnload,
+    VoicePreviewAction, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -26,6 +27,7 @@ use crate::voice::installer::Durable;
 use crate::voice::installer::{self, Effect, Folder, Installer, RemoveAnswer};
 use crate::voice::pump::Pump;
 use crate::voice::stt::SttHandle;
+use crate::voice::supertonic::{self, Supertonic};
 use crate::voice::tts::TtsHandle;
 
 #[cfg(all(test, windows))]
@@ -36,6 +38,7 @@ pub(crate) struct Voice {
     models: PathBuf,
     stt: Option<SttHandle>,
     gpu: Option<Gpu>,
+    supertonic: Option<Supertonic>,
     /// Each part's reports, in `VoicePart::ALL` order.
     reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
     fetcher: Arc<dyn Fetch>,
@@ -44,7 +47,7 @@ pub(crate) struct Voice {
     /// Each part's delete in flight, in `VoicePart::ALL` order.
     deletes: [Option<Deleting>; VoicePart::COUNT],
     /// What the coordinator was last told about spoken replies.
-    spoken: bool,
+    spoken: Option<SpokenLanguage>,
     pub(super) deferred_talk_back: bool,
 }
 
@@ -57,6 +60,15 @@ impl std::fmt::Debug for Voice {
             .finish_non_exhaustive()
     }
 }
+
+/// The voices' handles, each `None` if it didn't start: speech input, Phonon with the thread that
+/// speaks for every voice, the GPU voice and Supertonic.
+pub(crate) type Handles = (
+    Option<SttHandle>,
+    Option<TtsHandle>,
+    Option<Gpu>,
+    Option<Supertonic>,
+);
 
 #[derive(Debug)]
 struct Fetching {
@@ -122,6 +134,16 @@ impl Voice {
         self.gpu
             .as_ref()
             .filter(|_| self.installer.ready(VoicePart::SpokenRepliesGpu))?
+            .voice()
+            .ready()
+    }
+
+    /// The voice for what Phonon can't speak, once its install is recorded, not only loaded.
+    pub(super) fn supertonic_ready(&self) -> Option<Arc<supertonic::Resident>> {
+        self.supertonic
+            .as_ref()
+            .filter(|_| self.installer.ready(VoicePart::SpokenRepliesMultilingual))?
+            .voice()
             .ready()
     }
 
@@ -330,7 +352,7 @@ impl Brain {
         &mut self,
         models: PathBuf,
         stuck: &[(VoicePart, Folder)],
-        (stt, tts, gpu): (Option<SttHandle>, Option<TtsHandle>, Option<Gpu>),
+        (stt, tts, gpu, supertonic): Handles,
         reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
         fetcher: Arc<dyn Fetch>,
     ) {
@@ -349,7 +371,12 @@ impl Brain {
         let (installer, effects) = Installer::start(
             durable,
             whole,
-            [stt.is_some(), tts.is_some(), gpu.is_some() && tts.is_some()],
+            [
+                stt.is_some(),
+                tts.is_some(),
+                gpu.is_some() && tts.is_some(),
+                supertonic.is_some() && tts.is_some(),
+            ],
             stuck,
             self.config.view().hold_to_talk,
         );
@@ -359,11 +386,12 @@ impl Brain {
             models,
             stt,
             gpu,
+            supertonic,
             reports,
             fetcher,
             fetch: None,
             deletes: std::array::from_fn(|_| None),
-            spoken: false,
+            spoken: None,
             deferred_talk_back: false,
         });
         self.run(effects);
@@ -419,6 +447,11 @@ impl Brain {
                                 gpu.load(dir, ask);
                             }
                         }
+                        VoicePart::SpokenRepliesMultilingual => {
+                            if let Some(supertonic) = &voice.supertonic {
+                                supertonic.load(dir, ask);
+                            }
+                        }
                     }
                 }
                 Effect::Unload { part, ask } => match part {
@@ -435,6 +468,11 @@ impl Brain {
                     VoicePart::SpokenRepliesGpu => {
                         if let Some(gpu) = &voice.gpu {
                             gpu.unload(ask);
+                        }
+                    }
+                    VoicePart::SpokenRepliesMultilingual => {
+                        if let Some(supertonic) = &voice.supertonic {
+                            supertonic.unload(ask);
                         }
                     }
                 },
@@ -622,12 +660,14 @@ impl Brain {
                 SttUnload::Kept
             });
         }
-        let loaded = voice.installer.ready(VoicePart::SpokenReplies)
+        let language = self.config.view().spoken_language;
+        let loaded = voice.installer.ready(VoicePart::speaking(language))
             && self.config.view().talk_back
             && !voice.deferred_talk_back;
-        if loaded != voice.spoken {
-            voice.spoken = loaded;
-            self.offline(Input::SpokenReplies { loaded });
+        let language = loaded.then_some(language);
+        if language != voice.spoken {
+            voice.spoken = language;
+            self.offline(Input::SpokenReplies { language });
         }
     }
 
@@ -648,16 +688,25 @@ impl Brain {
         self.apply(effects, Some(link))
     }
 
-    fn preview_sentence(&self) -> Option<String> {
+    /// The sample in the saved language, once the voice that speaks it is ready.
+    pub(super) fn preview_sentence(&self) -> Option<(String, SpokenLanguage)> {
+        let language = self.config.view().spoken_language;
+        let part = VoicePart::speaking(language);
         if self.pump.is_none()
             || !self
                 .voice
                 .as_ref()
-                .is_some_and(|voice| voice.installer.ready(VoicePart::SpokenReplies))
+                .is_some_and(|voice| voice.installer.ready(part))
         {
             return None;
         }
-        crate::context::localized_line("voice-preview", None)
+        let line = match language {
+            SpokenLanguage::English => "voice-preview",
+            SpokenLanguage::Spanish => "voice-preview-spanish",
+            SpokenLanguage::French => "voice-preview-french",
+            SpokenLanguage::BrazilianPortuguese => "voice-preview-portuguese",
+        };
+        Some((crate::context::localized_line(line, None)?, language))
     }
 
     /// A connection's voice view, after the reports that came while no shell was connected, then

@@ -301,7 +301,8 @@ and are `Interrupted` after.
   Its [supervisor](screen.md) owns its pipes, deadlines and respawns. It waits up to 2 s for a lost
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.
 - **The speech worker** sits there too, under the same supervisor. It's the only process that
-  loads sherpa-onnx (see [voice.md](voice.md), "The speech worker").
+  loads sherpa-onnx (see [voice.md](voice.md), "The speech worker"). A second one, for Supertonic's
+  voice, is dormant; it would run in a one-process job of its own nested in the brain job.
 - **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. Nothing
   starts it yet. A kind can set a process limit, and this one's is 1: the supervisor starts it in
   its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can
@@ -471,11 +472,13 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
 - Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.
 - One worker runs at a time in the whole shell. Its slot is taken before the start and freed only
   once the process has exited, even after the call has returned; until then a drawing is `Busy`.
-- One 2 s deadline covers the start, the request, the reply and the exit. A picture counts only
+- One 2 s deadline covers the start, the request, the reply and the exit. Chat draws once more after
+  a `TimedOut`, with a new deadline, since a first start can be slow. A picture counts only
   when the worker then exited by itself, with success. A worker that has replied whole and
-  lingers gives `TimedOut`, never its picture. The deadline bounds what counts, not when the call
-  returns: a start the OS holds up can run past it, and ending the worker can take up to 5 s more.
-  Never call it on a thread that can't wait that long.
+  lingers gives `TimedOut`, never its picture, but its refusal stands, and so does a start's own
+  failure however late. The deadline bounds what counts, not when the call returns: a start the OS
+  holds up can run past it, and ending the worker can take up to 5 s more. Never call it on a
+  thread that can't wait that long.
 - If ending the job fails, or it isn't empty after those 5 s, the shell closes the job's only
   handle instead, so Windows ends the worker and its pipes let go. A worker that survived even that
   would keep the calling thread waiting and the slot taken.

@@ -1,4 +1,4 @@
-// Modified for Kumochi: revocable, single-consumer file selection.
+// Modified for Kumochi: revocable, single-consumer file selection; unclaimed focus.
 //! What components that run once read of the surface and ask of the
 //! platform, as free functions (TS: `nsh`'s accessors and modules).
 //!
@@ -705,6 +705,13 @@ pub fn dialog(dialog: AlertDialogRequest) -> DialogAnswer {
     answer
 }
 
+/// Run the last fallback once if this commit removed focus and nothing else took it.
+/// The callback must check that its destination still lives.
+#[doc(hidden)]
+pub fn if_focus_unclaimed(f: impl FnOnce() + 'static) {
+    executor().focus_fallback.set(Some(Box::new(f)));
+}
+
 /// Unfocuses the focused input, hiding the software keyboard.
 pub fn dismiss_keyboard() {
     act(Action::Command(crate::ROOT_ID, Command::Blur));
@@ -1046,9 +1053,13 @@ impl Future for OwnedPath {
     }
 }
 
-/// Request one file from the live window captured by `current_window` during render.
-/// Ordinary file-dialog support does not opt a platform into this operation.
-pub fn pick_path_for(window: &super::desktop::WindowRef) -> OwnedPath {
+/// Request one file, with `dialog`'s title and file types, from the live window captured by
+/// `current_window` during render. Ordinary file-dialog support does not opt a platform into this
+/// operation.
+pub fn pick_path_for(
+    window: &super::desktop::WindowRef,
+    dialog: crate::file_dialog::OpenDialog,
+) -> OwnedPath {
     let control = PickControl::new();
     let (wake, slot) = Answer::new();
     let Some((node, picks)) = window.pick_origin() else {
@@ -1069,7 +1080,7 @@ pub fn pick_path_for(window: &super::desktop::WindowRef) -> OwnedPath {
         origin: Some(origin.clone()),
     };
     act(Action::FileRequest(
-        FileRequest::OwnedOpen(PickTicket::new(node, control.clone())),
+        FileRequest::OwnedOpen(PickTicket::new(node, dialog, control.clone())),
         FileAnswer::Owned(origin, control, slot),
     ));
     pick

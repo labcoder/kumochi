@@ -1,8 +1,8 @@
 //! What the core loop asks of the store thread, and the answer a failed write gets.
 
 use kumochi_protocol::message::{
-    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId,
-    ScreenRecipient, Step, ThreadId, ThreadTitle, UserError, WorkingTask,
+    AppName, Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId,
+    SceneId, ScreenRecipient, Step, ThreadId, ThreadTitle, UserError, WorkingTask,
 };
 
 use std::{fmt, ops::Deref};
@@ -313,8 +313,28 @@ pub struct LocalArrival {
     /// The turn's screen was taken for this server's model, which takes pictures, so a turn for
     /// it may keep it.
     pub(crate) screen: bool,
-    /// Its model's context size; none until a run asks for one its list didn't give.
-    pub(crate) window: Option<crate::context::window::Window>,
+    /// What it said of the model; none until the run has asked it.
+    pub(crate) served: Option<Served>,
+}
+
+/// What a local server said of its model before a run sent it anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Served {
+    /// The name every request of the run asks for the model by.
+    pub(crate) name: kumochi_protocol::message::LocalModelId,
+    /// The model's context size.
+    pub(crate) window: crate::context::window::Window,
+}
+
+#[cfg(test)]
+impl Served {
+    /// A server that isn't Ollama, with room for everything.
+    pub(crate) fn plain(model: &str) -> Self {
+        Self {
+            name: kumochi_protocol::message::LocalModelId::new(model).expect("id"),
+            window: crate::context::window::Window::of(Some(32_768)),
+        }
+    }
 }
 
 impl LocalArrival {
@@ -396,10 +416,14 @@ pub enum StoreOp {
         thread: ThreadId,
         /// The new thread's title, or `None` for an existing thread.
         title: Option<Content>,
+        /// The app the new task is linked to.
+        app: Option<AppName>,
         /// The run.
         run: RunId,
         /// The user's text.
         text: Content,
+        /// The person typed or spoke `text`; false for words Kumochi composed.
+        written: bool,
         /// What a screen hold carried into the turn; `None` for every other turn.
         screen: Option<HeldScreen>,
         /// What a thread with no choice of its own follows; the runtime fills it in as the write
@@ -480,7 +504,8 @@ pub enum StoreOp {
         revealed: Vec<u32>,
     },
     /// Kumo's note that a turn in `thread` stopped `task`'s working run, after that run's
-    /// outcome: nothing is written unless the run is stored ended `replaced`.
+    /// outcome: nothing is written unless the run is stored ended `replaced`. `LineNoted` answers
+    /// once it's stored.
     NoteTaskStopped {
         /// The thread the turn was sent in.
         thread: ThreadId,

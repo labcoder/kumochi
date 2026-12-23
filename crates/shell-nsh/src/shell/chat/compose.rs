@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
+    AppName, ControlToBrain, ErrorKey, GestureId, RunId, RunOrigin, UserError, WorkingTask,
 };
 use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
@@ -14,18 +14,18 @@ use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{Runs, TaskReplacement};
+use kumochi_shell_core::runs::TaskReplacement;
 use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
-use super::attach::{AttachInput, ImageShown, Seen};
+use super::attach::{AttachInput, Chip, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
-use super::screen_send::ScreenSend;
+use super::screen_send::{ScreenInput, ScreenSend, ScreenShown};
 use super::{Chat, Visit};
 
 /// What the box asks of the pump.
@@ -37,24 +37,12 @@ pub(crate) enum Input {
     Stop(StopFor),
     /// The model chip and its picker.
     Pick(PickInput),
-    /// The screen check ticked or unticked.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the view ticks it once typed screen is offered (OSC-1105 E)"
-        )
-    )]
-    ScreenCheck(bool),
+    /// The screen button and its chip.
+    Screen(ScreenInput),
     /// The picture button and the image's chip.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the view presses it once the box draws the button (OSC-857)"
-        )
-    )]
     Attach(AttachInput),
+    /// The remove button of the app the new task in that draft is linked to.
+    Unlink(SlotKey),
     /// A box mounted as an input custody editor.
     Box(BoxInput),
 }
@@ -65,8 +53,9 @@ impl fmt::Debug for Input {
             Self::Edited => f.write_str("Edited"),
             Self::Stop(stop) => f.debug_tuple("Stop").field(stop).finish(),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
-            Self::ScreenCheck(on) => f.debug_tuple("ScreenCheck").field(on).finish(),
+            Self::Screen(input) => f.debug_tuple("Screen").field(input).finish(),
             Self::Attach(input) => f.debug_tuple("Attach").field(input).finish(),
+            Self::Unlink(slot) => f.debug_tuple("Unlink").field(slot).finish(),
             Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
         }
     }
@@ -126,6 +115,10 @@ pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl F
 
 /// What the box shows from the pump's state.
 #[derive(Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own that the box reads alone"
+)]
 pub(crate) struct Composer {
     /// A pair is open, so Send can be pressed.
     pub(crate) online: bool,
@@ -145,11 +138,17 @@ pub(crate) struct Composer {
     pub(crate) held: Option<Why>,
     /// The brain's reason for turning that item down.
     pub(crate) held_for: Option<ErrorKey>,
+    /// A hold's picture was lost with words of that item.
+    pub(crate) held_pictured: bool,
     /// What to say of that slot's draft while it is words that came back, untouched.
     pub(crate) given_back: Option<Said>,
     pub(crate) drawing_notice: Option<Text>,
     /// That slot's image and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
+    /// The app that slot's new task is linked to.
+    pub(crate) app: Option<AppName>,
+    /// The screen button and its chip; none where no typed message can include the screen.
+    pub(crate) screen: Option<ScreenShown>,
 }
 
 /// A line beside the box: the shell's own, or the brain's reason in the words of its error.
@@ -157,6 +156,8 @@ pub(crate) struct Composer {
 pub(crate) enum Said {
     Text(Text),
     Error(ErrorKey),
+    /// The same of a hold's words, whose picture wasn't kept.
+    ErrorPictured(ErrorKey),
 }
 
 impl From<Text> for Said {
@@ -170,8 +171,14 @@ impl Said {
         match self {
             Self::Text(text) => strings.get(text),
             Self::Error(key) => strings.error(&key.into()),
+            Self::ErrorPictured(key) => and_picture(strings, &strings.error(&key.into())),
         }
     }
+}
+
+/// `said` of a hold's words, then that its picture wasn't kept.
+pub(crate) fn and_picture(strings: &Strings, said: &str) -> String {
+    format!("{said} {}", strings.get(Text::PictureNotKept))
 }
 
 /// `text` about words that are kept, then the brain's reason for turning them down.
@@ -193,20 +200,36 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
-    /// The image this shows, as a press made on it carries it.
+    /// The image and the included screen this shows, as a press made on them carries them.
     pub(crate) fn seen(&self) -> Seen {
-        self.image.as_ref().map_or_default(ImageShown::seen)
+        Seen {
+            screen: (self.screen.as_ref()).and_then(|screen| screen.included),
+            ..self.image.as_ref().map_or_default(ImageShown::seen)
+        }
     }
 
-    /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
+    /// Stop while this chat's turn works; otherwise the keys until the box holds words or an image,
+    /// then Send.
     pub(crate) fn trailing(&self, draft: &str) -> Trailing {
         if self.working {
             Trailing::Stop
-        } else if draft.trim().is_empty() {
+        } else if draft.trim().is_empty() && !self.holds_image() {
             Trailing::Keys
         } else {
             Trailing::Send
         }
+    }
+
+    fn holds_image(&self) -> bool {
+        self.image
+            .as_ref()
+            .is_some_and(|image| image.chip.is_some())
+    }
+
+    /// Whether an image is there, or nearly, for words that aren't.
+    pub(crate) fn awaits_words(&self) -> bool {
+        let chip = self.image.as_ref().and_then(|image| image.chip.as_ref());
+        matches!(chip, Some((_, Chip::Preparing | Chip::Ready(_))))
     }
 }
 
@@ -241,9 +264,12 @@ impl fmt::Debug for Composer {
             .field("slot", &self.slot)
             .field("held", &self.held)
             .field("held_for", &self.held_for)
+            .field("held_pictured", &self.held_pictured)
             .field("given_back", &self.given_back)
             .field("drawing_notice", &self.drawing_notice)
             .field("image", &self.image)
+            .field("app", &self.app)
+            .field("screen", &self.screen)
             .finish()
     }
 }
@@ -300,12 +326,20 @@ pub(super) struct Compose {
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
+    /// The conversation whose message the check was last ticked for.
+    pub(super) screen_at: Option<SlotKey>,
+    /// Conversations whose message lost its check, each until its own box ticks, unticks or sends:
+    /// the check can go while no box shows, and the person hears it once back there.
+    pub(super) screen_gone: Vec<SlotKey>,
+    /// Tests offer typed messages the screen; production reads `TYPED_SCREEN`.
+    #[cfg(test)]
+    pub(super) typed_screen: bool,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
     /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
     pub(super) pictured: Option<(u64, u32, custody::EditorId)>,
     /// What the box was last told, while a visit shows it.
-    shown: Option<Composer>,
+    pub(super) shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
     pub(super) picker: Option<(ChipTarget, Picker)>,
 }
@@ -314,6 +348,11 @@ impl Compose {
     /// No question or cover stands, so a new send may be decided.
     pub(super) fn free(&self) -> bool {
         self.asking.is_none() && self.covering.is_none()
+    }
+
+    /// The check a message includes the screen under: ticked, or its send's own while that covers.
+    pub(super) fn included(&self) -> Option<ScreenCheck> {
+        (self.screen).or_else(|| self.covering.as_ref().map(ScreenSend::check))
     }
 }
 
@@ -376,8 +415,9 @@ impl Shell {
                 }
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
-            Input::ScreenCheck(on) => self.tick_screen(on),
+            Input::Screen(input) => self.screen_input(input),
             Input::Attach(input) => self.attach_input(input),
+            Input::Unlink(slot) => self.chat.0.borrow_mut().unlink(slot),
             Input::Stop(_) | Input::Box(_) => {}
         }
     }
@@ -588,8 +628,8 @@ impl Shell {
                 .open_session()
                 .is_some_and(|s| s.generation() == generation) =>
             {
-                let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
                 let mut m = self.chat.0.borrow_mut();
+                let heard = (m.runs).heard(generation, run, thread, phase, error.as_ref(), origin);
                 m.box_heard(heard, error.as_ref().map(UserError::key));
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);
@@ -668,6 +708,7 @@ impl Shell {
             escape::Escape::Dismiss
         );
         let target = self.chip_settle();
+        let offered = self.screen_offered();
         let mut m = self.chat.0.borrow_mut();
         let boxed = m.follow_box();
         let backing = self.attach_now(&m);
@@ -692,11 +733,14 @@ impl Shell {
                 self.drawing_notice(thread)
             });
         let image = slot.and_then(|slot| m.image_shown(slot, &backing));
+        let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
+        let screen = slot.and_then(|_| m.screen_shown(offered));
         let drafts = &m.compose.boxes;
-        let (slot, held, held_for, given_back) = (
+        let (slot, held, held_for, held_pictured, given_back) = (
             slot.map(|slot| (slot, drafts.custody.pane())),
             slot.and_then(|slot| drafts.custody.held(slot)),
             slot.and_then(|slot| drafts.custody.held_for(slot)),
+            slot.is_some_and(|slot| drafts.custody.held_pictured(slot)),
             slot.and_then(|slot| drafts.given_back(slot)),
         );
         // Another task's run asks before it stops, so Send stays for it.
@@ -722,9 +766,12 @@ impl Shell {
             slot,
             held,
             held_for,
+            held_pictured,
             given_back,
             drawing_notice,
             image,
+            app,
+            screen,
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.
@@ -788,6 +835,11 @@ impl Shell {
     pub(crate) fn attached_for_tests(&self, slot: SlotKey) -> attach::Press {
         let m = self.chat.0.borrow();
         m.compose.attached.press(slot, &self.attach_now(&m))
+    }
+
+    /// Whether `slot`'s next words would go linked to an app.
+    pub(crate) fn links_for_tests(&self, slot: SlotKey) -> bool {
+        self.chat.0.borrow().compose.boxes.app(slot).is_some()
     }
 
     /// Takes `slot`'s image off as its chip's button will.

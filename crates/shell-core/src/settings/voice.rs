@@ -1,5 +1,9 @@
-use kumochi_protocol::message::{ErrorKey, PartState, SttUnload, UserError, VoiceView};
-use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
+use kumochi_protocol::message::{
+    ErrorKey, PartState, SpokenLanguage, SttUnload, UserError, VoiceView,
+};
+use kumochi_protocol::voice::VoicePart::{
+    self, SpeechInput, SpokenReplies, SpokenRepliesGpu, SpokenRepliesMultilingual,
+};
 
 use super::{Pending, Settings, SettingsOp, Slot, VoiceModels};
 use crate::link::output::Denied;
@@ -9,6 +13,17 @@ pub const STT_UNLOAD_OPTIONS: [(SttUnload, Text); 3] = [
     (SttUnload::Kept, Text::VoiceKept),
     (SttUnload::After15Min, Text::Voice15Minutes),
     (SttUnload::After1Hour, Text::Voice1Hour),
+];
+
+/// The languages spoken replies can use, each named in itself.
+pub const SPOKEN_LANGUAGE_OPTIONS: [(SpokenLanguage, Text); 4] = [
+    (SpokenLanguage::English, Text::VoiceEnglish),
+    (SpokenLanguage::Spanish, Text::VoiceSpanish),
+    (SpokenLanguage::French, Text::VoiceFrench),
+    (
+        SpokenLanguage::BrazilianPortuguese,
+        Text::VoiceBrazilianPortuguese,
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +48,13 @@ impl VoiceIntent {
 
     pub fn label(self) -> Text {
         match (self.part, self.action) {
-            (SpokenReplies | SpokenRepliesGpu, VoiceAction::Install) => Text::SpokenRepliesInstall,
-            (SpokenReplies | SpokenRepliesGpu, VoiceAction::Retry) => Text::SpokenRepliesRetry,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                VoiceAction::Install,
+            ) => Text::SpokenRepliesInstall,
+            (SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual, VoiceAction::Retry) => {
+                Text::SpokenRepliesRetry
+            }
             (SpeechInput, VoiceAction::Install) => Text::VoiceInstallModel,
             (SpeechInput, VoiceAction::Retry) => Text::VoiceRetryModel,
             (_, VoiceAction::Reload) => Text::VoiceLoadModel,
@@ -62,6 +82,7 @@ pub(super) const fn part_index(part: VoicePart) -> usize {
         SpeechInput => 0,
         SpokenReplies => 1,
         SpokenRepliesGpu => 2,
+        SpokenRepliesMultilingual => 3,
     }
 }
 
@@ -169,7 +190,65 @@ impl Settings {
     }
 
     pub fn talk_back_restart_needed(&self) -> bool {
-        self.talk_back_deferred && self.voice_part_state(SpokenReplies) == Some(PartState::Ready)
+        self.talk_back_deferred
+            && self.voice_part_state(self.spoken_part()) == Some(PartState::Ready)
+    }
+
+    /// The part whose voice speaks the saved language.
+    pub(super) fn spoken_part(&self) -> VoicePart {
+        VoicePart::speaking(
+            self.view
+                .as_ref()
+                .map_or_default(|view| view.spoken_language),
+        )
+    }
+
+    pub fn spoken_language_choice(&self) -> Option<SpokenLanguage> {
+        let saved = self.view.as_ref()?.spoken_language;
+        self.pending
+            .iter()
+            .find_map(|pending| match (pending.slot, pending.failed) {
+                (Slot::SpokenLanguage(language), false) => Some(language),
+                _ => None,
+            })
+            .or(Some(saved))
+    }
+
+    pub fn spoken_language_pending(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.slot, Slot::SpokenLanguage(_)))
+    }
+
+    pub fn spoken_language_error(&self) -> Option<&UserError> {
+        self.notice_slot
+            .filter(|slot| matches!(slot, Slot::SpokenLanguage(_)))
+            .and(self.notice.as_ref())
+    }
+
+    pub fn send_spoken_language(
+        &mut self,
+        language: SpokenLanguage,
+        send: impl FnOnce(SettingsOp) -> bool,
+    ) -> bool {
+        if self.spoken_language_pending()
+            || self
+                .spoken_language_choice()
+                .is_none_or(|current| current == language)
+        {
+            return false;
+        }
+        self.spoken_language_send_error =
+            (!send(SettingsOp::SetSpokenLanguage(language))).then_some(Text::SettingsUnavailable);
+        if self.spoken_language_send_error.is_some() {
+            return false;
+        }
+        self.pending.push_back(Pending {
+            slot: Slot::SpokenLanguage(language),
+            failed: false,
+            reset_draft: false,
+        });
+        true
     }
 
     #[expect(
@@ -284,6 +363,7 @@ impl Settings {
         match part {
             SpeechInput => Some(view.speech_input),
             SpokenReplies => Some(view.spoken_replies),
+            SpokenRepliesMultilingual => view.multilingual,
             SpokenRepliesGpu => None,
         }
     }
@@ -437,18 +517,23 @@ impl Settings {
                     installed: false, ..
                 }),
             ) => Text::VoiceNotInstalledFailed,
-            (SpokenReplies | SpokenRepliesGpu, None) => Text::SpokenRepliesUnknown,
-            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Verifying)) => {
-                Text::SpokenRepliesVerifying
-            }
-            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Downloading { .. })) => {
-                Text::SpokenRepliesDownloading
-            }
-            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Loading)) => {
-                Text::SpokenRepliesLoading
+            (SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual, None) => {
+                Text::SpokenRepliesUnknown
             }
             (
-                SpokenReplies | SpokenRepliesGpu,
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                Some(PartState::Verifying),
+            ) => Text::SpokenRepliesVerifying,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                Some(PartState::Downloading { .. }),
+            ) => Text::SpokenRepliesDownloading,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
+                Some(PartState::Loading),
+            ) => Text::SpokenRepliesLoading,
+            (
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
                 Some(
                     PartState::Unavailable
                     | PartState::Failed {
@@ -458,13 +543,13 @@ impl Settings {
                 ),
             ) => Text::SpokenRepliesRestartRequired,
             (
-                SpokenReplies | SpokenRepliesGpu,
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
                 Some(PartState::Failed {
                     installed: true, ..
                 }),
             ) => Text::SpokenRepliesInstalledFailed,
             (
-                SpokenReplies | SpokenRepliesGpu,
+                SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual,
                 Some(PartState::Failed {
                     installed: false, ..
                 }),

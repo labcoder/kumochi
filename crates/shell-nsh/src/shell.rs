@@ -15,8 +15,8 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, ErrorKey, GestureId,
-    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunId, RunOrigin, ScreenHolds, ScreenOff,
-    SettingsOp, SettingsView, ThreadId,
+    HeldScreen, LeaseGeneration, ModelChoice, Phase, RunId, RunOrigin, SettingsOp, SettingsView,
+    ThreadId,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -1797,12 +1797,21 @@ impl Shell {
                     && match answer.ask.slot {
                         Slot::Text => self.panel().is_some_and(|panel| panel.shown),
                         Slot::Threads => self.expects_window_binding(),
+                        Slot::Kumo => self.pulls.away(),
                         _ => false,
                     }
                 {
                     answer.reply = Reply::Failed;
                 }
+                // His window's end frees its slot, but he still shows in one: another, uncovered.
+                let uncovered = (answer.ask.slot, answer.ask.op)
+                    == (Slot::Kumo, CaptureOp::Exclude)
+                    && answer.reply == Reply::Gone
+                    && self.pulls.away();
                 self.capture.answered(answer, now);
+                if uncovered {
+                    self.capture.revoke();
+                }
                 None
             }
             NativeEvent::Tick => {
@@ -1943,6 +1952,7 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Heard(level)));
         }
         let stops = self.chat.hold_stops();
+        let local = self.chat.runs().answering_locally().map(str::to_owned);
         let key = copy::Key::project(
             view.facts.mood(now),
             view.notice.map(|row| row.title.as_str()),
@@ -1955,6 +1965,7 @@ impl Shell {
             self.hold.failed(now).map(|(_, text)| text),
             self.attention.working(),
         )
+        .answered_by(local.as_deref())
         .glance_line(self.peek_drawing_notice(), self.marks_line())
         .escape(self.escape_control(now), self.escape_held(now))
         .stops(stops.as_deref());
@@ -2377,8 +2388,7 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        // The same goes for Kumo's own window.
-        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.away() {
+        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.blocks_capture() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()
@@ -2701,8 +2711,8 @@ impl Shell {
         }
         // A lost hold reads the target the box shows before `Runs` forget the pair's main chat.
         if !self.quit && matches!(event, LinkEvent::State(_)) {
-            self.hold_lost();
             self.chat.forget_unconfirmed();
+            self.hold_lost();
         }
         self.erase_heard(&event);
         if self.quit {
@@ -2731,8 +2741,13 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|session| session.generation() == generation) =>
             {
-                self.chat.runs_mut().set_screen_holds(state.clone());
-                if matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                let turned_off = {
+                    let mut runs = self.chat.runs_mut();
+                    let before = runs.holds_turned_off();
+                    runs.set_screen_holds(state.clone());
+                    !before && runs.holds_turned_off()
+                };
+                if turned_off {
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -2749,13 +2764,13 @@ impl Shell {
                 .is_some_and(|session| session.open() && session.generation() == generation) =>
             {
                 let target = self.chat.screen_request_target(&self.prefs);
-                let accepted = self.chat.runs_mut().screen_answered(
-                    generation,
-                    target,
-                    state.clone(),
-                    Instant::now(),
-                );
-                if accepted && matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff)) {
+                let turned_off = {
+                    let mut runs = self.chat.runs_mut();
+                    let before = runs.holds_turned_off();
+                    runs.screen_answered(generation, target, state.clone(), Instant::now());
+                    !before && runs.holds_turned_off()
+                };
+                if turned_off {
                     #[expect(
                         clippy::redundant_closure_for_method_calls,
                         reason = "the method's path fixes the driver's lifetime before the borrow names it"
@@ -2838,6 +2853,7 @@ impl Shell {
             });
         }
         self.compose_heard(&event);
+        self.spoken_told(Instant::now());
         self.ask_fixture();
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
@@ -3123,6 +3139,7 @@ impl Shell {
             | LinkEvent::TaskAttention { .. }
             | LinkEvent::TaskCounts { .. }
             | LinkEvent::TurnRefused { .. }
+            | LinkEvent::TurnKept { .. }
             | LinkEvent::TextReady { .. }
             // None of the shipped NativeShell flows asks the brain to move input.
             | LinkEvent::Focus { .. }
@@ -3139,6 +3156,10 @@ impl Shell {
             // `chat_heard` took it.
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::LinkPreview { .. }
+            | LinkEvent::MovedToLocal { .. }
+            // No screen shows them yet.
+            | LinkEvent::LocalServer { .. }
+            | LinkEvent::LocalModels { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
@@ -3231,12 +3252,12 @@ impl Shell {
         Some(Act::End(self.link.clone(), session))
     }
 
-    /// The shell ends the pair itself: a lost hold's words go home, and what a clear or
-    /// erase may have removed goes, while `Runs` still know the pair, then the chat forgets it.
+    /// The shell ends the pair itself: what a clear or erase may have removed goes, and a lost
+    /// hold says what became of its words, while `Runs` still know the pair, then the chat forgets it.
     fn pair_lost(&mut self) {
         self.reset_drawing_notices();
-        self.hold_lost();
         self.chat.forget_unconfirmed();
+        self.hold_lost();
         self.attention.disconnected();
         self.chat.disconnected();
     }

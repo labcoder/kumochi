@@ -8,6 +8,7 @@ use kumochi_shell_core::attach::{
     self, AttachId, Attachment, FileLabel, NoPick, Press, SealAsk, SealError, Shown,
 };
 use kumochi_shell_core::custody::SlotKey;
+use kumochi_shell_core::presence::typing::ScreenCheck;
 use kumochi_shell_core::strings::Text;
 
 use super::super::{Next, Owed, Shell};
@@ -16,13 +17,6 @@ use super::Model;
 /// What the box asks about its conversation's image. Each names the conversation and the chip it
 /// was drawn for, so a late press on another one does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the view presses it once the box draws the button (OSC-857)"
-    )
-)]
 pub(crate) enum AttachInput {
     /// The picture button or "Choose an image…".
     Choose {
@@ -35,16 +29,8 @@ pub(crate) enum AttachInput {
 
 /// What the file window answered. `Debug` prints no path.
 pub(crate) enum FilePicked {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no file window opens while dormant (OSC-857)")
-    )]
     Cancelled,
     Failed,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no file window opens while dormant (OSC-857)")
-    )]
     File(PathBuf),
 }
 
@@ -104,24 +90,27 @@ impl ImageShown {
         Seen {
             id: self.chip.as_ref().map(|(id, _)| *id),
             press: self.press,
+            screen: None,
         }
     }
 }
 
-/// The image a box showed as its press was made, and what that press would be. The pump sends only
-/// what the user saw.
+/// The image or included screen a box showed as its press was made, and what that press would be.
+/// The pump sends only what the user saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub(super) id: Option<AttachId>,
     pub(super) press: Press,
+    pub(super) screen: Option<ScreenCheck>,
 }
 
-/// A box that shows no image.
+/// A box that shows no picture.
 impl Default for Seen {
     fn default() -> Self {
         Self {
             id: None,
             press: Press::Plain,
+            screen: None,
         }
     }
 }
@@ -133,6 +122,7 @@ impl Seen {
         match (self.press, now.press) {
             (Press::Kept(why), _) | (_, Press::Kept(why)) => Press::Kept(why),
             _ if self == now => now.press,
+            _ if self.screen != now.screen => Press::Kept(Text::TypedScreenOther),
             _ => Press::Kept(Text::AttachOther),
         }
     }
@@ -150,7 +140,7 @@ impl Model {
     /// What the box shows of `slot`'s image; none where no image can be attached.
     pub(super) fn image_shown(&self, slot: SlotKey, now: &attach::Context) -> Option<ImageShown> {
         let attached = &self.compose.attached;
-        let screen = self.compose.screen.is_some().then_some(NoPick::Screen);
+        let screen = (self.compose.included()).map(|_| NoPick::Screen);
         attached.offered().then(|| ImageShown {
             chip: attached.shown(slot).map(|(id, shown)| {
                 let chip = match shown {
@@ -168,6 +158,11 @@ impl Model {
 }
 
 impl Shell {
+    /// Whether a file window is open over one of the hosts.
+    pub(in crate::platform::shell) fn picking_image(&self) -> bool {
+        self.chat.0.borrow().compose.attached.picking()
+    }
+
     pub(super) fn attach_input(&mut self, input: AttachInput) {
         let mut m = self.chat.0.borrow_mut();
         if !m.compose.attached.offered() {
@@ -176,7 +171,7 @@ impl Shell {
         match input {
             AttachInput::Choose { slot, over } => {
                 let now = self.attach_now(&m);
-                if m.compose.screen.is_none()
+                if m.compose.included().is_none()
                     && let Some(id) = m.compose.attached.pick(slot, over, &now)
                 {
                     m.attach_changed(slot);
@@ -222,7 +217,7 @@ impl Shell {
 
 #[cfg(test)]
 impl Shell {
-    /// The box's image as its view would show it now.
+    /// The box's picture as its view would show it now.
     pub(crate) fn seen_for_tests(&self) -> Seen {
         let m = self.chat.0.borrow();
         let slot = m.compose.boxes.custody.box_slot();
