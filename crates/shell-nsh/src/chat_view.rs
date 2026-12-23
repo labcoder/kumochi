@@ -42,7 +42,7 @@ mod answer;
 mod card;
 #[path = "chat_view/clip.rs"]
 mod clip;
-pub(crate) use answer::LINK_SCHEMES;
+pub(crate) use answer::{LINK_SCHEMES, plain};
 pub(crate) use card::recovery_viewport_min;
 use pictures::Pictures;
 #[path = "chat_view/pictures.rs"]

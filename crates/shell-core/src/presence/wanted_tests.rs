@@ -815,6 +815,33 @@ fn a_tap_renews_six_seconds_independently_of_hover_and_a_turn() {
     );
 }
 
+/// A turn that ends on words to read closes at the end of their time, and not under the pointer.
+#[test]
+fn words_to_read_hold_the_peek_for_their_time_or_the_pointer() {
+    for (seconds, hovered) in [(6, false), (12, false), (6, true)] {
+        let mut peek = PeekHolders::default();
+        let now = Instant::now();
+        let end = now + Duration::from_secs(seconds);
+        let before = end.checked_sub(Duration::from_millis(1)).expect("later");
+        peek.update(TurnBegan, now);
+        peek.update(
+            TurnEnded(super::Ending::Read(Duration::from_secs(seconds))),
+            now,
+        );
+        assert_eq!(peek.deadline(now), Some(end));
+        assert_eq!(peek.visibility(before), Visibility::Open, "{seconds}");
+        if hovered {
+            peek.update(HoverEntered, before);
+        }
+        let want = if hovered {
+            Visibility::Open
+        } else {
+            Visibility::Rest
+        };
+        assert_eq!(peek.visibility(end), want, "{seconds}, hovered: {hovered}");
+    }
+}
+
 #[test]
 fn a_failure_outside_a_turn_holds_until_its_own_deadline_or_a_later_tap() {
     let mut run = Run::new();

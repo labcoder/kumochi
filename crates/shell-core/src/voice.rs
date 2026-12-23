@@ -28,6 +28,7 @@ pub mod level;
 pub mod line;
 pub mod owner;
 pub mod release;
+pub mod reply;
 pub mod source;
 
 pub use failure::{FailureReason, FailureStage};

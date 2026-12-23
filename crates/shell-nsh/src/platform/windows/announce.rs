@@ -71,10 +71,10 @@ pub(super) fn deliver(
     }
     let opening = match peek_opening() {
         PeekOpening::Busy => return None,
-        PeekOpening::Closed => return Some(true),
-        PeekOpening::Shown(id) => id,
+        PeekOpening::Closed => None,
+        PeekOpening::Shown(id) => Some(id),
     };
-    if !said.is_current(Some(opening)) {
+    if !said.is_current(opening) {
         return Some(true);
     }
     Some(binding::bound().is_none_or(|window| raise(window, said.text()).is_ok()))

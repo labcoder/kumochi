@@ -37,6 +37,8 @@ pub enum PeekEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     Spoken,
+    /// Its words are on the card, for as long as they take to read.
+    Read(Duration),
     Failed,
     /// Cancelled or refused before anything was said.
     Dropped,
@@ -77,6 +79,7 @@ impl PeekHolders {
                 self.turn = false;
                 match ending {
                     Ending::Spoken => linger(now, SPOKEN_LINGER),
+                    Ending::Read(time) => linger(now, time),
                     Ending::Failed => linger(now, FAILED_LINGER),
                     Ending::Dropped => {}
                 }
@@ -546,16 +549,25 @@ impl Surfaces {
         }
     }
 
+    /// Whether something still holds the peek open, on screen or under what covers it.
+    pub fn peek_held(&self) -> bool {
+        self.open_peek
+    }
+
+    /// Whether a panel or the window shows Chat, Tasks or Settings in the peek's place.
+    pub fn hosted(&self) -> bool {
+        let window = |window: Window| window.shown && !window.minimized;
+        match self.open {
+            Open::Dock => false,
+            Open::Panel(panel) => panel.stage != Stage::Asked,
+            Open::Window(shown) => window(shown),
+            Open::PopOut(..) | Open::BackToDock(..) => true,
+        }
+    }
+
     /// A shown panel, a shown window or a fullscreen app leaves the dock no pixel.
     fn covered(&self) -> bool {
-        let window = |window: Window| window.shown && !window.minimized;
-        self.fullscreen
-            || match self.open {
-                Open::Dock => false,
-                Open::Panel(panel) => panel.stage != Stage::Asked,
-                Open::Window(shown) => window(shown),
-                Open::PopOut(..) | Open::BackToDock(..) => true,
-            }
+        self.fullscreen || self.hosted()
     }
 
     /// A request to type: a window that exists takes it instead, and nothing starts while a

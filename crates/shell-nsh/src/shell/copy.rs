@@ -17,6 +17,8 @@ use crate::words::with_catalog;
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PeekCopy {
     pub first: String,
+    /// Line one is a hold's reply, on up to two lines with the second line under them.
+    pub reply: bool,
     pub state_end: Option<usize>,
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
@@ -76,7 +78,9 @@ impl PeekCopy {
 
     /// Whether the second line stands on its own: under a hint, the hint's column carries it.
     pub(crate) fn glance(&self) -> bool {
-        self.hint.is_none() && (!self.second.is_empty() || !self.model.is_empty())
+        self.hint.is_none()
+            && (!self.reply || self.action.is_some())
+            && (!self.second.is_empty() || !self.model.is_empty())
     }
 
     pub(crate) fn preset(mood: Mood) -> Self {
@@ -176,6 +180,8 @@ impl<'a> Glance<'a> {
 #[derive(PartialEq, Eq)]
 pub(super) struct Key<'a> {
     first: Text,
+    /// A hold's unspoken reply, in the state's place.
+    reply: Option<Cow<'a, str>>,
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
@@ -205,6 +211,7 @@ impl<'a> Key<'a> {
     fn mood(mood: Mood) -> Self {
         Self {
             first: mood.word(),
+            reply: None,
             hint: None,
             second: None,
             detail: Cow::Borrowed(""),
@@ -333,6 +340,26 @@ impl<'a> Key<'a> {
         }
     }
 
+    /// Shows a hold's unspoken reply in the state's place, and the way to the rest once it's cut.
+    /// A new hold's warning takes the card back.
+    pub(super) fn reply(self, card: Option<(Cow<'a, str>, bool)>) -> Self {
+        match card {
+            Some((words, cut))
+                if !self.destructive && self.second != Some(Text::PeekTaskRunning) =>
+            {
+                Self {
+                    reply: Some(words),
+                    hint: None,
+                    second: cut.then_some(Text::PeekReplyMore),
+                    detail: Cow::Borrowed(""),
+                    model: Cow::Borrowed(""),
+                    ..self
+                }
+            }
+            _ => self,
+        }
+    }
+
     /// Says which model on this computer answers, in place of the default's name.
     pub(super) fn answered_by(self, local: Option<&'a str>) -> Self {
         match local {
@@ -363,6 +390,7 @@ impl<'a> Key<'a> {
     pub(super) fn stops(self, task: Option<&'a str>) -> Self {
         match task {
             Some(task) => Self {
+                reply: None,
                 hint: None,
                 second: None,
                 model: Cow::Borrowed(""),
@@ -380,6 +408,7 @@ impl<'a> Key<'a> {
         }
         let copy = self.render();
         *previous = Key {
+            reply: self.reply.map(|words| Cow::Owned(words.into_owned())),
             detail: Cow::Owned(self.detail.into_owned()),
             model: Cow::Owned(self.model.into_owned()),
             stops: self.stops.map(|task| Cow::Owned(task.into_owned())),
@@ -424,6 +453,10 @@ impl<'a> Key<'a> {
                 first = sentence;
                 end
             };
+            let reply = self.reply.as_deref();
+            if let Some(words) = reply {
+                words.clone_into(&mut first);
+            }
             let hint = self.hint.map(|(line, chord)| {
                 let (before, after) = words.around_keys(line);
                 Hint {
@@ -435,6 +468,7 @@ impl<'a> Key<'a> {
             });
             PeekCopy {
                 first,
+                reply: reply.is_some(),
                 state_end,
                 hint,
                 second: match self.stops.as_deref() {

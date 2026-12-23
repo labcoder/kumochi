@@ -90,6 +90,19 @@ about what you said, Chat asks you to try again. It keeps your draft and doesn't
 voice request. Press Enter again once Kumo starts answering or after you cancel the request.
 If Kumo is already reading an answer aloud, sending a message can interrupt the speech.
 
+### When the answer isn't read aloud
+
+In NativeShell, when Kumo doesn't read an answer aloud and Chat is closed, the answer's
+beginning shows in the peek, on up to two lines. It stays for 6 to 12 seconds, by its length, and
+as long as the pointer is on it. If there's more, the peek says "Click for the rest in Chat";
+click it to open Chat. A long answer's peek closes even if Kumo is still writing the rest in Chat.
+
+If there's no answer to show, the peek says so for 6 seconds: "Stopped", "No answer came
+back.", "The answer broke off." if the connection drops, or why the reply failed.
+
+A screen reader hears the whole answer once, when it's complete, even if the peek has closed. It
+doesn't if you opened Chat, a task or the window first.
+
 ## Showing your screen
 
 While **Kumo can see what you see** is on in **Settings → Privacy** (the checkbox carries your

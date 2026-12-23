@@ -10,7 +10,7 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, AnyElement, BoxShadow, FontWeight, Interactive, IntoElement, Memo, ParentElement,
-    SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, px,
+    SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, font_scale, px,
     run_on_main_thread, text, view, when,
 };
 use nsh_core::{
@@ -22,6 +22,9 @@ use crate::ui::keycap::keycap;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
 use crate::words::catalog;
+
+/// The card's height under its first line's top, less a 4-point margin.
+const REPLY_ROOM: f32 = 61.0;
 
 /// `layer` placed on the reveal's bounds, with the system's glass behind it while `glass` says so:
 /// one bound style part, so a moving reveal resolves one refinement a frame, glass or not.
@@ -182,13 +185,63 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
 
 fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
     let hint = computed(move || copy.with(|c| c.hint.clone()));
+    let reply = computed(move || copy.with(|c| c.reply));
     dynamic(move || {
+        if reply.get() {
+            return reply_lines(copy).into_element();
+        }
         hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy)))
             .map_or_else(
                 || state_line(copy).into_element(),
                 IntoElement::into_element,
             )
     })
+}
+
+/// How many lines a reply takes on the card, and whether the line under it fits too.
+fn reply_fit(copy: &PeekCopy) -> (u8, bool) {
+    if copy.action.is_some() {
+        return (1, false);
+    }
+    let line = length(Size::LeadingBody, 20.0) * font_scale();
+    let captions = if copy.drawing_notice { 2.0 } else { 1.0 };
+    let under = length(Size::LeadingCaption, 16.0) * font_scale() * captions;
+    let fits = |lines: f32, under: f32| lines * line + under <= REPLY_ROOM;
+    if copy.drawing_notice && !fits(2.0, under) {
+        return (1, fits(1.0, under));
+    }
+    let lines = if fits(2.0, 0.0) { 2 } else { 1 };
+    (
+        lines,
+        !copy.second.is_empty() && fits(f32::from(lines), under),
+    )
+}
+
+fn reply_lines(copy: Memo<PeekCopy>) -> View {
+    let words = text(move || copy.with(|c| c.first.clone()))
+        .text_center()
+        .number_of_lines(move || u32::from(copy.with(reply_fit).0))
+        .accessible(true)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(|| theme().foreground);
+    let under = when(
+        move || copy.with(reply_fit).1,
+        move || {
+            text(move || copy.with(|c| c.second.clone()))
+                .text_center()
+                .text_size(|| px(length(Size::TextCaption, 12.0)))
+                .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+                .text_color(|| theme().muted_foreground)
+        },
+    );
+    view()
+        .absolute()
+        .top(px(27.0))
+        .left(px(12.0))
+        .right(px(12.0))
+        .child(words)
+        .child(under)
 }
 
 fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
@@ -438,6 +491,16 @@ pub(crate) mod tests {
         static COPY: std::cell::Cell<Option<PeekCopy>> = const { std::cell::Cell::new(None) };
     }
 
+    fn placed() -> DockGeometry {
+        DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1600, 900],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("the desktop fits the peek")
+    }
+
     struct Peek;
 
     impl Component for Peek {
@@ -445,13 +508,7 @@ pub(crate) mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let geometry = DockGeometry::new(
-                Position::TopCenter,
-                [0, 0, 1600, 900],
-                1.0,
-                Some(Visibility::Open),
-            )
-            .expect("the desktop fits the peek");
+            let geometry = placed();
             let [left, top, width, ..] = geometry.local_shape(geometry.shapes.card());
             let reveal = Reveal::new(signal(Some(geometry)), None);
             let copy = signal(COPY.take().expect("one projection for the peek"));
@@ -461,6 +518,65 @@ pub(crate) mod tests {
                 reveal,
                 |_| {},
             )
+        }
+    }
+
+    /// The peek's texts at `scale`, each with its frame on the card and the most lines it takes.
+    fn mounted_reply(first: &str, scale: f32) -> Vec<(String, nsh_core::Bounds<Points>, u32)> {
+        COPY.set(Some(PeekCopy {
+            first: first.to_owned(),
+            reply: true,
+            second: MORE.to_owned(),
+            ..PeekCopy::default()
+        }));
+        let extent = Size::new(Points(584.0), Points(656.0));
+        let mut core = Core::new(ApproxTextEngine, extent);
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(nsh_core::element::Environment {
+            window: extent,
+            font_scale: scale,
+            ..Default::default()
+        });
+        core.mount_root(&Root::new::<Peek>(|| ()));
+        let items = core.commit().expect("the peek mounted").items;
+        let geometry = placed();
+        let [left, top, ..] = geometry.local_shape(geometry.shapes.card());
+        (items.iter())
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } => {
+                    let node = core.measure(*id).expect("the text is laid out");
+                    let mut on_card = nsh_core::Bounds::new(node.page, node.frame.size);
+                    on_card.origin.x -= Points(left);
+                    on_card.origin.y -= Points(top);
+                    Some((text.text.clone(), on_card, text.max_lines))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    const MORE: &str = "Click for the rest in Chat";
+
+    /// A reply takes two lines with the way to Chat under them, all on the card, and one line
+    /// alone at the largest text. Mutations: measure the room without the text's scale; keep the
+    /// glance row under a reply.
+    #[test]
+    fn a_reply_takes_the_lines_the_card_has_room_for() {
+        let long = "word ".repeat(18) + "…";
+        for (scale, lines, more) in [(1.0, 2, true), (1.5, 2, false), (2.25, 1, false)] {
+            let texts = mounted_reply(&long, scale);
+            let names: Vec<_> = texts.iter().map(|(text, ..)| text.as_str()).collect();
+            let want: &[&str] = if more { &[&long, MORE] } else { &[&long] };
+            assert_eq!(names, want, "at {scale}");
+            assert_eq!(texts[0].2, lines, "at {scale}");
+            for (text, frame, _) in texts {
+                let bottom = frame.origin.y + frame.size.height;
+                assert!(
+                    bottom <= Points(92.0),
+                    "{text} ends at {bottom:?} at {scale}"
+                );
+            }
         }
     }
 
