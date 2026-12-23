@@ -112,7 +112,7 @@ impl<H: Hosts> Desk<H> {
                 [Some(NativeEvent::Pull(stamp, input)), None]
             }
             _ => {
-                self.perch.cancelled(stamp);
+                self.perch.ended(stamp);
                 [Some(NativeEvent::Pull(stamp, input)), None]
             }
         }
