@@ -156,6 +156,19 @@ impl Default for GlobalBudget {
     }
 }
 impl GlobalBudget {
+    /// This budget once `scenes`, each committed under it and named once, left the screen.
+    ///
+    /// # Panics
+    /// When a scene was never charged to it.
+    #[must_use]
+    pub fn without_scenes(&self, scenes: &[&crate::SceneState]) -> Self {
+        self.without(
+            scenes
+                .iter()
+                .fold(Usage::default(), |sum, scene| sum.add(scene.usage())),
+        )
+    }
+
     pub(crate) fn without(&self, removed: Usage) -> Self {
         Self {
             identity: Arc::clone(&self.identity),

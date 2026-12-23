@@ -52,7 +52,9 @@ mod prepare;
 
 pub(crate) use cover::Bound;
 use cover::{Covers, HostDriver, answer};
-pub(crate) use dismiss::{Choice as DismissChoice, Name as DismissName, Offer as DismissOffer};
+pub(crate) use dismiss::{
+    Choice as DismissChoice, DismissSample, Name as DismissName, Offer as DismissOffer,
+};
 pub(crate) use driver::Driver;
 use hold::HeldLine;
 pub(crate) use hold::{Freeze, ReleaseTarget};

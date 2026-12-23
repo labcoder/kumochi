@@ -16,6 +16,8 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenCapabilities,
     TokenIsAppContainer,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::GetErrorMode;
+use windows_sys::Win32::System::ErrorReporting::WerGetFlags;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::Container;
@@ -119,6 +121,7 @@ fn probe_in(jobs: &[&Job], container: Option<&Container>, mode: &str) -> Vec<Str
                 "CONNECT ",
                 "RESOLVE ",
                 "CLIPBOARD ",
+                "FAILURES ",
             ]
             .iter()
             .any(|p| line.starts_with(p))
@@ -160,6 +163,17 @@ fn contained_probe() {
         Err(error) => format!("{:?} {:?}", error.kind(), error.raw_os_error()),
     };
     match (args[at + 1].as_str(), args[at + 2].as_str()) {
+        ("failures", _) => {
+            crate::platform::quiet_failures();
+            // SAFETY: reads this process's error mode.
+            let mode = unsafe { GetErrorMode() };
+            // SAFETY: the pseudo handle needs no closing.
+            let process = unsafe { GetCurrentProcess() };
+            let mut flags = 0;
+            // SAFETY: `process` is this process's pseudo handle and `flags` is writable.
+            let read = unsafe { WerGetFlags(process, &raw mut flags) };
+            writeln!(out, "FAILURES mode={mode:#x} read={read} flags={flags:#x}")
+        }
         ("connect", address) => {
             let address = address.parse().expect("an address");
             let connected = TcpStream::connect_timeout(&address, Duration::from_secs(2));
@@ -260,6 +274,25 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
         Err(io::ErrorKind::WouldBlock)
     );
     TcpStream::connect(address).expect("the brain's own connection");
+}
+
+/// Contained in a capped job, as the sealing and drawing workers are, a process can still ask not to
+/// be reported (`SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX`) and to have its heap left out
+/// (`WER_FAULT_REPORTING_FLAG_NOHEAP`). It reads the settings back; it shows nothing of what a
+/// report holds. Mutations: either call left out of `quiet_failures`.
+#[test]
+fn a_contained_child_keeps_its_crash_report_settings() {
+    let profile = Profile::new();
+    profile
+        .container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let capped = Job::capped(4, CAP).expect("the capped job");
+    let lines = probe_in(&[&capped], Some(&profile.container), "failures only");
+    assert_eq!(
+        line(&lines, "FAILURES "),
+        "FAILURES mode=0x3 read=0 flags=0x1"
+    );
 }
 
 /// The shell can itself be in a job, such as a terminal's, so the job that denies the desktop has

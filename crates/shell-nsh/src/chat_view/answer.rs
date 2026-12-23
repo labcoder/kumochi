@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::svg_check::MAX_BLOCKS_PER_ANSWER;
 use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::text_view::{Block, CustomNode, Document, Image, Inline, Parser};
 use nsh_base::{
@@ -150,9 +151,22 @@ fn parsed(markdown: &str) -> Document {
         .markdown(markdown)
 }
 
-/// How many diagrams of `markdown` count toward the two its answer may show as pictures.
+pub(super) fn loose_item(markdown: &str) -> bool {
+    let doc = Parser::new().options(options()).markdown(markdown);
+    matches!(doc.blocks.first(), Some(Block::List { loose: true, .. }))
+}
+
+/// How many diagrams of `markdown` count toward the two its answer may show as pictures. Only text
+/// with a fence, and a diagram's name or an `&` that can spell one, is parsed.
 fn drawable(markdown: &str) -> usize {
     if !["```", "~~~"].iter().any(|fence| markdown.contains(fence)) {
+        return 0;
+    }
+    let lower = markdown.to_ascii_lowercase();
+    if !["svg", "mermaid", "&"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
         return 0;
     }
     diagram::number(&mut parsed(markdown))
@@ -429,7 +443,8 @@ where
 }
 
 /// How many diagrams the rows above `key`'s hold of its answer, or None while its first rows may not be
-/// loaded. Those rows are settled, so each is read once.
+/// loaded. Those rows are settled, so each is read once, and none past the last picture an answer
+/// may show.
 fn drawable_above(conversation: super::Conversation, key: RowKey) -> Memo<Option<usize>> {
     let rows = computed(move || {
         conversation.page.with(|_| ());
@@ -439,8 +454,14 @@ fn drawable_above(conversation: super::Conversation, key: RowKey) -> Memo<Option
     });
     computed(move || {
         let rows = rows.get()?;
-        let count = |&row: &RowKey| drawable(&untracked(|| conversation.body(row)).0);
-        Some(rows.iter().map(count).sum())
+        let mut count = 0;
+        for &row in &rows {
+            if count >= MAX_BLOCKS_PER_ANSWER {
+                break;
+            }
+            count += drawable(&untracked(|| conversation.body(row)).0);
+        }
+        Some(count)
     })
 }
 
@@ -659,6 +680,22 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Mutations: the look for a diagram's name minds its case, or skips a name written with a
+    /// character reference.
+    #[test]
+    fn diagrams_are_counted_in_any_case_and_only_in_fences() {
+        for (text, count) in [
+            ("```SVG\n<svg/>\n```", 1),
+            ("```xml\n<svg/>\n```\n\n~~~Mermaid\nflowchart TD\n~~~", 2),
+            ("~~~merm&#97;id\nflowchart LR\nA --> B\n~~~", 1),
+            ("```rust\nlet svg = 1;\n```", 0),
+            ("```rust\nlet x = 1;\n```", 0),
+            ("An svg in words", 0),
+        ] {
+            assert_eq!(super::drawable(text), count, "{text}");
+        }
+    }
+
     #[test]
     fn a_part_shows_only_the_links_in_its_own_text() {
         let cards = |urls: &[&str]| -> Vec<(String, PreviewShown)> {

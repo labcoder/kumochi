@@ -55,7 +55,7 @@ impl Regions {
     /// Intersect the shared rows with the Mac's menu and side Dock limits. Never paint the
     /// hover-only approach. The mark can overlap the clipped band; the painter copies alpha.
     fn spans(&self, g: &DockGeometry, y: i32) -> impl Iterator<Item = [i32; 2]> {
-        let rows = g.shapes.row_spans(y, visibility(g));
+        let rows = g.input_shapes().row_spans(y, visibility(g));
         self.clicks
             .into_iter()
             .flatten()
@@ -263,7 +263,7 @@ impl Pointer {
         }
         let action = self.action.upgrade().map(|action| *action);
         let hit = g
-            .shapes
+            .input_shapes()
             .hit_with_action(at, visibility(&g), g.scale, action)?;
         Some(Press {
             hit,

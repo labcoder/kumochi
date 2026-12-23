@@ -1841,42 +1841,55 @@ fn a_config_that_cant_be_written_serves_onboarded_and_still_refuses_every_write(
     assert_eq!(std::fs::read_to_string(&path).expect("readable"), broken);
     assert!(blocked_file.is_dir());
 }
-/// Any saved default naming the local server counts as local intent, however malformed the rest;
-/// a cloud or absent default doesn't, and a file that can't be parsed is unknown.
+/// A whole local default is that choice; a malformed one, or a file that can't be parsed, is
+/// unknown, and a cloud or absent default is neither.
 #[test]
-fn local_intent_follows_the_saved_connection_alone() {
+fn local_intent_follows_the_saved_default() {
     use crate::config::DefaultIntent;
     let scratch = Scratch::new("config-local-intent");
     let dir = dir(&scratch);
-    assert_eq!(
-        Config::load(None, ThreadId(1)).local_intent(),
-        DefaultIntent::Other
-    );
+    let intent = |dir| {
+        let config = Config::load(dir, ThreadId(1));
+        config.local_intent(config.default_choice())
+    };
+    assert_eq!(intent(None), DefaultIntent::Other(None));
     for (text, local) in [
         (
+            "[default_model]\nconnection = \"LocalChat\"\nmodel = \"m\"\neffort = \"Low\"\n",
+            DefaultIntent::Local(kumochi_protocol::message::ModelChoice {
+                connection: kumochi_protocol::message::ConnectionKind::LocalChat,
+                model: ModelSlug::new("m").expect("valid"),
+                effort: Effort::Low,
+            }),
+        ),
+        (
             "[default_model]\nconnection = \"LocalChat\"\nmodel = \"\"\n",
-            DefaultIntent::Local,
+            DefaultIntent::Unknown,
         ),
         (
             "[default_model]\nconnection = \"LocalChat\"\n",
-            DefaultIntent::Local,
+            DefaultIntent::Unknown,
         ),
         (
             "[default_model]\nconnection = \"ChatGpt\"\nmodel = \"m\"\n",
-            DefaultIntent::Other,
+            DefaultIntent::Other(None),
         ),
-        ("", DefaultIntent::Other),
+        (
+            "[default_model]\nconnection = \"ChatGpt\"\nmodel = \"m\"\neffort = \"Low\"\n",
+            DefaultIntent::Other(Some(kumochi_protocol::message::ModelChoice {
+                connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+                model: ModelSlug::new("m").expect("valid"),
+                effort: Effort::Low,
+            })),
+        ),
+        ("", DefaultIntent::Other(None)),
         (
             "[default_model]\nconnection = \"LocalChat\"\nmodel = {",
             DefaultIntent::Unknown,
         ),
     ] {
         std::fs::write(dir.join(CONFIG_FILE), text).expect("written");
-        assert_eq!(
-            Config::load(Some(dir.clone()), ThreadId(1)).local_intent(),
-            local,
-            "{text:?}"
-        );
+        assert_eq!(intent(Some(dir.clone())), local, "{text:?}");
     }
 }
 

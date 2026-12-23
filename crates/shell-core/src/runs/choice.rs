@@ -62,6 +62,8 @@ pub(super) struct Tracker {
     read: Option<(u32, Key, Instant)>,
     /// The write in flight, the key it was asked under, and when the shell stops waiting.
     write: Option<(u32, Key, Instant)>,
+    /// What the last write asks for.
+    asked: Option<ModelChoice>,
     /// A read is owed for the current key.
     wanted: bool,
     /// A read failed: the next one waits until then.
@@ -103,14 +105,24 @@ impl Tracker {
         self.wanted = key.is_some();
     }
 
+    fn follows(&self, selection: u64, thread: ThreadId) -> bool {
+        self.key.is_some_and(|key| {
+            (key.selection, key.thread) == (selection, thread) && self.session == Some(key.session)
+        })
+    }
+
+    /// What a write that isn't settled yet asks for.
+    pub(super) fn asked(&self, selection: u64, thread: Option<ThreadId>) -> Option<SavedChoice> {
+        let out = self.write.is_some() || self.settle_after.is_some();
+        (out && self.follows(selection, thread?))
+            .then(|| (self.asked.clone()).map_or(SavedChoice::Inherit, SavedChoice::Chosen))
+    }
+
     pub(super) fn choice(&self, selection: u64, thread: Option<ThreadId>) -> Choice {
         let Some(thread) = thread else {
             return Choice::NoThread;
         };
-        let current = self.key.is_some_and(|key| {
-            (key.selection, key.thread) == (selection, thread) && self.session == Some(key.session)
-        });
-        if !current || self.write.is_some() || self.settle_after.is_some() {
+        if !self.follows(selection, thread) || self.write.is_some() || self.settle_after.is_some() {
             return Choice::Unknown;
         }
         self.known.clone().unwrap_or(Choice::Unknown)
@@ -167,6 +179,7 @@ impl Tracker {
         }
         let request = self.issue()?;
         self.write = Some((request, key, now + MODEL_WRITE_TIME));
+        self.asked.clone_from(&choice);
         Some(ControlToBrain::ThreadOp(ThreadOp::SetModel {
             request,
             thread: key.thread,

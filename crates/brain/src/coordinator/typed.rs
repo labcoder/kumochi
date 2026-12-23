@@ -4,7 +4,7 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, ThreadId, TypedRelease};
+use kumochi_protocol::message::{Content, ScreenRecipient, ThreadId, TypedRelease};
 
 use super::availability::Arrived;
 use super::hold::{PictureOrigin, RunScreen, TypedKey};
@@ -21,6 +21,8 @@ pub struct TypedTurn {
     pub(crate) thread: Option<ThreadId>,
     pub(crate) text: Content,
     pub(crate) release: Box<TypedRelease>,
+    /// The cloud model the user sent words for a local one on to.
+    pub(crate) sent_on: Option<ScreenRecipient>,
 }
 
 impl fmt::Debug for TypedTurn {
@@ -75,6 +77,8 @@ pub struct TypedPicture {
     pub(crate) screen: Screen,
     pub(crate) recipient: PictureRecipient,
     pub(crate) picked: Picked,
+    /// The cloud model the user sent words for a local one on to.
+    pub(crate) sent_on: Option<ScreenRecipient>,
 }
 
 impl fmt::Debug for TypedPicture {
@@ -94,6 +98,7 @@ impl PartialEq for TypedPicture {
             && self.text == other.text
             && self.recipient == other.recipient
             && self.picked == other.picked
+            && self.sent_on == other.sent_on
             && self.screen.held() == other.screen.held()
     }
 }

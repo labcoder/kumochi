@@ -3,12 +3,12 @@
 
 use kumochi_protocol::message::{
     ChoiceRead, ChoiceRev, ConnectionKind, LocalModelId, ModelChoice, ModelSlug, RunId,
-    SavedChoice, ThreadId, ThreadKind, ThreadTitle,
+    SavedChoice, ScreenRecipient, ThreadId, ThreadKind, ThreadTitle,
 };
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
 use super::choice::{StoredChoice, change_body, connection_text, effort_text};
-use super::{Generation, Store, StoreError, insert_turn, now_ms, row_id, sql_id};
+use super::{Generation, Store, StoreError, now_ms, row_id, sql_id};
 use crate::connections::facts;
 use crate::context::ConnectionTag;
 
@@ -107,9 +107,9 @@ impl Store {
     /// uses the global default, and advances its revision in the same transaction. Kumo's main
     /// chat takes this write like any task, and a change leaves a line in it. Answers what was
     /// committed: `Missing` for a missing, hidden or unrepresentable thread, and `Failed` with
-    /// nothing written once the revision can't advance, or for a thread whose saved route is the
-    /// local server: no build serves it yet, so it stays, and a turn typed under it never meets
-    /// another route at the store.
+    /// nothing written once the revision can't advance, or for a task holding a turn that wasn't
+    /// for the cloud: it stays with the model on this computer that has its words. Kumo's chat
+    /// may always change, since its requests leave such turns out.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -126,8 +126,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row = tx
             .query_row(
-                "SELECT model_choice_rev, connection, model, effort FROM threads
-                 WHERE id = ?1 AND state = 'live'",
+                &format!(
+                    "SELECT model_choice_rev, connection, model, effort, {HOLDS_LOCAL}
+                     FROM threads t WHERE id = ?1 AND state = 'live'"
+                ),
                 params![thread],
                 |row| {
                     Ok((
@@ -135,14 +137,15 @@ impl Store {
                         row.get::<_, Option<String>>(1)?,
                         row.get::<_, Option<String>>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((revision, connection, model, effort)) = row else {
+        let Some((revision, connection, model, effort, kept)) = row else {
             return Ok(ChoiceRead::Missing);
         };
-        if connection.as_deref() == Some(connection_text(ConnectionKind::LocalChat)) {
+        if kept {
             return Ok(ChoiceRead::Failed);
         }
         let Some((next, rev)) = revision
@@ -203,6 +206,36 @@ impl Store {
         Ok(saved.as_deref().and_then(facts::stored))
     }
 
+    /// Whether `thread` runs on `to`: its own saved choice, else `default`. One that can't be used
+    /// runs on nothing.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn runs_on(
+        &self,
+        thread: ThreadId,
+        default: Option<ModelChoice>,
+        to: &ScreenRecipient,
+    ) -> Result<bool, StoreError> {
+        let own = self
+            .conn
+            .query_row(
+                "SELECT model, effort, connection FROM threads WHERE id = ?1",
+                params![sql_id(thread.0, StoreError::NoThread)?],
+                |row| {
+                    Ok(StoredChoice::decode(
+                        row.get_ref(0)?.as_str_or_null()?,
+                        row.get_ref(1)?.as_str_or_null()?,
+                        row.get_ref(2)?.as_str_or_null()?,
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or(StoredChoice::Absent);
+        let runs = own.execution(default).ok().flatten();
+        Ok(runs.is_some_and(|runs| runs.connection == to.connection && runs.model == to.slug))
+    }
+
     /// `thread`'s generation, which clearing or deleting it moves; `None` unless it's live.
     ///
     /// # Errors
@@ -219,52 +252,34 @@ impl Store {
             .optional()?)
     }
 
-    /// Stores a local task's turn bound to the local server `tag` names, with what its screen
-    /// carried as [`Store::begin_held_turn`] keeps it, in one transaction: a task with no binding
-    /// takes `tag` only while it has no runs or events beyond model-change lines, and a bound one
-    /// only under the same tag. Answers [`LocalBind::Bound`] once the turn is written; otherwise
-    /// nothing is written and it says why: a thread that isn't a live task with a valid saved local
-    /// choice, an unbound task with history or whose choice names another server, or another
-    /// server's tag.
+    /// [`Store::begin_routed_turn`] for a plain turn in an existing thread.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
+    #[cfg(test)]
     pub(crate) fn begin_local_turn(
         &mut self,
         thread: ThreadId,
         local: LocalClaim<'_>,
-        run: RunId,
+        run: kumochi_protocol::message::RunId,
         text: &str,
         screen: Option<kumochi_protocol::message::HeldScreen>,
     ) -> Result<LocalBind, StoreError> {
-        let (thread, run) = (
-            sql_id(thread.0, StoreError::NoThread)?,
-            sql_id(run.0, StoreError::NoRun)?,
-        );
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let bind = bind_local(&tx, thread, local)?;
-        if bind != LocalBind::Bound {
-            return Ok(bind);
-        }
-        insert_turn(&tx, (thread, run, None), text, screen, now_ms())?;
-        tx.commit()?;
-        Ok(LocalBind::Bound)
+        self.begin_routed_turn((thread, None), run, text, screen, None, Claim::Local(local))
     }
 }
 
-/// What binding a local turn to its server came to.
+/// What storing a turn for a local server came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LocalBind {
-    /// The task is bound to this server; the turn may be written.
+    /// The turn is this server's to answer, and may be written.
     Bound,
     /// The task is bound to another server. A task never moves, so this refuses.
     Moved,
-    /// The unbound task's saved choice names another server than this one, so nothing is bound.
+    /// The thread's choice, its own or the default's, names another server than this one.
     Unlisted,
-    /// The thread can't take this server at all: another route, a zero tag, or an unbound task
-    /// with history.
+    /// The thread can't take this server at all: another route, a zero tag, or words in it whose
+    /// origin is unknown.
     Refused,
 }
 
@@ -277,13 +292,21 @@ pub(crate) struct LocalClaim<'a> {
     pub(crate) model: &'a LocalModelId,
     /// What a choice of that server names it by.
     pub(crate) slug: &'a ModelSlug,
+    /// The default when it's a local one, which a thread with no choice of its own follows.
+    pub(crate) default: Option<&'a ModelChoice>,
 }
 
-/// Binds `thread` to the local server `local` names, as [`Store::begin_local_turn`] says, before
-/// its turn is written in the same transaction; what it came to, with nothing written unless
-/// [`LocalBind::Bound`]. The tag's recorded identity must be the arrival's own: a different one
-/// moves the task, and a tag any thread already references with no recorded identity is unknown
-/// (a pre-V20 binding), so it refuses rather than adopt a new endpoint.
+/// Lets `thread` take a turn for the local server `local` names, before that turn is written in the
+/// same transaction; what it came to, with nothing written unless [`LocalBind::Bound`].
+///
+/// A task's first local turn binds it for good: it takes the server's tag, and its route is saved
+/// when it only followed the default. A bound one takes turns only under the same tag. Kumo's chat
+/// is never bound, since each of its turns is marked with its own server. A task holding turns of
+/// unknown origin takes none.
+///
+/// The tag's recorded identity must be the arrival's own: a different one moves the task, and a tag
+/// already referenced with no recorded identity is unknown (a pre-V20 binding), so it refuses rather
+/// than adopt a new endpoint.
 pub(super) fn bind_local(
     tx: &rusqlite::Connection,
     thread: i64,
@@ -291,10 +314,12 @@ pub(super) fn bind_local(
 ) -> Result<LocalBind, StoreError> {
     let row: Option<LocalRow> = tx
         .query_row(
-            "SELECT model, effort, connection, local_tag,
-             EXISTS(SELECT 1 FROM runs WHERE thread = ?1)
-             OR EXISTS(SELECT 1 FROM events WHERE thread = ?1 AND kind <> 'model_changed')
-             FROM threads WHERE id = ?1 AND state = 'live' AND kind = 'thread'",
+            "SELECT model, effort, connection, local_tag, kind = 'thread',
+             EXISTS(SELECT 1 FROM runs WHERE thread = ?1 AND cloud = 0 AND local_tag IS NULL
+                 AND sent_on IS NULL)
+             OR EXISTS(SELECT 1 FROM events WHERE thread = ?1 AND run IS NULL AND kind IN
+                 ('user', 'assistant_text', 'note', 'output_item', 'tool_result'))
+             FROM threads WHERE id = ?1 AND state = 'live'",
             params![thread],
             |row| {
                 Ok(LocalRow {
@@ -304,21 +329,23 @@ pub(super) fn bind_local(
                         row.get_ref(2)?.as_str_or_null()?,
                     ),
                     bound: row.get(3)?,
-                    used: row.get(4)?,
+                    task: row.get(4)?,
+                    unknown: row.get(5)?,
                 })
             },
         )
         .optional()?;
-    let Some(row) = row.filter(|row| {
-        matches!(
-            row.choice,
-            StoredChoice::Valid {
-                connection: ConnectionKind::LocalChat,
-                effort: Some(_),
-                ..
-            }
-        )
-    }) else {
+    let Some(row) = row else {
+        return Ok(LocalBind::Refused);
+    };
+    let inherits = row.choice == StoredChoice::Absent;
+    let Some(choice) = row
+        .choice
+        .execution(local.default.cloned())
+        .ok()
+        .flatten()
+        .filter(|choice| choice.connection == ConnectionKind::LocalChat)
+    else {
         return Ok(LocalBind::Refused);
     };
     let Some(wanted) = local_tag(local.tag) else {
@@ -335,35 +362,47 @@ pub(super) fn bind_local(
         endpoint == local.endpoint && model == local.model.as_str()
     });
     match row.bound {
-        Some(bound) if bound != wanted => Ok(LocalBind::Moved),
-        Some(_) if same => Ok(LocalBind::Bound),
-        Some(_) => Ok(LocalBind::Moved),
-        None if row.used => Ok(LocalBind::Refused),
-        None if !matches!(&row.choice, StoredChoice::Valid { model, .. } if model == local.slug) => {
-            Ok(LocalBind::Unlisted)
-        }
-        None if recorded.is_some() && !same => Ok(LocalBind::Moved),
-        None if recorded.is_none() && referenced(tx, &wanted)? => Ok(LocalBind::Moved),
-        None => {
-            if recorded.is_none() {
-                tx.execute(
-                    "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, ?2, ?3)",
-                    params![wanted, local.endpoint, local.model.as_str()],
-                )?;
-            }
-            tx.execute(
-                "UPDATE threads SET local_tag = ?2 WHERE id = ?1",
-                params![thread, wanted],
-            )?;
-            Ok(LocalBind::Bound)
-        }
+        Some(bound) if bound != wanted => return Ok(LocalBind::Moved),
+        Some(_) if same => return Ok(LocalBind::Bound),
+        Some(_) => return Ok(LocalBind::Moved),
+        None if row.task && row.unknown => return Ok(LocalBind::Refused),
+        None if choice.model != *local.slug => return Ok(LocalBind::Unlisted),
+        None if recorded.is_some() && !same => return Ok(LocalBind::Moved),
+        None if recorded.is_none() && referenced(tx, &wanted)? => return Ok(LocalBind::Moved),
+        None => {}
     }
+    if recorded.is_none() {
+        tx.execute(
+            "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, ?2, ?3)",
+            params![wanted, local.endpoint, local.model.as_str()],
+        )?;
+    }
+    if row.task {
+        tx.execute(
+            "UPDATE threads SET local_tag = ?2 WHERE id = ?1",
+            params![thread, wanted],
+        )?;
+    }
+    if row.task && inherits {
+        tx.execute(
+            "UPDATE threads SET model = ?2, effort = ?3, connection = ?4,
+             model_choice_rev = model_choice_rev + 1 WHERE id = ?1",
+            params![
+                thread,
+                choice.model.as_str(),
+                effort_text(choice.effort),
+                connection_text(choice.connection)
+            ],
+        )?;
+    }
+    Ok(LocalBind::Bound)
 }
 
-/// Whether any thread, whatever its state, still names `tag`.
+/// Whether any thread, whatever its state, or any run still names `tag`.
 pub(super) fn referenced(tx: &rusqlite::Connection, tag: &[u8]) -> Result<bool, StoreError> {
     Ok(tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM threads WHERE local_tag = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM threads WHERE local_tag = ?1)
+         OR EXISTS(SELECT 1 FROM runs WHERE local_tag = ?1)",
         [tag],
         |row| row.get(0),
     )?)
@@ -373,7 +412,121 @@ pub(super) fn referenced(tx: &rusqlite::Connection, tag: &[u8]) -> Result<bool, 
 struct LocalRow {
     choice: StoredChoice,
     bound: Option<Vec<u8>>,
-    used: bool,
+    task: bool,
+    /// It holds words no run says who they were for.
+    unknown: bool,
+}
+
+/// Whether thread `t` is kept from every other thread's cloud requests, its title included: its
+/// choice is local, or it's a task holding a turn that isn't the cloud's, or words no run wrote.
+/// Kumo's chat can hold such turns among cloud ones, so its reads leave out the runs instead. A
+/// search asks this of every hit, so both lookups have an index of their own.
+pub(super) const LOCAL_THREAD: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
+    AND (t.local_tag IS NOT NULL
+         OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0)
+         OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
+                   AND w.kind IN ('user', 'assistant_text'))))";
+
+/// Whether thread `t`'s own requests go to a model on this computer alone: [`LOCAL_THREAD`] less a
+/// task that holds only turns sent on to a cloud model that never got them, which its own cloud
+/// requests leave out one by one.
+pub(super) const TIED: &str = "(t.connection IS 'local_chat' OR t.kind = 'thread'
+    AND (t.local_tag IS NOT NULL
+         OR EXISTS(SELECT 1 FROM runs l
+                   WHERE l.thread = t.id AND l.cloud = 0 AND l.sent_on IS NULL)
+         OR EXISTS(SELECT 1 FROM events w WHERE w.thread = t.id AND w.run IS NULL
+                   AND w.kind IN ('user', 'assistant_text'))))";
+
+/// Whether thread `t` is a task holding a turn stored for a local server, or of unknown origin, so
+/// its model never changes again. A turn sent on to a cloud model that never got it doesn't tie
+/// the task: its own requests leave that run out, as Kumo's chat's do.
+pub(super) const HOLDS_LOCAL: &str = "(t.kind = 'thread' AND (t.local_tag IS NOT NULL
+    OR EXISTS(SELECT 1 FROM runs l WHERE l.thread = t.id AND l.cloud = 0 AND l.sent_on IS NULL)))";
+
+/// Who a turn is stored for.
+#[derive(Clone, Copy)]
+pub(crate) enum Claim<'a> {
+    /// The cloud: every cloud model reads it from here on.
+    Cloud,
+    /// Words written for a model on this computer that the user sent on to this cloud model. They
+    /// stay local until [`Store::reached_cloud`].
+    SentOn(&'a ScreenRecipient),
+    /// This local server.
+    Local(LocalClaim<'a>),
+}
+
+impl<'a> Claim<'a> {
+    pub(super) fn local(self) -> Option<LocalClaim<'a>> {
+        match self {
+            Self::Local(local) => Some(local),
+            Self::Cloud | Self::SentOn(_) => None,
+        }
+    }
+}
+
+/// Whose requests read a thread's history. A run is read only by the ones it was stored for. A
+/// local server also reads what was said in cloud runs, and words sent on that never reached one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader<'a> {
+    /// Any cloud model's.
+    Cloud,
+    /// Of the cloud model answering `run`: it reads that run too when the user sent its words on
+    /// to exactly this model.
+    Answering {
+        run: RunId,
+        model: &'a ModelChoice,
+    },
+    Local(ConnectionTag),
+}
+
+impl Reader<'_> {
+    /// The tag of the runs it reads beside the cloud's; `None` for a cloud model.
+    pub(super) fn local_tag(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Cloud | Self::Answering { .. } => None,
+            Self::Local(tag) => local_tag(tag),
+        }
+    }
+
+    /// The one run it answers, and the `sent_on` that run must have for this model to read it
+    /// before it is the cloud's.
+    pub(super) fn answering(self) -> (Option<i64>, Option<String>) {
+        match self {
+            Self::Answering { run, model } => (
+                i64::try_from(run.0).ok(),
+                Some(sent_on(model.connection, &model.model)),
+            ),
+            Self::Cloud | Self::Local(_) => (None, None),
+        }
+    }
+}
+
+/// A cloud model as `runs.sent_on` names it.
+pub(super) fn sent_on(connection: ConnectionKind, model: &ModelSlug) -> String {
+    format!("{}/{}", connection_text(connection), model.as_str())
+}
+
+impl Store {
+    /// The first request carrying `run`'s words was granted to `to`, the cloud model the user sent
+    /// them on to: from here the run is ordinary cloud history. Nothing else moves a run stored
+    /// for a local model to the cloud, so one whose request is never granted stays local for good.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn reached_cloud(
+        &mut self,
+        run: RunId,
+        to: &ScreenRecipient,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE runs SET cloud = 1, sent_on = NULL WHERE id = ?1 AND sent_on = ?2",
+            params![
+                sql_id(run.0, StoreError::NoRun)?,
+                sent_on(to.connection, &to.slug)
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 /// A local server's tag as its thread stores it: eight bytes, big-endian; `None` for the zero
