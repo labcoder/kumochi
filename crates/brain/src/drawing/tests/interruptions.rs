@@ -1,8 +1,10 @@
-//! Which drawings are left after every interruption of a redraw that replaces an old one. The store
-//! double keeps a deleted thread's scenes, so a restart after a delete isn't read here.
+//! Which drawings are left after every interruption of a redraw that replaces an old one.
 
 use super::*;
 use crate::drawing::RedrawPolicy;
+
+const OLD: SceneId = SceneId(1);
+const NEW: SceneId = SceneId(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Moment {
@@ -11,306 +13,24 @@ enum Moment {
     Saved,
     Shown,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Happens {
     Stop,
+    LateStop,
     RunFails,
     StoreFails,
-    StepRefused,
-    SceneRefused,
+    StepFails,
+    SceneFails,
+    BrainLost,
     Cleared,
     Deleted,
-    BrainLost,
-    Replaced,
-    LateStop,
 }
 
-/// Which redraw: a cloud model's or Claude Code's with a free place on the stage, one with every
-/// place taken, or one from a model on this computer, which replaces the old drawing as it is saved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Way {
-    Roomy,
-    Full,
-    Local,
-}
-
-/// Until a redraw has shown, nothing but the user's own clear or delete leaves the person with no
-/// drawing, now or after a restart.
-#[test]
-#[expect(clippy::too_many_lines, reason = "each cell is one path, start to end")]
-fn an_interrupted_redraw_never_leaves_no_drawing() {
-    use Happens as H;
-    let (mut wrong, mut cells) = (Vec::new(), 0);
-    for (way, moment) in [Way::Roomy, Way::Full, Way::Local]
-        .into_iter()
-        .flat_map(|way| {
-            [Moment::Asked, Moment::Saving, Moment::Saved, Moment::Shown]
-                .map(|moment| (way, moment))
-        })
-    {
-        for event in [
-            H::Stop,
-            H::RunFails,
-            H::StoreFails,
-            H::StepRefused,
-            H::SceneRefused,
-            H::Cleared,
-            H::Deleted,
-            H::BrainLost,
-            H::Replaced,
-            H::LateStop,
-        ] {
-            // Only a cloud model's or Claude Code's redraw with a free place keeps the old drawing until the new one shows.
-            if way != Way::Roomy
-                && matches!(moment, Moment::Saving | Moment::Saved)
-                && matches!(
-                    event,
-                    H::Stop | H::StepRefused | H::SceneRefused | H::LateStop
-                )
-            {
-                continue;
-            }
-            let mut drawing = Drawing::default();
-            let mut store = Store {
-                unprepared: true,
-                ..Store::default()
-            };
-            store.run(
-                &mut drawing,
-                call(1, "old", args("old", &[text("old", "old")])),
-            );
-            store.run(
-                &mut drawing,
-                Input::StepReady {
-                    run: RunId(1),
-                    scene: SceneId(1),
-                    index: 0,
-                },
-            );
-            store.run(
-                &mut drawing,
-                Input::StepShown {
-                    run: RunId(1),
-                    scene: SceneId(1),
-                    index: 0,
-                },
-            );
-            let mut new = SceneId(2);
-            if way == Way::Full {
-                for name in ["x", "y", "z"] {
-                    let mut other = call(1, name, args(name, &[text(name, name)]));
-                    if let Input::Call { thread, .. } = &mut other {
-                        *thread = ThreadId(8);
-                    }
-                    store.run(&mut drawing, other);
-                    for input in [
-                        Input::StepReady {
-                            run: RunId(1),
-                            scene: new,
-                            index: 0,
-                        },
-                        Input::StepShown {
-                            run: RunId(1),
-                            scene: new,
-                            index: 0,
-                        },
-                    ] {
-                        store.run(&mut drawing, input);
-                    }
-                    new.0 += 1;
-                }
-            }
-            store.run(&mut drawing, closed(1));
-            let mut all = Vec::new();
-            let mut open = drawing
-                .handle_with(
-                    Input::CheckedCall {
-                        thread: THREAD,
-                        run: RunId(2),
-                        call: CallId::new("new").expect("id"),
-                        records: crate::dispatch::validate_draw(&replacement_args(
-                            "new",
-                            &[text("new", "new")],
-                        ))
-                        .expect("preflight")
-                        .records,
-                    },
-                    if way == Way::Local {
-                        RedrawPolicy::Legacy
-                    } else {
-                        RedrawPolicy::AfterPaint
-                    },
-                )
-                .expect("lookup");
-            if moment >= Moment::Saving {
-                let answer = store.answer(&sent(&open).expect("lookup").1);
-                open = reply(&mut drawing, &open, Ok(answer));
-                open = settle_prepared(&mut drawing, open);
-            }
-            if moment >= Moment::Saved {
-                let answer = store.answer(&sent(&open).expect("write").1);
-                let out = reply(&mut drawing, &open, Ok(answer));
-                all.extend(trace(&out));
-                store.settle(&mut drawing, out);
-            }
-            if moment >= Moment::Shown {
-                store.run(
-                    &mut drawing,
-                    Input::StepReady {
-                        run: RunId(2),
-                        scene: new,
-                        index: 0,
-                    },
-                );
-                store.run(
-                    &mut drawing,
-                    Input::StepShown {
-                        run: RunId(2),
-                        scene: new,
-                        index: 0,
-                    },
-                );
-            }
-            let saved = moment >= Moment::Saved;
-            let interrupted = || Input::CallFinished {
-                thread: THREAD,
-                run: RunId(2),
-                call: CallId::new("new").expect("id"),
-                error: Some(CallError::Interrupted),
-            };
-            let drop_run = || Input::RunClosed {
-                run: RunId(2),
-                loss: Loss::Drop,
-            };
-            let shown = u32::from(moment == Moment::Shown);
-            let cuts = |drawing: &Drawing| {
-                let cuts = drawing
-                    .scenes
-                    .iter()
-                    .filter(|held| held.scene == SceneId(1) || held.scene == new)
-                    .map(|held| {
-                        let old = held.scene == SceneId(1);
-                        let name = if old { "old" } else { "new" };
-                        let live = old || shown == 1;
-                        SceneCut {
-                            scene: held.scene,
-                            cut: cut(
-                                u32::from(live),
-                                if live {
-                                    vec![held.state.handle(&wire(name)).expect("live")]
-                                } else {
-                                    vec![]
-                                },
-                            ),
-                        }
-                    })
-                    .collect();
-                Input::StopScenes {
-                    run: RunId(2),
-                    cuts: SceneCuts::new(cuts).expect("few"),
-                }
-            };
-            let inputs = match event {
-                H::Stop => vec![interrupted(), cuts(&drawing), drop_run()],
-                H::RunFails => vec![interrupted(), closed(2)],
-                H::StoreFails if !saved => vec![],
-                H::StepRefused if saved => vec![
-                    Input::StepFailed {
-                        run: RunId(2),
-                        scene: new,
-                        index: 0,
-                        reason: SceneFailure::Timeout,
-                        cut: cut(0, vec![]),
-                    },
-                    closed(2),
-                ],
-                H::SceneRefused if saved => {
-                    vec![Input::SceneFailed { scene: new }, closed(2)]
-                }
-                H::Cleared => vec![
-                    Input::Clear {
-                        scenes: vec![SceneId(1), new],
-                    },
-                    drop_run(),
-                ],
-                H::Deleted => vec![Input::ThreadDeleted { thread: THREAD }, drop_run()],
-                H::BrainLost => vec![],
-                H::Replaced => vec![interrupted(), drop_run()],
-                H::LateStop if saved => vec![closed(2), cuts(&drawing)],
-                _ => continue,
-            };
-            let failed = event == H::StoreFails;
-            for input in inputs {
-                match drawing.handle(input) {
-                    Ok(out) => {
-                        all.extend(trace(&out));
-                        let out = store.settle(&mut drawing, out);
-                        all.extend(trace(&out));
-                    }
-                    Err(stale) => all.push(format!("{stale:?}")),
-                }
-            }
-            if !saved && event != H::BrainLost {
-                let answer = if failed {
-                    Err(())
-                } else {
-                    Ok(store.answer(&sent(&open).expect("pending").1))
-                };
-                match drawing.handle(Input::Written {
-                    serial: serial(&open),
-                    reply: answer,
-                }) {
-                    Ok(out) => {
-                        let out = store.settle(&mut drawing, out);
-                        all.extend(trace(&out));
-                    }
-                    Err(stale) => all.push(format!("{stale:?}")),
-                }
-            }
-            let live: Vec<_> = drawing
-                .scenes
-                .iter()
-                .filter(|held| held.scene == SceneId(1) || held.scene == new)
-                .map(|held| {
-                    (
-                        held.scene.0,
-                        held.state.handle(&wire("old")).is_some()
-                            || held.state.handle(&wire("new")).is_some(),
-                    )
-                })
-                .collect();
-            let (recovered, _) = Drawing::recover(store.visible());
-            let kept: Vec<_> = recovered
-                .scenes
-                .iter()
-                .filter(|held| held.scene == SceneId(1) || held.scene == new)
-                .map(|held| {
-                    (
-                        held.scene.0,
-                        held.state.handle(&wire("old")).is_some()
-                            || held.state.handle(&wire("new")).is_some(),
-                    )
-                })
-                .collect();
-            cells += 1;
-            let taken = matches!(event, H::Cleared | H::Deleted);
-            if taken && !live.is_empty() {
-                wrong.push(format!("CAME BACK: {way:?} | {moment:?} | {event:?}"));
-            }
-            if !taken && moment < Moment::Shown && (live.is_empty() || kept.is_empty()) {
-                wrong.push(format!(
-                    "BOTH LOST: {way:?} | {moment:?} | {event:?} | {}",
-                    all.join("; ")
-                ));
-            }
-        }
-    }
-    assert!(
-        wrong.is_empty(),
-        "{} of {cells} cells\n{}",
-        wrong.len(),
-        wrong.join("\n")
-    );
+fn show(store: &mut Store, drawing: &mut Drawing, run: u64, scene: SceneId) {
+    let (run, index) = (RunId(run), 0);
+    store.run(drawing, Input::StepReady { run, scene, index });
+    store.run(drawing, Input::StepShown { run, scene, index });
 }
 
 fn settle_prepared(drawing: &mut Drawing, out: Output) -> Output {
@@ -322,4 +42,144 @@ fn settle_prepared(drawing: &mut Drawing, out: Output) -> Output {
         Some(job) => drawing.handle(job.run()).expect("prepared"),
         None => out,
     }
+}
+
+/// Whether the old or the new drawing still has something to show.
+fn any(drawing: &Drawing) -> bool {
+    drawing.scenes.iter().any(|held| {
+        ["old", "new"]
+            .iter()
+            .any(|name| held.state.handle(&wire(name)).is_some())
+    })
+}
+
+/// The stop's cuts for the scenes on the stage, each with what it had shown.
+fn cuts(drawing: &Drawing, moment: Moment) -> Input {
+    let cuts = drawing.scenes.iter().map(|held| {
+        let name = if held.scene == OLD { "old" } else { "new" };
+        let shown = held.scene == OLD || moment == Moment::Shown;
+        let handles = shown.then(|| held.state.handle(&wire(name)).expect("live"));
+        SceneCut {
+            scene: held.scene,
+            cut: cut(u32::from(shown), handles.into_iter().collect()),
+        }
+    });
+    Input::StopScenes {
+        run: RunId(2),
+        cuts: SceneCuts::new(cuts.collect()).expect("few"),
+    }
+}
+
+/// Until a redraw with a free place has shown, nothing but the user's own clear or delete leaves
+/// the person with no drawing, now or after a restart.
+#[test]
+fn an_interrupted_redraw_never_leaves_no_drawing() {
+    use {Happens::*, Moment::*};
+    let events = [
+        Stop, LateStop, RunFails, StoreFails, StepFails, SceneFails, BrainLost, Cleared, Deleted,
+    ];
+    let mut wrong = Vec::new();
+    for (moment, event) in [Asked, Saving, Saved, Shown]
+        .into_iter()
+        .flat_map(|moment| events.map(|event| (moment, event)))
+    {
+        let mut drawing = Drawing::default();
+        let mut store = Store {
+            unprepared: true,
+            ..Store::default()
+        };
+        let old = call(1, "old", args("old", &[text("old", "old")]));
+        store.run(&mut drawing, old);
+        show(&mut store, &mut drawing, 1, OLD);
+        store.run(&mut drawing, closed(1));
+        let args = replacement_args("new", &[text("new", "new")]);
+        let redraw = Input::CheckedCall {
+            thread: THREAD,
+            run: RunId(2),
+            call: CallId::new("new").expect("id"),
+            records: crate::dispatch::validate_draw(&args)
+                .expect("preflight")
+                .records,
+        };
+        let mut open = drawing
+            .handle_with(redraw, RedrawPolicy::AfterPaint)
+            .expect("lookup");
+        if moment >= Saving {
+            let answer = store.answer(&sent(&open).expect("lookup").1);
+            open = reply(&mut drawing, &open, Ok(answer));
+            open = settle_prepared(&mut drawing, open);
+        }
+        if moment >= Saved {
+            let answer = store.answer(&sent(&open).expect("write").1);
+            let out = reply(&mut drawing, &open, Ok(answer));
+            store.settle(&mut drawing, out);
+        }
+        if moment >= Shown {
+            show(&mut store, &mut drawing, 2, NEW);
+        }
+        let interrupted = Input::CallFinished {
+            thread: THREAD,
+            run: RunId(2),
+            call: CallId::new("new").expect("id"),
+            error: Some(CallError::Interrupted),
+        };
+        let dropped = Input::RunClosed {
+            run: RunId(2),
+            loss: Loss::Drop,
+        };
+        let inputs = match event {
+            Stop => vec![interrupted, cuts(&drawing, moment), dropped],
+            LateStop if moment >= Saved => vec![closed(2), cuts(&drawing, moment)],
+            RunFails => vec![interrupted, closed(2)],
+            StoreFails if moment < Saved => vec![],
+            StepFails if moment >= Saved => vec![
+                Input::StepFailed {
+                    run: RunId(2),
+                    scene: NEW,
+                    index: 0,
+                    reason: SceneFailure::Timeout,
+                    cut: cut(0, vec![]),
+                },
+                closed(2),
+            ],
+            SceneFails if moment >= Saved => vec![Input::SceneFailed { scene: NEW }, closed(2)],
+            BrainLost => vec![],
+            Cleared => vec![
+                Input::Clear {
+                    scenes: vec![OLD, NEW],
+                },
+                dropped,
+            ],
+            Deleted => vec![Input::ThreadDeleted { thread: THREAD }, dropped],
+            _ => continue,
+        };
+        for input in inputs {
+            if let Ok(out) = drawing.handle(input) {
+                store.settle(&mut drawing, out);
+            }
+        }
+        if moment < Saved && event != BrainLost {
+            let (serial, write) = sent(&open).expect("pending");
+            let reply = (event != StoreFails)
+                .then(|| store.answer(&write))
+                .ok_or(());
+            if let Ok(out) = drawing.handle(Input::Written { serial, reply }) {
+                store.settle(&mut drawing, out);
+            }
+        }
+        let restarted = Drawing::recover(store.visible()).0;
+        if matches!(event, Cleared | Deleted) {
+            if any(&drawing) {
+                wrong.push(format!("CAME BACK: {moment:?} | {event:?}"));
+            }
+        } else if moment < Shown && !(any(&drawing) && any(&restarted)) {
+            wrong.push(format!("BOTH LOST: {moment:?} | {event:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }

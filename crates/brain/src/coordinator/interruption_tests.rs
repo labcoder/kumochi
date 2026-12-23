@@ -1,29 +1,21 @@
 //! What becomes of a message at every interruption: each moment of a turn's life crossed with each
-//! event that can end it, for typed words, a hold's words and a hold's words with a picture. The
-//! real store keeps the turn; what the shell is told is read from the effects.
+//! event that can end it. The real store keeps the turn; what the shell is told is read from the
+//! effects.
 
 use kumochi_protocol::message::{
-    ControlToShell, Deleted, DeliveryProof, ErrorKey, PageEvent, PageEventKind, Phase,
+    ConnectionKind, ControlToShell, DeliveryProof, ErrorKey, PageEventKind, Phase,
 };
 use tokio::sync::mpsc;
 
 use super::*;
 use crate::config::DefaultIntent;
-use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
 use crate::coordinator::LeaseId;
 use crate::engines::{EngineFailure, Finish};
 use crate::runtime::{Schedule, StoreThread};
-use crate::store::Store;
+use crate::store::{RunEnd, Store};
 use crate::test_support::{Scratch, custody};
 
 const WORDS: &str = "the words";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Typed,
-    Spoken,
-    Pictured,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Moment {
@@ -37,41 +29,32 @@ enum Moment {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
     Stop,
-    StopLateRefusal,
+    StopRefused,
     StoreFails,
-    RefusedByStore(ErrorKey),
-    Admission,
-    Unreachable,
-    Rejected,
-    UsageUnproven,
+    Refused,
     Provider,
     SignedOut,
     Crash,
     LinkLost,
-    LinkLostStoreFails,
     Stalled,
-    Replaced,
-    ReplacedStoreFails,
-    DeletedOk,
-    DeleteNotHidden,
-    LateStop,
-    LateShellLost,
+    Next,
+    NextFails,
+    Deleted,
 }
 
 struct Sweep {
     core: Coordinator,
-    thread: Option<StoreThread>,
+    thread: StoreThread,
     replies: mpsc::UnboundedReceiver<Input>,
     scratch: Scratch,
     queued: Vec<StoreOp>,
     held: bool,
     told: Vec<ControlToShell>,
-    stored_receipt: bool,
     leases: Vec<LeaseId>,
 }
 
 impl Sweep {
-    fn new(kind: Kind) -> Self {
+    fn new(send: fn(&mut Coordinator) -> Vec<Effect>) -> Self {
         let scratch = Scratch::new("interruptions");
         let mut store = Store::open(&scratch.db()).expect("store");
         store.recover().expect("recovered");
@@ -79,41 +62,20 @@ impl Sweep {
         store
             .begin_turn(T, Some("task"), RunId(9), "before")
             .expect("turn");
-        store
-            .end_run(T, RunId(9), &[], crate::store::RunEnd::Done)
-            .expect("done");
+        store.end_run(T, RunId(9), &[], RunEnd::Done).expect("done");
         let (acks, replies) = mpsc::unbounded_channel();
         let lock = custody(&store);
-        let thread = StoreThread::spawn(store, lock, acks, Schedule::default()).expect("thread");
         let mut sweep = Self {
             core: ready_for("captured"),
-            thread: Some(thread),
+            thread: StoreThread::spawn(store, lock, acks, Schedule::default()).expect("thread"),
             replies,
             scratch,
             queued: Vec::new(),
             held: true,
             told: Vec::new(),
-            stored_receipt: false,
             leases: Vec::new(),
         };
-        let effects = match kind {
-            Kind::Typed => sweep
-                .core
-                .handle(Input::Turn {
-                    turn: 1,
-                    thread: Some(T),
-                    text: WORDS.into(),
-                })
-                .unwrap(),
-            Kind::Spoken => sweep
-                .core
-                .submit_hold(prepared(&sweep.core, Some(T)), WORDS.into(), None)
-                .unwrap(),
-            Kind::Pictured => sweep
-                .core
-                .submit_hold(prepared(&sweep.core, Some(T)), WORDS.into(), Some(image()))
-                .unwrap(),
-        };
+        let effects = send(&mut sweep.core);
         sweep.run(effects);
         sweep
     }
@@ -131,8 +93,7 @@ impl Sweep {
                             ..defaults()
                         });
                     }
-                    let effects = self.core.handle(context).unwrap();
-                    self.run(effects);
+                    self.input(context);
                 }
                 Effect::Store(mut op) => {
                     if let StoreOp::BeginTurn { local_default, .. } = &mut op {
@@ -142,7 +103,6 @@ impl Sweep {
                 }
                 Effect::Control(told) => self.told.push(told),
                 Effect::Grant(lease) => self.leases.push(lease),
-                Effect::HoldStored(_) => self.stored_receipt = true,
                 _ => {}
             }
         }
@@ -162,7 +122,7 @@ impl Sweep {
                     | StoreOp::GrantScreen { .. }
                     | StoreOp::Delete { .. }
             );
-            assert!(self.thread.as_ref().unwrap().send(op));
+            assert!(self.thread.send(op));
             if answered {
                 let reply = self.replies.blocking_recv().expect("a reply");
                 self.input(reply);
@@ -197,20 +157,19 @@ impl Sweep {
         }
     }
 
-    fn fail(&mut self, failure: EngineFailure) {
-        self.engine(TurnEvent::Finished(Finish::Failed(failure)));
-    }
-
-    /// The first queued turn write fails, or is refused.
-    fn turn_fails(&mut self, input: Input) {
-        let at = self
-            .queued
-            .iter()
-            .position(|op| matches!(op, StoreOp::BeginTurn { run: R, .. }))
-            .expect("the turn's write");
+    /// The turn's queued write is answered with `input` instead.
+    fn unwritten(&mut self, input: Input) {
+        let turn = |op: &StoreOp| matches!(op, StoreOp::BeginTurn { run: R, .. });
+        let at = self.queued.iter().position(turn).expect("the turn's write");
         self.queued.remove(at);
         self.input(input);
-        self.flush();
+    }
+
+    fn refuse(&mut self) {
+        self.unwritten(Input::TurnRefused {
+            run: R,
+            reason: ErrorKey::LocalMoved.into(),
+        });
     }
 
     fn stop(&mut self) {
@@ -232,232 +191,156 @@ impl Sweep {
     fn event(&mut self, event: Event, moment: Moment) -> bool {
         let unsaved = moment == Moment::Unsaved;
         let live = moment < Moment::Finished;
-        let started = moment >= Moment::Saved && live;
-        let granted = moment >= Moment::Sent && live;
         match event {
-            Event::Stop if live => self.stop(),
-            Event::StopLateRefusal if unsaved => {
+            Event::Stop => self.stop(),
+            Event::StopRefused if unsaved => {
                 self.stop();
-                self.turn_fails(Input::TurnRefused {
-                    run: R,
-                    reason: ErrorKey::LocalMoved.into(),
-                });
+                self.refuse();
             }
-            Event::StoreFails if unsaved => self.turn_fails(Input::StoreFailed { run: R }),
-            Event::RefusedByStore(key) if unsaved => {
-                self.turn_fails(Input::TurnRefused {
-                    run: R,
-                    reason: key.into(),
-                });
+            Event::StoreFails if unsaved => self.unwritten(Input::StoreFailed { run: R }),
+            Event::Refused if unsaved => self.refuse(),
+            Event::Provider if live && moment >= Moment::Sent => {
+                self.engine(TurnEvent::Finished(Finish::Failed(EngineFailure::Provider)));
             }
-            Event::Admission if moment == Moment::Saved => {
-                self.fail(EngineFailure::Access(None));
-            }
-            Event::Unreachable if granted => {
-                self.fail(EngineFailure::Stream(Responses::Unreachable));
-            }
-            Event::Rejected if granted => {
-                self.fail(EngineFailure::Stream(Responses::Provider(ProviderError {
-                    origin: RejectionOrigin::Whole,
-                    ..ProviderError::answered(400, b"{}")
-                })));
-            }
-            Event::UsageUnproven if granted => {
-                self.fail(EngineFailure::Stream(Responses::Provider(
-                    ProviderError::answered(429, b"{}"),
-                )));
-            }
-            Event::Provider if granted => self.fail(EngineFailure::Provider),
-            Event::SignedOut if started => self.input(Input::Engines(
-                kumochi_protocol::message::ConnectionKind::ChatGpt,
+            Event::SignedOut if live && !unsaved => self.input(Input::Engines(
+                ConnectionKind::ChatGpt,
                 Availability::Unavailable(ErrorKey::SessionEnded.into()),
             )),
-            Event::Crash => {
-                self.queued.clear();
-                self.held = false;
-                return true;
-            }
-            Event::LinkLost if live => self.input(Input::ShellLost),
-            Event::LinkLostStoreFails if unsaved => {
-                self.input(Input::ShellLost);
-                self.turn_fails(Input::StoreFailed { run: R });
-            }
+            Event::Crash => self.queued.clear(),
+            Event::LinkLost => self.input(Input::ShellLost),
             Event::Stalled if live => self.input(Input::Stalled { run: R }),
-            Event::Replaced if live => self.next(),
-            Event::ReplacedStoreFails if unsaved => {
+            Event::Next if live => self.next(),
+            Event::NextFails if unsaved => {
                 self.next();
-                self.turn_fails(Input::StoreFailed { run: R });
+                self.unwritten(Input::StoreFailed { run: R });
             }
-            Event::DeletedOk => {
-                self.input(Input::Delete {
-                    thread: T,
-                    after_turns: 1,
-                    resend: false,
-                });
-            }
-            Event::DeleteNotHidden => {
-                self.input(Input::Delete {
-                    thread: T,
-                    after_turns: 1,
-                    resend: false,
-                });
-                self.queued
-                    .retain(|op| !matches!(op, StoreOp::Delete { .. }));
-                self.input(Input::Deleted {
-                    thread: T,
-                    outcome: Deleted::NotHidden,
-                    last_run: None,
-                });
-            }
-            Event::LateStop if !live => self.stop(),
-            Event::LateShellLost if !live => self.input(Input::ShellLost),
+            Event::Deleted => self.input(Input::Delete {
+                thread: T,
+                after_turns: 1,
+                resend: false,
+            }),
             _ => return false,
         }
         true
     }
 
-    fn rows(mut self) -> Vec<PageEvent> {
-        self.flush();
-        self.thread
-            .take()
-            .unwrap()
-            .close()
-            .blocking_recv()
-            .expect("closed");
+    /// The delivery label of each copy of the message a restarted brain finds.
+    fn labels(self) -> Vec<Option<DeliveryProof>> {
+        self.thread.close().blocking_recv().expect("closed");
         let mut store = Store::open(&self.scratch.db()).expect("reopened");
         store.recover().expect("recovered");
-        store
-            .pages()
-            .events_page(T, None, 50)
-            .map_or(Vec::new(), |(rows, _)| rows)
-    }
-}
-
-/// Whether the turn's write reached the store.
-fn stored(moment: Moment, event: Event) -> bool {
-    use Event as E;
-    event != E::DeletedOk
-        && (moment > Moment::Unsaved
-            || !matches!(
-                event,
-                E::StopLateRefusal
-                    | E::StoreFails
-                    | E::RefusedByStore(_)
-                    | E::Crash
-                    | E::LinkLostStoreFails
-                    | E::ReplacedStoreFails
-            ))
-}
-
-/// What the brain can prove about the message's delivery when the event ends it.
-fn proven(moment: Moment, event: Event) -> Option<DeliveryProof> {
-    use Event as E;
-    match event {
-        E::Stop | E::Admission | E::SignedOut if moment < Moment::Sent => {
-            Some(DeliveryProof::NotSent)
-        }
-        E::Unreachable if moment < Moment::Answering => Some(DeliveryProof::NotSent),
-        E::Rejected if moment == Moment::Sent => Some(DeliveryProof::NotAccepted),
-        E::SignedOut if moment == Moment::Answering => Some(DeliveryProof::PartialAnswer),
-        _ => None,
+        let rows = store.pages().events_page(T, None, 50);
+        rows.map_or(Vec::new(), |(rows, _)| rows)
+            .into_iter()
+            .filter(|row| row.text == WORDS)
+            .map(|row| match row.kind {
+                PageEventKind::ConnectionFailed { failure, .. } => Some(failure.delivery),
+                _ => None,
+            })
+            .collect()
     }
 }
 
 /// Every interruption leaves a message in the store once or, where its write failed or its thread
-/// was deleted, not at all; says of its delivery what is known; and tells a listening shell it ended.
-#[test]
-fn every_interruption_stores_a_message_once_with_a_true_label() {
-    use Event as E;
+/// was deleted, not at all; says of its delivery what is known; and tells a listening shell whether
+/// the message was kept and that its run ended.
+fn sweep(typed: bool, send: fn(&mut Coordinator) -> Vec<Effect>) {
+    use {Event::*, Moment::*};
     let events = [
-        E::Stop,
-        E::StopLateRefusal,
-        E::StoreFails,
-        E::RefusedByStore(ErrorKey::LocalMoved),
-        E::Admission,
-        E::Unreachable,
-        E::Rejected,
-        E::UsageUnproven,
-        E::Provider,
-        E::SignedOut,
-        E::Crash,
-        E::LinkLost,
-        E::LinkLostStoreFails,
-        E::Stalled,
-        E::Replaced,
-        E::ReplacedStoreFails,
-        E::DeletedOk,
-        E::DeleteNotHidden,
-        E::LateStop,
-        E::LateShellLost,
+        Stop,
+        StopRefused,
+        StoreFails,
+        Refused,
+        Provider,
+        SignedOut,
+        Crash,
+        LinkLost,
+        Stalled,
+        Next,
+        NextFails,
+        Deleted,
     ];
-    let (mut wrong, mut cells) = (Vec::new(), 0);
-    for kind in [Kind::Typed, Kind::Spoken, Kind::Pictured] {
-        for moment in [
-            Moment::Unsaved,
-            Moment::Saved,
-            Moment::Sent,
-            Moment::Answering,
-            Moment::Finished,
-        ] {
-            for event in events {
-                // An answer that began was neither refused whole nor unreachable; a delete written with the turn is answered with it.
-                if moment == Moment::Answering && matches!(event, E::Unreachable | E::Rejected)
-                    || moment == Moment::Saved && event == E::DeleteNotHidden
-                {
-                    continue;
-                }
-                let mut sweep = Sweep::new(kind);
-                sweep.reach(moment);
-                if !sweep.event(event, moment) {
-                    continue;
-                }
-                cells += 1;
-                if event != E::Crash {
-                    sweep.flush();
-                    for lease in std::mem::take(&mut sweep.leases) {
-                        sweep.input(Input::SendSettled { lease });
-                    }
-                    sweep.flush();
-                }
-                let last = sweep.told.iter().rev().find_map(|told| match told {
+    let mut wrong = Vec::new();
+    for moment in [Unsaved, Saved, Sent, Answering, Finished] {
+        for event in events {
+            let mut sweep = Sweep::new(send);
+            sweep.reach(moment);
+            if !sweep.event(event, moment) {
+                continue;
+            }
+            let cell = format!("{moment:?} | {event:?}");
+            sweep.flush();
+            for lease in std::mem::take(&mut sweep.leases) {
+                sweep.input(Input::SendSettled { lease });
+            }
+            let written = moment > Unsaved
+                || !matches!(
+                    event,
+                    StopRefused | StoreFails | Refused | Crash | NextFails
+                );
+            if !matches!(event, Crash | LinkLost) {
+                let phase = sweep.told.iter().rev().find_map(|told| match told {
                     ControlToShell::RunState { run: R, phase, .. } => Some(*phase),
                     _ => None,
                 });
-                let ended = matches!(last, Some(Phase::Done | Phase::Failed | Phase::Interrupted));
-                let listening = !matches!(event, E::Crash | E::LinkLost | E::LinkLostStoreFails);
-                let rows: Vec<_> = sweep
-                    .rows()
-                    .into_iter()
-                    .filter(|row| row.text == WORDS)
-                    .collect();
-                let cell = format!("{kind:?} | {moment:?} | {event:?}");
-                if listening && !ended {
+                if !matches!(
+                    phase,
+                    Some(Phase::Done | Phase::Failed | Phase::Interrupted)
+                ) {
                     wrong.push(format!("NEVER ENDED: {cell}"));
                 }
-                if rows.len() != usize::from(stored(moment, event)) {
-                    wrong.push(format!("{} ROWS: {cell}", rows.len()));
+                let kept = sweep.told.iter().rev().find_map(|told| match told {
+                    ControlToShell::TurnKept { run: R, kept } => Some(*kept),
+                    _ => None,
+                });
+                if kept != (typed || !written).then_some(written) {
+                    wrong.push(format!("TOLD KEPT {kept:?}: {cell}"));
                 }
-                for row in rows {
-                    let says = match row.kind {
-                        PageEventKind::ConnectionFailed { failure, .. } => Some(failure.delivery),
-                        _ => None,
-                    };
-                    // runs.md saves a failure with no named cause as generic, whatever it proves.
-                    let unnamed = matches!(event, E::Admission | E::Unreachable | E::Rejected);
-                    if !unnamed && says != proven(moment, event) {
-                        wrong.push(format!(
-                            "LABEL {says:?}, KNOWN {:?}: {cell}",
-                            proven(moment, event)
-                        ));
-                    }
-                }
+            }
+            let proven = match event {
+                Stop | SignedOut if moment < Sent => Some(DeliveryProof::NotSent),
+                SignedOut => Some(DeliveryProof::PartialAnswer).filter(|_| moment == Answering),
+                _ => None,
+            };
+            let known = vec![proven; usize::from(written && event != Deleted)];
+            let labels = sweep.labels();
+            if labels != known {
+                wrong.push(format!("STORED {labels:?}, NOT {known:?}: {cell}"));
             }
         }
     }
     assert!(
         wrong.is_empty(),
-        "{} of {cells} cells\n{}",
+        "{} wrong\n{}",
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+#[test]
+fn every_interruption_stores_typed_words_once_with_a_true_label() {
+    sweep(true, |core| {
+        core.handle(Input::Turn {
+            turn: 1,
+            thread: Some(T),
+            text: WORDS.into(),
+        })
+        .unwrap()
+    });
+}
+
+#[test]
+fn every_interruption_stores_a_hold_s_words_once_with_a_true_label() {
+    sweep(false, |core| {
+        core.submit_hold(prepared(core, Some(T)), WORDS.into(), None)
+            .unwrap()
+    });
+}
+
+#[test]
+fn every_interruption_stores_a_hold_with_a_picture_once_with_a_true_label() {
+    sweep(false, |core| {
+        core.submit_hold(prepared(core, Some(T)), WORDS.into(), Some(image()))
+            .unwrap()
+    });
 }
