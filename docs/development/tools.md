@@ -140,8 +140,14 @@ flowchart TD
 `draw { records }` offers the scene v1 2D contract, with a 16 KiB complete-argument ceiling.
 The provider description comes from `crates/brain/prompts/draw.md`. It tells the model to call
 `draw` in the same answer when the user asks for a drawing, diagram, chart, graph or overlay,
-to mark the screen only when asked or when the answer can't be followed without it, and to
-describe only the direction and positions its records set: an overlay diagram flows right
+and without being asked when seeing it makes the answer clearer than hearing it, though steps
+the user carries out themselves stay in words unless they ask for a drawing. It marks the
+screen when asked, and unasked when finding something is part of the answer, never when the
+user can already see it and only needs it named, read, checked, explained or rewritten. Asked
+what is wrong, it checks the picture first, then names the cause, marks each piece of evidence
+in its own step and ends with the exact fix. Whether to answer, mark or draw is decided in the
+model's own reply from this text; nothing in the brain routes it. The description also tells
+the model to describe only the direction and positions its records set: an overlay diagram flows right
 unless `dir` is down, a nested diagram takes its nearest declared `dir`, and a Mermaid
 flowchart flows down unless its header says LR, RL or BT. Nodes put in a step without their
 edges share one rank, so they stack across the flow and stay there when a later step joins
