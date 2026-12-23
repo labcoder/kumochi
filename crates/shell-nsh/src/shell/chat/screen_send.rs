@@ -11,6 +11,7 @@ use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
 use kumochi_shell_core::custody::Source;
+use kumochi_shell_core::link::Outgoing;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
 use kumochi_shell_core::strings::Text;
@@ -21,13 +22,6 @@ use super::{Model, Visit};
 
 /// What the box asks about including the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the view presses it once the box draws the button (OSC-1105)"
-    )
-)]
 pub(crate) enum ScreenInput {
     /// The screen button, under the offer it was drawn for.
     Include(ScreenCheck),
@@ -50,10 +44,6 @@ pub(crate) enum ScreenWhy {
 }
 
 impl ScreenWhy {
-    #[expect(
-        dead_code,
-        reason = "the view words the button with it once it draws one (OSC-1105)"
-    )]
     pub(crate) fn text(self) -> Text {
         match self {
             Self::Model => Text::TypedScreenModel,
@@ -328,6 +318,7 @@ impl Shell {
             let mut m = self.chat.0.borrow_mut();
             let to = self.reader(&m, Route::Box);
             let audience = m.compose.boxes.custody.goes(owed.permit(), &to);
+            let app = m.compose.boxes.app_with(owed.permit());
             audience.is_some_and(|audience| {
                 m.runs.pictured_turn(&words) == Ok(turn)
                     && (m.runs)
@@ -336,7 +327,9 @@ impl Shell {
                             audio,
                             Claimed::Pictured(release),
                             &audience,
-                            |message| self.link.send_data(&session, message),
+                            |message| {
+                                (self.link).send_data(&session, Outgoing::linked(message, app))
+                            },
                         )
                         .is_ok()
             })

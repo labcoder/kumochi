@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToBrain, MicrophoneId, RunId, VoicePreviewAction, VoicePreviewState,
+    ControlToBrain, MicrophoneId, RunId, UserError, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::MicOwner;
@@ -47,11 +47,16 @@ impl fmt::Debug for Observation {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "four separate facts")]
 pub(crate) struct MicrophoneView {
     pub(crate) observed: Observation,
     pub(crate) revision: u64,
     pub(crate) selected: Option<MicrophoneId>,
     pub(crate) busy: bool,
+    /// The choice waits to be saved.
+    pub(crate) saving: bool,
+    /// Why the brain refused the choice.
+    pub(crate) refused: Option<UserError>,
     pub(crate) failed: bool,
     /// This system's capture can run a check; listing a microphone doesn't prove it.
     pub(crate) captures: bool,
@@ -60,6 +65,11 @@ pub(crate) struct MicrophoneView {
 impl MicrophoneView {
     pub(crate) fn can_check(&self) -> bool {
         self.captures && matches!(self.observed, Observation::Available { .. })
+    }
+
+    /// Whether the row offers its devices, so that what failed was a save.
+    pub(crate) fn chooses(&self) -> bool {
+        matches!(self.observed, Observation::Available { .. })
     }
 
     pub(crate) fn current(&self) -> Microphone<'_> {
@@ -415,7 +425,9 @@ impl Shell {
             revision: self.devices.revision,
             selected: self.prefs.view().and_then(|view| view.microphone.clone()),
             busy: self.microphone_busy(),
-            failed: self.devices.failed || self.prefs.microphone_not_saved(),
+            saving: self.prefs.microphone_saving(),
+            refused: self.prefs.microphone_error().cloned(),
+            failed: self.devices.failed,
             captures: self.devices.captures,
         }
     }
@@ -596,6 +608,7 @@ mod tests {
             view: VoiceView {
                 speech_input: PartState::Ready,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             },
         };
         shell.apply(LinkEvent::Settings {
@@ -688,6 +701,7 @@ mod tests {
             view: VoiceView {
                 speech_input: PartState::NotInstalled,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
             },
         });
         shell.owed.clear();

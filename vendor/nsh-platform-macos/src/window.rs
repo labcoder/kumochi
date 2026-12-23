@@ -1,4 +1,4 @@
-// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard (docs/development/shell-nsh.md).
+// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard; the state of every window at once (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -2024,6 +2024,20 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
     }
     if let Some(state) = state {
         report_state(surface, id, state);
+    }
+}
+
+/// [`state_changed`] for each window of the app's own.
+pub(crate) fn states_changed(surface: &Surface) {
+    let Ok(ids) = surface
+        .windows
+        .try_borrow()
+        .map(|windows| windows.keys().copied().collect::<Vec<_>>())
+    else {
+        return;
+    };
+    for id in ids {
+        state_changed(surface, id);
     }
 }
 

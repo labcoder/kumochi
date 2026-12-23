@@ -1,7 +1,9 @@
 //! The shared Settings → Voice section. Reads observations and offers commands; it does no I/O.
 
-use kumochi_protocol::message::{MicrophoneId, PartState, SttUnload, UserError};
-use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies};
+use kumochi_protocol::message::{MicrophoneId, PartState, SpokenLanguage, SttUnload, UserError};
+use kumochi_protocol::voice::VoicePart::{
+    self, SpeechInput, SpokenReplies, SpokenRepliesMultilingual,
+};
 
 use super::{Settings, VoiceAction, VoiceIntent};
 use crate::strings::Text;
@@ -124,6 +126,14 @@ pub struct VoiceModel<'a> {
     pub notice: Option<Text>,
 }
 
+/// The choice of language, and the voice for every language but English.
+pub struct VoiceLanguages<'a> {
+    pub language: VoicePreference<'a, SpokenLanguage>,
+    /// The chosen language's voice isn't installed, so its answers stay text.
+    pub voice_missing: bool,
+    pub model: VoiceModel<'a>,
+}
+
 pub struct VoiceSection<'a> {
     pub link_notice: Option<Text>,
     pub use_voice: VoicePreference<'a, bool>,
@@ -132,6 +142,8 @@ pub struct VoiceSection<'a> {
     pub speak_answers: VoicePreference<'a, bool>,
     pub speak_restart_needed: bool,
     pub talking_back: VoiceModel<'a>,
+    /// Only where the brain offers the other languages' voice.
+    pub languages: Option<VoiceLanguages<'a>>,
     pub can_play: bool,
     pub free_memory_when_idle: VoicePreference<'a, SttUnload>,
 }
@@ -166,17 +178,31 @@ impl Settings {
     pub fn voice_section<'a>(&'a self, host: VoiceHost<'a>) -> VoiceSection<'a> {
         let hearing_you = self.voice_model(SpeechInput, host);
         let mut talking_back = self.voice_model(SpokenReplies, host);
-        if [hearing_you.setup, talking_back.setup]
-            .into_iter()
-            .all(|intent| intent.is_some_and(|intent| intent.action == VoiceAction::Cancel))
+        let mut languages = self
+            .voice_part_state(SpokenRepliesMultilingual)
+            .filter(|_| host.models.spoken_replies)
+            .map(|_| self.voice_languages(host));
+        // One Cancel stops every setup, so only the first row that has one shows it.
+        let cancels = |model: &VoiceModel<'_>| {
+            model
+                .setup
+                .is_some_and(|intent| intent.action == VoiceAction::Cancel)
+        };
+        let mut cancelling = cancels(&hearing_you);
+        for model in
+            std::iter::once(&mut talking_back).chain(languages.as_mut().map(|l| &mut l.model))
         {
-            talking_back.setup = None;
+            if cancels(model) && std::mem::replace(&mut cancelling, true) {
+                model.setup = None;
+            }
         }
         let connected = self.view().is_some();
         let can_play = host.sample_available
+            && host.models.spoken_replies
             && connected
-            && talking_back.state == Some(PartState::Ready)
-            && !talking_back.pending
+            && self.voice_part_state(self.spoken_part()) == Some(PartState::Ready)
+            && !self.voice_setup_pending(self.spoken_part())
+            && !self.spoken_language_pending()
             && !self.talk_back_pending();
         VoiceSection {
             link_notice: (!connected).then_some(Text::SettingsOffline),
@@ -196,6 +222,7 @@ impl Settings {
             },
             speak_restart_needed: host.models.spoken_replies && self.talk_back_restart_needed(),
             talking_back,
+            languages,
             can_play,
             free_memory_when_idle: VoicePreference {
                 choice: self.stt_unload_choice(),
@@ -205,6 +232,31 @@ impl Settings {
                     .stt_unload_send_failed()
                     .then_some(Text::SettingsUnavailable),
             },
+        }
+    }
+
+    fn voice_languages<'a>(&'a self, host: VoiceHost<'a>) -> VoiceLanguages<'a> {
+        let choice = self.spoken_language_choice();
+        let state =
+            choice.and_then(|language| self.voice_part_state(VoicePart::speaking(language)));
+        VoiceLanguages {
+            language: VoicePreference {
+                choice,
+                pending: self.spoken_language_pending(),
+                error: self.spoken_language_error(),
+                send_error: self.spoken_language_send_error,
+            },
+            voice_missing: matches!(
+                state,
+                Some(
+                    PartState::NotInstalled
+                        | PartState::Failed {
+                            installed: false,
+                            ..
+                        }
+                )
+            ),
+            model: self.voice_model(SpokenRepliesMultilingual, host),
         }
     }
 

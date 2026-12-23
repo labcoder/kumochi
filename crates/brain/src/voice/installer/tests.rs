@@ -15,6 +15,15 @@ fn view(speech_input: PartState, spoken_replies: PartState) -> VoiceView {
     VoiceView {
         speech_input,
         spoken_replies,
+        multilingual: None,
+    }
+}
+
+/// As [`view`], where the other languages' voice could be installed too.
+fn offered(speech_input: PartState, spoken_replies: PartState) -> VoiceView {
+    VoiceView {
+        multilingual: Some(PartState::NotInstalled),
+        ..view(speech_input, spoken_replies)
     }
 }
 
@@ -917,8 +926,8 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
     for (part, downloading) in [(SpeechInput, true), (SpokenReplies, false)] {
         let mut installer = fresh();
         let expected_view = |state| match part {
-            SpeechInput => view(state, PartState::NotInstalled),
-            _ => view(PartState::NotInstalled, state),
+            SpeechInput => offered(state, PartState::NotInstalled),
+            _ => offered(PartState::NotInstalled, state),
         };
         assert_eq!(installer.install(part), [fetch(part, 5)]);
         assert_eq!(installer.view(), expected_view(PartState::Verifying));
@@ -1088,7 +1097,7 @@ fn a_second_install_waits_for_the_first_fetch() {
     assert_eq!(installer.install(SpokenReplies), []);
     assert_eq!(
         installer.view(),
-        view(PartState::Verifying, PartState::Verifying)
+        offered(PartState::Verifying, PartState::Verifying)
     );
     assert_eq!(
         installer.fetched(SpeechInput, 5, Ok(())),
@@ -1212,7 +1221,7 @@ fn cancel_sends_every_install_back_to_where_it_was() {
     assert_eq!(installer.cancel(), [Effect::CancelFetch]);
     assert_eq!(
         installer.view(),
-        view(
+        offered(
             failed_absent(ErrorKey::VoiceDownload),
             PartState::NotInstalled
         )
@@ -1342,7 +1351,7 @@ fn installs_waiting_behind_a_cancelled_fetch_start_in_request_order() {
     assert_eq!(installer.install(SpeechInput), []);
     assert_eq!(
         installer.view(),
-        view(PartState::Verifying, PartState::Verifying)
+        offered(PartState::Verifying, PartState::Verifying)
     );
     assert_eq!(
         installer.fetched(SpeechInput, 5, Err(DownloadError::Cancelled)),
@@ -1352,4 +1361,29 @@ fn installs_waiting_behind_a_cancelled_fetch_start_in_request_order() {
         installer.fetched(SpokenReplies, 7, Ok(())),
         [load(SpokenReplies, 7), fetch(SpeechInput, 8)]
     );
+}
+
+/// A brain that never started the other languages' voice doesn't offer it, while one that can't
+/// confirm its worker ended still says so.
+#[test]
+fn the_other_languages_voice_shows_only_where_this_brain_started_it() {
+    let start = |available| {
+        let mut durable = [Durable::Absent; VoicePart::COUNT];
+        durable[3] = Durable::Installed;
+        Installer::start(durable, [Ok(true); VoicePart::COUNT], available, &[], true)
+    };
+    let (installer, _) = start([true, true, true, false]);
+    assert_eq!(installer.view().multilingual, None);
+    let (mut installer, effects) = start([true; VoicePart::COUNT]);
+    let part = VoicePart::SpokenRepliesMultilingual;
+    let ask = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Load { part: loading, ask } if *loading == part => Some(*ask),
+            _ => None,
+        })
+        .expect("an installed voice loads");
+    assert_eq!(installer.view().multilingual, Some(PartState::Loading));
+    installer.reported(part, report(ask, LoadEvent::Unavailable));
+    assert_eq!(installer.view().multilingual, Some(PartState::Unavailable));
 }

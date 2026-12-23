@@ -746,6 +746,7 @@ fn spoken(effects: Vec<Effect>) -> Vec<(RunId, SegmentId, u32, String)> {
                 segment,
                 rate,
                 text,
+                ..
             } => Some((run, segment, rate, text.into_string())),
             _ => None,
         })

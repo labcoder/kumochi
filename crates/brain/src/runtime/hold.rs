@@ -677,6 +677,14 @@ impl Brain {
             | ControlToBrain::ScreenReleaseVisible { gesture, .. } => {
                 self.screen_release(key(*gesture), message, link)?;
             }
+            ControlToBrain::HoldApp { gesture, app } => {
+                let held = self.holds.pending.as_mut();
+                if let Some(hold) = held.filter(|hold| hold.key == key(*gesture))
+                    && let Some(snapshot) = &mut hold.snapshot
+                {
+                    snapshot.app = Some(app.clone());
+                }
+            }
             ControlToBrain::ScreenOfferFor(asked) => {
                 self.holds.asked.clone_from(asked);
                 self.send_screen_holds(OfferUpdate::Requested, link)?;

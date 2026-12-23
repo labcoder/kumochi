@@ -62,6 +62,7 @@ fn settings(generation: u64, alias: &str) -> LinkEvent {
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: kumochi_protocol::message::SpokenLanguage::English,
         },
         answer: false,
     }

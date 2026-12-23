@@ -825,6 +825,38 @@ fn a_new_incarnation_can_reuse_the_number_of_an_unclassified_retired_run() {
     assert_eq!(runs.shown().unwrap().text, "new incarnation");
 }
 
+/// The model on this computer is named only while the run that moved to it goes on, and a new brain
+/// that reuses the run's number doesn't inherit it. Mutations: ignore which run is live; keep it
+/// when the pair goes.
+#[test]
+fn the_model_a_run_moved_to_is_named_only_while_that_run_goes_on() {
+    use kumochi_protocol::message::ModelName;
+
+    let moved = |run| {
+        let mut runs = Runs::default();
+        runs.connected(1);
+        state(&mut runs, 4, Phase::Thinking, None);
+        runs.moved_to_local(RunId(run), ModelName::new("Qwen3 8B").unwrap());
+        runs
+    };
+    assert_eq!(moved(3).answering_locally(), None, "another run's");
+    let mut runs = moved(4);
+    assert_eq!(runs.answering_locally(), Some("Qwen3 8B"));
+    state(&mut runs, 4, Phase::Answering, None);
+    assert_eq!(runs.answering_locally(), Some("Qwen3 8B"));
+    state(&mut runs, 4, Phase::Done, None);
+    assert_eq!(runs.answering_locally(), None, "it ended");
+    state(&mut runs, 5, Phase::Thinking, None);
+    assert_eq!(runs.answering_locally(), None, "the next one didn't move");
+
+    let mut runs = moved(4);
+    runs.disconnected();
+    runs.met(Incarnation(2));
+    runs.connected(2);
+    state(&mut runs, 4, Phase::Thinking, None);
+    assert_eq!(runs.answering_locally(), None, "another brain's run 4");
+}
+
 #[test]
 fn history_preview_drops_the_owned_answer_on_disconnect_or_brain_replacement() {
     for disconnect in [false, true] {

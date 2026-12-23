@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, ErrorKey, LocalModelId, ModelInfo, ModelName};
+use kumochi_protocol::message::{
+    ConnectionKind, ErrorKey, LocalModelId, ModelInfo, ModelName, ModelSlug,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -188,37 +190,6 @@ async fn a_server_that_is_not_running_is_unavailable_as_not_answering() {
         Availability::Unavailable(ErrorKey::LocalNotAnswering.into())
     );
     brain.close().await;
-}
-
-/// The picker shows a model's id, but only the file's name of one that is a path, so no folder shows;
-/// an Ollama name keeps its registry and namespace.
-#[test]
-fn a_model_shows_as_its_id_or_its_files_name() {
-    let long = "é".repeat(200);
-    for (model, shown) in [
-        ("local-model", "local-model"),
-        ("openbmb/minicpm5-2b:q4_K_M", "openbmb/minicpm5-2b:q4_K_M"),
-        (r"C:\Users\Zoë\models\Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
-        ("D:/models/Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
-        ("/home/zoe/models/a b.gguf", "a b.gguf"),
-        ("~/models/a.gguf", "a.gguf"),
-        ("/models/dir/", "dir"),
-        ("./models/zoe/m.gguf", "m.gguf"),
-        ("../zoe/m", "m"),
-        (r".\zoe\m.gguf", "m.gguf"),
-        (r"C:zoe\m.gguf", "m.gguf"),
-        ("C:zoe/m", "m"),
-        (r"zoe\m", "m"),
-        ("models/zoe/m.GGUF", "m.GGUF"),
-        ("hf.co/zoe/m-GGUF:Q4_K_M", "hf.co/zoe/m-GGUF:Q4_K_M"),
-        ("zoe/m", "zoe/m"),
-        ("q:4b", "q:4b"),
-        ("///", "///"),
-        (" spaced ", "spaced"),
-        (&long, &long[..160]),
-    ] {
-        assert_eq!(super::shown(&id(model)).as_str(), shown, "{model:?}");
-    }
 }
 
 /// `local-model` at `endpoint`, listed as taking pictures.
@@ -912,6 +883,28 @@ fn told(
         .collect()
 }
 
+/// Every local model list sent so far, with its image answer.
+fn lists(
+    queue: &std::cell::RefCell<crate::runtime::data::DataQueue>,
+) -> Vec<(Vec<ModelInfo>, Option<Vec<ModelSlug>>)> {
+    use kumochi_protocol::frame;
+    use kumochi_protocol::message::DataToShell;
+
+    let mut queue = queue.borrow_mut();
+    queue.grant(u32::MAX);
+    std::iter::from_fn(|| queue.pop(std::time::Instant::now()))
+        .map(|bytes| frame::decode::<DataToShell>(&bytes[frame::HEADER_LEN..]).expect("decodes"))
+        .filter_map(|message| match message {
+            DataToShell::Models {
+                connection: ConnectionKind::LocalChat,
+                models,
+                images,
+            } => Some((models, images)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Changes one setting and settles its write.
 async fn change(
     brain: &mut Brain,
@@ -955,6 +948,75 @@ fn stands_in(
     let default = view.default_model.as_ref().map(|choice| choice.connection);
     assert_eq!(default, Some(ConnectionKind::LocalChat));
     rest
+}
+
+/// The shell is sent the saved server's model by name as it's saved, whether it takes pictures once
+/// a check answers, the list again only when either changes or a shell connects, and an empty one
+/// once it's removed. While the switch is off it's sent none.
+#[tokio::test]
+async fn the_shell_is_sent_the_saved_servers_model_and_whether_it_takes_pictures() {
+    use std::cell::RefCell;
+
+    use kumochi_protocol::message::{LocalServer, LoopbackAddress, SettingsOp};
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::runtime::Link;
+    use crate::runtime::data::DataQueue;
+
+    for switch in [false, true] {
+        let scratch = Scratch::new("local-list");
+        let (listener, endpoint) = bound().await;
+        let mut brain = with_saved(&scratch, endpoint);
+        brain
+            .coordinator
+            .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(switch));
+        let (out, _frames) = mpsc::channel(64);
+        let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+        let ready = Notify::new();
+        let mut tap = crate::tap::Tap::from_env();
+        let mut link = Link::new(&out, &queue, &ready, &mut tap);
+        brain.open(&mut link).expect("a shell connected");
+        assert_eq!(lists(&queue), [], "local chat is off");
+
+        brain.local.endpoint = LoopbackEndpoint::switched_on;
+        serve_list(listener, LLAMA_VISION, 2);
+        let row = |model: &str, name: &str| ModelInfo {
+            slug: named(endpoint, &id(model)).slug,
+            display_name: ModelName::new(name).expect("a name"),
+            supported_efforts: None,
+        };
+        let local = row("local-model", "local-model");
+        change(&mut brain, &mut link, SettingsOp::CheckLocalServer).await;
+        assert_eq!(lists(&queue), [(vec![local.clone()], None)]);
+        checked(&mut brain, &mut link).await;
+        let takes = Some(switch.then(|| local.slug.clone()).into_iter().collect());
+        let known = [(vec![local], takes)];
+        assert_eq!(lists(&queue), known);
+        change(&mut brain, &mut link, SettingsOp::CheckLocalServer).await;
+        checked(&mut brain, &mut link).await;
+        assert_eq!(lists(&queue), [], "nothing changed");
+        let mut again = Link::new(&out, &queue, &ready, &mut tap);
+        brain.open(&mut again).expect("another shell connected");
+        assert_eq!(lists(&queue), known);
+
+        let path = "C:\\Users\\Ana\\models\\tiny.gguf";
+        let server = LocalServer {
+            address: LoopbackAddress::new(&endpoint.to_string()).expect("an address"),
+            model: id(path),
+            pictures: true,
+        };
+        change(
+            &mut brain,
+            &mut again,
+            SettingsOp::SetLocalServer(Some(server)),
+        )
+        .await;
+        let file = (vec![row(path, "tiny.gguf")], None);
+        assert_eq!(lists(&queue).last(), Some(&file), "without its folders");
+        change(&mut brain, &mut again, SettingsOp::SetLocalServer(None)).await;
+        assert_eq!(lists(&queue).last(), Some(&(Vec::new(), None)));
+        brain.close().await;
+    }
 }
 
 /// Saving a server checks it and says where it stands; asking again checks it again; removing it
@@ -1071,7 +1133,7 @@ fn a_longer_name_that_shows_as_a_suggested_model_is_not_one() {
 
     let file = "LFM3-VL-2B-Q4_K_M.gguf";
     let padded = format!("/models/{file}{}-other-Q8.gguf", " ".repeat(400));
-    assert_eq!(super::shown(&id(&padded)).as_str(), file);
+    assert_eq!(id(&padded).shown().as_str(), file);
     assert_eq!(suggested(&id(&padded)), None);
     let exact = format!("/models/{file}");
     assert_eq!(suggested(&id(&exact)), Some(LocalTier::Light));
@@ -1081,7 +1143,7 @@ fn a_longer_name_that_shows_as_a_suggested_model_is_not_one() {
 fn row(model: &str) -> kumochi_protocol::message::LocalModelRow {
     kumochi_protocol::message::LocalModelRow {
         model: id(model),
-        name: super::shown(&id(model)),
+        name: id(model).shown(),
         text_only: false,
         remote: false,
         tier: super::suggested(&id(model)),

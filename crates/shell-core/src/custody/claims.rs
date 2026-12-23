@@ -234,6 +234,9 @@ impl Custody {
                 if let Some(Back::Turn(reason)) = spoken.over {
                     self.turned_down(claim.slot, reason);
                 }
+                if spoken.pictured {
+                    self.picture_lost(claim.slot);
+                }
                 told.push(Told::Spoken {
                     slot: claim.slot,
                     why,

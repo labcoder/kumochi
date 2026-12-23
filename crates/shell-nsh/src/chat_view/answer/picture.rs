@@ -23,8 +23,8 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points};
 
-use super::super::Conversation;
 use super::super::pictures::{Form, Ink, Pictures, Place, Shown, Written};
+use super::super::{Conversation, List};
 use super::{COPY_CODE, Names, Notes, copy, copy_face, diagram};
 use crate::ui::button::{COMPACT_LINK_INSET, Kind, compact};
 use crate::ui::control::focus_ring;
@@ -39,7 +39,7 @@ const TALLEST: f32 = 560.0;
 const LARGER: f32 = 2.0;
 /// How long after a change a card looks at where it is, so a fast scroll past one starts nothing
 /// at each step.
-const LOOK: Duration = Duration::from_millis(150);
+pub(in super::super) const LOOK: Duration = Duration::from_millis(150);
 
 /// Where the conversation shows, for a card in it to tell whether it is on screen.
 #[derive(Clone, Copy)]
@@ -56,6 +56,10 @@ pub(in super::super) struct Spot {
 }
 
 impl Spot {
+    pub(in super::super) fn new(frame: ElementRef, screen: Screen) -> Self {
+        Self { frame, screen }
+    }
+
     /// How far the card is off screen, in the list's heights, or below zero when it is on it. It is
     /// measured with the next commit, and the list can have moved by the time the answer is read.
     pub(in super::super) fn away(self) -> impl Future<Output = f32> {
@@ -172,10 +176,18 @@ pub(super) fn card(
         });
     });
     let words = Rc::clone(strings);
+    let (list, height, under) = (use_context::<List>(), stored(Points(0.0)), element_ref());
     view()
         .w_full()
         .element_ref(&frame)
-        .on_layout(move |bounds: &Bounds<Points>| width.set(bounds.size.width))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            width.set(bounds.size.width);
+            if height.replace(bounds.size.height) != bounds.size.height
+                && let Some((list, at)) = list.zip(at.get_untracked())
+            {
+                list.keep_in_view(at, under);
+            }
+        })
         .child(dynamic(move || {
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
@@ -189,7 +201,8 @@ pub(super) fn card(
                     let sized = grows.get() || large.get().is_some();
                     sized && face.with(Option::is_some)
                 };
-                buttons(&words, pictures, at, reads, large, computed(sized))
+                let buttons = buttons(&words, pictures, at, reads, large, computed(sized));
+                view().element_ref(&under).child(buttons)
             },
         ))
 }
@@ -207,9 +220,13 @@ fn buttons(
         let words = Rc::clone(words);
         move |text| words.get(text)
     };
+    let list = use_context::<List>();
     let press = move |act: fn(Pictures, Place)| {
         move || {
             if let Some(at) = at.get_untracked() {
+                if let Some(list) = list {
+                    list.pressed(at);
+                }
                 act(pictures, at);
             }
         }
@@ -258,7 +275,7 @@ fn ask_on_screen(
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
-    let spot = Spot { frame, screen };
+    let spot = Spot::new(frame, screen);
     let of = source.clone();
     effect(move || {
         let card = pictures.hold(&of, form.get(), spot);
