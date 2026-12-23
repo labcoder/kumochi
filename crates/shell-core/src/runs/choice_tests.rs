@@ -536,3 +536,50 @@ fn a_missing_chat_without_a_delete_stays_missing_with_nothing_owed() {
     );
     assert_eq!(runs.model_choice(), Choice::Missing);
 }
+
+/// A task's first turn for a local model ties it to that model, with the task still selected. The
+/// brain says so once that's stored: the choice is read again, the last answer showing until then,
+/// and a read already in flight, which may have run before the write, is followed by another.
+/// Another chat's news reads nothing. Mutations: read when the turn is named; drop the news while a
+/// read is out; or forget the answer meanwhile.
+#[test]
+fn a_task_tied_to_its_local_model_has_its_choice_read_again() {
+    let kept = found(
+        SavedChoice::Kept(ModelChoice {
+            connection: ConnectionKind::LocalChat,
+            ..picked()
+        }),
+        1,
+    );
+    let shown = |result: &ChoiceRead| match result {
+        ChoiceRead::Found { choice, revision } => Choice::Found {
+            choice: choice.clone(),
+            revision: *revision,
+        },
+        _ => unreachable!("found"),
+    };
+    let before = found(SavedChoice::Inherit, 0);
+
+    let (mut runs, now) = settled(TASK, before.clone());
+    runs.apply_state(RunId(6), TASK, Phase::Thinking, None);
+    assert_eq!(runs.model_read(now), None, "nothing is stored yet");
+    runs.events_changed(OTHER);
+    assert_eq!(runs.model_read(now), None);
+    runs.events_changed(TASK);
+    assert_eq!(runs.model_read(now), Some(read(2, TASK)));
+    assert_eq!(runs.model_choice(), shown(&before));
+    runs.apply_model(&answer(2, TASK, kept.clone()), now);
+    assert_eq!(runs.model_choice(), shown(&kept));
+    assert_eq!(runs.model_read(now), None);
+
+    let now = Instant::now();
+    let mut runs = connected();
+    runs.select_thread(Some(TASK));
+    assert_eq!(runs.model_read(now), Some(read(1, TASK)));
+    runs.events_changed(TASK);
+    assert_eq!(runs.model_read(now), None, "one read at a time");
+    runs.apply_model(&answer(1, TASK, before), now);
+    assert_eq!(runs.model_read(now), Some(read(2, TASK)));
+    runs.apply_model(&answer(2, TASK, kept.clone()), now);
+    assert_eq!(runs.model_choice(), shown(&kept));
+}

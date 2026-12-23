@@ -14,6 +14,7 @@ pub mod io;
 mod prepare;
 mod reaccount;
 mod ready;
+mod redraw;
 mod scenes;
 mod screen;
 #[cfg(test)]
@@ -44,6 +45,7 @@ pub(crate) use digest::{Digest, PrivateScene};
 pub use io::{Reply, StoredScene, Target, Write};
 pub use prepare::{PrepareJob, Prepared, Shared};
 pub(crate) use reaccount::{ReaccountJob, Reaccounted};
+pub(crate) use redraw::RedrawPolicy;
 pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item};
 pub use snapshot::Snapshot;
 pub(crate) use snapshot::{CHUNK_TARGET, preview_chunks};
@@ -156,6 +158,8 @@ pub enum Input {
     },
     /// A ready-wait interval passed while a finished call waited for the shell.
     ReadyWait,
+    /// The shell disconnected without a paint receipt to authorize a redraw clear.
+    RedrawDisconnected,
     /// The shell couldn't prepare a step and stopped its scene at `cut`.
     StepFailed {
         /// The run that committed it.
@@ -261,6 +265,7 @@ pub struct Drawing {
     /// A v1 clear isn't acknowledged yet, so no new scene's first step is written: the store then
     /// never holds more than four uncleared scenes.
     clearing: bool,
+    redraw: Option<redraw::Redraw>,
     theme: Arc<Theme>,
     /// The negotiated measure for all step preparations, including uncounted scenes.
     paint_metrics: Option<TextMetricsV1>,
@@ -395,6 +400,7 @@ enum Job {
         call: CallId,
         record: Box<Record>,
         step_position: Option<u32>,
+        wait_for_clear: bool,
     },
     Reject {
         run: RunId,
@@ -484,6 +490,7 @@ struct StepWait {
     clear_requested: bool,
     /// Its run already reported a loss or the user ended it.
     loss_suppressed: bool,
+    redraw: Vec<redraw::Original>,
     interrupted: Option<CallError>,
     /// The step's wide layout and its resident bytes, which the scene keeps once the write
     /// commits; `None` writes it uncounted.
@@ -643,8 +650,16 @@ impl Drawing {
     /// # Errors
     /// [`Stale`] when the input names a closed run, repeats a call or record already taken,
     /// or answers no pending write; nothing changed.
-    #[expect(clippy::too_many_lines, reason = "one dispatch arm per drawing input")]
     pub fn handle(&mut self, input: Input) -> Result<Output, Stale> {
+        self.handle_with(input, RedrawPolicy::Legacy)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one dispatch arm per drawing input")]
+    pub(crate) fn handle_with(
+        &mut self,
+        input: Input,
+        redraw: RedrawPolicy,
+    ) -> Result<Output, Stale> {
         let mut out = Output::default();
         match input {
             Input::Rejected {
@@ -670,7 +685,7 @@ impl Drawing {
                 thread,
                 run,
                 call,
-                call::CompleteArgs::Checked(records),
+                call::CompleteArgs::Checked(records, redraw),
                 &mut out,
             )?,
             Input::Record {
@@ -679,7 +694,7 @@ impl Drawing {
                 call,
                 index,
                 bytes,
-            } => self.closed_record(thread, run, &call, index, &bytes, &mut out)?,
+            } => self.closed_record(thread, run, &call, (index, &bytes), redraw, &mut out)?,
             Input::CallFinished {
                 thread,
                 run,
@@ -691,6 +706,13 @@ impl Drawing {
                 if self.committed_by(run, scene, index, &mut out) {
                     if let Some(at) = self.live(scene) {
                         self.scenes[at].replaced = false;
+                    }
+                    if let Some(redraw) = self
+                        .redraw
+                        .as_mut()
+                        .filter(|redraw| redraw.successor == scene)
+                    {
+                        redraw.notice_on_release = false;
                     }
                     if let Some(ledger) = self.runs.iter_mut().find(|ledger| ledger.run == run) {
                         ledger.loss = None;
@@ -704,6 +726,7 @@ impl Drawing {
                 }
             }
             Input::ReadyWait => self.ready_wait(&mut out),
+            Input::RedrawDisconnected => self.disconnect_redraw(),
             Input::StepFailed {
                 run,
                 scene,
@@ -715,13 +738,23 @@ impl Drawing {
                     tracing::warn!(?reason, "the shell couldn't prepare a step");
                     self.refusal_heard(run, scene, &cut);
                     self.replacement_failed(scene, &mut out);
-                    self.refused(scene, index, &scenes::failure(reason, &cut));
-                    let job = Job::Cut {
-                        scene,
-                        cut,
-                        kind: CutKind::Failed(reason),
-                    };
-                    self.enqueue(job, &mut out);
+                    let failure = scenes::failure(reason, &cut);
+                    self.refused(scene, index, &failure);
+                    if self
+                        .redraw
+                        .as_ref()
+                        .is_some_and(|redraw| redraw.successor == scene)
+                    {
+                        self.end_calls_in(scene, &failure, &mut out);
+                        self.clear_scenes(&[scene], &mut out);
+                    } else {
+                        let job = Job::Cut {
+                            scene,
+                            cut,
+                            kind: CutKind::Failed(reason),
+                        };
+                        self.enqueue(job, &mut out);
+                    }
                 }
             }
             Input::Clear { scenes } => self.clear(&scenes, &mut out),
@@ -979,7 +1012,12 @@ impl Drawing {
     fn pump(&mut self, out: &mut Output) {
         while self.pending.is_none() {
             self.sweep();
-            if self.clearing && self.queue.front().is_some_and(|job| self.begins_scene(job)) {
+            if self.clearing
+                && self
+                    .queue
+                    .front()
+                    .is_some_and(|job| self.waits_for_clear(job))
+            {
                 return;
             }
             let Some(job) = self.queue.pop_front() else {
@@ -996,6 +1034,7 @@ impl Drawing {
                     call,
                     record,
                     step_position,
+                    ..
                 } => {
                     self.record(run, &call, *record, step_position, out);
                 }
@@ -1114,6 +1153,7 @@ impl fmt::Debug for Input {
             Self::StepShown { .. } => "StepShown",
             Self::StepReady { .. } => "StepReady",
             Self::ReadyWait => "ReadyWait",
+            Self::RedrawDisconnected => "RedrawDisconnected",
             Self::StepFailed { .. } => "StepFailed",
             Self::Clear { .. } => "Clear",
             Self::ClearScenes { .. } => "ClearScenes",

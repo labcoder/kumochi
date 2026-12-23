@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use async_channel::Receiver;
+use kumochi_protocol::message::ShortcutChord;
 use kumochi_shell_core::input::shortcut::{
     self as keys, Practiced,
     binding::{Action, Listener, Route, Target},
@@ -28,6 +29,8 @@ type Tell = Box<dyn Fn(keys::Event, Instant) -> Option<Instant>>;
 #[derive(Default)]
 struct Keys {
     neutral: Cell<bool>,
+    /// Refuse a saved custom chord.
+    deaf: Cell<bool>,
     can_focus: Cell<bool>,
     asked: RefCell<Vec<String>>,
     focused: RefCell<Option<Tell>>,
@@ -70,9 +73,15 @@ impl Listen for Fake {
         keys.neutral.get()
     }
 
+    fn listen(keys: &Rc<Keys>, (): (), chord: ShortcutChord) -> bool {
+        keys.asked.borrow_mut().push(format!("listen {chord:?}"));
+        !keys.deaf.get()
+    }
+
     fn focus(
         keys: &Keys,
         window: &NodeId,
+        _: Option<ShortcutChord>,
         tell: impl Fn(keys::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
         keys.asked.borrow_mut().push(format!("focus {window}"));
@@ -450,4 +459,48 @@ fn a_mounted_editor_permit_works_without_an_nsh_task_and_revokes_on_blur() {
     live.store(false, Ordering::Release);
     assert_eq!(before_blur, keys::Event::Neutral);
     assert_eq!(editor.event(keys::Event::Neutral), keys::Event::Uncertain);
+}
+
+/// A saved custom chord's route resets the keys, then hears that chord and leases it once neutral,
+/// as its own and never the default's; the next route retires it. Mutations: skip the listen;
+/// lease it as the default's; lease it before neutral.
+#[test]
+fn a_custom_route_hears_its_chord_and_leases_it_on_neutral() {
+    let chord = ShortcutChord::new(1, Some(6)).unwrap();
+    let (_ratchet, router, told) = wired(5);
+    let keys = Rc::new(Keys::default());
+    router.install(Route {
+        serial: 5,
+        target: Target::Custom(chord),
+    });
+    router.armed(&keys, ());
+    assert_eq!(
+        keys.asked(),
+        ["reset".to_owned(), format!("listen {chord:?}")]
+    );
+    assert!(matches!(router.legacy(), Legacy::Suspended));
+    assert_eq!(heard(&told), []);
+    keys.neutral.set(true);
+    router.heard(Continuity::Kept, &keys);
+    assert!(matches!(router.legacy(), Legacy::Custom(lease) if lease.serial == 5));
+    assert_eq!(heard(&told), [Event::Checked(5, Listener::Ready)]);
+
+    router.press(1, Some(FRONT), 5, Action::Restore, Some(live()));
+    assert!(matches!(router.legacy(), Legacy::Suspended));
+}
+
+/// Keys that can't hear a custom chord say so and lease nothing. Mutation: lease it anyway.
+#[test]
+fn a_custom_route_the_keys_refuse_is_unavailable() {
+    let (_ratchet, router, told) = wired(5);
+    let keys = Rc::new(Keys::default());
+    keys.neutral.set(true);
+    keys.deaf.set(true);
+    router.install(Route {
+        serial: 5,
+        target: Target::Custom(ShortcutChord::new(1, Some(6)).unwrap()),
+    });
+    router.armed(&keys, ());
+    assert_eq!(heard(&told), [Event::Checked(5, Listener::Unavailable)]);
+    assert!(matches!(router.legacy(), Legacy::Suspended));
 }

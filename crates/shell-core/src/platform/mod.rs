@@ -303,6 +303,9 @@ pub(crate) const DEFAULT_CHORD: kumochi_protocol::message::ShortcutChord = {
     }
 };
 
+/// The last function key this platform's keyboards can send: a Mac's keycodes end at F20.
+pub(crate) const LAST_FUNCTION: u8 = if cfg!(target_os = "macos") { 20 } else { 24 };
+
 /// The name people know for the app's tray menu on this platform, every message's `$tray`.
 #[cfg(windows)]
 pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuWindows;

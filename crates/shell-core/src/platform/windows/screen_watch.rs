@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use super::presence::focus::{self, process_of};
 use crate::app_switch::Over;
-use crate::input::{Edge, Event, PhysicalKey, TalkHeld};
+use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
 use crate::platform::screen_watch::{Changed, Wake};
 
 mod sources;
@@ -104,6 +104,14 @@ impl Ui {
     /// process's. A key going down there counts, unless it is a repeat of a talk key the
     /// released hold still had down.
     fn key(&mut self, event: Event, modifier: Option<PhysicalKey>, foreign: impl FnOnce() -> bool) {
+        // A saved custom chord's keys can be any the adapter names only by their identity.
+        let modifier = match event {
+            Event::Key {
+                key: Key::Other(id),
+                ..
+            } => modifier.or(Some(id)),
+            _ => modifier,
+        };
         match event {
             // Before anything is asked about the window in front, so a talk key that comes up
             // over Kumochi leaves no stale bit.
@@ -282,12 +290,12 @@ mod tests {
     fn a_held_talk_key_s_repeats_are_the_hold_s_until_it_comes_up() {
         for (held, key_held, key_free) in [
             (
-                TalkHeld([crate::input::PhysicalKey::new(0x1D), None]),
+                TalkHeld([crate::input::PhysicalKey::new(0x1D), None, None, None]),
                 Key::ChordFirst,
                 Key::ChordSecond,
             ),
             (
-                TalkHeld([None, crate::input::PhysicalKey::new(0x38)]),
+                TalkHeld([None, crate::input::PhysicalKey::new(0x38), None, None]),
                 Key::ChordSecond,
                 Key::ChordFirst,
             ),
@@ -307,7 +315,12 @@ mod tests {
             disarm();
         }
 
-        let (bit, wakes) = watch(TalkHeld([PhysicalKey::new(0x1D), PhysicalKey::new(0x38)]));
+        let (bit, wakes) = watch(TalkHeld([
+            PhysicalKey::new(0x1D),
+            PhysicalKey::new(0x38),
+            None,
+            None,
+        ]));
         // Kumochi is in front for both key-ups, which is never asked.
         UI.with_borrow_mut(|ui| {
             for key in [Key::ChordSecond, Key::ChordFirst] {
@@ -347,7 +360,12 @@ mod tests {
 
     #[test]
     fn lifecycle_changes_wake_but_the_deadline_does_not() {
-        let (bit, wakes) = watch(TalkHeld([crate::input::PhysicalKey::new(0x1D), None]));
+        let (bit, wakes) = watch(TalkHeld([
+            crate::input::PhysicalKey::new(0x1D),
+            None,
+            None,
+            None,
+        ]));
         UI.with_borrow_mut(|ui| ui.key(Event::Reset, None, || panic!("a reset asks nothing")));
         assert_eq!(seen(&bit, &wakes), (1, true));
 
@@ -461,7 +479,12 @@ mod tests {
 
     #[test]
     fn a_stopped_watch_hears_nothing_and_the_next_takes_its_own_keys_and_bit() {
-        let (first, first_wakes) = watch(TalkHeld([crate::input::PhysicalKey::new(0x1D), None]));
+        let (first, first_wakes) = watch(TalkHeld([
+            crate::input::PhysicalKey::new(0x1D),
+            None,
+            None,
+            None,
+        ]));
         disarm();
         UI.with_borrow_mut(|ui| {
             ui.key(
@@ -485,10 +508,25 @@ mod tests {
         disarm();
     }
 
+    /// A custom chord's key is known by its identity alone, so its repeats are the hold's until it
+    /// comes up. Mutation: exempt only the default's modifiers.
+    #[test]
+    fn a_held_custom_key_s_repeats_are_the_hold_s_until_it_comes_up() {
+        let f6 = PhysicalKey::new(0x40);
+        let (bit, wakes) = watch(TalkHeld([f6, None, None, None]));
+        let f6 = Key::Other(f6.expect("a key"));
+        key(f6, Edge::Down);
+        assert_eq!(seen(&bit, &wakes), (0, false));
+        key(f6, Edge::Up);
+        key(f6, Edge::Down);
+        assert!(seen(&bit, &wakes).1, "a fresh press changes the screen");
+        disarm();
+    }
+
     #[test]
     fn a_foreign_keyboard_and_an_unknown_key_cannot_borrow_the_held_modifier_exemption() {
         let own = PhysicalKey::new(0x1D);
-        let held = TalkHeld([own, None]);
+        let held = TalkHeld([own, None, None, None]);
         let event = Event::Key {
             key: Key::ChordFirst,
             edge: Edge::Down,

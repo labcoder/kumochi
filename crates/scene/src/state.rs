@@ -18,7 +18,7 @@ use crate::{
     layout::heap,
     limits::{MAX_LIVE_OBJECTS, MAX_STEPS},
     mermaid,
-    record::Track,
+    record::{Start, Track},
     text::Bounded,
     three::view::ViewUpdate,
 };
@@ -370,6 +370,22 @@ impl SceneState {
     /// Recovery treats every retained step as activated and at rest.
     pub fn activated(&self) -> u32 {
         self.activated
+    }
+    /// Whether an unpainted step can still owe its live narration boundary. A cut drops the
+    /// step's objects, not its queued speech promise. Recovery retires the replayed steps.
+    pub fn has_unshown_speech_start(&self) -> bool {
+        self.steps
+            .range(self.activated.saturating_add(1)..)
+            .any(|(_, stored)| {
+                !stored.retired && {
+                    let step = self.original(stored.event);
+                    step.start == Start::Speech
+                        && step
+                            .say
+                            .as_ref()
+                            .is_some_and(|say| !say.as_str().trim().is_empty())
+                }
+            })
     }
     /// Returns the number of prospectively surviving objects.
     pub fn object_count(&self) -> usize {

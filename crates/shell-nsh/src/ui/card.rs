@@ -317,7 +317,7 @@ pub(crate) fn lines(
     let [keyboard, menu] = [Text::PeekKeyboardOpen, Text::PeekMenuOpen]
         .map(|hint| SharedString::from(strings.with_app(hint)));
     let open_hint = move || {
-        if crate::platform::shortcut::keys_heard() {
+        if crate::platform::shortcut::heard_chord().is_some() {
             &keyboard
         } else {
             &menu
