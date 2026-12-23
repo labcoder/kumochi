@@ -19,7 +19,10 @@ use kumochi_scene::{
     theme::Theme,
 };
 
-use super::{Activation, Effect, Presenter, SceneCache};
+use super::{
+    Activation, Effect, Presenter, SceneCache,
+    placement::{Occupied, finished},
+};
 
 impl Presenter {
     /// Adopts a bound scene and reserves its frame, with the cache staged from its view.
@@ -101,6 +104,8 @@ pub(super) struct Scene {
     /// The palette it began in: every step it prepares keeps it, so a look change waits for the
     /// next scene.
     pub(super) theme: Arc<Theme>,
+    /// The revision its first draw call ended at, or zero once it was stopped or reopened.
+    pub(super) drawn_at: Option<u32>,
 }
 
 /// A prepared result, with the worker's full charge of its layout for when it becomes rest.
@@ -175,6 +180,15 @@ impl Out {
 }
 
 impl Scene {
+    pub(super) fn occupied(&self) -> Option<Occupied> {
+        // Finished once its first draw call ended and every step of that call has started.
+        if self.drawn_at.is_some_and(|at| self.view.activated() >= at) {
+            finished(&self.view)
+        } else {
+            self.view.card_geometry().map(|reserved| [reserved; 2])
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "a scene starts with every owner install moves into it"
@@ -197,7 +211,9 @@ impl Scene {
         } else {
             Cut::Open
         };
+        let drawn_at = (state.view().activated() > 0).then_some(0);
         Self {
+            drawn_at,
             activation,
             retained,
             paint: rest.paint_work(),

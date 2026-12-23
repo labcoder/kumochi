@@ -875,6 +875,10 @@ impl Presenter {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match with an arm for each live scene frame"
+    )]
     fn live(
         &mut self,
         frame: Deferred<DataToShell>,
@@ -972,6 +976,13 @@ impl Presenter {
                 revision,
                 cut,
             } => self.cut_applied(*scene, *revision, cut, out),
+            DataToShell::SceneEnd { scene, .. } => {
+                if let Some(scene) = self.scenes.get_mut(scene) {
+                    let revision = scene.state.view().revision();
+                    scene.drawn_at.get_or_insert(revision);
+                }
+                Ok(())
+            }
             DataToShell::ScenesRemoved { scenes } => {
                 self.removed(scenes, now, out)?;
                 self.narration_retirement_consumed(RetirementLane::Scenes);
@@ -1091,6 +1102,7 @@ impl Presenter {
         scene.activation.retain(scene.state.view());
         scene.cut = Cut::Applied;
         scene.skipping = false;
+        scene.drawn_at = Some(0);
         if let Some(state) = &mut self.conduction {
             state.fence(|key| key.scene == id);
         }
@@ -1109,7 +1121,7 @@ impl Presenter {
             StopOutcome::Cleared => None,
         };
         if let Some(rest) = rest {
-            let before = scene.view.card_geometry();
+            let before = scene.occupied();
             let mut view = placement::resting_view(
                 &rest,
                 scene.state.view().activated(),
@@ -1124,7 +1136,7 @@ impl Presenter {
                 view.carry_spin(&scene.view, at);
             }
             let begin = self.scenes[&id].state.view().header();
-            if let Some((stage, band)) = self.stage_for(id, begin, &view) {
+            if let Some((stage, band)) = self.stage_for(id, begin, &view, &self.selected_cards) {
                 view.set_band(stage, band);
             }
             let scene = self.scenes.get_mut(&id).expect("the cut scene remains");
@@ -1148,7 +1160,7 @@ impl Presenter {
                 self.release(id);
                 self.forget(id, out);
             } else {
-                let after = self.scenes[&id].view.card_geometry();
+                let after = self.scenes[&id].occupied();
                 self.refresh_kept_after(id, before, after);
             }
         } else {
@@ -1390,6 +1402,7 @@ impl Presenter {
         if let Some(mut scene) = self.scenes.remove(&id) {
             scene.halt();
             let bytes = scene.held();
+            let before = scene.occupied();
             let Scene {
                 state,
                 rest,
@@ -1398,7 +1411,6 @@ impl Presenter {
                 ..
             } = scene;
             state.release(&mut self.global).expect(BOUND);
-            let before = view.card_geometry();
             let frame = self.frames.borrow_mut().take(id);
             drop(Deferred::new((rest, view, frame, activation), bytes));
             self.refresh_kept_after(id, before, None);

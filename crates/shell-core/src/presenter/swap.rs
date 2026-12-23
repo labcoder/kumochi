@@ -8,11 +8,16 @@ use kumochi_scene::{
     budget::Usage,
     deferred::Deferred,
     display::PaintWork,
-    layout::{CardBand, CardRect, LayoutState},
+    layout::{CardRect, LayoutState},
     limits::MAX_RESIDENT_BYTES,
 };
 
-use super::{Activation, BOUND, Broken, Effect, Frames, Out, Presenter, paint::Slot, scene::Scene};
+use super::{
+    Activation, BOUND, Broken, Effect, Frames, Out, Presenter,
+    paint::Slot,
+    placement::{Occupied, finished},
+    scene::Scene,
+};
 
 pub(super) struct FrozenPicture {
     pub(super) id: SceneId,
@@ -62,8 +67,8 @@ impl FrozenPicture {
         self.geometry.1.card()
     }
 
-    pub(super) fn card_geometry(&self) -> Option<(CardRect, CardBand)> {
-        self.geometry.1.card_geometry()
+    pub(super) fn occupied(&self) -> Option<Occupied> {
+        finished(&self.geometry.1)
     }
 }
 

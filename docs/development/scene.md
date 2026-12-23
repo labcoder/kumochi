@@ -212,6 +212,16 @@ card wins. The search carries double-precision stage and card endpoints through 
 split, even when a drawn card's origin and width can't encode the exact edge. Layout
 compares edges in drawing coordinates and rounds the installed card inward where needed.
 The view keeps the unrounded edges, reserved card and transform together.
+
+If no region clears the reserved cards, the search runs again with each finished older drawing
+counted by the card round what it shows. A drawing is finished once its first draw call has
+ended (`SceneEnd`) and every step of that call is on screen, or once it was stopped or
+reopened. Until then it counts by its reserved card, since its next step can fill it. A later
+edit doesn't make it unfinished. A kept drawing on screen stays put while it clears what the
+older ones show, even if a place beside their reserved cards opens. One that had to be put
+over an older drawing stays there too when that one finishes, so nothing shown moves for it;
+a stage change or a recovery places it afresh.
+
 If none fits, the drawing is centered on the whole stage and can
 overlap older ones; its backing is then left out when it would draw over an older
 picture's own card, so a forced overlap never hides the older drawing. The presenter never
@@ -222,7 +232,7 @@ by a replacement, reserves no space until it appears. An already selected card r
 space across an edit only if the newly installed view can supply ink at that time. Surviving
 drawings avoid older live and selected frozen cards in scene order. Only the incoming
 successor replaces its own frozen pictures instead of avoiding them. A drawing that had to overlap can
-use a newly freed band, while a card already clear keeps its box. A Stop cut uses the same
+use a newly freed band beside the reserved cards, while a card already clear keeps its box. A Stop cut uses the same
 fit check: it keeps the current band only if the rebuilt card still fits at full scale and
 clears the older cards. Screen marks do not reserve a band.
 
