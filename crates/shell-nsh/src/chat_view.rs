@@ -772,7 +772,7 @@ impl List {
 
     /// Rows scrolled under the top fade out over its inset; at rest the fade covers no row. With the
     /// end `cleared` for Latest they fade out above it too.
-    fn faded(self, list: impl IntoElement, cleared: Memo<bool>) -> View {
+    fn faded(self, list: impl IntoElement, cleared: Memo<bool>) -> impl IntoElement {
         view()
             .size_full()
             .child(list)

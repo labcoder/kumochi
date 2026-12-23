@@ -2590,6 +2590,7 @@ fn redock_steps(
                                         kind: PageEventKind::User,
                                         text: "Where does the river go?".into(),
                                         cut: false,
+                                        written: false,
                                     }],
                                     next: None,
                                 };
@@ -3259,7 +3260,8 @@ fn latest_leaves_the_last_line_being_written_clear_in_a_short_dock() {
         (444.0, 2.25, true),
         (336.0, 1.5, false),
         (336.0, 1.5, true),
-        (336.0, 1.0, true),
+        (300.0, 1.0, false),
+        (300.0, 1.0, true),
     ] {
         let case = format!("{height}, text x{scale}, card {card}");
         let environment = Environment {

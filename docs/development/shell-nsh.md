@@ -2146,8 +2146,8 @@ is shared: there the slot lies over the list's end and takes no height, so Lates
 moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
 under anything else, such as words still being written, the list adds as much itself. Further up,
 the rows fade out above Latest while it shows, so it covers none of them. A list too short for three
-lines keeps its words under Latest. What stands over the box, such as a reminder or a kept message, is counted before
-the split, so the card gives way to it before the conversation does.
+lines keeps its words under Latest. What stands over the box, such as a reminder or a kept message,
+is counted before the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
