@@ -3786,11 +3786,8 @@ next"
         let mut opened = offered(cloud());
         let _ = opened.send("my words");
         let picked = here();
-        let sent = (opened.shell.prefs).send_default_model(
-            picked.connection,
-            picked.model.clone(),
-            |_| true,
-        );
+        let sent =
+            (opened.shell.prefs).send_default_model(picked.connection, picked.model, |_| true);
         assert!(sent);
         let _ = opened.shell.apply(named());
         never(opened, "a default still being saved");
@@ -3805,14 +3802,25 @@ next"
 
         let mut opened = offered_to(here(), SavedChoice::Chosen(cloud()));
         let _ = opened.send("my words");
-        let set = (opened.shell.chat.runs_mut()).set_model(None, Instant::now());
-        assert!(set.is_some());
+        opened.ask(Input::Pick(PickInput::Open));
+        opened.ask(Input::Pick(PickInput::UseDefault));
         let _ = opened.shell.apply(named());
         opened.shell.chat_settle(Instant::now());
-        opened
-            .shell
-            .read_answered(1, found(SavedChoice::Inherit, 1));
+        let default = written(2, KUMO, found(SavedChoice::Inherit, 1));
+        let _ = opened.shell.apply(default);
+        assert!(matches!(
+            opened.shell.chat.runs().model_choice(),
+            kumochi_shell_core::runs::Choice::Found {
+                choice: SavedChoice::Inherit,
+                ..
+            }
+        ));
         never(opened, "the chat's own pick");
+
+        let mut opened = offered_to(here(), SavedChoice::Chosen(cloud()));
+        let _ = opened.send("my words");
+        let _ = opened.shell.apply(named());
+        never(opened, "the chat's own cloud model");
     }
 
     /// A cloud turn asks for no wake and never says so, even when the pick moves to the model on

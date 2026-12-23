@@ -122,6 +122,10 @@ struct Cell {
     assistant: String,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing the view shows on its own"
+)]
 #[derive(PartialEq)]
 struct Page {
     life: Option<(u64, ThreadId)>,
@@ -535,11 +539,9 @@ struct List {
     /// The message box, which takes the focus from a repeat its press turns to Sending….
     field: ElementRef,
     element: ElementRef,
-    bottom: ElementRef,
+    foot: Stored<Foot>,
     width: Signal<Points>,
     height: Signal<Points>,
-    /// How tall the slow turn's line, or the room it left, stands in the footer.
-    line: Signal<Points>,
     active: Memo<bool>,
     visit: Memo<Option<u64>>,
     viewport: Stored<Option<(u64, Viewport)>>,
@@ -553,6 +555,14 @@ struct List {
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,
     moves: Stored<Moves>,
+}
+
+/// What stands under the last row.
+#[derive(Clone, Copy)]
+struct Foot {
+    bottom: ElementRef,
+    /// How tall the slow turn's line stands, or the room it left.
+    line: Signal<Points>,
 }
 
 /// Which of a failure's moves can be made now.
@@ -894,10 +904,12 @@ pub(crate) fn content(
         conversation,
         field,
         element: element_ref(),
-        bottom: element_ref(),
+        foot: stored(Foot {
+            bottom: element_ref(),
+            line: signal(px(0.0)),
+        }),
         width: signal(px(0.0)),
         height: signal(px(0.0)),
-        line: signal(px(0.0)),
         active,
         visit,
         viewport: stored(None),

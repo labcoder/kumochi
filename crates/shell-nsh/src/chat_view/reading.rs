@@ -125,7 +125,7 @@ impl List {
                 return None;
             }
             self.sizes.with(|sizes| {
-                let mut left = from_end.0 - LIST_BOTTOM - self.line.get_untracked().0;
+                let mut left = from_end.0 - LIST_BOTTOM - self.foot.get().line.get_untracked().0;
                 for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
                     let size = *sizes.get(&key).filter(|s| s.width == width)?;
                     left -= size.height.0;
@@ -509,7 +509,7 @@ impl List {
         let measured = self.element.measure_scroll_position();
         let must = toward == HistoryEdge::Newer;
         let end = (must || c.page.with_untracked(|p| p.older || p.newer))
-            .then(|| (self.element.measure(), self.bottom.measure()));
+            .then(|| (self.element.measure(), self.foot.get().bottom.measure()));
         spawn(async move {
             let position = measured.await;
             let mut at = Edges {

@@ -26,7 +26,7 @@ use nsh_core::geometry::{Bounds, Length, Points, bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
-use super::{Conversation, Input, IssueRow, LIST_BOTTOM, List};
+use super::{Conversation, Foot, Input, IssueRow, LIST_BOTTOM, List};
 use crate::platform::shortcut::heard_chord;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
@@ -140,6 +140,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
 /// since taking it away could move them.
 pub(super) fn footer(list: List) -> impl IntoElement {
     let c = list.conversation;
+    let Foot { bottom, line: room } = list.foot.get();
     let slow = computed(move || c.page.with(|p| p.slow));
     let shown = computed(move || c.page.with(|p| p.slow && p.tail == Tail::Newest));
     let following = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
@@ -148,15 +149,18 @@ pub(super) fn footer(list: List) -> impl IntoElement {
     let fold = centered(caption(said).text_center())
         .accessibility_live_region(|| LiveRegion::Polite)
         .overflow_hidden()
-        .h(move || match following.get() {
-            true => px(0.0),
-            false => list.line.get_untracked(),
+        .h(move || {
+            if following.get() {
+                px(0.0)
+            } else {
+                room.get_untracked()
+            }
         })
         .style_when(shown, |style| style.h(Length::Auto).pt(px(8.0)))
-        .on_layout(move |bounds: &Bounds<Points>| list.line.set(bounds.size.height));
+        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.height));
     view()
         .child(fold)
-        .child(view().h(px(LIST_BOTTOM)).element_ref(&list.bottom))
+        .child(view().h(px(LIST_BOTTOM)).element_ref(&bottom))
 }
 
 /// The greeting's hint: the live talk keys while they're heard, else typing.
