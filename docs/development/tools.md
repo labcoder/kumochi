@@ -369,9 +369,8 @@ preflight and prompt offer the overlay and the screen.
   step whose own geometry can't be laid out, such as a label with no side left (`NoRoom` at
   `put[i].callout` in that step), fails the call with that error and the usual retry hint. In
   any other scene it is still written uncounted.
-- **Authored style.** New Screen steps pass the [designer-style check](scene.md#the-screen-surface)
-  before preparation, a step write, or any replacement clear. Ordinary admission errors still
-  take precedence, such as `OutOfRange` for `pad: 0` or `opacity` above 1.
+- **Authored style.** New Screen steps lose the [style Kumochi chooses](scene.md#the-screen-surface)
+  before admission, so a written `pad` or `opacity` is ignored, not refused.
 - **Stored forms.** The `scene_step` row holds the step from `without_boxes`, and
   `scene_begin` the stamped header; the scene and the shell keep the real boxes in memory. While
   marks are on, every round of a run that took up a screen hold's picture stores its native items
@@ -379,8 +378,8 @@ preflight and prompt offer the overlay and the screen.
   permission to draw can be withdrawn after the boxes exist. It reads the whole envelope first and
   parses each record as the reducer does: a call that opens with a `begin` and names no screen
   surface is stored as it came, box targets included; one screen scene, a screen `begin`, steps
-  that pass both `scene::screen::admit` and `scene::screen::check_authored_style`, and an optional
-  `end` last, keeps its records with every box replaced. Omitted ids stay omitted in this model
+  that pass `scene::screen::admit`, and an optional `end` last, keeps its records with every box
+  replaced and without the style Kumochi chooses. Omitted ids stay omitted in this model
   history, while the stored scene steps keep their admitted ids. Anything else, such as unreadable arguments,
   content after the records array, a second `begin`, an early `end`, or an unsupported screen
   field, is stored as `{"records":[]}`. Other runs store their items as they came. Every result of
