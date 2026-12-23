@@ -31,12 +31,11 @@ use crate::words::catalog;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
-    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
     use kumochi_protocol::message::Incarnation;
     use kumochi_shell_core::link::Session;
     use std::sync::atomic::Ordering;
 
-    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
     let now = Instant::now();
     let due = now + ANSWER;
     let (stop, _stopped) = async_channel::bounded(1);
