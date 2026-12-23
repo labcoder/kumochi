@@ -683,8 +683,8 @@ write the same value. The settings picker is its own `Picker`, kept beside the a
 opened it (`Shell::settings_picker`), and is dropped once that settings host is no longer
 admitted. One picker is open at a time: opening
 either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
-its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
-moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
+its setting (OSC-1539). About (`settings_view::about`) shows a large Kumo who smiles, blinks and
+hops ([About's Kumo](kumo.md#abouts-kumo)), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
 two packaged files (the first two of `constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
 in the system's viewer. A press names a `Document`, never a path. The package puts those files
@@ -2347,8 +2347,9 @@ anything reads the focus.
 
 #### Diagram pictures
 
-Off until `DIAGRAM_PICTURES` turns on. Then a settled answer's first two finished diagrams, SVG and
-Mermaid alike, show as pictures; everything else stays code. They count as written, across all the
+While `DIAGRAM_PICTURES` is on, a settled answer's first two finished diagrams, SVG and Mermaid
+alike, show as pictures on Windows; everything else stays code. macOS has no contained worker yet,
+so every diagram stays code there. They count as written, across all the
 rows work splits an answer into and with the refused ones, whichever row mounts first. A row counts
 nothing while its answer's first rows may not be loaded, and a diagram in a footnote stays code.
 
@@ -2423,7 +2424,12 @@ flowchart LR
 
 #### Issue cards
 
-A saved issue's event is a `Row::Issue(draft)`. Each history member's `pump_requests` reads the
+A saved issue's event is a `Row::Issue(draft)`. While its run goes on, a card or note stored after
+some of the live answer waits for the saved one, since the live answer can't be split to place it.
+An answer that was stopped or broke off is never handed over, so what waited follows it instead. A
+finished one whose conversation is opened again is: the model tells the reopened history that the
+answer ended before it asks for its page (`Model::refresh`), so that page proves the saved one.
+Each history member's `pump_requests` reads the
 cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
 `IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
 too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
@@ -4445,6 +4451,11 @@ flowchart LR
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They
   are ours on both systems: the backends' own bars can't be reached by keyboard on Windows and tell
   the shell of no pause.
+- **They stay in view.** A press on Play makes the card taller, and again if the picture's own shape is
+  taller than the 16:9 it opens with, or adds a line saying why nothing plays. The list scrolls just
+  far enough to show what is under the picture, as it does for a diagram's pressed button
+  (`List::pressed`, `List::keep_in_view`). Where the end of the video takes the seek bar away, the
+  focus in it goes to Play (`ui::focus::keep_focus`).
 
 ### The risk
 
@@ -5281,6 +5292,12 @@ The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the view
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
 This keeps focus on an older answer's controls when a later answer finishes, while a
 scroll sample from the previous mapping still carries its old IDs.
+
+Tab can reach a mounted cell beyond the virtual list's render window. When an earlier
+row grows or shrinks (for example, when Copy code shows or clears its confirmation),
+`nsh-core` updates the offscreen cell's position if it still shows the same item.
+Both desktop backends reveal the button from that frame. A stale frame would aim the
+scroll at its old position and could hide the focused cell as the window passes it.
 
 Finishing a reply replaces its own live controls. If one held focus, Chat asks
 `nsh-core` to return focus to the list with the cursor on the replacement message,

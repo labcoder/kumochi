@@ -87,6 +87,13 @@ fn told(thread: ThreadId, outcome: Deleted) -> Effect {
     })
 }
 
+/// Kumo's chat now says a task was deleted.
+fn noted() -> Effect {
+    Effect::Data(DataToShell::EventsChanged {
+        thread: ThreadId(1),
+    })
+}
+
 /// Run 10 in a new task 4, its build of `sources` admitted and its first send granted.
 fn sending(sources: &[ThreadId]) -> Coordinator {
     let mut core = fresh();
@@ -224,7 +231,10 @@ fn two_deletes_held_by_one_lease_are_each_emitted_once() {
         "in the order accepted"
     );
     assert_eq!(core.handle(settled(lease(R, 1, 1))), Err(Stale));
-    assert_eq!(core.handle(hidden(C)), Ok(vec![told(C, Deleted::Hidden)]));
+    assert_eq!(
+        core.handle(hidden(C)),
+        Ok(vec![told(C, Deleted::Hidden), noted()])
+    );
 }
 
 #[test]
@@ -277,7 +287,11 @@ fn the_run_deadline_does_not_reset_on_rebuild_or_retry() {
     );
     assert_eq!(
         core.handle(hidden(B)),
-        Ok(vec![build_context(R, T, 2), told(B, Deleted::Hidden)])
+        Ok(vec![
+            build_context(R, T, 2),
+            told(B, Deleted::Hidden),
+            noted()
+        ])
     );
     assert_eq!(
         core.handle(built(R, 2, &[T])),
@@ -301,7 +315,10 @@ fn a_build_started_after_a_held_delete_gets_no_grant_containing_its_source() {
         core.handle(settled(lease(R, 1, 1))),
         Ok(vec![store_delete(B)])
     );
-    assert_eq!(core.handle(hidden(B)), Ok(vec![told(B, Deleted::Hidden)]));
+    assert_eq!(
+        core.handle(hidden(B)),
+        Ok(vec![told(B, Deleted::Hidden), noted()])
+    );
     assert_eq!(
         core.handle(built(R2, 2, &[T, B])),
         Ok(vec![build_context(R2, T, 3)]),

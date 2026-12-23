@@ -26,6 +26,7 @@ use super::shell::connections::{Input, Projection};
 use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
+use crate::ui::kumo::view::about_face;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, large_text, title};
 use crate::ui::tab::section_tab;
@@ -34,6 +35,9 @@ use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
 
 #[path = "settings_view/about.rs"]
 mod about;
+#[cfg(test)]
+#[path = "settings_view/about_tests.rs"]
+mod about_tests;
 #[path = "connections_view.rs"]
 mod connections_view;
 #[path = "settings_view/general.rs"]
@@ -325,7 +329,7 @@ pub(super) fn content(
                             });
                             when(visible, move || shortcut(Rc::clone(&ask))).into_element()
                         }
-                        Section::About => about_section(screen, preference.clone()),
+                        Section::About => about_section(settings, visible, preference.clone()),
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
@@ -610,10 +614,13 @@ fn appearance_choices<T: Copy + Eq + 'static>(
 
 /// About, whose document presses go under the settings view shown.
 fn about_section(
-    screen: Signal<Screen>,
+    settings: Settings,
+    visible: impl Fn() -> bool + Copy + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> AnyElement {
-    about::content(screen, move |document| {
+    let screen = settings.screen;
+    let kumo = about_face(visible, settings.appearance.saved, settings.heard);
+    about::content(screen, kumo, move |document| {
         if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
             preference(generation, PreferencePress::Open(document));
         }

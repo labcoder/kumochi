@@ -195,8 +195,10 @@ to a panel, a dock move or a display change can re-place it, and a drawing that 
 screen takes the best stage at that moment. "On screen" means any scene the presenter holds,
 including one that hasn't painted yet. A reconnect counts as a cleared screen, so recovered
 drawings take the best stage. A drawing that replaces one still held takes the kept stage,
-which may be smaller than the best one, until the screen clears. The typing panel
-retains its accepted size when re-anchored, like Threads and Settings.
+which may be smaller than the best one, until the screen clears. So does one added beside a held
+drawing: after a panel closes, a second drawing can be drawn smaller than the freed room needs, and
+one that was made smaller while the panel was open stays that size until the stage next changes.
+The typing panel retains its accepted size when re-anchored, like Threads and Settings.
 A retained GPUI display observer refreshes the dock's scale and anchor,
 the drawing stage and a shown overlay's bounds after display changes. Existing views snap
 to the new stage; their scene clocks and prepared geometry stay intact. See
