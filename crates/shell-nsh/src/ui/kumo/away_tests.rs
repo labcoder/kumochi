@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -102,6 +103,8 @@ struct Desktop {
     layers: Vec<(NodeId, [f32; 2])>,
     /// Every text on screen.
     texts: Vec<(NodeId, String)>,
+    /// The shader source each layer was last sent.
+    sources: HashMap<NodeId, u64>,
     /// Whether the renderer has drawn a frame of his window's layer.
     draws: bool,
 }
@@ -127,6 +130,7 @@ impl Desktop {
             window: None,
             layers: Vec::new(),
             texts: Vec::new(),
+            sources: HashMap::new(),
             draws: false,
         }
     }
@@ -163,6 +167,7 @@ impl Desktop {
                     } else {
                         self.layers.push((id, seen));
                     }
+                    self.sources.insert(id, layer.source_revision);
                     if (self.draws || self.layers[0].0 == id)
                         && let Some(payload) =
                             self.core.shader_first_frame(id, layer.source_revision)
@@ -207,6 +212,16 @@ impl Desktop {
             EventKind::Window,
             &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
         );
+        self.settle();
+    }
+
+    /// The renderer says his window's layer has drawn its first frame.
+    fn ready(&mut self) {
+        let (id, _) = self.layers[1];
+        let source = self.sources[&id];
+        if let Some(payload) = self.core.shader_first_frame(id, source) {
+            self.core.component_event(id, EventKind::Ready, &payload);
+        }
         self.settle();
     }
 
@@ -299,7 +314,8 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
         desktop.run(1);
         let draws = desktop.draws_him();
         landed |= draws[0];
-        assert!(draws[0] || draws[1], "never gone");
+        let shows = draws.iter().filter(|shown| **shown).count();
+        assert_eq!(shows, 1, "never gone and never two of him");
         assert!(desktop.window.is_some() || landed, "the peek has him first");
     }
     assert_eq!(PLACED.take().last(), Some(&sheet.frame(home)));
@@ -407,4 +423,41 @@ fn the_label_names_the_app_or_says_so_without_one() {
         assert_eq!(drop_on(words, &sentinel()), "Drop on SENTINEL-TITLE-7f3a");
         assert_eq!(drop_on(words, &Label::new(&[])), "Drop on this app");
     });
+}
+
+/// Mutation: let his window go on showing him where he was, or start to, once the peek has him back.
+#[test]
+fn a_return_with_no_way_back_leaves_no_second_kumo_where_he_was() {
+    for ready in [true, false] {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let pulls = KumoPull::enabled();
+        let g = peek(Position::TopCenter, 1.0);
+        pulls.placed(Some(g), clock.now());
+        assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+        pulls.step(PullInput::Move([830, 360]), clock.now());
+        let (tell, inputs) = async_channel::unbounded();
+        PULL.replace(Some((pulls, inputs)));
+        let mut desktop = Desktop::mounted(clock);
+        desktop.run(3);
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::as_conversions,
+            reason = "a small window"
+        )]
+        desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+        desktop.draws = ready;
+        desktop.run(1);
+        assert_eq!(desktop.draws_him(), [!ready, ready]);
+
+        tell.try_send(|pulls, at| pulls.step(PullInput::Aborted, at))
+            .expect("pumped");
+        desktop.run(1);
+        assert_eq!(desktop.draws_him(), [true, false], "at once");
+        assert!(desktop.window.is_some());
+        desktop.ready();
+        assert_eq!(desktop.draws_him(), [true, false], "a late first frame");
+        desktop.run(3);
+        assert_eq!(desktop.draws_him(), [true]);
+    }
 }

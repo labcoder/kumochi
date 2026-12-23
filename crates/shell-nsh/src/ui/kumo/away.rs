@@ -124,6 +124,8 @@ pub(super) fn off_the_peek(
 ) -> Memo<bool> {
     let shown = signal(Off::default());
     let live = signal(false);
+    // The one answer to which window shows him, so a commit never has him in both or in neither.
+    let away = computed(move || live.get() && lifted.with(Option::is_some));
     // A window that couldn't open isn't asked for again before he is home.
     let tried = Cell::new(false);
     let open: Rc<RefCell<Option<WindowRef>>> = Rc::default();
@@ -166,17 +168,17 @@ pub(super) fn off_the_peek(
         live.set(false);
         tried.set(true);
         let sheet = Sheet::new(home, g.scale);
-        let opened = untracked(|| open_at(sheet, g.scale, shown, live, picture.clone()));
+        let opened = untracked(|| open_at(sheet, g.scale, shown, (live, away), picture.clone()));
         if opened.is_some() {
             pulls.window_opened();
         }
         open.replace(opened);
     });
-    computed(move || live.get() && lifted.with(Option::is_some))
+    away
 }
 
-/// The window around him as `off` has him; `live` once he shows in it. None if it can't open: the
-/// peek goes on drawing him.
+/// The window around him as `off` has him, which shows him while he is `away`; `live` once it can.
+/// None if it can't open: the peek goes on drawing him.
 #[expect(
     clippy::cast_precision_loss,
     clippy::as_conversions,
@@ -186,7 +188,7 @@ fn open_at(
     sheet: Sheet,
     scale: f32,
     off: Signal<Off>,
-    live: Signal<bool>,
+    (live, away): (Signal<bool>, Memo<bool>),
     picture: Picture,
 ) -> Option<WindowRef> {
     let [x, y, width, height] = sheet
@@ -199,7 +201,7 @@ fn open_at(
             .attributes(dock_window_attributes())
             .default_size(size(width, height))
             .default_position(WindowPosition::At(point(x, y)))
-            .content(move || content(sheet, scale, off, live, &picture)),
+            .content(move || content(sheet, scale, off, (live, away), &picture)),
     )
 }
 
@@ -207,7 +209,7 @@ fn content(
     sheet: Sheet,
     scale: f32,
     off: Signal<Off>,
-    live: Signal<bool>,
+    (live, away): (Signal<bool>, Memo<bool>),
     picture: &Picture,
 ) -> impl IntoElement + use<> {
     let own = current_window();
@@ -239,7 +241,7 @@ fn content(
             .filter(|points| *points > 0.0)
             .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points);
         let place = sheet.place(off.get().body, perch.get()?, scale);
-        Some(if live.get() { place } else { place.vacated() })
+        Some(if away.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
     let cloud = cloud(
@@ -270,7 +272,7 @@ fn content(
                 .h(px(0.0)),
         )
         .child(cloud)
-        .child(label(off, live, move || {
+        .child(label(off, away, move || {
             place.with(|place| {
                 let place = place.unwrap_or_default();
                 [place.frame[0] + place.k[0], place.k[1]]
@@ -282,10 +284,10 @@ fn content(
 /// in points.
 fn label(
     off: Signal<Off>,
-    live: Signal<bool>,
+    away: Memo<bool>,
     foot: impl Fn() -> [f32; 2] + Copy + 'static,
 ) -> impl IntoElement {
-    let offer = computed(move || off.with(|off| off.offer).filter(|_| live.get()));
+    let offer = computed(move || off.with(|off| off.offer).filter(|_| away.get()));
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
