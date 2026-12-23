@@ -61,8 +61,15 @@ If a saved shortcut isn't supported any more, or your keyboard can't send it, Ku
 default and the section says so.
 
 - **Other apps still get these keys.** If F6 does something in the app in front, it still does.
-- **Esc cancels a hold, but the app in front gets it too.** On Windows, Ctrl + Esc opens Start, so
-  pressing Esc while you hold a shortcut with Ctrl can open it. The default shortcut doesn't.
+- **Esc cancels a hold.** The app in front doesn't get that press, except with a few shortcuts:
+  - On Windows, if Ctrl keys are the shortcut's only modifiers, as in left Ctrl + F6. Windows keeps
+    Ctrl + Esc for itself, so pressing Esc can also open Start.
+  - On a Mac, if Option and Command are its only modifiers. macOS keeps Option + Command + Esc for
+    itself, so pressing Esc can also open Force Quit.
+  - If another app already uses Esc with the same modifiers.
+
+  The hold is still cancelled. For the first two, the Shortcut section warns you before you save.
+  To avoid it, choose a shortcut with another modifier, such as left Alt + F6 on Windows.
 - **On a Mac, F-keys may need fn.** If your keyboard's top row controls brightness and volume, hold
   fn with the F-key, or turn on **Use F1, F2, etc. keys as standard function keys** in System
   Settings → Keyboard.

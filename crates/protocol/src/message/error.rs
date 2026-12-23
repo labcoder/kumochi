@@ -168,6 +168,9 @@ pub enum ErrorKey {
     /// The turn was written for the model on this computer, and a cloud model would have answered
     /// it by the time the brain took it, so nothing of it was kept or sent. Appended.
     LocalUnsent,
+    /// The message alone is more than the context of the model on this computer holds, so nothing
+    /// was sent. Appended.
+    LocalTooLong,
 }
 
 macro_rules! catalog {
@@ -270,6 +273,7 @@ impl ErrorKey {
         LocalModelGone,
         AnthropicRetention,
         LocalUnsent,
+        LocalTooLong,
     }
 }
 

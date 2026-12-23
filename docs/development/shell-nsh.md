@@ -758,6 +758,12 @@ the panel and pop-out and reads the confirmed [working quit warning](settings.md
 Changing it never quits the app or cancels a question already waiting for capture retirement.
 A fresh Quit uses the latest confirmed setting.
 
+The working-task quit question holds what `ui::question` does (`question::content`) in a window of
+its own. It opens at 380 by 272 points times the text size. On Windows, NativeShell keeps an opening
+window inside its display's work area; it doesn't on macOS, where the text size is always 100%.
+Where there is too little room, or the text grows while it is open, its body scrolls and its title
+and buttons stay in view.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -791,6 +797,8 @@ states from `ui::control::Pressable`, set once there:
   even when a hotkey opened the window. Welcome's Esc doesn't need that focus: it listens on the
   app window's content root, where a key starts when nothing is focused, so it still works after
   the focused button disables. A text field still shows its focus, since it takes typing.
+  A question focuses Cancel as it mounts (`after_render`): any later and the dialog's first
+  control has the focus until then, and one in the question's text scrolls it down to itself.
   With Windows' Underline access keys on (`SPI_GETKEYBOARDCUES`, Settings > Accessibility >
   Keyboard), focus shows at all times, as Win32 then draws focus rectangles: at open, in a window
   a click opened, and after a press. Tooltips still wait for the keyboard. The Windows backend
@@ -2519,11 +2527,16 @@ sequenceDiagram
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why.
-- **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
-  that a lost hold's words came back while the draft is those words untouched
-  (`Composer::given_back`), so it goes as they are edited, sent or cleared. With Chat open there is
-  no peek, so it says what the peek would. "Press Send again to send it to …" shows in its place
-  while it stands, since it answers a press and says what to do next. Otherwise, while offline, a line above the conversation
+- **Notice.** A refusal stays above the box. With none, the same line says
+  why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
+  as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
+  with Chat open there is no peek. Of a message the brain turned down (`TurnRefused`, or a run that
+  failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
+  sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
+  card's reply say it after "Not sent. Your message is kept.". The chat shows no answer for such a
+  run. "Press Send again to send it to …" takes its place
+  for good (custody ends `given_back` with the line), since it answers a press and says what to do
+  next. Otherwise, while offline, a line above the conversation
   explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
   Send's accessible name carries the offline reason too. The unsent item's line beside Restore is
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
@@ -2695,7 +2708,8 @@ sequenceDiagram
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
-  centred caption before the turn it's about: `chat-turns-left-out`.
+  centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
+  the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -2787,7 +2801,7 @@ A sent reply's clear empties the field and closes it; a refusal after the frame 
 or a pair that closed before the brain answered, brings the words home through custody like the
 box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
 the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
-unknown; check history." shows under it whether or not its field is open, without opening it or
+unknown; check history.", then the brain's reason if it gave one, shows under it whether or not its field is open, without opening it or
 taking the focus, until the field is edited, sends, or is opened again, or the card leaves a
 ready list (`TasksState::show`). A list offline or loading keeps it, so the "Delivery unknown" a lost
 pair gave a card still shows when the card comes back on the new pair. The notice is keyed by task, so another card's field never shows it.
@@ -3273,7 +3287,7 @@ sequenceDiagram
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
-Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
+Disconnect requires a Cancel-first confirmation, asked through `ui::question`. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
 Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
 asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
@@ -4761,6 +4775,11 @@ On Windows, changing text size need not change display scale. RichEdit keeps exp
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
 to the draft after any composition ends. A one-line draft then fits again when text shrinks.
+After reflow, the field restores the scroll offset. If the insertion point was in view, the
+field scrolls just enough to reveal its line. This uses the character's position because
+RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The Windows `a_draft_` tests type into a focused field and check existing text after a theme
+switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`

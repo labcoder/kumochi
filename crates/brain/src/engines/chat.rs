@@ -25,7 +25,11 @@ use crate::context::{InputItem, Jpeg, ModelRequest, Role};
 /// [`Refused`] for a history call, a screen draw, a native item that isn't a stored chat call, a
 /// picture or developer line that doesn't follow a user message, or a body [`ChatBody::new`]
 /// refuses.
-pub(crate) fn encode(model: &LocalModelId, request: &ModelRequest) -> Result<ChatBody, Refused> {
+pub(crate) fn encode(
+    model: &LocalModelId,
+    request: &ModelRequest,
+    max_tokens: u32,
+) -> Result<ChatBody, Refused> {
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(request.input.len());
     for item in &request.input {
         match item {
@@ -90,7 +94,7 @@ pub(crate) fn encode(model: &LocalModelId, request: &ModelRequest) -> Result<Cha
             Part::Tool(call, output) => Message::Tool { call, output },
         });
     }
-    ChatBody::new(model, &messages, &request.tools)
+    ChatBody::new(model, &messages, &request.tools, max_tokens)
 }
 
 /// A message being gathered from the request's items.

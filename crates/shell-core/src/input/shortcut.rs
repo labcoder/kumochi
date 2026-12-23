@@ -389,6 +389,11 @@ impl Live {
     }
 
     #[must_use]
+    pub fn chord(&self) -> ShortcutChord {
+        self.shortcut.chord
+    }
+
+    #[must_use]
     pub fn wants(&self) -> Wants {
         if matches!(self.shortcut.timing.phase, Phase::Blocked) {
             Wants::Neutral

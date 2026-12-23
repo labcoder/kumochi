@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use crate::platform::box_editor::{BoxEditor, Phase, answers};
-use crate::platform::shell::chat::compose::{self, Composer, Trailing};
+use crate::platform::shell::chat::compose::{self, Composer, Said, Trailing, kept_line};
 use crate::ui::{
     button::{COMPACT_ICON, Kind, action_button, compact},
     control::{Pressable, clear, focus_ring},
@@ -19,7 +19,6 @@ use crate::ui::{
 use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
-use kumochi_shell_core::presence::typing::{self, Notice};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
@@ -914,15 +913,15 @@ fn notice_rows(
             warning.reveal(RevealOptions::default().animated(false));
         }
     });
-    // "Press Send again" answers a press and says what to do next, so it stands over what became of
-    // the words before it.
+    // "Press Send again" ends this line in custody, but comes a step before the projection that
+    // says so.
     let given_back = computed(move || {
         composer
             .with(|c| c.given_back)
             .filter(|_| !editor.edited.get() && reminder.with(Option::is_none))
     });
     let shown = computed(move || {
-        let said = refusal.get().or(given_back.get());
+        let said = refusal.get().map(Said::Text).or(given_back.get());
         composer.with(|c| notice(said, c))
     });
     let live = said_once(composer, move || {
@@ -932,7 +931,8 @@ fn notice_rows(
         key,
         modifiers: Modifiers::default(),
     }));
-    let show_offline = move || shown.get() == Some(Text::MessageOffline);
+    let not_connected = Said::Text(Text::MessageOffline);
+    let show_offline = move || shown.get() == Some(not_connected);
     let strings = catalog();
     let offline = strings.get(Text::MessageOffline);
     (
@@ -960,8 +960,8 @@ fn notice_rows(
         text(move || {
             reminder.get().unwrap_or_else(|| {
                 (shown.get())
-                    .filter(|&t| t != Text::MessageOffline)
-                    .map_or_default(|t| strings.get(t))
+                    .filter(|&said| said != not_connected)
+                    .map_or_default(|said| said.words(&strings))
             })
         })
         .element_ref(&warning)
@@ -991,7 +991,7 @@ fn notice_rows(
                 .scroll_to_offset((offset + step).max(px(0.0)), false);
         })
         .flex_shrink(move || {
-            let quiet = shown.with(|s| s.is_none_or(|t| t == Text::MessageOffline));
+            let quiet = shown.with(|s| s.is_none_or(|said| said == not_connected));
             f32::from(quiet && reminder.with(Option::is_none))
         })
         .mx(inset)
@@ -1023,13 +1023,8 @@ fn said_once(composer: Signal<Composer>, stands: impl Fn() -> bool + 'static) ->
 
 /// What the box must say, a refusal or that its words came back unsent, else why Send can't be
 /// pressed.
-fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
-    match typing::notice(refusal, None::<()>) {
-        Notice::Refusal(text) => Some(text),
-        Notice::Recovery(()) | Notice::Fallback => {
-            (!composer.online).then_some(Text::MessageOffline)
-        }
-    }
+fn notice(said: Option<Said>, composer: &Composer) -> Option<Said> {
+    said.or_else(|| (!composer.online).then_some(Text::MessageOffline.into()))
 }
 
 /// Row two: the model chip on the left; on the right the talk keys (while heard) when the box is
@@ -1237,13 +1232,15 @@ fn held_row(
         composer,
         ..
     } = *state;
-    let held = computed(move || composer.with(|c| c.held));
+    let held = computed(move || composer.with(|c| c.held.map(|why| (why, c.held_for))));
     let holds = move || held.with(Option::is_some);
     let live = said_once(composer, holds);
     let strings = catalog();
     let why = move || match held.get() {
-        Some(Why::DeliveryUnknown) => strings.get(Text::TurnDeliveryUnknown),
-        Some(Why::NotSent) => strings.get(Text::TurnUnsentKept),
+        Some((Why::DeliveryUnknown, reason)) => {
+            kept_line(&strings, Text::TurnDeliveryUnknown, reason)
+        }
+        Some((Why::NotSent, reason)) => kept_line(&strings, Text::TurnUnsentKept, reason),
         None => String::new(),
     };
     view()
@@ -1325,6 +1322,7 @@ pub(crate) fn replace_question(
 #[cfg(test)]
 mod tests {
     use crate::platform::TextEngine;
+    use kumochi_protocol::message::ErrorKey;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::{Core, MountItem, Points, Size as Extent};
 
@@ -2793,7 +2791,34 @@ mod tests {
         }
     }
 
-    /// What is said of a lost hold's words, and of an unsent item, stands in full between the
+    /// What the draft says, the unsent item with the brain's reason, and the line that shows.
+    type Unsent = (Option<Said>, Option<(Why, Option<ErrorKey>)>, &'static str);
+
+    const UNSENT: [Unsent; 4] = [
+        (
+            Some(Said::Text(Text::HoldLostRestored)),
+            None,
+            "Not sent. Your words are in the box.",
+        ),
+        (
+            Some(Said::Error(ErrorKey::LocalUnsent)),
+            None,
+            "The model changed, so this wasn't sent. You wrote it for the model on this computer.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, None)),
+            "Not sent. Your message is kept.",
+        ),
+        (
+            None,
+            Some((Why::NotSent, Some(ErrorKey::LocalUnsent))),
+            "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
+             it for the model on this computer.",
+        ),
+    ];
+
+    /// What is said of words that came back, and of an unsent item, stands in full between the
     /// conversation and the field, in a text mounted before it so its change is announced. Coming
     /// back to its conversation it shows again and isn't announced again. The draft's line goes
     /// with the first edit, and stands again for words that come back later. Mutations: mount the
@@ -2804,17 +2829,14 @@ mod tests {
         use kumochi_protocol::message::ThreadId;
         use kumochi_shell_core::custody::{Custody, SlotKey};
 
-        let on = |slot, given_back, held| compose::Composer {
+        let on = |slot, given_back, held: Option<(Why, Option<ErrorKey>)>| compose::Composer {
             slot: Some((slot, Custody::default().pane())),
             given_back,
-            held,
+            held: held.map(|(why, _)| why),
+            held_for: held.and_then(|(_, reason)| reason),
             ..compose::Composer::default()
         };
-        let line = Some(Text::HoldLostRestored);
-        for (given_back, held, copy) in [
-            (line, None, "Not sent. Your words are in the box."),
-            (None, Some(Why::NotSent), "Not sent. Your message is kept."),
-        ] {
+        for (given_back, held, copy) in UNSENT {
             let (send, updates) = async_channel::unbounded();
             PROJECTED.set(Some(updates));
             let mut core = Core::new(
@@ -3363,9 +3385,9 @@ mod tests {
 
     /// A lost hold's words that were for the model on this computer: a press gets "Press Send
     /// again" in place of what became of them, announced even when the box came back to that line
-    /// silently. Once a press answers it the first line stands again until the words go. An edit
-    /// takes the lost hold's line and leaves the other, which still holds. Mutations: let the lost
-    /// hold's line stand over the press's, or keep it standing for the announcement.
+    /// silently and before the pump's next projection takes that line. A press that answers it
+    /// leaves nothing said, and an edit leaves whose the words were. Mutations: let the lost hold's
+    /// line stand over the press's, or keep it standing for the announcement.
     #[test]
     fn a_press_on_given_back_local_words_says_press_send_again_first() {
         use crate::platform::shell::chat::boxed::BoxTold;
@@ -3418,7 +3440,7 @@ mod tests {
 
         let given_back = || -> Step {
             Box::new(|_, composer, _| {
-                composer.update(|c| c.given_back = Some(Text::HoldLostRestored));
+                composer.update(|c| c.given_back = Some(Text::HoldLostRestored.into()));
             })
         };
         take_over(&mut core, "mine");
@@ -3431,7 +3453,7 @@ mod tests {
                 Box::new(move |_, composer, _| {
                     composer.update(|c| {
                         c.slot = Some((slot, Custody::default().pane()));
-                        c.given_back = there.then_some(Text::HoldLostRestored);
+                        c.given_back = there.then_some(Text::HoldLostRestored.into());
                     });
                 }),
             );
@@ -3445,10 +3467,11 @@ mod tests {
         step(
             &mut core,
             Box::new(|_, composer, editor| {
+                composer.update(|c| c.given_back = None);
                 editor.press(composer.with_untracked(compose::Composer::seen));
             }),
         );
-        assert_eq!(says(&mut core), lost, "the words still came back unsent");
+        assert_eq!(says(&mut core), [], "the words are on their way");
 
         remind(&mut core);
         first_edit(&mut core, input, "mine too");

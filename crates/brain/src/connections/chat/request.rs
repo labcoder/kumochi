@@ -179,7 +179,8 @@ pub(crate) struct ChatBody {
 }
 
 impl ChatBody {
-    /// The streamed request for `model` with `messages`, offering `tools`.
+    /// The streamed request for `model` with `messages`, offering `tools`, for an answer of at most
+    /// `max_tokens`.
     ///
     /// # Errors
     /// [`Refused`] unless each assistant message's calls are answered once each, in order, by
@@ -190,13 +191,14 @@ impl ChatBody {
         model: &LocalModelId,
         messages: &[Message<'_>],
         tools: &[ToolSchema],
+        max_tokens: u32,
     ) -> Result<Self, Refused> {
         let pictured = checked(messages)?;
         let wire = Wire {
             model: model.as_str(),
             messages,
             tools: Offers(tools),
-            max_tokens: MAX_OUTPUT_TOKENS,
+            max_tokens,
             stream: true,
         };
         let len = serialized_len(&wire);
