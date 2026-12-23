@@ -5,13 +5,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, Effort, GitHubView,
-    KeyView,
+    AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
+    DataToShell, DeliveryProof, Effort, EventId, GitHubView, HistoryFailure, HistoryFailureCause,
+    KeyView, PageEvent, PageEventKind, PageOf, ThreadId,
 };
 use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
-use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
+use kumochi_shell_core::presence::navigation::{
+    Focus, Intent, Navigation, Section, SettingsTarget,
+};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::TaskbarChoice;
 use kumochi_shell_core::strings::Text;
@@ -23,6 +26,7 @@ use nsh_core::{
 use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::chat_view::Conversation;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::settings_view::{
@@ -30,6 +34,7 @@ use crate::platform::settings_view::{
     TaskbarDisplay, VoiceDisplay,
 };
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
+use crate::platform::shell::chat::{Chat, Input};
 use crate::platform::shell::connections::{Inline, Projection};
 use crate::ui::control::RING_REACH;
 use crate::ui::motion::ComposerFrame;
@@ -61,24 +66,7 @@ impl Component for FullSettings {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (section, _) = SHOWN.get();
-        let (send, _reports) = async_channel::unbounded();
-        let panel = Panel::make(
-            send,
-            Owner::current(),
-            None,
-            None,
-            Some(settings()),
-            ViewState::new(),
-        );
-        panel.window_life.set(Some(1));
-        let field = element_ref();
-        panel.field.set(Some(field));
-        let now = Instant::now();
-        let (_arrival, _stopped) = panel.begin(1, now);
-        let bodies = panel.bodies(1, field);
-        panel.finish(1, TypingEvent::Activated(1), now);
-        let header = panel.header.get().expect("the mounted header");
-        header.navigate(None, panel.view, |n| {
+        let bodies = opened(ViewState::new(), move |n| {
             n.settings(Some(SettingsTarget::Section(section)))
         });
         // The panel's own clip, as `Panel::content` puts it around them.
@@ -94,6 +82,22 @@ impl Component for FullSettings {
             bodies,
         )
     }
+}
+
+/// The bodies of a panel opened on `state` where `to` goes.
+fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl IntoElement {
+    let (send, _reports) = async_channel::unbounded();
+    let panel = Panel::make(send, Owner::current(), None, None, Some(settings()), state);
+    panel.window_life.set(Some(1));
+    let field = element_ref();
+    panel.field.set(Some(field));
+    let now = Instant::now();
+    let (_arrival, _stopped) = panel.begin(1, now);
+    let bodies = panel.bodies(1, field);
+    panel.finish(1, TypingEvent::Activated(1), now);
+    let header = panel.header.get().expect("the mounted header");
+    header.navigate(None, panel.view, to);
+    bodies
 }
 
 fn settings() -> Settings {
@@ -250,7 +254,14 @@ impl Page {
     )]
     fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
         SHOWN.set(shown);
-        let extent = size(px(width), px(600.0));
+        Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl)
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
+    fn of<C: Component<Props = ()>>(extent: Size<Points>, scale: f32, rtl: bool) -> Self {
         let mut core = Core::new(TextEngine::default(), extent);
         core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
         core.set_font_scale(scale);
@@ -261,16 +272,22 @@ impl Page {
             os: nsh_core::platform::Os::Windows,
             ..Environment::default()
         });
-        core.mount_root(&Root::new::<FullSettings>(|| ()));
-        let mut items = core.commit().expect("mounted Settings").items;
-        for _ in 0..3 {
-            core.run_component_tasks();
-            items.extend(core.commit().map_or_default(|batch| batch.items));
-        }
-        Self {
+        core.mount_root(&Root::new::<C>(|| ()));
+        let items = core.commit().expect("mounted").items;
+        let mut page = Self {
             core,
             items,
             extent,
+        };
+        page.settle();
+        page
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.core.run_component_tasks();
+            self.items
+                .extend(self.core.commit().map_or_default(|batch| batch.items));
         }
     }
 
@@ -512,11 +529,7 @@ impl Page {
             .find(|(id, _)| path.contains(id))
             .expect("the button");
         activate_tab(&mut self.core, button);
-        for _ in 0..3 {
-            self.core.run_component_tasks();
-            self.items
-                .extend(self.core.commit().map_or_default(|batch| batch.items));
-        }
+        self.settle();
     }
 
     /// The card of the open question titled `title`, and its body, which scrolls.
@@ -687,6 +700,116 @@ fn no_question_settings_asks_is_cut_at_any_text_size() {
         found.len(),
         found.join("\n")
     );
+}
+
+thread_local! {
+    static FAILED: Cell<Option<PageEventKind>> = const { Cell::new(None) };
+}
+
+/// The panel open on a chat whose one message failed.
+struct FailedMessage;
+
+impl Component for FailedMessage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        const MAIN: ThreadId = ThreadId(2);
+        let chat = Chat::default();
+        chat.fixture_update(|threads, runs| {
+            runs.settings(MAIN);
+            threads.connected();
+            threads.show_for(Some(MAIN));
+        });
+        chat.fixture_input(&Input::Enter);
+        chat.fixture_update(|threads, _| {
+            let request = threads
+                .requests()
+                .into_iter()
+                .find_map(|message| match message {
+                    DataToBrain::PageRequest {
+                        request,
+                        page: PageOf::Events { thread: MAIN, .. },
+                    } => Some(request),
+                    _ => None,
+                })
+                .expect("the first Chat page was requested");
+            let failed = PageEvent {
+                id: EventId(1),
+                created_ms: 0,
+                run: None,
+                kind: FAILED.take().expect("a failure"),
+                text: "What changed?".into(),
+                cut: false,
+            };
+            threads.receive(
+                DataToShell::Page {
+                    request,
+                    thread: MAIN,
+                    events: vec![failed],
+                    next: None,
+                },
+                1,
+            );
+        });
+        opened(ViewState::with_chat(Conversation::new(chat), None), |n| {
+            n.choose(Tab::Chat, Intent::Activated)
+        })
+    }
+}
+
+#[test]
+fn a_failed_messages_reason_and_its_button_stay_in_the_panel_at_any_text_size() {
+    let failed = |cause| PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotAccepted,
+        },
+        screen: None,
+    };
+    let mut found = Vec::new();
+    for (kind, sentence, button) in [
+        (
+            failed(HistoryFailureCause::AnthropicRetention),
+            "Anthropic runs this model only when 30-day data retention is on, and it's off for this key. Pick another model.",
+            "Pick another model",
+        ),
+        (
+            failed(HistoryFailureCause::ClaudeCodeSignedOut),
+            "I’ve been signed out of Claude Code.",
+            "Sign in again",
+        ),
+        (
+            PageEventKind::FailedUser,
+            "Something went wrong. Kumo may already have started on this.",
+            "Ask again",
+        ),
+    ] {
+        for width in [520.0, 720.0] {
+            for scale in [1.0, 1.5, 2.25] {
+                for rtl in [false, true] {
+                    FAILED.set(Some(kind.clone()));
+                    let panel = size(px(width), px(600.0));
+                    let mut page = Page::of::<FailedMessage>(panel, scale, rtl);
+                    page.settle();
+                    let texts = page.texts();
+                    let at = |words| texts.iter().find(|(.., text)| text == words);
+                    let (_, sentence, _) = at(sentence).expect("the reason shows");
+                    let (_, button, _) = at(button).expect("the button shows");
+                    let window = Bounds::new(nsh_core::Point::default(), panel);
+                    if !beside(*sentence, window)
+                        || !beside(*button, window)
+                        || overlap(*sentence, *button)
+                    {
+                        found.push(format!(
+                            "in {width} at {scale}×, rtl={rtl}: {sentence:?}, its button {button:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// In the narrowest panel the longest titles still break.
