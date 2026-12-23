@@ -10,15 +10,13 @@ pub(super) enum Sent {
     Whole(u32),
     /// Every one was replaced: the draft is new words, whatever they are.
     Replaced,
-    /// Some were changed, or words went in before them.
+    /// Some were changed, words went in before them, or an edit didn't say what it replaced.
     Broken,
-    /// An edit didn't say what it replaced, and none before it had changed them.
-    Unknown,
 }
 
 impl Sent {
-    /// After an edit of a text of `before` UTF-16 units, by `splice` if the field said. What an
-    /// edit showed of the sent words stays shown: one that says nothing never undoes it.
+    /// After an edit of a text of `before` UTF-16 units, by `splice` if the field said. Words
+    /// an edit showed replaced stay so: one that says nothing never undoes it.
     pub(super) fn after(self, before: u32, splice: Option<InputSplice>) -> Self {
         match (self, splice) {
             (Self::Replaced, _) => self,
@@ -26,10 +24,8 @@ impl Sent {
             (Self::Whole(sent), Some(edit)) if edit.start == 0 && edit.end >= sent => {
                 Self::Replaced
             }
-            (Self::Whole(_), Some(_)) => Self::Broken,
-            (_, Some(edit)) if edit.start == 0 && edit.end == before => Self::Replaced,
-            (Self::Whole(_) | Self::Unknown, None) => Self::Unknown,
-            (Self::Broken | Self::Unknown, _) => self,
+            (Self::Broken, Some(edit)) if edit.start == 0 && edit.end == before => Self::Replaced,
+            _ => Self::Broken,
         }
     }
 }
@@ -50,4 +46,22 @@ pub(super) fn fits(before: &str, after: &str, splice: InputSplice) -> bool {
         && made <= after().count()
         && before().take(start).eq(after().take(start))
         && before().skip(end).eq(after().skip(made))
+}
+
+/// The edit that put `composed`, the words a composition last showed, after `before`, when
+/// `after` is the two together and nothing else: an input method's commit that said no range.
+/// The lengths show nothing was replaced. Where letters repeat, the same words may have gone in
+/// earlier, so it names the earliest place and sent words there count as changed.
+pub(super) fn added(before: &str, after: &str, composed: &str) -> Option<InputSplice> {
+    if composed.is_empty() || after.strip_prefix(before) != Some(composed) {
+        return None;
+    }
+    let fits_at = |at: &usize| after[*at..].strip_prefix(composed) == Some(&before[*at..]);
+    let places = before.char_indices().map(|(at, _)| at);
+    let start = units(&before[..places.into_iter().find(fits_at).unwrap_or(before.len())]);
+    Some(InputSplice {
+        start,
+        end: start,
+        inserted: units(composed),
+    })
 }

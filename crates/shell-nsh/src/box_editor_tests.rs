@@ -803,7 +803,7 @@ fn a_composition_says_what_all_its_edits_replaced() {
             panic!("the press sends");
         };
         let stamp = field.stamp();
-        field.begin_composition();
+        field.begin_composition("");
         let edits = marks.map(|(text, splice)| {
             field.native_edit(&nsh_core::StampedEdit {
                 text: text.into(),
@@ -823,6 +823,85 @@ fn a_composition_says_what_all_its_edits_replaced() {
         });
         assert_eq!(field.draft.get_untracked(), left, "{sent}: {marks:?}");
         assert_eq!(changed, told, "{sent}: {marks:?}");
+    }
+}
+
+/// What the field holds once the clear of `sent` lands after a composition. The field first adds
+/// `tail` after the sent words, saying its range; the composition then shows `words` last, and
+/// its one edit, which says no range, leaves `commit`.
+fn composed_after(sent: &str, tail: &str, words: &str, commit: &str) -> String {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited(sent));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    let stamp = field.stamp();
+    if !tail.is_empty() {
+        let added = InputSplice {
+            start: units(sent),
+            end: units(sent),
+            inserted: units(tail),
+        };
+        assert!(field.edited_by(&format!("{sent}{tail}"), stamp, Some(added)));
+    }
+    field.begin_composition(words);
+    field.native_edit(&nsh_core::StampedEdit {
+        text: commit.into(),
+        stamp,
+        splice: None,
+    });
+    field.end_composition();
+    let write = desk.custody.sent(permit, 1, sent.into()).clear;
+    desk.editors.told(BoxTold::Clear {
+        write: write.expect("the field is cleared"),
+        sent: sent.into(),
+    });
+    desk.settle();
+    field.draft.get_untracked()
+}
+
+/// A composition's commit says no range, and the clear after it declines, with one exception
+/// that is sure: the text is what it was plus exactly the words the composition last showed,
+/// so the lengths show nothing was replaced and the commit is an addition. Then the clear takes
+/// the sent words off as after an edit that said so. A commit over the sent words, one that
+/// differs from the words last shown, one that showed none, and one that went in elsewhere all
+/// keep the whole box. Where letters repeat the words may have gone in earlier, so the earliest
+/// place counts: inside the sent words it declines, after them it is still an addition.
+/// Mutations: take a commit as long as the words last shown for them, or name the end of the
+/// text where letters repeat.
+#[test]
+fn a_clear_takes_a_commit_for_an_addition_only_when_its_words_say_so() {
+    for (sent, tail, words, commit, left) in [
+        // Added after the sent words, in UTF-16 units past an emoji, and after words typed since.
+        ("sent", "", "日本", "sent日本", "日本"),
+        ("\u{1F600}", "", "日", "\u{1F600}日", "日"),
+        ("sent", " ha", "ha", "sent haha", "haha"),
+        // Composed over the sent letter: the text isn't the two together.
+        ("a", "", "apple", "apple", "apple"),
+        // The commit differs from the words last shown, as pinyin's does, or none were shown.
+        ("sent", "", "nihao", "sent你好", "sent你好"),
+        ("sent", "", "", "sent日本", "sent日本"),
+        // As long as the words last shown and not them: composed over the sent letter.
+        ("a", "", "x", "ab", "ab"),
+        // The same letters: it may have gone in before or inside the sent words.
+        ("aa", "", "a", "aaa", "aaa"),
+        ("a", "b", "ab", "abab", "abab"),
+        // Put in the middle of the sent words.
+        ("ab", "", "X", "aXb", "aXb"),
+        // Cancelled: the text is as it was, and the clear empties the field.
+        ("sent", "", "に", "sent", ""),
+    ] {
+        assert_eq!(
+            composed_after(sent, tail, words, commit),
+            left,
+            "{sent}{tail} + {words} = {commit}"
+        );
     }
 }
 
@@ -1278,7 +1357,7 @@ fn a_return_waits_for_the_field_before_spending_its_words() {
     );
     assert_eq!(field.draft.get_untracked(), "");
     let staged = field.value()().stamp;
-    field.begin_composition();
+    field.begin_composition("");
     assert!(!field.native_edit(&nsh_core::StampedEdit {
         text: "日本".into(),
         stamp: shown,
@@ -1388,7 +1467,7 @@ fn a_clear_rejected_after_an_edit_or_cancelled_mark_is_decided_again() {
         field.press(Seen::default());
         assert!(desk.posted.borrow().is_empty());
         if suffix.is_empty() {
-            field.begin_composition();
+            field.begin_composition("");
             assert!(!field.end_composition());
         } else {
             assert!(field.native_edit(&nsh_core::StampedEdit {
@@ -1515,7 +1594,7 @@ fn a_composition_finishing_after_handoff_goes_to_the_new_writer() {
     let mut desk = Desk::new();
     let dock = desk.mount();
     desk.show(dock, 0);
-    dock.begin_composition();
+    dock.begin_composition("");
     assert!(!dock.native_edit(&nsh_core::StampedEdit {
         stamp: dock.stamp(),
         text: "日本".into(),
@@ -1531,6 +1610,8 @@ fn a_composition_finishing_after_handoff_goes_to_the_new_writer() {
 #[test]
 fn a_clear_during_conversion_uses_only_the_committed_suffix() {
     for (commit, expected) in [(Some("sent日本"), "日本"), (None, "")] {
+        // The words the composition shows: first a mark, then what it is about to commit.
+        let (mark, last) = ("に", "日本");
         let runtime = Runtime::default();
         let _entered = runtime.enter();
         let mut desk = Desk::new();
@@ -1545,7 +1626,7 @@ fn a_clear_during_conversion_uses_only_the_committed_suffix() {
         };
         let write = desk.custody.sent(permit, 1, "sent".into()).clear.unwrap();
         let stamp = field.stamp();
-        field.begin_composition();
+        field.begin_composition(mark);
         let marked = |text: &str| nsh_core::StampedEdit {
             text: text.into(),
             stamp,
@@ -1558,6 +1639,7 @@ fn a_clear_during_conversion_uses_only_the_committed_suffix() {
         });
         assert_eq!(field.value()().stamp, stamp);
         assert!(desk.posted.borrow().is_empty());
+        field.begin_composition(last);
         assert!(!field.native_edit(&marked(commit.unwrap_or("sent"))));
         field.end_composition();
         let value = field.value()();
@@ -1802,7 +1884,7 @@ fn a_press_during_composition_does_not_consume_the_local_reminder() {
     let _entered = runtime.enter();
     let mut desk = Desk::new();
     let (field, luna) = under_the_line(&mut desk);
-    field.begin_composition();
+    field.begin_composition("");
     field.press(Seen::default());
     assert!(desk.posted.borrow().is_empty());
     assert_eq!(field.reminded().as_deref(), Some(LINE));
