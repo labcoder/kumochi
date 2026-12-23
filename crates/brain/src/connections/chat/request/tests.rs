@@ -27,7 +27,7 @@ fn sealed(len: usize, fill: &[u8]) -> Jpeg {
 }
 
 fn json_of(messages: &[Message<'_>], tools: &[ToolSchema]) -> Result<String, Refused> {
-    ChatBody::new(&model(), messages, tools)
+    ChatBody::new(&model(), messages, tools, MAX_OUTPUT_TOKENS)
         .map(|body| String::from_utf8(body.json().to_vec()).expect("utf-8"))
 }
 
@@ -95,6 +95,7 @@ fn a_picture_joins_its_user_message_as_one_data_url_part() {
             picture: Some(&picture),
         }],
         &[],
+        MAX_OUTPUT_TOKENS,
     )
     .expect("body");
     assert_eq!(
@@ -104,7 +105,7 @@ fn a_picture_joins_its_user_message_as_one_data_url_part() {
         )
     );
     assert!(pictured.pictured(), "the body says it carries a picture");
-    let plain = ChatBody::new(&model(), &[user("Look")], &[]).expect("body");
+    let plain = ChatBody::new(&model(), &[user("Look")], &[], MAX_OUTPUT_TOKENS).expect("body");
     assert!(!plain.pictured(), "a body with no picture says so");
 }
 
@@ -122,7 +123,8 @@ fn a_second_picture_or_an_unsealed_one_is_refused() {
         ("unsealed", &[seen(&unsealed)], Err(Refused)),
     ];
     for (row, messages, expected) in rows {
-        let body = ChatBody::new(&model(), messages, &[]).map(|body| body.pictured());
+        let body =
+            ChatBody::new(&model(), messages, &[], MAX_OUTPUT_TOKENS).map(|body| body.pictured());
         assert_eq!(body, expected, "{row}");
     }
 }
@@ -196,7 +198,7 @@ fn a_call_without_its_result_or_a_result_without_its_call_is_refused() {
         ),
     ];
     for (row, messages, built) in rows {
-        let body = ChatBody::new(&model(), messages, &[]).map(|_| ());
+        let body = ChatBody::new(&model(), messages, &[], MAX_OUTPUT_TOKENS).map(|_| ());
         assert_eq!(body, if built { Ok(()) } else { Err(Refused) }, "{row}");
     }
 }
@@ -208,11 +210,11 @@ fn the_body_and_the_picture_admit_their_exact_limits_and_refuse_one_byte_more() 
         description: "Draws.",
         parameters: json!({"type": "object"}),
     }];
-    let empty = ChatBody::new(&model(), &[user("")], &tools).expect("body");
+    let empty = ChatBody::new(&model(), &[user("")], &tools, MAX_OUTPUT_TOKENS).expect("body");
     let room = MAX_REQUEST_BYTES - empty.json().len();
     for (len, fits) in [(room, true), (room + 1, false)] {
         let text = "a".repeat(len);
-        let body = ChatBody::new(&model(), &[user(&text)], &tools);
+        let body = ChatBody::new(&model(), &[user(&text)], &tools, MAX_OUTPUT_TOKENS);
         assert_eq!(
             body.map(|body| body.json().len()).ok(),
             fits.then_some(MAX_REQUEST_BYTES),
@@ -228,6 +230,7 @@ fn the_body_and_the_picture_admit_their_exact_limits_and_refuse_one_byte_more() 
                 picture: Some(&picture),
             }],
             &tools,
+            MAX_OUTPUT_TOKENS,
         );
         assert_eq!(
             body.map(|body| body.pictured()),
@@ -261,7 +264,7 @@ fn debug_never_prints_text_arguments_results_or_picture_bytes() {
             output: MARK,
         },
     ];
-    let body = ChatBody::new(&model(), &messages, &[]).expect("body");
+    let body = ChatBody::new(&model(), &messages, &[], MAX_OUTPUT_TOKENS).expect("body");
     assert!(
         std::str::from_utf8(body.json()).is_ok_and(|json| json.contains(MARK)),
         "the marker reached the body"

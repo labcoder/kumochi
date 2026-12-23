@@ -2075,7 +2075,20 @@ state and its press both read the current Connections projection, so a press bef
 bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
-Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
+It scrolls above the pinned message box when there's room for its action and the box's minimum
+height. Below that, the card and the same mounted editor scroll in one viewport. The space below
+the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the viewport to the box. The footer also reveals an already focused editor when the dock
+admits it or the shared scroll range changes, including when the recovery card returns after the
+editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
+the same box. The header and virtual history stay outside that viewport, and the editor's top
+focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
+automatically revealing the editor: its start comes into view on arrival and when the footers
+switch between shared and separate scrolling. The editor can sit partly out of view while that
+warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
+wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -2680,7 +2693,8 @@ sequenceDiagram
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
-  centred caption before the turn it's about: `chat-turns-left-out`.
+  centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
+  the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -4343,6 +4357,25 @@ Chat history, Tasks and the model picker list keep their existing culling or vir
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
+A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
+control, so the surface shows between them and the ring reads whatever the control's fill. The
+message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
+when an ancestor would clip it, and there a fill of the ring's own colour hides it. It used to
+measure a control below the fold against the panel around the scroll view as if nothing scrolled,
+so a filled control there lost its ring. With the patch, a panel that holds the scroll view's whole
+viewport cuts no ring in it; one that cuts the viewport still measures as before. The content's own
+edges still clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted
+tests focus the controls in Settings, its questions, Welcome, the drawing dismissal choices and
+Tasks' two text fields, and fail on a ring that isn't outside. While a contrast theme is on, the
+Windows patch draws an outline in the theme's window text or window colour, whichever is at least as
+dark as the app's own dark ring or as light as its light one. The app's surfaces keep their look
+under the theme, so a weaker colour could vanish on them: with neither, the ring keeps its own.
+
+A question (`ui::question`) takes its room from its own dialog, which the platform sizes to the
+window it opens in: the dock or the pop-out. `window()` is only ever the dock's outer size. The
+card is never wider than that room and leaves 16 points above and below it; past that its body
+scrolls, so the title and both buttons stay in view.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests
@@ -4727,6 +4760,11 @@ On Windows, changing text size need not change display scale. RichEdit keeps exp
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
 to the draft after any composition ends. A one-line draft then fits again when text shrinks.
+After reflow, the field restores the scroll offset. If the insertion point was in view, the
+field scrolls just enough to reveal its line. This uses the character's position because
+RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The Windows `a_draft_` tests type into a focused field and check existing text after a theme
+switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`

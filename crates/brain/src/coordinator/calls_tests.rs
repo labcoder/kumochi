@@ -50,6 +50,7 @@ fn rendering(key: BuildKey, reach: Origin, sources: Vec<ThreadId>) -> Input {
         key,
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: None,
                 instructions: "built".to_owned(),

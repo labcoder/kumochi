@@ -292,6 +292,7 @@ fn a_rebuild_reuses_the_snapshot_the_first_build_read() {
         key: key(1),
         snapshot: Some(snapshot.clone()),
         result: Ok(crate::context::Built {
+            left_out: false,
             request: request(),
             sources: vec![MAIN, B],
         }),

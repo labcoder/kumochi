@@ -313,6 +313,50 @@ fn a_kumo_request_states_its_model_names_role_and_ordered_runs() {
     assert!(!instructions.contains('\r'), "one line ending");
 }
 
+#[test]
+fn only_sonnet_5_6_on_an_anthropic_key_gets_the_smaller_draw() {
+    use kumochi_protocol::message::ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode};
+    let mut world = world("ctx-short-draw");
+    let main = world.main;
+    let (_, current) = world.run(Some(main), "draw it", None);
+    let full = tools(Origin::Kumo);
+    for (connection, model) in [
+        (AnthropicKey, "claude-sonnet-5-6"),
+        (AnthropicKey, "claude-sonnet-5-7"),
+        (AnthropicKey, "claude-fable-5-2"),
+        (AnthropicKey, "claude-opus-5-6"),
+        (AnthropicKey, "claude-fable-5-1"),
+        (AnthropicKey, "claude-opus-5-5"),
+        (AnthropicKey, "claude-sonnet-5-5"),
+        (AnthropicKey, "claude-haiku-5-5"),
+        (ClaudeCode, "claude-sonnet-5-6"),
+        (ChatGpt, "gpt-6-luna"),
+    ] {
+        let mut run = snapshot(Origin::Kumo, None);
+        let choice = run.choice.as_mut().expect("a choice");
+        choice.connection = connection;
+        choice.model = ModelSlug::new(model).expect("slug");
+        let built = world
+            .build(&run, (main, current), Supplied::default(), BOUND)
+            .expect("built");
+        let offered = built.request.tools;
+        assert_eq!(offered[1..], full[1..], "{model}: the other tools");
+        assert!(
+            !offered[0].description.contains("<!--"),
+            "the editor's note"
+        );
+        if (connection, model) == (AnthropicKey, "claude-sonnet-5-6") {
+            let (_, short) = include_str!("../../prompts/draw-short.md")
+                .split_once('\n')
+                .expect("a note, then the prompt");
+            assert_eq!(offered[0].description, short);
+            assert_ne!(offered[0].parameters, full[0].parameters);
+        } else {
+            assert_eq!(offered[0], full[0], "{model} on {connection:?}");
+        }
+    }
+}
+
 fn drawing_line(built: &Built) -> &str {
     built
         .request
@@ -2973,6 +3017,7 @@ fn every_engine_carries_the_help_instructions() {
                 chat::encode(
                     &kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
                     &request,
+                    4_096,
                 )
                 .expect("chat body")
                 .json()

@@ -3,12 +3,14 @@
 //! him where he is. How it works: docs/development/kumo.md, "The pull".
 
 use std::cell::{Cell, RefCell};
+use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH, Lift, Motion, PEEK_WIDTH, PERCH_WIDTH};
 
 use super::DockGeometry;
+use super::perch::Offer;
 use super::pointer::PullInput;
 use crate::ui::kumo::pull_body;
 
@@ -39,6 +41,21 @@ impl Origin {
     }
 }
 
+/// Kumo off his perch, as the view draws him.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Off {
+    pub(crate) body: Body,
+    /// The window he would be dropped on.
+    pub(crate) offer: Option<Offer>,
+}
+
+/// The offer carries screen text: only whether there is one shows.
+impl fmt::Debug for Off {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Off({:?}, offer: {})", self.body, self.offer.is_some())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Live {
     /// The press that holds him, until its one ending.
@@ -51,6 +68,7 @@ struct State {
     enabled: bool,
     dock: Cell<Option<DockGeometry>>,
     live: Cell<Option<Live>>,
+    offer: Cell<Option<Offer>>,
     /// The pointer moved him since the last sample.
     moved: Cell<bool>,
     /// The last sample asked for another frame, which will read what changed since.
@@ -83,6 +101,7 @@ impl KumoPull {
             enabled,
             dock: Cell::new(None),
             live: Cell::new(None),
+            offer: Cell::new(None),
             moved: Cell::new(false),
             framing: Cell::new(false),
             window: Cell::new(false),
@@ -119,6 +138,7 @@ impl KumoPull {
             return false;
         };
         let shown = self.0.live.get().map_or(home, |live| live.lift.body(now));
+        self.0.offer.set(None);
         self.show(Some(Live {
             held: Some(stamp),
             origin,
@@ -142,6 +162,7 @@ impl KumoPull {
             return;
         }
         live.held = None;
+        self.0.offer.set(None);
         let home = self
             .home(live.origin)
             .filter(|_| input != PullInput::Aborted);
@@ -149,6 +170,14 @@ impl KumoPull {
             live.lift.return_to(home, now);
             live
         }));
+    }
+
+    /// The pull `stamp` is over the window it would drop him on, or over none.
+    pub(crate) fn offered(&self, stamp: u64, offer: Option<Offer>) {
+        if self.held() == Some(stamp) {
+            self.0.offer.set(offer);
+            self.show(self.0.live.get());
+        }
     }
 
     /// Follows the dock as confirmed: a body on its way to a peek that moved goes there instead,
@@ -216,7 +245,7 @@ impl KumoPull {
 
     /// Where he is off his perch at `now`, and whether to ask for another frame. The first
     /// sample after he comes to rest at home ends the pull.
-    pub(crate) fn sample(&self, now: Instant, motion: Motion) -> (Option<Body>, bool) {
+    pub(crate) fn sample(&self, now: Instant, motion: Motion) -> (Option<Off>, bool) {
         let moved = self.0.moved.take();
         let mut live = self.0.live.get();
         let mut frames = false;
@@ -231,7 +260,31 @@ impl KumoPull {
         }
         self.0.live.set(live);
         self.0.framing.set(frames);
-        (live.map(|live| live.lift.body(now)), frames)
+        let off = live.map(|live| Off {
+            body: live.lift.body(now),
+            offer: self.0.offer.get(),
+        });
+        (off, frames)
+    }
+}
+
+/// An offer of a window whose title must reach no log.
+#[cfg(test)]
+pub(crate) fn offer() -> Offer {
+    use kumochi_shell_core::platform::host::fixture::sentinel;
+    use kumochi_shell_core::presence::carry::{Candidates, Sample};
+    use kumochi_shell_core::presence::drag::Generation;
+    use kumochi_shell_core::presence::perch::target_fixtures::{HOST, host};
+
+    let target = |_| Some(host(HOST, 0));
+    let mut candidates = Candidates::default();
+    let sample = candidates.sample(Generation::new(1), [300, 210], Instant::now(), target);
+    let Sample::Arm(_, watch, _) = sample else {
+        panic!("a new window");
+    };
+    Offer {
+        watch,
+        label: sentinel(),
     }
 }
 
@@ -239,6 +292,7 @@ impl KumoPull {
 mod tests {
     use std::time::Duration;
 
+    use kumochi_shell_core::platform::host::fixture::assert_no_sentinel;
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::geometry::peek::Visibility;
 
@@ -258,7 +312,7 @@ mod tests {
     }
 
     fn width(pulls: &KumoPull, now: Instant) -> f64 {
-        pulls.sample(now, FULL).0.expect("off his perch").width
+        pulls.sample(now, FULL).0.expect("off his perch").body.width
     }
 
     /// Mutation: carry an app's Kumo at the peek's share of his width.
@@ -302,7 +356,12 @@ mod tests {
         pulls.placed(moved, now);
         assert_eq!(pulls.sample(now, FULL).0, shown, "no jump");
         let nearly = now + Duration::from_millis(600);
-        let [x, y] = pulls.sample(nearly, FULL).0.expect("still settling").floor;
+        let [x, y] = pulls
+            .sample(nearly, FULL)
+            .0
+            .expect("still settling")
+            .body
+            .floor;
         assert!((x - home.floor[0]).hypot(y - home.floor[1]) < 5.0);
 
         let pulls = pulled(now);
@@ -356,5 +415,23 @@ mod tests {
         pulls.mount(&wake);
         step(804);
         assert_eq!(wakes.get(), 3);
+    }
+
+    /// Mutations: show another pull's offer; keep the last one once he is let go.
+    #[test]
+    fn an_offer_is_shown_only_while_its_own_pull_holds_him() {
+        let now = Instant::now();
+        let pulls = pulled(now);
+        let offer = offer();
+        let shown = |pulls: &KumoPull| pulls.sample(now, FULL).0.expect("off").offer;
+        pulls.offered(6, Some(offer));
+        assert_eq!(shown(&pulls), None);
+        pulls.offered(7, Some(offer));
+        assert_eq!(shown(&pulls), Some(offer));
+        assert_no_sentinel(&format!("{:?}", pulls.sample(now, FULL)));
+        pulls.step(PullInput::Up([900, 400]), now);
+        assert_eq!(shown(&pulls), None);
+        pulls.offered(7, Some(offer));
+        assert_eq!(shown(&pulls), None);
     }
 }

@@ -172,12 +172,16 @@ mod panel_placement;
 pub(crate) use hold::{Join, Listen, MicEvent};
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
+#[path = "shell/perch.rs"]
+mod perch;
 #[path = "shell/pointer.rs"]
 pub(crate) mod pointer;
 #[path = "shell/privacy.rs"]
 mod privacy;
 #[path = "shell/pull.rs"]
 pub(crate) mod pull;
+#[path = "shell/seat.rs"]
+pub(crate) mod seat;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
@@ -229,6 +233,8 @@ pub(crate) enum NativeEvent {
     GrabKumo(std::sync::Weak<u64>, pull::Origin, [i32; 2]),
     /// A step of the pull that stamp admitted.
     Pull(u64, pointer::PullInput),
+    /// The window that pull would drop him on, for the label to name; none over nothing.
+    KumoOffer(u64, Option<perch::Offer>),
     PeekClicked,
     Fullscreen(Primary),
     /// The process of the window now in front and when that was seen: once at the start, then as
@@ -362,6 +368,7 @@ impl fmt::Debug for NativeEvent {
             Self::Pointer(_) => "Pointer",
             Self::GrabKumo(..) => "GrabKumo",
             Self::Pull(..) => "Pull",
+            Self::KumoOffer(..) => "KumoOffer",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
             Self::Front(..) => "Front",
@@ -1580,6 +1587,10 @@ impl Shell {
                 .upgrade()
                 .and_then(|press| self.grab_kumo(*press, origin, at, now)),
             NativeEvent::Pull(stamp, input) => self.pulled(stamp, input, now),
+            NativeEvent::KumoOffer(stamp, offer) => {
+                self.pulls.offered(stamp, offer);
+                None
+            }
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
                 None

@@ -2907,6 +2907,126 @@ index 7f4d9f7..d5d1491 100644
      /// The web view was not drawn: its visual is out of the tree until it
      /// is drawn again (the next arrangement leaves it out).
      pub(crate) fn hidden(&self) {
+diff --git a/src/decor.rs b/src/decor.rs
+index 9a20a95..76014c6 100644
+--- a/src/decor.rs
++++ b/src/decor.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: outlines in a contrast theme's colors (docs/development/shell-nsh.md).
+ //! View decoration: shadows, backgrounds, gradients, borders, outlines,
+ //! filters, blend modes and backdrop filters, drawn with Direct2D.
+ //!
+@@ -46,7 +47,7 @@ pub(crate) fn clear_thread_cache() {
+ 
+ use std::{cell::RefCell, hash::Hasher};
+ 
+-use nsh_core::{BorderStyle, Borders, Bounds, Color, Outline, Points};
++use nsh_core::{BorderStyle, Borders, Bounds, Color, Outline, Points, color::Hsla};
+ use rustc_hash::FxHasher;
+ use windows::{
+     Win32::Graphics::{
+@@ -66,6 +67,7 @@ use windows::{
+             ID2D1GeometrySink, ID2D1Image, ID2D1StrokeStyle,
+         },
+         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
++        Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor},
+     },
+     core::Interface,
+ };
+@@ -988,6 +990,7 @@ fn draw_borders(cx: &mut DrawCx<'_>, b: &Borders, w: f32, h: f32, radii: [f32; 4
+ /// follow the border radius outwards, square ones stay square.
+ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4]) {
+     let (width, off) = (o.width.0, o.offset.0);
++    let color = outline_color(o.color);
+     let d = off + width;
+     let (ow, oh) = (w + 2.0 * d, h + 2.0 * d);
+     if ow <= 0.0 || oh <= 0.0 {
+@@ -1002,7 +1005,7 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
+         }
+         if let Some(ring) = path(cx.gfx, &figures) {
+             // SAFETY: a COM call between BeginDraw and EndDraw.
+-            unsafe { cx.dc.FillGeometry(&ring, cx.solid(o.color), None) };
++            unsafe { cx.dc.FillGeometry(&ring, cx.solid(color), None) };
+         }
+         return;
+     }
+@@ -1014,10 +1017,46 @@ fn draw_outline(cx: &mut DrawCx<'_>, o: &Outline, w: f32, h: f32, radii: [f32; 4
+     );
+     if let (Some(line), Some(style)) = (line, stroke_style(cx.gfx, o.style)) {
+         // SAFETY: as above.
+-        unsafe { cx.dc.DrawGeometry(&line, cx.solid(o.color), width, &style) };
++        unsafe { cx.dc.DrawGeometry(&line, cx.solid(color), width, &style) };
+     }
+ }
+ 
++/// The color an outline set to `color` draws in: a contrast theme's own, where it is as strong.
++fn outline_color(color: Color) -> Color {
++    if !crate::system::high_contrast() {
++        return color;
++    }
++    contrast_color(
++        color,
++        [COLOR_WINDOWTEXT, COLOR_WINDOW].map(|index| {
++            // SAFETY: a plain query.
++            let c = unsafe { GetSysColor(index) };
++            Color::rgba(c as u8, (c >> 8) as u8, (c >> 16) as u8, 255)
++        }),
++    )
++}
++
++/// The first of a contrast theme's window colors at least as dark as a dark `color`, or as light
++/// as a light one, with `color`'s alpha. The app's surfaces keep their look under the theme, so a
++/// weaker one could vanish on them: with neither, `color` stays.
++fn contrast_color(color: Color, theme: [Color; 2]) -> Color {
++    let light = |c: Color| Hsla::from(c).luminance();
++    let own = light(color);
++    theme
++        .into_iter()
++        .find(|&c| {
++            if own > MIDDLE {
++                light(c) >= own
++            } else {
++                light(c) <= own
++            }
++        })
++        .map_or(color, |c| Color(c.0 & !0xff | color.0 & 0xff))
++}
++
++/// The luminance that black and white contrast with alike.
++const MIDDLE: f32 = 0.179;
++
+ /// A corner radius `d` points further out (CSS: only rounded corners grow;
+ /// shrinking stops at square).
+ fn grown(r: f32, d: f32) -> f32 {
+@@ -1373,6 +1412,28 @@ mod tests {
+         assert!(close(det4(&Mat4::new().scale(2.0, 3.0).m), 6.0));
+     }
+ 
++    #[test]
++    fn an_outline_takes_the_contrast_themes_color_where_it_is_as_strong() {
++        let (black, white) = (Color::rgba(0, 0, 0, 255), Color::rgba(255, 255, 255, 255));
++        let (indigo, lavender) = (
++            Color::rgba(0x4F, 0x48, 0xC9, 255),
++            Color::rgba(0xB8, 0xB2, 0xF7, 255),
++        );
++        for pair in [[black, white], [white, black]] {
++            assert_eq!(contrast_color(indigo, pair), black);
++            assert_eq!(contrast_color(lavender, pair), white);
++        }
++        let light_only = [white, Color::rgba(0xFC, 0xFC, 0xFF, 255)];
++        assert_eq!(contrast_color(indigo, light_only), indigo);
++        assert_eq!(contrast_color(lavender, light_only), white);
++        assert_eq!(
++            contrast_color(Color(indigo.0 & !0xff | 0x80), [black, white]),
++            Color::rgba(0, 0, 0, 0x80)
++        );
++        crate::system::simulate_high_contrast(false);
++        assert_eq!(outline_color(indigo), indigo);
++    }
++
+     #[test]
+     fn padding_box_corners() {
+         // Uniform 2 pt borders inside 10 pt corners: 8 pt inner corners.
 diff --git a/src/dev.rs b/src/dev.rs
 index 0016a9c..0fdd690 100644
 --- a/src/dev.rs
@@ -10113,7 +10233,7 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..7232cf6 100644
+index d0da5e7..70ea894 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -10369,38 +10489,84 @@ index d0da5e7..7232cf6 100644
          let config = self.config.borrow();
          let style = &config.style;
          let color = self.anim_color.get().unwrap_or(style.color);
-@@ -1131,6 +1191,30 @@ impl InputState {
+@@ -1056,6 +1116,28 @@ impl InputState {
+         } else {
+             target_lcid
+         };
++        let line = if config.multiline {
++            line_pitch(style)
++        } else {
++            self.line_height()
++        };
++        let key = FormatKey {
++            scale_bits: s.to_bits(),
++            height: (style.font_size.0 * s * twips).round() as i32,
++            spacing: (style.letter_spacing.0 * s * twips).round() as i16,
++            line_pitch: (line * s * twips).round() as i32,
++        };
++        let changed = self.applied_format.get().is_some_and(|old| old != key);
++        let viewport = (changed && !composing && config.multiline).then(|| {
++            let mut scroll = windows::Win32::Foundation::POINT::default();
++            e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
++            let (start, end) = e.selection();
++            let client = e.props().client;
++            let follow = self.focused.get()
++                && start == end
++                && (client.top..client.bottom).contains(&e.position(end).y);
++            (scroll, follow.then_some(end))
++        });
+         e.update(
+             |p| {
+                 let cf = &mut p.char_format;
+@@ -1077,7 +1159,7 @@ impl InputState {
+                     | CFM_COLOR
+                     | CFM_SPACING
+                     | CFM_LCID;
+-                cf.Base.yHeight = (style.font_size.0 * s * twips).round() as i32;
++                cf.Base.yHeight = key.height;
+                 // The weight alone: with CFM_BOLD in the mask too, RichEdit
+                 // takes the bold effect over wWeight, and no CFE_BOLD meant
+                 // every weight drew at 400 (#4715).
+@@ -1088,7 +1170,7 @@ impl InputState {
+                     Default::default()
+                 };
+                 cf.Base.crTextColor = colorref(color);
+-                cf.sSpacing = (style.letter_spacing.0 * s * twips).round() as i16;
++                cf.sSpacing = key.spacing;
+                 copy_face_name(&mut cf.Base.szFaceName, &resolved.gdi_name);
+                 cf.Base.bCharSet = ANSI_CHARSET;
+                 cf.lcid = effective_lcid.unwrap_or(0);
+@@ -1112,13 +1194,8 @@ impl InputState {
+                 // own is taller for some fonts (Maple Mono NF CN), which put
+                 // the text and the caret below the center, cut off at the
+                 // bottom, while the placeholder drawn here stayed centered.
+-                let line = if config.multiline {
+-                    line_pitch(style)
+-                } else {
+-                    self.line_height()
+-                };
+                 pf.bLineSpacingRule = 4;
+-                pf.dyLineSpacing = (line * s * twips).round() as i32;
++                pf.dyLineSpacing = key.line_pitch;
+                 p.bits = bits;
+                 p.max_length = limit;
+                 p.scroll = scroll_flags(&config);
+@@ -1131,6 +1208,14 @@ impl InputState {
                  | TXTBIT_MAXLENGTHCHANGE
                  | TXTBIT_SCROLLBARCHANGE,
          );
-+        // Windows text size can change the run and paragraph metrics without changing DPI.
-+        let key = {
-+            let p = e.props();
-+            FormatKey {
-+                scale_bits: s.to_bits(),
-+                height: p.char_format.Base.yHeight,
-+                spacing: p.char_format.sSpacing,
-+                line_pitch: p.para_format.dyLineSpacing,
++        if changed && composing {
++            self.format_push_pending.set(true);
++        } else {
++            if changed {
++                self.push_scale_to_text(e);
 +            }
-+        };
-+        match self.applied_format.get() {
-+            // The first apply has no text made at another scale to fix.
-+            None => self.applied_format.set(Some(key)),
-+            Some(applied) if applied != key => {
-+                if composing {
-+                    // The composition owns the text: pushed when it ends.
-+                    self.format_push_pending.set(true);
-+                } else {
-+                    self.push_scale_to_text(e);
-+                    self.applied_format.set(Some(key));
-+                }
-+            }
-+            Some(_) => {}
++            self.applied_format.set(Some(key));
 +        }
          if self.use_gdi.get() == resolved.gdi_custom {
              self.font_generation.set(generation);
          }
-@@ -1151,8 +1235,11 @@ impl InputState {
+@@ -1151,8 +1236,11 @@ impl InputState {
          );
          // Spelling (and the touch keyboard's suggestions) where the app
          // wants corrections: never in a password, shown or not.
@@ -10414,15 +10580,31 @@ index d0da5e7..7232cf6 100644
          drop(config);
          if !composing && self.applied_lcid.get() != target_lcid {
              apply_lcid_to(e, target_lcid.unwrap_or(0));
-@@ -1172,18 +1259,63 @@ impl InputState {
+@@ -1170,20 +1258,74 @@ impl InputState {
+             e.send(EM_SETLANGOPTIONS, 0, want as isize);
+         }
          self.update_client_on(e);
-     }
- 
++        if let Some((mut scroll, caret)) = viewport {
++            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
++            if let Some(at) = caret {
++                let client = e.props().client;
++                let last = (client.bottom - (line * s).ceil() as i32).max(client.top);
++                let y = e.position(at).y;
++                let dy = y - y.clamp(client.top, last);
++                if dy != 0 {
++                    e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
++                    scroll.y = (scroll.y + dy).max(0);
++                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
++                }
++            }
++        }
++    }
++
 +    /// Pushes the scale-dependent format (text size, spacing and line
 +    /// pitch) onto the text RichEdit already laid out: the host props are
 +    /// only the default format, and an existing run or paragraph keeps the
 +    /// one it was made with (#1760, #1764). Nothing enters the undo stack,
-+    /// and the selection and the scroll go back as they were.
++    /// and the selection goes back as it was.
 +    fn push_scale_to_text(&self, e: &Editor) {
 +        let (cf, pf) = {
 +            let p = e.props();
@@ -10438,11 +10620,7 @@ index d0da5e7..7232cf6 100644
 +            pf.dyLineSpacing = p.para_format.dyLineSpacing;
 +            (cf, pf)
 +        };
-+        // Read before the format changes: the position is a pixel offset
-+        // that the new line height would move under.
 +        let (start, end) = e.selection();
-+        let mut scroll = windows::Win32::Foundation::POINT::default();
-+        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
 +        e.without_undo(|| {
 +            e.send(
 +                EM_SETCHARFORMAT,
@@ -10455,14 +10633,13 @@ index d0da5e7..7232cf6 100644
 +                    e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
 +                    let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
 +                    debug_assert!(restored, "the selection could not be put back");
-+                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
 +                }
 +            } else {
 +                e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
 +            }
 +        });
-+    }
-+
+     }
+ 
      fn limit_of(&self, e: &Editor) -> u32 {
          let Some(max) = self.config.borrow().max_length else {
              return i32::MAX as u32;
@@ -10486,7 +10663,7 @@ index d0da5e7..7232cf6 100644
      }
  
      /// Reports how far several lines scrolled, the text's height and the
-@@ -1363,6 +1495,10 @@ impl InputState {
+@@ -1363,6 +1505,10 @@ impl InputState {
  
  impl Hosted for InputState {
      fn draw(&self, cx: &mut DrawCx<'_>, size: (f32, f32)) {
@@ -10497,7 +10674,7 @@ index d0da5e7..7232cf6 100644
          // Compute updated origin and host window before borrowing the editor,
          // deferring RichEdit's `update_client_on` until inside `e.drawing()`
          // so `OnTxPropertyBitsChange(TXTBIT_CLIENTRECTCHANGE)` does not fire
-@@ -1510,6 +1646,7 @@ impl Hosted for InputState {
+@@ -1510,6 +1656,7 @@ impl Hosted for InputState {
          // cells) shows nothing of its text.
          let text_alpha = alpha(color);
          if text_alpha > 0.0
@@ -10505,7 +10682,7 @@ index d0da5e7..7232cf6 100644
              && let Some(drawn) = &*self.drawn.borrow()
          {
              let faded = text_alpha < 1.0;
-@@ -1588,6 +1725,10 @@ impl Hosted for InputState {
+@@ -1588,6 +1735,10 @@ impl Hosted for InputState {
  /// shortcuts, pastes insert plain text and RichEdit's drag and drop is off.
  const TEXT_MODE: i32 = TM_RICHTEXT.0 | TM_MULTILEVELUNDO.0 | TM_MULTICODEPAGE.0;
  
@@ -10516,7 +10693,7 @@ index d0da5e7..7232cf6 100644
  /// The property bits of a config (DirectWrite drawing, rich text as
  /// [`TEXT_MODE`] says, lines, read-only, password); RichEdit's own drag and
  /// drop stays off (the window is the drop target of files).
-@@ -1633,7 +1774,6 @@ fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
+@@ -1633,7 +1784,6 @@ fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
  /// without triggering keyboard-layout auto-switching (`SCF_NOKBUPDATE`) or
  /// polluting the user's undo stack.
  fn apply_lcid_to(e: &Editor, lcid: u32) {
@@ -10524,7 +10701,7 @@ index d0da5e7..7232cf6 100644
      let mut cf = CHARFORMAT2W::default();
      cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
      cf.Base.dwMask = CFM_LCID;
-@@ -1774,9 +1914,15 @@ fn dwrite_align(config: &InputConfig) -> DWRITE_TEXT_ALIGNMENT {
+@@ -1774,9 +1924,15 @@ fn dwrite_align(config: &InputConfig) -> DWRITE_TEXT_ALIGNMENT {
  #[derive(Default)]
  struct Focus {
      view: Option<NshView>,
@@ -10540,7 +10717,7 @@ index d0da5e7..7232cf6 100644
  thread_local! {
      /// The focus of each surface of this thread, by surface key.
      static FOCUS: RefCell<FxHashMap<u64, Focus>> = RefCell::default();
-@@ -1788,6 +1934,11 @@ fn input_of(view: &NshView) -> Option<Rc<InputState>> {
+@@ -1788,6 +1944,11 @@ fn input_of(view: &NshView) -> Option<Rc<InputState>> {
      view.state().input.clone()
  }
  
@@ -10552,7 +10729,7 @@ index d0da5e7..7232cf6 100644
  /// The field's text, whether it is read-only and whether it is secure, for
  /// UI Automation's Value pattern ([`crate::access`]).
  #[allow(dead_code)] // For `crate::access`'s Value pattern.
-@@ -1800,8 +1951,8 @@ pub(crate) fn accessible_value(view: &NshView) -> Option<crate::access::FieldVal
+@@ -1800,8 +1961,8 @@ pub(crate) fn accessible_value(view: &NshView) -> Option<crate::access::FieldVal
          } else {
              input.text()
          },
@@ -10563,7 +10740,7 @@ index d0da5e7..7232cf6 100644
      })
  }
  
-@@ -1813,7 +1964,8 @@ pub(crate) fn set_accessible_value(surface: &Rc<Surface>, view: &NshView, text:
+@@ -1813,7 +1974,8 @@ pub(crate) fn set_accessible_value(surface: &Rc<Surface>, view: &NshView, text:
      let Some(input) = input_of(view) else {
          return false;
      };
@@ -10573,7 +10750,7 @@ index d0da5e7..7232cf6 100644
          return false;
      }
      let text = pasted(text, input.multiline());
-@@ -1832,7 +1984,7 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
+@@ -1832,7 +1994,7 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
      let Some(input) = input_of(view) else {
          return;
      };
@@ -10582,7 +10759,7 @@ index d0da5e7..7232cf6 100644
          return;
      }
      let text = pasted(text, input.multiline());
-@@ -1853,13 +2005,70 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
+@@ -1853,13 +2015,70 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
  pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
      let view = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))?;
      // A field the app removed loses the focus quietly (its node is gone).
@@ -10654,7 +10831,7 @@ index d0da5e7..7232cf6 100644
  /// Updates RichEdit's client origin and IME placement when the surface's
  /// focused field lies inside `ancestor` (used on motion-cache hits where
  /// descendant `draw` calls are skipped).
-@@ -1900,6 +2109,11 @@ pub(crate) fn blink_caret_for_test(view: &NshView) {
+@@ -1900,6 +2119,11 @@ pub(crate) fn blink_caret_for_test(view: &NshView) {
  /// `view` was removed ([`crate::input::removed`]): a field in it loses the
  /// focus without a blur, its `FOCUSED` state cleared.
  pub(crate) fn removed(surface: &Surface, view: &NshView) {
@@ -10666,7 +10843,7 @@ index d0da5e7..7232cf6 100644
      let field = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()));
      if let Some(field) = field
          && crate::input::holds(view, &field)
-@@ -1907,6 +2121,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
+@@ -1907,6 +2131,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
          drop_quietly(surface, &field);
          crate::input::set_state(surface, &field, state::FOCUSED, false);
      }
@@ -10674,7 +10851,7 @@ index d0da5e7..7232cf6 100644
  }
  
  /// The focused `field` loses the focus without a word.
-@@ -1928,6 +2143,7 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
+@@ -1928,6 +2153,7 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
  /// now, while the thread is alive, rather than with the thread's locals,
  /// whose destruction order is undefined (#1767).
  pub(crate) fn stopped(surface: &Surface) {
@@ -10682,7 +10859,7 @@ index d0da5e7..7232cf6 100644
      let view = FOCUS.with(|f| {
          f.borrow_mut()
              .get_mut(&surface.key())
-@@ -1954,10 +2170,23 @@ fn window_active(surface: &Surface) -> bool {
+@@ -1954,10 +2180,23 @@ fn window_active(surface: &Surface) -> bool {
  /// Moves the surface's focus to `view` (or nowhere), reporting the blur of
  /// the field that had it, then the focus of the new one.
  fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
@@ -10707,7 +10884,7 @@ index d0da5e7..7232cf6 100644
      if let Some(view) = view {
          // A custom view of this window gives its keyboard focus to the
          // field, as the field's gives way to the view's
-@@ -1976,8 +2205,14 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+@@ -1976,8 +2215,14 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
              input.select_on_up.set(false);
              input.with_editor(|e| e.set_focus(false));
              process(surface, old, &input);
@@ -10722,7 +10899,7 @@ index d0da5e7..7232cf6 100644
          crate::input::set_state(surface, old, state::FOCUSED, false);
          send(surface, old, EventKind::Blur, || EventPayload::None);
          old.changed();
-@@ -1987,6 +2222,7 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+@@ -1987,6 +2232,7 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
      {
          FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().view = Some(view.clone()));
          input.focused.set(true);
@@ -10730,7 +10907,7 @@ index d0da5e7..7232cf6 100644
          input.record_retries.set(0);
          input.active.set(window_active(surface));
          input.follow(view);
-@@ -2013,16 +2249,25 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+@@ -2013,16 +2259,25 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
  /// field and on the host window RichEdit reads its input context from, and
  /// detaches it from every other window of the surface.
  fn update_ime(surface: &Surface) {
@@ -10759,7 +10936,7 @@ index d0da5e7..7232cf6 100644
      for hwnd in crate::app_window::hwnds(surface).into_iter().chain([host]) {
          if hwnd.is_invalid() {
              continue;
-@@ -2030,10 +2275,20 @@ fn update_ime(surface: &Surface) {
+@@ -2030,9 +2285,19 @@ fn update_ime(surface: &Surface) {
          let on = shown.is_some_and(|w| hwnd == w || hwnd == host);
          // SAFETY: plain calls on the surface's live windows; a null context
          // with no flags detaches the IME, IACE_DEFAULT restores the window's own.
@@ -10767,22 +10944,21 @@ index d0da5e7..7232cf6 100644
 -            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 });
 +        let done = unsafe {
 +            ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 })
-+        }
+         }
 +        .as_bool();
 +        if sensitive
 +            .as_ref()
 +            .is_some_and(|(_, w)| hwnd == *w || hwnd == host)
 +        {
 +            detached &= done && !on;
-         }
-     }
++        }
++    }
 +    if let Some((input, _)) = sensitive {
 +        input.ime_off.set(detached);
-+    }
+     }
  }
  
- /// `Command::CommitComposition`: the IME finishes what it composes, as when
-@@ -2100,8 +2355,11 @@ pub(crate) fn ime(
+@@ -2100,8 +2365,11 @@ pub(crate) fn ime(
      wparam: WPARAM,
      lparam: LPARAM,
  ) -> Option<LRESULT> {
@@ -10795,7 +10971,7 @@ index d0da5e7..7232cf6 100644
      let lparam = if msg == WM_IME_SETCONTEXT {
          // The composition is drawn in the field, not in the IME's own
          // window.
-@@ -2207,7 +2465,9 @@ fn caret_bounds(view: &NshView, input: &InputState) -> Bounds<Points> {
+@@ -2207,7 +2475,9 @@ fn caret_bounds(view: &NshView, input: &InputState) -> Bounds<Points> {
  /// Reports the composition if it started, changed or ended since last
  /// reported (and JS listens).
  fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
@@ -10806,7 +10982,7 @@ index d0da5e7..7232cf6 100644
      if *input.composed.borrow() != now {
          input.composed.replace(now.clone());
          send(surface, view, EventKind::CompositionChange, || {
-@@ -2231,10 +2491,11 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2231,10 +2501,11 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
      input.reported_text.replace(text.clone());
      // Always reported: the engine keeps the text for layout and for
      // dropping stale values, whether JS listens or not.
@@ -10819,7 +10995,7 @@ index d0da5e7..7232cf6 100644
      );
      true
  }
-@@ -2246,6 +2507,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2246,6 +2517,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
      let Some(notes) = input.with_editor(Editor::take_notes) else {
          return false;
      };
@@ -10829,7 +11005,7 @@ index d0da5e7..7232cf6 100644
      let started = notes
          .composition_start
          .map(|(start, end, len)| (start, len.saturating_sub(end)));
-@@ -2276,14 +2540,24 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2276,14 +2550,24 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
          }
      }
      if !input.is_composing() {
@@ -10856,7 +11032,7 @@ index d0da5e7..7232cf6 100644
          {
              input.apply_formats();
          }
-@@ -2317,7 +2591,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2317,7 +2601,11 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
  /// Replaces the selection with `text`, cut to what `maxLength` leaves room
  /// for ([`InputState::fit`]); undo takes it back.
  fn replace_selection(input: &InputState, text: &str) {
@@ -10869,7 +11045,7 @@ index d0da5e7..7232cf6 100644
      uncut(input, || {
          input.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
      });
-@@ -2344,13 +2622,26 @@ fn char_count(units: &[u16]) -> usize {
+@@ -2344,13 +2632,26 @@ fn char_count(units: &[u16]) -> usize {
  
  /// Return submitted the input (`blur`: and unfocuses it).
  fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool) {
@@ -10899,7 +11075,7 @@ index d0da5e7..7232cf6 100644
          set_focus(surface, None);
      }
  }
-@@ -2394,7 +2685,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2394,7 +2695,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
                  || old.locale != config.locale
                  || input.font_generation.get() != crate::text::font_generation(),
              old.editable != config.editable || old.secure != config.secure,
@@ -10908,7 +11084,7 @@ index d0da5e7..7232cf6 100644
          )
      };
      if font_changed {
-@@ -2407,16 +2698,24 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2407,16 +2708,24 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      input.record_retries.set(0);
      input.placeholder.borrow_mut().take();
      *input.config.borrow_mut() = config.clone();
@@ -10934,7 +11110,7 @@ index d0da5e7..7232cf6 100644
      }
      place(view, &input);
      // A built-in bar (newly) taking the indicator's place hears where the
-@@ -2428,19 +2727,42 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2428,19 +2737,42 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
  
  /// Focuses the field once it is on screen (the batch that made it may
  /// insert it after configuring it).
@@ -10969,21 +11145,21 @@ index d0da5e7..7232cf6 100644
 -        if view.attached() {
 -            focus_selecting(surface, &view);
 +        let Some(view) = pending(surface, |v, _| target.ptr_eq(v)) else {
-+            return false;
+             return false;
 +        };
 +        if is_sensitive(&view) || try_auto_focus(surface, &view) {
-             return false;
-         }
--        frames < 30 && view.state().input.is_some()
++            return false;
++        }
 +        if frames < 30 && view.state().input.is_some() {
 +            return true;
-+        }
+         }
+-        frames < 30 && view.state().input.is_some()
 +        cancel_pending(surface, &view);
 +        false
      });
  }
  
-@@ -2476,25 +2798,81 @@ fn place(view: &NshView, input: &Rc<InputState>) {
+@@ -2476,25 +2808,81 @@ fn place(view: &NshView, input: &Rc<InputState>) {
  /// While the IME composes, the value waits for the composition to end
  /// (the newest one; whether it is stale is decided then). True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -11072,7 +11248,7 @@ index d0da5e7..7232cf6 100644
      }
      if input.editor.borrow().is_none() {
          return;
-@@ -2502,17 +2880,30 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
+@@ -2502,17 +2890,30 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
      input.record_retries.set(0);
      input.programmatic.set(true);
      // The app's value is never cut to `maxLength`, as on every platform.
@@ -11107,7 +11283,7 @@ index d0da5e7..7232cf6 100644
      input.reported_text.replace(input.text());
      if let Some(surface) = surface_of(view) {
          process(&surface, view, input);
-@@ -2565,6 +2956,16 @@ fn surface_of(view: &NshView) -> Option<Rc<Surface>> {
+@@ -2565,6 +2966,16 @@ fn surface_of(view: &NshView) -> Option<Rc<Surface>> {
  /// `focus()`.
  pub(crate) fn focus(view: &NshView) {
      if let Some(surface) = surface_of(view) {
@@ -11124,7 +11300,7 @@ index d0da5e7..7232cf6 100644
          focus_selecting(&surface, view);
      }
  }
-@@ -2588,15 +2989,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
+@@ -2588,15 +2999,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
  
  /// `blur()`.
  pub(crate) fn blur(view: &NshView) {
@@ -11146,7 +11322,7 @@ index d0da5e7..7232cf6 100644
      set_focus(surface, None);
  }
  
-@@ -2637,23 +3040,36 @@ pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
+@@ -2637,23 +3050,36 @@ pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
  /// Characters typed (`WM_CHAR`, the script's `type`). Control characters
  /// are keys ([`key`] handles Return, Backspace and Tab).
  pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
@@ -11189,7 +11365,7 @@ index d0da5e7..7232cf6 100644
          key_press(surface, &view, key_of(fit));
      }
  }
-@@ -2662,10 +3078,12 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
+@@ -2662,10 +3088,12 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
  /// the focus (an app in the background keeps its field), without a caret.
  pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
      FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().inactive = !focused_window);
@@ -11204,7 +11380,7 @@ index d0da5e7..7232cf6 100644
          input.dragging.set(false);
          input.select_on_up.set(false);
          input.caret_on.set(true);
-@@ -2673,6 +3091,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
+@@ -2673,6 +3101,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
          process(surface, &view, &input);
          view.changed();
      }
@@ -11214,7 +11390,7 @@ index d0da5e7..7232cf6 100644
      if focused_window {
          update_ime(surface);
      }
-@@ -2868,6 +3289,22 @@ pub(crate) fn open_edit_menu(
+@@ -2868,6 +3299,22 @@ pub(crate) fn open_edit_menu(
  
      use crate::chrome::{Action, LocalItem};
      crate::chrome::close_edit_menu(surface);
@@ -11237,7 +11413,7 @@ index d0da5e7..7232cf6 100644
      let items: Vec<LocalItem> = [A::Cut, A::Copy, A::Paste, A::SelectAll]
          .into_iter()
          .filter(|a| actions.contains(a))
-@@ -2878,8 +3315,11 @@ pub(crate) fn open_edit_menu(
+@@ -2878,8 +3325,11 @@ pub(crate) fn open_edit_menu(
                  A::Paste => MenuRole::Paste,
                  _ => MenuRole::SelectAll,
              };
@@ -11250,7 +11426,7 @@ index d0da5e7..7232cf6 100644
                  if a == A::Paste {
                      if let Some(input) = input_of(&target) {
                          paste(s, &target, &input);
-@@ -2903,10 +3343,13 @@ pub(crate) fn open_edit_menu(
+@@ -2903,10 +3353,13 @@ pub(crate) fn open_edit_menu(
      if items.is_empty() {
          return;
      }
@@ -11268,7 +11444,7 @@ index d0da5e7..7232cf6 100644
  }
  
  /// A right click on field `view`, or the Menu key or Shift+F10 in it: it
-@@ -2923,28 +3366,39 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2923,28 +3376,39 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
      if focused(surface).as_ref() != Some(view) {
          set_focus(surface, Some(view));
      }
@@ -11313,7 +11489,7 @@ index d0da5e7..7232cf6 100644
                  paste(s, &view, &input);
              }
          })
-@@ -2970,22 +3424,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2970,22 +3434,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
              item(
                  Some(MenuRole::Cut),
                  "",
@@ -11343,7 +11519,7 @@ index d0da5e7..7232cf6 100644
                  paste_action,
              ),
              item(
-@@ -3006,6 +3462,7 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -3006,6 +3472,7 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
          // At a corner of the field (the keyboard's menu): a right-to-left
          // layout's is its bottom-end one, which the menu opens leftwards from.
          at.is_some() && surface.mounter.try_borrow().is_ok_and(|m| m.rtl),
@@ -11351,7 +11527,7 @@ index d0da5e7..7232cf6 100644
      );
  }
  
-@@ -3069,12 +3526,28 @@ fn copy_is_elsewhere(surface: &Surface, input: &InputState) -> bool {
+@@ -3069,12 +3536,28 @@ fn copy_is_elsewhere(surface: &Surface, input: &InputState) -> bool {
          && (crate::text::has_selection(surface) || crate::selectable_view::has_selection(surface))
  }
  
@@ -11382,7 +11558,7 @@ index d0da5e7..7232cf6 100644
          return false;
      };
      let Some(input) = input_of(&view) else {
-@@ -3087,6 +3560,25 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3087,6 +3570,25 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      };
      let vk = event.vk;
      input.follow(&view);
@@ -11408,7 +11584,7 @@ index d0da5e7..7232cf6 100644
      // Keys RichEdit takes as they are.
      let forward = |input: &InputState| {
          send_key(input, vk, m);
-@@ -3107,7 +3599,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3107,7 +3609,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              if !editable {
                  return true;
              }
@@ -11417,7 +11593,7 @@ index d0da5e7..7232cf6 100644
              send_key(&input, vk, m);
              // Backspace in an empty field deletes nothing but is still a
              // key press; Shift+Delete cuts, which is no key press.
-@@ -3136,6 +3628,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3136,6 +3638,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
                          }
                      }
                  }
@@ -11428,7 +11604,7 @@ index d0da5e7..7232cf6 100644
                  Some(blur) => submit(surface, &view, &input, blur),
              }
              true
-@@ -3149,9 +3645,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3149,9 +3655,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              }
              if !m.ctrl && !m.alt && !event.repeat {
                  key_press(surface, &view, "Escape");
@@ -11450,7 +11626,7 @@ index d0da5e7..7232cf6 100644
          _ if m.ctrl && !m.alt => match vk {
              // A copy with nothing selected in the field is for the selection
              // of the text around it, which goes on to `text::key` and
-@@ -3164,12 +3672,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3164,12 +3682,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              // and cuts nothing).
              0x41 | 0x43 | 0x58 => forward(&input),
              _ if vk == VK_INSERT.0 && !m.shift => forward(&input),
@@ -11463,7 +11639,7 @@ index d0da5e7..7232cf6 100644
              0x5A if !m.shift => {
                  if editable {
                      input.send(EM_UNDO, 0, 0);
-@@ -3186,12 +3688,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3186,12 +3698,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              }
              _ => false,
          },
@@ -11476,7 +11652,7 @@ index d0da5e7..7232cf6 100644
          _ => false,
      }
  }
-@@ -3201,6 +3697,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3201,6 +3707,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
  /// `pasteBehavior` says. The clipboard is read only here, on the user's
  /// paste.
  fn paste(surface: &Surface, view: &NshView, input: &InputState) {
@@ -11495,7 +11671,7 @@ index d0da5e7..7232cf6 100644
      let text = crate::system::clipboard_text();
      let mut paste = nsh_core::PasteEvent::new(text.unwrap_or_default());
      if view.state().events.contains(EventKind::Paste) {
-@@ -3210,7 +3718,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
+@@ -3210,7 +3728,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
          }
          paste.uris = crate::system::clipboard_files();
      }
@@ -11512,7 +11688,7 @@ index d0da5e7..7232cf6 100644
  }
  
  /// Pastes `paste` into `view` as the user's paste of it does: reports it
-@@ -3220,8 +3736,17 @@ fn paste_content(
+@@ -3220,8 +3746,17 @@ fn paste_content(
      surface: &Surface,
      view: &NshView,
      input: &InputState,
@@ -11531,7 +11707,7 @@ index d0da5e7..7232cf6 100644
      let text = paste.text.clone();
      if view.state().events.contains(EventKind::Paste) {
          surface.event(
-@@ -3247,12 +3772,12 @@ pub(crate) fn paste_focused(
+@@ -3247,12 +3782,12 @@ pub(crate) fn paste_focused(
      surface: &Surface,
      content: nsh_core::PasteEvent,
  ) -> Result<(), String> {
@@ -11546,7 +11722,7 @@ index d0da5e7..7232cf6 100644
      Ok(())
  }
  
-@@ -3353,6 +3878,126 @@ mod tests {
+@@ -3353,6 +3888,262 @@ mod tests {
          assert!((y + h - 48.0).abs() < 0.01);
      }
  
@@ -11670,10 +11846,146 @@ index d0da5e7..7232cf6 100644
 +        destroyed(&surface);
 +    }
 +
++    fn typed_draft(surface: &Rc<Surface>, words: &str) -> (NshView, Rc<InputState>) {
++        let (view, input) = multiline(surface, 20.0, (460.0, 120.0));
++        let mut cfg = input.config.borrow().clone();
++        cfg.locale = Some(nsh_core::platform::Locale::EN_US);
++        cfg.style.font_size = Points(14.0);
++        cfg.style.color = Color(0xf5f3_ffff);
++        cfg.selection_color = Some(Color(0x6659_e9ff));
++        config(surface, &view, &cfg);
++        focus(&view);
++        for c in words.chars() {
++            char_input(surface, &c.to_string());
++        }
++        assert_eq!(input.text(), words);
++        (view, input)
++    }
++
++    fn selected_format(input: &InputState) -> windows::Win32::UI::Controls::RichEdit::CHARFORMAT2W {
++        use windows::Win32::UI::Controls::RichEdit::{
++            CHARFORMAT2W, EM_GETCHARFORMAT, SCF_SELECTION,
++        };
++        let mut cf = CHARFORMAT2W::default();
++        cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
++        input.send(
++            EM_GETCHARFORMAT,
++            SCF_SELECTION as usize,
++            &mut cf as *mut _ as isize,
++        );
++        cf
++    }
++
++    #[test]
++    fn a_draft_changes_ink_from_dusk_to_day() {
++        let surface = Surface::new(Default::default());
++        let (view, input) = typed_draft(&surface, "words");
++        let ink = |at| {
++            input.send(EM_SETSEL, at, at as isize + 1);
++            selected_format(&input).Base.crTextColor
++        };
++        assert_eq!(ink(0), colorref(Color(0xf5f3_ffff)));
++        input.send(EM_SETSEL, 5, 5);
++        let mut cfg = input.config.borrow().clone();
++        cfg.style.color = Color(0x1b1a_2bff);
++        cfg.selection_color = Some(Color(0x8174_edff));
++        config(&surface, &view, &cfg);
++        assert_eq!(input.text(), "words");
++        assert_eq!(ink(3), colorref(cfg.style.color));
++        destroyed(&surface);
++    }
++
++    #[test]
++    fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
++        check_growing_draft(false);
++        check_growing_draft(true);
++    }
++
++    fn check_growing_draft(inactive: bool) {
++        let surface = Surface::new(Default::default());
++        let words = "a line of words that wraps in the draft ".repeat(20);
++        let (view, input) = typed_draft(&surface, &words);
++        let end = words.len() as u32;
++        let visible = || {
++            assert!(line_count(&input) > 6);
++            assert_eq!(input.selection(), (end, end));
++            let client = input.client();
++            let y = editor(&input).position(end).y;
++            let scroll = scrolled(&input);
++            assert!(scroll > 0);
++            assert!(
++                (client.top..client.bottom).contains(&y),
++                "caret at {y}, client {client:?}, scrolled {scroll}, active {}",
++                input.active.get()
++            );
++        };
++        visible();
++        if inactive {
++            window_focus(&surface, false);
++            assert!(!input.active.get());
++            visible();
++        }
++        let mut cfg = input.config.borrow().clone();
++        cfg.style.font_size = Points(21.0);
++        cfg.style.line_height = Points(30.0);
++        config(&surface, &view, &cfg);
++        resize(&view, (460.0, 120.0));
++        visible();
++        if inactive {
++            window_focus(&surface, true);
++            assert!(input.active.get());
++            visible();
++        }
++        assert_eq!(input.text(), words);
++        scroll_to(&view, Points(0.0));
++        assert_eq!(scrolled(&input), 0);
++        assert!(editor(&input).position(end).y >= input.client().bottom);
++        cfg.style.font_size = Points(14.0);
++        cfg.style.line_height = Points(20.0);
++        config(&surface, &view, &cfg);
++        assert_eq!(scrolled(&input), 0);
++        assert_eq!(input.selection(), (end, end));
++        destroyed(&surface);
++    }
++
++    #[test]
++    fn a_draft_applies_the_latest_text_size_after_composition() {
++        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
++        let surface = Surface::new(Default::default());
++        let (view, input) = typed_draft(&surface, "ab");
++        input.with_editor(Editor::start_composition);
++        replace_selection(&input, "n");
++        process(&surface, &view, &input);
++        for scale in [1.25, 1.5] {
++            let mut cfg = input.config.borrow().clone();
++            cfg.style.font_size = Points(14.0 * scale);
++            cfg.style.line_height = Points(20.0 * scale);
++            config(&surface, &view, &cfg);
++            assert_eq!(input.composed_text().as_deref(), Some("n"));
++            assert_eq!(input.selection(), (3, 3));
++            assert_eq!(input.committed_text(), "ab");
++        }
++        input.send(EM_SETSEL, 2, 3);
++        replace_selection(&input, "ん");
++        input.with_editor(Editor::end_composition);
++        process(&surface, &view, &input);
++        assert_eq!(input.committed_text(), "abん");
++        assert_eq!(input.selection(), (3, 3));
++        input.send(EM_SETSEL, 0, 1);
++        let height = selected_format(&input).Base.yHeight;
++        let mut pf = PARAFORMAT2::default();
++        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
++        input.send(EM_GETPARAFORMAT, 0, &mut pf as *mut _ as isize);
++        let twips = 1440.0 / richedit::dpi(surface.hwnd());
++        assert_eq!(height, (21.0 * twips).round() as i32);
++        assert_eq!(pf.dyLineSpacing, (30.0 * twips).round() as i32);
++        destroyed(&surface);
++    }
++
      #[test]
      fn multiline_scrollbars_have_native_overflow_ranges() {
          for editable in [false, true] {
-@@ -3672,7 +4317,7 @@ mod tests {
+@@ -3672,7 +4463,7 @@ mod tests {
          let mut text = String::new();
          for (count, c) in "你好世界，再见".chars().enumerate() {
              text.push(c);
@@ -11682,7 +11994,7 @@ index d0da5e7..7232cf6 100644
              let caret = e.position(input.selection().1);
              assert!(
                  at_corner(caret),
-@@ -3793,6 +4438,7 @@ mod tests {
+@@ -3793,6 +4584,7 @@ mod tests {
                      EventPayload::Text {
                          text: "你".into(),
                          count: 1,
@@ -11690,7 +12002,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -3805,7 +4451,7 @@ mod tests {
+@@ -3805,7 +4597,7 @@ mod tests {
  
          // Replacing a selection while composing reports only the composition
          // text until commit.
@@ -11699,7 +12011,7 @@ index d0da5e7..7232cf6 100644
          surface.take_events();
          input.send(EM_SETSEL, 1, 2);
          input.with_editor(Editor::take_notes);
-@@ -3835,6 +4481,7 @@ mod tests {
+@@ -3835,6 +4627,7 @@ mod tests {
                      EventPayload::Text {
                          text: "a你".into(),
                          count: 2,
@@ -11707,7 +12019,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -3873,6 +4520,209 @@ mod tests {
+@@ -3873,6 +4666,209 @@ mod tests {
          assert_eq!(input.count.get(), 2);
      }
  
@@ -11917,7 +12229,7 @@ index d0da5e7..7232cf6 100644
      #[test]
      fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
          let surface = Surface::new(Default::default());
-@@ -3906,7 +4756,7 @@ mod tests {
+@@ -3906,7 +4902,7 @@ mod tests {
              ..Default::default()
          };
          config(&surface, &view, &cfg);
@@ -11926,7 +12238,7 @@ index d0da5e7..7232cf6 100644
          // Stamp surrounding runs with a different sentinel LCID so we can prove
          // coalesced and ended-unseen commits retarget only the committed spans.
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
-@@ -3945,6 +4795,7 @@ mod tests {
+@@ -3945,6 +4941,7 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 1,
@@ -11934,7 +12246,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -3977,6 +4828,7 @@ mod tests {
+@@ -3977,6 +4974,7 @@ mod tests {
                      EventPayload::Text {
                          text: "a你好b".into(),
                          count: 2,
@@ -11942,7 +12254,7 @@ index d0da5e7..7232cf6 100644
                      },
                  ),
                  (
-@@ -4011,6 +4863,7 @@ mod tests {
+@@ -4011,6 +5009,7 @@ mod tests {
                  EventPayload::Text {
                      text: "a你好!b".into(),
                      count: 3,
@@ -11950,7 +12262,7 @@ index d0da5e7..7232cf6 100644
                  },
              )]
          );
-@@ -4029,7 +4882,7 @@ mod tests {
+@@ -4029,7 +5028,7 @@ mod tests {
          input.with_editor(Editor::start_composition);
          replace_selection(&input, "n");
          process(&surface, &view, &input);
@@ -11959,7 +12271,7 @@ index d0da5e7..7232cf6 100644
          assert_eq!(input.text(), "n");
  
          // Cancel the first composition and immediately start a second one in
-@@ -4124,7 +4977,7 @@ mod tests {
+@@ -4124,7 +5123,7 @@ mod tests {
      fn a_resized_field_wraps_its_lines_at_its_new_width() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
@@ -11968,7 +12280,7 @@ index d0da5e7..7232cf6 100644
          let e = editor(&input);
          let inside = |input: &InputState| {
              let client = input.client();
-@@ -4172,7 +5025,7 @@ mod tests {
+@@ -4172,7 +5171,7 @@ mod tests {
          let pressed = |first: (f32, f32)| {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, 20.0, first);
@@ -11977,7 +12289,7 @@ index d0da5e7..7232cf6 100644
              resize(&view, (300.0, 60.0));
              for kind in [PointerKind::Down, PointerKind::Up] {
                  let event = ItemPointer {
-@@ -4206,7 +5059,7 @@ mod tests {
+@@ -4206,7 +5205,7 @@ mod tests {
      fn end_goes_to_the_end_of_the_line_shown() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
@@ -11986,7 +12298,7 @@ index d0da5e7..7232cf6 100644
          resize(&view, (300.0, 60.0));
          focus_editor(&input);
          input.send(EM_SETSEL, 0, 0);
-@@ -4244,7 +5097,7 @@ mod tests {
+@@ -4244,7 +5243,7 @@ mod tests {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
              let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
@@ -11995,7 +12307,7 @@ index d0da5e7..7232cf6 100644
              let mut text = AttributedText::default();
              text.push(
                  &lines,
-@@ -4286,7 +5139,7 @@ mod tests {
+@@ -4286,7 +5285,7 @@ mod tests {
          };
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
@@ -12004,7 +12316,7 @@ index d0da5e7..7232cf6 100644
          assert_eq!((input.client().left, input.client().top), (20, 30));
          // A composer laid out 50 points higher (the list above it shrank).
          view.state_mut().frame.origin.y = Points(-20.0);
-@@ -4422,6 +5275,20 @@ mod tests {
+@@ -4422,6 +5421,20 @@ mod tests {
      /// the same D2D / GDI rendering path as [`InputState::record`], and returns
      /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
      fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
@@ -12025,7 +12337,7 @@ index d0da5e7..7232cf6 100644
          use windows::Win32::Graphics::{
              Direct2D::{
                  Common::{
-@@ -4539,26 +5406,16 @@ mod tests {
+@@ -4539,26 +5552,16 @@ mod tests {
              )
              .expect("CopyFromBitmap");
              let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
@@ -12055,7 +12367,7 @@ index d0da5e7..7232cf6 100644
          }
      }
  
-@@ -4584,7 +5441,7 @@ mod tests {
+@@ -4584,7 +5587,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
          );
@@ -12064,7 +12376,7 @@ index d0da5e7..7232cf6 100644
          (view, input, cfg)
      }
  
-@@ -4615,6 +5472,69 @@ mod tests {
+@@ -4615,6 +5618,69 @@ mod tests {
          assert!(!acetate_off(&input));
      }
  
@@ -12134,7 +12446,7 @@ index d0da5e7..7232cf6 100644
      #[test]
      fn families() {
          assert_eq!(family(Some("ui-monospace")), "Consolas");
-@@ -4691,6 +5611,9 @@ mod tests {
+@@ -4691,6 +5757,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -12144,7 +12456,7 @@ index d0da5e7..7232cf6 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -4884,6 +5807,8 @@ mod tests {
+@@ -4884,6 +5953,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -12153,7 +12465,7 @@ index d0da5e7..7232cf6 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -4897,6 +5822,8 @@ mod tests {
+@@ -4897,6 +5968,8 @@ mod tests {
                  id: 30,
                  text: "A".into(),
                  count: 0,
@@ -12162,7 +12474,7 @@ index d0da5e7..7232cf6 100644
              },
              MountItem::Command {
                  id: 30,
-@@ -4985,7 +5912,7 @@ mod tests {
+@@ -4985,7 +6058,7 @@ mod tests {
          input.follow(&view);
  
          // Editing the text marks RichEdit dirty and re-records once.
@@ -12171,7 +12483,7 @@ index d0da5e7..7232cf6 100644
          draw_once();
          assert_eq!(input.record_count.get(), after_focus + 1);
  
-@@ -5239,6 +6166,10 @@ mod tests {
+@@ -5239,6 +6312,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -12182,7 +12494,7 @@ index d0da5e7..7232cf6 100644
          let surface = Surface::new(Default::default());
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
-@@ -5446,6 +6377,7 @@ mod tests {
+@@ -5446,6 +6523,7 @@ mod tests {
                  EventPayload::Text {
                      text: "a你b".into(),
                      count: 1,
@@ -12190,7 +12502,7 @@ index d0da5e7..7232cf6 100644
                  },
              )]
          );
-@@ -5713,7 +6645,7 @@ mod tests {
+@@ -5713,7 +6791,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
          );
@@ -12199,7 +12511,7 @@ index d0da5e7..7232cf6 100644
          focus(&view);
          set_selection(&view, 5, 5);
  
-@@ -5814,7 +6746,7 @@ mod tests {
+@@ -5814,7 +6892,7 @@ mod tests {
          // cannot identify the edited span: only the actual inserted run must get
          // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
          // single-step undo remains intact.
