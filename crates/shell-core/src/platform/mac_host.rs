@@ -942,7 +942,8 @@ mod tests {
     /// A minimize: the window shrinks toward the Dock in steps with no button down, then
     /// leaves the list. Nothing is told while it shrinks, so he doesn't ride it down, the looks
     /// stay fast, and he's sent home the moment it's unlisted.
-    /// Mutations: never hold; a hold doesn't keep the looks fast.
+    /// Mutations: never hold; a hold doesn't keep the looks fast; tell a change of order during
+    /// a hold.
     #[test]
     fn a_window_shrinking_into_the_dock_is_held_and_then_gone() {
         let start = Instant::now();
@@ -962,6 +963,16 @@ mod tests {
             );
         }
         assert!(follow.lively(start + ms(300)), "held, so still looked at");
+        assert_eq!(
+            follow.poll(
+                Some(&sized(10.0, 40.0)),
+                Some(2),
+                Mouse::Up,
+                start + ms(305)
+            ),
+            None,
+            "a change of order waits for the hold's end too"
+        );
         assert_eq!(
             follow.poll(None, None, Mouse::Up, start + ms(310)),
             Some(HostChange::Gone)
