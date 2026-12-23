@@ -77,6 +77,8 @@ thread_local! {
     static QUIT: Cell<Option<Life>> = const { Cell::new(None) };
     static KUMO: Cell<Option<Life>> = const { Cell::new(None) };
     static QUIT_NATIVE: Cell<Option<(u64, Option<HWND>)>> = const { Cell::new(None) };
+    /// Whether `quit_on_top` is moving windows.
+    static ORDERING: Cell<bool> = const { Cell::new(false) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
     /// Each marker's destruction witness, a new one for each marker.
@@ -193,25 +195,31 @@ pub(super) fn activate_quit(ticket: u64) -> bool {
     true
 }
 
-/// Puts each of `windows` that came over a shown quit question back behind it, in the order they
-/// had, without activating any.
-pub(super) fn quit_on_top(windows: &[HWND]) {
+/// Puts the dock, the panel and `raised` back behind a shown quit question, where they came over it,
+/// in the order they had and without activating any. Each move tells the panel, whose own call then
+/// does nothing: one pass ends whether or not Windows takes the order.
+pub(super) fn quit_on_top(raised: HWND) {
     let Some((_, Some(question))) = QUIT_NATIVE.get() else {
         return;
     };
     if !presence::shown_topmost(question) {
         return;
     }
+    if ORDERING.replace(true) {
+        return;
+    }
+    let ours = [dock(), panel(), Some(raised)];
     let over: Vec<_> = above(question)
-        .filter(|window| windows.contains(window))
+        .filter(|window| ours.contains(&Some(*window)))
         .collect();
     for window in over {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        // Behind the question by name: HWND_TOP and HWND_TOPMOST were seen to leave a window that
-        // is already topmost where it was, so raising the question isn't sure to work.
+        // Behind the question by handle: HWND_TOPMOST was seen to do nothing for a shown window, so
+        // raising the question isn't sure to work.
         // SAFETY: two of this thread's windows, and only the z-order changes.
         unsafe { SetWindowPos(window, Some(question), 0, 0, 0, 0, flags) }.ok();
     }
+    ORDERING.set(false);
 }
 
 /// The windows over `window`, nearest first. Other apps can reorder theirs during the walk, so it
@@ -239,8 +247,7 @@ extern "system" fn panel_order(
     // SAFETY: forwards the unchanged window message along the subclass chain.
     let answer = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     if matches!(message, WM_WINDOWPOSCHANGED | WM_ACTIVATE) {
-        // The dock owns the panel, so it comes up with it.
-        quit_on_top(&[dock().unwrap_or(hwnd), hwnd]);
+        quit_on_top(hwnd);
     }
     answer
 }
@@ -319,7 +326,7 @@ pub(super) fn stand_kumo(host: Option<HostId>) -> bool {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // SAFETY: the marker names this thread's own live top-level window.
         let stands = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.is_ok();
-        quit_on_top(&[window]);
+        quit_on_top(window);
         return stands;
     };
     // SAFETY: the marker names this thread's own live top-level window.
