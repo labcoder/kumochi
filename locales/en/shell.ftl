@@ -685,6 +685,7 @@ screen-history-changed = Screen not included: it changed while the screenshot wa
 screen-note-cant = Hold to talk can't include a screenshot right now.
 screen-note-can = At this point, holding to talk could send a screenshot to { $model }.
 marks-skipped = Marks skipped: your screen changed
+saved-drawing-rejected = A saved drawing couldn't be shown.
 # macOS Screen Recording access, asked for only from a press in the app's own window.
 screen-access-title = Screen Recording
 screen-access-explain = When you ask to share your screen, { $app } can include one screenshot with your request. macOS needs your permission first.
@@ -950,6 +951,8 @@ grant-helper-password = macOS may ask for Touch ID or your password.
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
 shortcut-voice-over = VoiceOver also uses Control + Option, so these keys start VoiceOver commands while it’s on. Choose Restore default to use { $keys } instead.
+shortcut-escape-start = With these keys, pressing Esc to cancel can also open Start.
+shortcut-escape-force-quit = With these keys, pressing Esc to cancel can also open Force Quit.
 shortcut-unverified = This profile’s shortcut couldn’t be verified. No shortcut is active.
 shortcut-saving = Saving shortcut…
 shortcut-not-saved = The shortcut wasn’t saved.

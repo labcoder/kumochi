@@ -98,6 +98,29 @@ pub(crate) fn compact_named(
         .children(detail.map(|detail| button_label(detail, kind, || false).flex_shrink(0.0)))
 }
 
+/// A button of `size` reading a name, cut with "…" where its row is short of room. A screen reader
+/// hears the whole name.
+pub(crate) fn cut_to_fit(
+    name: impl Fn() -> SharedString + Clone + 'static,
+    kind: Kind,
+    size: Size,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
+    let said = name.clone();
+    frame(kind, size.metrics(), disabled.clone())
+        .accessibility_label(move || Some(said()))
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .max_w(relative(1.0))
+        .child(
+            button_label(name, kind, disabled)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .truncate(),
+        )
+}
+
 /// Lets a button of `size` grow around its label at larger text, and wrap the label where the
 /// button would be wider than its place.
 pub(crate) fn growing(button: ButtonElement, size: Size) -> ButtonElement {

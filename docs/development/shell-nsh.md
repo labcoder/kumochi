@@ -758,6 +758,12 @@ the panel and pop-out and reads the confirmed [working quit warning](settings.md
 Changing it never quits the app or cancels a question already waiting for capture retirement.
 A fresh Quit uses the latest confirmed setting.
 
+The working-task quit question holds what `ui::question` does (`question::content`) in a window of
+its own. It opens at 380 by 272 points times the text size. On Windows, NativeShell keeps an opening
+window inside its display's work area; it doesn't on macOS, where the text size is always 100%.
+Where there is too little room, or the text grows while it is open, its body scrolls and its title
+and buttons stay in view.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -791,6 +797,8 @@ states from `ui::control::Pressable`, set once there:
   even when a hotkey opened the window. Welcome's Esc doesn't need that focus: it listens on the
   app window's content root, where a key starts when nothing is focused, so it still works after
   the focused button disables. A text field still shows its focus, since it takes typing.
+  A question focuses Cancel as it mounts (`after_render`): any later and the dialog's first
+  control has the focus until then, and one in the question's text scrolls it down to itself.
   With Windows' Underline access keys on (`SPI_GETKEYBOARDCUES`, Settings > Accessibility >
   Keyboard), focus shows at all times, as Win32 then draws focus rectangles: at open, in a window
   a click opened, and after a press. Tooltips still wait for the keyboard. The Windows backend
@@ -1931,6 +1939,13 @@ of this changes a layout. `panel/large_text_tests.rs` mounts every section, the 
 both of Privacy's questions at each size, and fails on text or a control that is shortened,
 overlaps, or is cut by anything around it.
 
+Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
+its buttons go under it when they leave it less than a few words' room (`ui::text::before_buttons`;
+in a chat row, when the sentence and its button don't fit on one line). A name is cut with "…" and
+keeps its whole self for a screen reader, and its buttons keep their size: Next and the message
+box's model chip take one line (`ui::button::cut_to_fit`), an open task's name two. The talk keys in
+an empty box are cut too, once they would leave the chip less than its smallest width (`CHIP_MIN`).
+
 **After a relaunch.** A window left open comes back where the system brings an app's windows
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open
 (`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
@@ -2083,11 +2098,12 @@ returns the viewport to the box. The footer also reveals an already focused edit
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
 the same box. The header and virtual history stay outside that viewport, and the editor's top
-focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
-automatically revealing the editor: its start comes into view on arrival and when the footers
-switch between shared and separate scrolling. The editor can sit partly out of view while that
-warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
-wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+focus-ring clearance is inside the composer's scroll clip in either layout. A local-draft reminder
+takes priority over automatically revealing the editor: its start comes into view on arrival
+and when the footers switch between shared and separate scrolling. The editor can sit partly out
+of view while that warning is up. In a shared footer the reminder is a reading stop, with arrow
+keys to scroll through wrapped copy. Send and a fresh Enter on the same editor still answer it,
+but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
@@ -2517,16 +2533,28 @@ sequenceDiagram
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
   queue no longer holding the run, a stop that came back stale or refused): `TurnNotSent`, "Not
   sent. Try again.", since none of them says why.
-- **Notice.** The refusal `typing::notice` picks stays above the box. With none, the same line says
-  that a lost hold's words came back while the draft is those words untouched
-  (`Composer::given_back`), so it goes as they are edited, sent or cleared. With Chat open there is
-  no peek, so it says what the peek would. "Press Send again to send it to …" shows in its place
-  while it stands, since it answers a press and says what to do next. Otherwise, while offline, a line above the conversation
+- **Notice.** A refusal stays above the box. With none, the same line says
+  why words came back while the draft is those words untouched (`Composer::given_back`), so it goes
+  as they are edited, sent or cleared. Of a lost hold's words it says what the peek would, since
+  with Chat open there is no peek. Of a message the brain turned down (`TurnRefused`, or a run that
+  failed and gave its words home) it says the brain's own reason, in that error's words, or "Not
+  sent. Try again." when it gave none; words waiting behind Restore (`Composer::held_for`) and a
+  card's reply say it after "Not sent. Your message is kept.". The chat shows no answer for such a
+  run. "Press Send again to send it to …" takes its place
+  for good (custody ends `given_back` with the line), since it answers a press and says what to do
+  next. Otherwise, while offline, a line above the conversation
   explains why Send can't be pressed. Both are polite live regions; editing clears a refusal, and
   Send's accessible name carries the offline reason too. The unsent item's line beside Restore is
   one as well. Their texts stay mounted and only change, as a platform announces a changed text,
   not a new one. What is said of words that came back or wait is announced as it comes up and not
   again when the box returns to that conversation (`said_once`).
+  A redraw that lost the old drawing uses this same line and the peek's glance, only on
+  the connection and task that received the failure. When the presenter rejects saved stills
+  in its recovery batch, those lines say once that a saved drawing couldn't be shown. An accepted
+  typed, spoken, or repeated turn clears the replacement line for its own conversation and
+  the saved-drawing line in any conversation; a refused turn does not clear either. Higher
+  priority refusals, questions and Stop or Retry controls still take their places. Ordinary
+  reconnect, eviction, dismissal and erase do not report a drawing failure.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
@@ -2786,7 +2814,7 @@ A sent reply's clear empties the field and closes it; a refusal after the frame 
 or a pair that closed before the brain answered, brings the words home through custody like the
 box's, also when the field has closed. Custody's `Told::Home` names the field that sent them, so
 the pump tells that card (`BoxTold::Unsent`): "Not sent. Your message is kept." or "Delivery
-unknown; check history." shows under it whether or not its field is open, without opening it or
+unknown; check history.", then the brain's reason if it gave one, shows under it whether or not its field is open, without opening it or
 taking the focus, until the field is edited, sends, or is opened again, or the card leaves a
 ready list (`TasksState::show`). A list offline or loading keeps it, so the "Delivery unknown" a lost
 pair gave a card still shows when the card comes back on the new pair. The notice is keyed by task, so another card's field never shows it.
@@ -3272,7 +3300,7 @@ sequenceDiagram
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
-Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
+Disconnect requires a Cancel-first confirmation, asked through `ui::question`. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
 Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
 asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
@@ -4908,7 +4936,12 @@ runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
 changing the viewport. A stale mapping carries only direction; a partial mount cannot
 authorize paging. The handler may measure the offset only when the engine installed it and
-no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
+no newer command superseded it. If the current list's offset was installed but row geometry
+was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
+Only that measurement can confirm an edge and ask for an older or newer page. A stale
+mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
+measured older edge; further motion at a native clamp need not produce another sample.
+The ordinary coalesced `on_scroll` is unchanged.
 
 The open part of the active assistant reply binds its append-only preview to a raw text node.
 Each append copies only the new suffix into that node. The core keeps at most three

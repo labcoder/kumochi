@@ -722,6 +722,15 @@ impl Chat {
         RefMut::map(self.0.borrow_mut(), |m| &mut m.runs)
     }
 
+    pub(super) fn peek_thread(&self) -> Option<ThreadId> {
+        let m = self.0.borrow();
+        if m.lent.is_some() {
+            m.member().0.open
+        } else {
+            m.runs.thread()
+        }
+    }
+
     pub(super) fn settings(&self, view: &SettingsView, pair: &Session) {
         let mut m = self.0.borrow_mut();
         if m.threads
@@ -1012,8 +1021,8 @@ pub(super) fn takes(message: &DataToShell) -> bool {
 }
 
 impl Shell {
-    /// Ends a fenced answer, shows the reply as far as playback has reached and asks to be woken at the run's
-    /// pacing deadline. The output owner's changes wake the pump with a `Tick`.
+    /// Ends a fenced answer, shows the reply as far as playback has reached and asks to be woken at
+    /// the run's pacing deadline. The output owner's changes wake the pump with a `Tick`.
     fn settle_answer(&mut self, now: Instant) {
         let level = self.session.as_ref().and_then(Session::frontier);
         let mut m = self.chat.0.borrow_mut();

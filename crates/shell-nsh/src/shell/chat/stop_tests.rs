@@ -89,6 +89,39 @@ fn stop_finishes_the_visible_answer_and_late_output_cannot_resume_it() {
     }
 }
 
+/// Both endings of a stopped run arrive before the pump settles: its answer reads Stopped, never
+/// Done. Mutation: let a fenced run's late `RunState` write the phase.
+#[test]
+fn a_late_done_never_finishes_a_stopped_answer() {
+    use kumochi_shell_core::threads::chat::{Answer, Row};
+
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::User);
+    let _ = chat.send("Write it out.");
+    let run = RunId(5);
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let _ = chat.shell.apply(data(DataToShell::AssistantText {
+        run,
+        delta: "First".into(),
+    }));
+    let stop = chat.stop_press();
+    chat.ask(stop);
+    let _ = chat.shell.apply(data(DataToShell::RunEnd { run }));
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Done));
+    chat.step();
+    chat.shell.chat.read(|_, rows, _| {
+        assert_eq!(
+            rows.rows().last(),
+            Some(&(RowKey::Answer(run), Row::Kumo(Answer::Stopped)))
+        );
+    });
+}
+
 #[test]
 fn a_task_stays_stopped_when_both_endings_arrive_before_the_next_pump_settle() {
     let mut chat = chat_open();
