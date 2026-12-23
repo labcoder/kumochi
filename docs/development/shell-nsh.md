@@ -4343,6 +4343,25 @@ Chat history, Tasks and the model picker list keep their existing culling or vir
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
+A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
+control, so the surface shows between them and the ring reads whatever the control's fill. The
+message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
+when an ancestor would clip it, and there a fill of the ring's own colour hides it. It used to
+measure a control below the fold against the panel around the scroll view as if nothing scrolled,
+so a filled control there lost its ring. With the patch, a panel that holds the scroll view's whole
+viewport cuts no ring in it; one that cuts the viewport still measures as before. The content's own
+edges still clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted
+tests focus the controls in Settings, its questions, Welcome, the drawing dismissal choices and
+Tasks' two text fields, and fail on a ring that isn't outside. While a contrast theme is on, the
+Windows patch draws an outline in the theme's window text or window colour, whichever is at least as
+dark as the app's own dark ring or as light as its light one. The app's surfaces keep their look
+under the theme, so a weaker colour could vanish on them: with neither, the ring keeps its own.
+
+A question (`ui::question`) takes its room from its own dialog, which the platform sizes to the
+window it opens in: the dock or the pop-out. `window()` is only ever the dock's outer size. The
+card is never wider than that room and leaves 16 points above and below it; past that its body
+scrolls, so the title and both buttons stay in view.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests

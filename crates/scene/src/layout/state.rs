@@ -452,6 +452,12 @@ impl LayoutState {
         items.sort_by_key(|item| item.handle);
         items
     }
+    /// Whether the prepared layout has anything for a painter to present.
+    pub fn has_primitives(&self) -> bool {
+        self.objects
+            .values()
+            .any(|object| !object.item.primitives.is_empty())
+    }
     /// The first primitive of a group's plated title, which paints after ordinary geometry.
     /// Before it is the group's frame; objects without a group title have no such split.
     pub fn group_title_start(&self, handle: Handle) -> Option<usize> {
