@@ -22,7 +22,7 @@ pub(super) struct Redraw {
     pub(super) run: RunId,
     pub(super) successor: SceneId,
     pub(super) notice_on_release: bool,
-    originals: Vec<Original>,
+    pub(super) originals: Vec<Original>,
 }
 
 impl Drawing {
@@ -91,23 +91,6 @@ impl Drawing {
         step.redraw = originals;
         victims.clear();
         clear.clear();
-    }
-
-    pub(super) fn watch_redraw(
-        &mut self,
-        run: RunId,
-        successor: SceneId,
-        originals: Vec<Original>,
-        notice_on_release: bool,
-    ) {
-        if !originals.is_empty() {
-            self.redraw = Some(Redraw {
-                run,
-                successor,
-                notice_on_release,
-                originals,
-            });
-        }
     }
 
     pub(super) fn redraw_shown(&mut self, scene: SceneId, out: &mut Output) {

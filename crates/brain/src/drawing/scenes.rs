@@ -10,10 +10,10 @@ use kumochi_scene::text::Bounded;
 use kumochi_scene::{ReplacementDisposition, Step, StopCut};
 
 use super::Author;
-use super::io::Write;
 use super::{
     CutKind, Drawing, Held, Job, LAYOUT_VERSION, Output, Paint, Pend, Pending, StepWait, Wait,
 };
+use super::{io::Write, redraw::Redraw};
 use crate::coordinator::{Effect, StoreOp};
 
 impl Drawing {
@@ -255,7 +255,14 @@ impl Drawing {
                     replaced,
                     paint,
                 });
-                self.watch_redraw(run, id, redraw, !loss_suppressed);
+                if !redraw.is_empty() {
+                    self.redraw = Some(Redraw {
+                        run,
+                        successor: id,
+                        notice_on_release: !loss_suppressed,
+                        originals: redraw,
+                    });
+                }
                 (id, committed.index)
             }
         };
