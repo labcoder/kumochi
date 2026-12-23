@@ -37,15 +37,25 @@ pub enum Align {
     Right,
 }
 
-/// Which paint rings a label's glyphs.
+/// Which paint rings a label's glyphs, or what backs them instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelHalo {
     /// No halo.
     Off,
+    /// No halo: its item's own fill backs it, so an override that recolours the fill leaves the
+    /// label an ink that reads on it.
+    Filled,
     /// Use the supplied page paint unchanged.
     Page,
     /// Static overlay text may use the other built-in surface.
     Contrast,
+}
+
+impl LabelHalo {
+    /// Whether a halo rings the glyphs.
+    pub(crate) fn rings(self) -> bool {
+        matches!(self, Self::Page | Self::Contrast)
+    }
 }
 
 /// One primitive's header; points and text live beside it in the input.

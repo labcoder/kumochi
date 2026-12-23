@@ -166,6 +166,19 @@ pub fn text_halo_rgb(ink: u32, surface: u32, opacity: f32) -> u32 {
     }
 }
 
+/// The two inks words on their item's own fill may take when a color track paints that fill, in the
+/// palette whose surface is `surface`: its foreground and that surface, the pair
+/// `Theme::shape_label` picks from on a static fill.
+pub fn label_inks(surface: u32) -> [u32; 2] {
+    let light = Theme::light();
+    let fg = if surface == light.surface.get() {
+        light.fg
+    } else {
+        Theme::default().fg
+    };
+    [fg.get(), surface]
+}
+
 /// A color's 8-bit sRGB channels.
 fn channels(color: Rgb) -> [f64; 3] {
     [16, 8, 0].map(|shift| f64::from((color.get() >> shift) & 0xff))
