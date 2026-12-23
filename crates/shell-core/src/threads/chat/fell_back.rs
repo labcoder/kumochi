@@ -21,7 +21,7 @@ pub fn fell_back_line(
     let named = |text| strings.with_provider(text, provider(from));
     let why = match (why, from) {
         (FallbackReason::SignedOut, ConnectionKind::ChatGpt) => {
-            strings.get(Text::PeekChatGptSignedOut)
+            strings.get(Text::FellBackSignInUnusable)
         }
         (FallbackReason::SignedOut, ConnectionKind::ClaudeCode) => {
             strings.get(Text::PeekClaudeSignedOut)
@@ -34,9 +34,6 @@ pub fn fell_back_line(
         }
         (FallbackReason::PlanUnavailable, ConnectionKind::ChatGpt) => {
             strings.get(Text::FellBackPlanUnavailable)
-        }
-        (FallbackReason::KeyRefused, ConnectionKind::ChatGpt) => {
-            strings.get(Text::FellBackSignInRefused)
         }
         (FallbackReason::KeyRefused, ConnectionKind::AnthropicKey) => {
             strings.get(Text::PeekAnthropicKeyRejected)

@@ -26,8 +26,8 @@ const LOCAL: ConnectionKind = ConnectionKind::LocalChat;
 const SERVER: &str = "127.0.0.1:1";
 
 /// Every reason that falls back, as sent nothing, as never connected and as refused; every other key
-/// never does. Only a connection that couldn't be opened reads as unreachable, only a message turned
-/// away as an outage, and only a sign-in the person has to renew as signed out. Mutations: let
+/// never does. Only a connection that couldn't be opened reads as unreachable, and only a message turned
+/// away as an outage. Mutations: let
 /// `ModelUnavailable` or `RequestRefused` through; take `Unproven` as refused; call every unsent turn
 /// unreachable.
 #[test]
@@ -42,8 +42,8 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (ErrorKey::ConnectionNeeded, SignedOut),
         (ErrorKey::SessionEnded, SignedOut),
         (ErrorKey::RenewalUnconfirmed, SignedOut),
-        (ErrorKey::CredentialsUnavailable, Unavailable),
-        (ErrorKey::AccountRefused, KeyRefused),
+        (ErrorKey::CredentialsUnavailable, SignedOut),
+        (ErrorKey::AccountRefused, SignedOut),
         (ErrorKey::ClaudeCodeSignedOut, SignedOut),
         (ErrorKey::UsageLimit, PlanUsedUp),
         (ErrorKey::PlanNotEnabled, PlanUnavailable),

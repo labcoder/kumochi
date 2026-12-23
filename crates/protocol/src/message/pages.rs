@@ -419,13 +419,14 @@ pub enum PageEventKind {
 /// these names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FallbackReason {
-    /// `ChatGPT` or Claude Code is signed out, or no Anthropic key can be used.
+    /// The connection is signed out, or its sign-in or saved key can't be used, though the account may
+    /// still show as signed in.
     SignedOut,
     /// The plan's usage limit was reached.
     PlanUsedUp,
     /// The account's plan can't be used here, or wasn't turned on.
     PlanUnavailable,
-    /// The provider refused the key, or `ChatGPT` the sign-in, whatever the account shows.
+    /// The provider refused the key.
     KeyRefused,
     /// The key's account is out of credit.
     OutOfCredit,

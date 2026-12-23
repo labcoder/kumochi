@@ -57,14 +57,14 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
         | ErrorKey::ConnectionNeeded
         | ErrorKey::SessionEnded
         | ErrorKey::RenewalUnconfirmed
+        | ErrorKey::CredentialsUnavailable
+        | ErrorKey::AccountRefused
         | ErrorKey::ClaudeCodeSignedOut => FallbackReason::SignedOut,
         ErrorKey::UsageLimit => FallbackReason::PlanUsedUp,
         ErrorKey::PlanNotEnabled | ErrorKey::PlanUnavailable | ErrorKey::AccountMisconfigured => {
             FallbackReason::PlanUnavailable
         }
-        // The account may still be signed in: another copy holds it, or its saved sign-in can't be read.
-        ErrorKey::CredentialsUnavailable => FallbackReason::Unavailable,
-        ErrorKey::AccountRefused | ErrorKey::AnthropicKeyRejected => FallbackReason::KeyRefused,
+        ErrorKey::AnthropicKeyRejected => FallbackReason::KeyRefused,
         ErrorKey::AnthropicCredit => FallbackReason::OutOfCredit,
         ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
         // Each also names a failure before the message went, so only the proof says which it was.

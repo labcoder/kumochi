@@ -2438,7 +2438,7 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
     let strings = Strings::english();
     let model = ModelName::new("Qwen3 8B").expect("name");
     for (why, from, sentence) in [
-        (SignedOut, ChatGpt, "ChatGPT is signed out."),
+        (SignedOut, ChatGpt, "I couldn't use my ChatGPT sign-in."),
         (SignedOut, ClaudeCode, "Claude Code is signed out."),
         (
             SignedOut,
@@ -2446,8 +2446,11 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
             "I don't have an Anthropic key I can use.",
         ),
         (PlanUsedUp, ChatGpt, "Your ChatGPT plan is used up for now."),
-        (PlanUnavailable, ChatGpt, "I can't use your ChatGPT plan."),
-        (KeyRefused, ChatGpt, "ChatGPT didn't accept my sign-in."),
+        (
+            PlanUnavailable,
+            ChatGpt,
+            "I can't use this ChatGPT plan right now.",
+        ),
         (KeyRefused, AnthropicKey, "Anthropic turned my key down."),
         (
             OutOfCredit,

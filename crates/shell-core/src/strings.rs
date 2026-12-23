@@ -500,7 +500,7 @@ texts! {
     ChatTurnsLeftOut => "chat-turns-left-out",
     ChatOlderLeftOut => "chat-older-left-out",
     ChatFellBack => "chat-fell-back",
-    FellBackSignInRefused => "fell-back-sign-in-refused",
+    FellBackSignInUnusable => "fell-back-sign-in-unusable",
     FellBackNoAnthropicKey => "fell-back-no-anthropic-key",
     FellBackPlanUnavailable => "fell-back-plan-unavailable",
     FellBackUnreachable => "fell-back-unreachable",
