@@ -14,7 +14,7 @@ use super::reader::DataEnd;
 use super::{DataOut, LinkHandle, Outgoing, SendDenied, Session, write_data};
 use crate::attach::sealed_of;
 
-fn submit(turn: u32, text: &str) -> DataToBrain {
+pub(super) fn submit(turn: u32, text: &str) -> DataToBrain {
     DataToBrain::TextSubmit {
         turn,
         screen: ScreenChoice::Attached(ScreenRecipient {
@@ -293,7 +293,7 @@ fn the_longest_chunk_frame_fits_its_guarded_buffer() {
     );
 }
 
-fn plain(turn: u32) -> DataToBrain {
+pub(super) fn plain(turn: u32) -> DataToBrain {
     DataToBrain::TextSubmit {
         turn,
         screen: ScreenChoice::None,
@@ -302,7 +302,7 @@ fn plain(turn: u32) -> DataToBrain {
     }
 }
 
-fn from_notes(message: DataToBrain) -> Outgoing {
+pub(super) fn from_notes(message: DataToBrain) -> Outgoing {
     let app = AppName::new("Notes").expect("a name");
     Outgoing::linked(message, Some(app))
 }
@@ -366,31 +366,4 @@ fn nothing_follows_an_app_whose_turn_failed() {
     let items = vec![linked(long), DataOut::Submit(plain(7))];
     assert_eq!(written(&mut wire, items), DataEnd::Partial);
     assert_eq!(frames(&wire), [notes(7)]);
-}
-
-/// A linked send the link refuses, with an image or without, leaves nothing for the turn that takes
-/// its number. Mutation: queue the name by itself, ahead of its turn.
-#[test]
-fn a_refused_linked_turn_names_no_app_for_the_next_of_its_number() {
-    use std::sync::atomic::Ordering;
-    let (link, sent) = LinkHandle::recording();
-    let session = Session::detached(1, Incarnation(1));
-    session.alive.store(false, Ordering::Release);
-    let (denied, _) = link
-        .send_attached(
-            &session,
-            from_notes(submit(1, "look")),
-            sealed_of(&[1, 2, 3]),
-        )
-        .expect_err("closed");
-    assert_eq!(denied, SendDenied::Offline);
-    assert_eq!(
-        link.send_data(&session, from_notes(plain(1))),
-        Err(SendDenied::Offline)
-    );
-    session.alive.store(true, Ordering::Release);
-    assert_eq!(link.send_data(&session, plain(1)), Ok(()));
-    assert_eq!(link.send_data(&session, from_notes(plain(2))), Ok(()));
-    let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
-    assert_eq!(sent, [plain(1), notes(2), plain(2)]);
 }
