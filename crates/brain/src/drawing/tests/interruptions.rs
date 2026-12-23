@@ -25,13 +25,13 @@ enum Happens {
     LateStop,
 }
 
-/// Which redraw: a cloud model's with a free place on the stage, one with every place taken, or one
-/// from a model on this computer or Claude Code, which replaces the old drawing as it is saved.
+/// Which redraw: a cloud model's or Claude Code's with a free place on the stage, one with every
+/// place taken, or one from a model on this computer, which replaces the old drawing as it is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
-    Cloud,
-    CloudFull,
-    Older,
+    Roomy,
+    Full,
+    Local,
 }
 
 /// Until a redraw has shown, nothing but the user's own clear or delete leaves the person with no
@@ -41,7 +41,7 @@ enum Way {
 fn an_interrupted_redraw_never_leaves_no_drawing() {
     use Happens as H;
     let (mut wrong, mut cells) = (Vec::new(), 0);
-    for (way, moment) in [Way::Cloud, Way::CloudFull, Way::Older]
+    for (way, moment) in [Way::Roomy, Way::Full, Way::Local]
         .into_iter()
         .flat_map(|way| {
             [Moment::Asked, Moment::Saving, Moment::Saved, Moment::Shown]
@@ -60,8 +60,8 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
             H::Replaced,
             H::LateStop,
         ] {
-            // Only a cloud redraw with a free place keeps the old drawing until the new one shows.
-            if way != Way::Cloud
+            // Only a cloud model's or Claude Code's redraw with a free place keeps the old drawing until the new one shows.
+            if way != Way::Roomy
                 && matches!(moment, Moment::Saving | Moment::Saved)
                 && matches!(
                     event,
@@ -96,7 +96,7 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                 },
             );
             let mut new = SceneId(2);
-            if way == Way::CloudFull {
+            if way == Way::Full {
                 for name in ["x", "y", "z"] {
                     let mut other = call(1, name, args(name, &[text(name, name)]));
                     if let Input::Call { thread, .. } = &mut other {
@@ -135,10 +135,10 @@ fn an_interrupted_redraw_never_leaves_no_drawing() {
                         .expect("preflight")
                         .records,
                     },
-                    if way == Way::Older {
+                    if way == Way::Local {
                         RedrawPolicy::Legacy
                     } else {
-                        RedrawPolicy::Cloud
+                        RedrawPolicy::AfterPaint
                     },
                 )
                 .expect("lookup");

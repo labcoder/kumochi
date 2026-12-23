@@ -505,10 +505,6 @@ fn open(place: Place, event: Happens, kind: Kind, moment: Moment) -> bool {
         (E::Failed(Some(_)), Kind::Typed) => moment == Moment::Stored,
         // OSC-1929: a hold in New has no thread to give its words back to.
         (E::Lost, Kind::Spoken) => new && !saved(moment),
-        // OSC-1930: typed words outlive a clear or erase whose answer was lost.
-        (E::ClearUnansweredLost | E::EraseUnansweredLost, Kind::Typed) => {
-            moment < Moment::Answering
-        }
         _ => false,
     }
 }
