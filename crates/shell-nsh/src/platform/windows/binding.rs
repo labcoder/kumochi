@@ -894,15 +894,18 @@ pub(super) mod tests {
     #[test]
     fn an_open_quit_question_stays_over_the_panel_when_the_panel_comes_forward() {
         use windows::Win32::UI::WindowsAndMessaging::{
-            GW_HWNDPREV, GetWindow, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE,
+            GW_HWNDPREV, GetWindow, SW_HIDE, SW_SHOWNOACTIVATE,
         };
 
         // SAFETY: every window here is this thread's own zero-area fixture, never activated.
         let show = |window: HWND, how| unsafe { ShowWindow(window, how) };
         let forward = |window: HWND| {
             let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            // SAFETY: as above; only the z-order changes.
-            unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }.expect("raised");
+            for place in [HWND_TOPMOST, HWND_TOP] {
+                // SAFETY: as above; only the z-order changes. HWND_TOP moves a window already in
+                // the topmost band, which HWND_TOPMOST may leave where it is.
+                unsafe { SetWindowPos(window, Some(place), 0, 0, 0, 0, flags) }.expect("raised");
+            }
         };
         let over = |above: HWND, below: HWND| {
             // SAFETY: a walk up the z-order from a live window.
@@ -910,14 +913,19 @@ pub(super) mod tests {
             std::iter::successors(Some(below), previous).any(|at| at == above)
         };
         let (panel, question) = (Window::top_level(), Window::top_level());
-        let _panel = panel_under(panel.0);
-        let mut marker = Marker::new(Kind::Quit);
-        move_under(marker.window().expect("the one quit marker"), question.0);
-        marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
         for window in [panel.0, question.0] {
             let _was_visible = show(window, SW_SHOWNOACTIVATE);
             forward(window);
         }
+        forward(panel.0);
+        assert!(
+            over(panel.0, question.0),
+            "nothing puts the question back yet"
+        );
+        let _panel = panel_under(panel.0);
+        let mut marker = Marker::new(Kind::Quit);
+        move_under(marker.window().expect("the one quit marker"), question.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
         forward(panel.0);
         assert!(over(question.0, panel.0), "the panel came forward");
         let _was_visible = show(question.0, SW_HIDE);
