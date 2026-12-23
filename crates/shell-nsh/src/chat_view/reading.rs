@@ -284,6 +284,7 @@ impl List {
             && !event.modifiers.shift
             && y.abs() > x.abs()
         {
+            self.press(None);
             self.send(Input::Heading(ScrollIntent::for_motion(px(y)).edge()));
             let (serial, ..) = self.serial.get();
             request_animation_frame(move |_| {
@@ -619,7 +620,8 @@ impl List {
         self.press(Some((place, rows)));
     }
 
-    /// Drops what an earlier press still had to scroll, at once: a page key measures first.
+    /// Drops what an earlier press still had to scroll, at once: a page key measures first, and a
+    /// notch at the clamp moves nothing.
     fn press(self, on: Option<Pressed>) {
         self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
     }

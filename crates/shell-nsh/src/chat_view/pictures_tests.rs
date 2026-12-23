@@ -446,6 +446,15 @@ impl Mounted {
         self.settle();
     }
 
+    /// One notch of the wheel over the list, down or up, which it hears before anything moves.
+    fn notch(&mut self, down: f32) {
+        let at = point(Points(10.0), Points(10.0));
+        let by = WheelDelta::Lines(point(0.0, down));
+        let notch = EventPayload::Wheel(WheelEvent::new(at, at, by, Modifiers::default()));
+        let list = self.list();
+        assert!(self.core.component_event(list, EventKind::Wheel, &notch));
+    }
+
     /// Presses `button` and leaves what follows to the next turns.
     fn tap(&mut self, button: &str) {
         let id = self.button(button).expect("the button shows");
@@ -1421,17 +1430,13 @@ fn drawn_at(m: &mut Mounted, key: &'static str) {
     m.answer(asked, limited([440, 100]));
 }
 
-/// The shell hears the list, and how many pages it then reads, the newest 50 events for each.
-fn pages_read(m: &mut Mounted) -> usize {
+/// The shell hears the list, and how many pages it then reads, each answered with `events`.
+fn pages_read(m: &mut Mounted, events: &[PageEvent]) -> usize {
     m.hear_list();
     let mut read = 0;
     for _ in 0..3 {
-        let (tell, told) = mpsc::channel();
-        m.shell.chat.fixture_update(|threads, _| {
-            let served = serve(threads, &page_of(201, 0, ""), None);
-            tell.send(served).expect("the test waits");
-        });
-        read += told.recv().expect("it answers at once");
+        let chat = &m.shell.chat;
+        chat.fixture_update(|threads, _| read += serve(threads, events, None));
         m.tell(|conversation, _| conversation.changed());
         m.hear_list();
     }
@@ -1442,6 +1447,7 @@ fn pages_read(m: &mut Mounted) -> usize {
 /// If the panel then grows and shows that edge, one page is read and the button stays put.
 #[test]
 fn showing_a_button_beside_the_newer_edge_reads_one_page_at_most() {
+    let newer = page_of(201, 0, "");
     let mut m = between_pages(200);
     drawn_at(&mut m, "PageDown");
     let at = m.offsets[&m.list()] + below(&m, "Show code");
@@ -1449,14 +1455,14 @@ fn showing_a_button_beside_the_newer_edge_reads_one_page_at_most() {
     m.sent.take();
     m.press("Show code");
     assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
-    assert_eq!(pages_read(&mut m), 0);
+    assert_eq!(pages_read(&mut m, &newer), 0);
     assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
 
     let top = |m: &Mounted| m.top("Show picture");
     let before = top(&m);
     m.core.set_viewport(Size::new(Points(480.0), Points(400.0)));
     m.settle();
-    assert_eq!(pages_read(&mut m), 1);
+    assert_eq!(pages_read(&mut m, &newer), 1);
     assert!(m.says("Line 201 of it."));
     assert!((top(&m) - before).abs() < 0.5, "{} {before}", top(&m));
 }
@@ -1467,13 +1473,29 @@ fn a_press_leaves_a_wheel_notch_its_page() {
     let mut m = between_pages(200);
     drawn_at(&mut m, "PageDown");
     m.sent.take();
-    let at = point(Points(10.0), Points(10.0));
-    let down = WheelDelta::Lines(point(0.0, 1.0));
-    let notch = EventPayload::Wheel(WheelEvent::new(at, at, down, Modifiers::default()));
-    assert!(m.core.component_event(m.list(), EventKind::Wheel, &notch));
+    m.notch(1.0);
     m.tap("Larger");
     m.settle();
-    assert_eq!(pages_read(&mut m), 1);
+    assert_eq!(pages_read(&mut m, &page_of(201, 0, "")), 1);
+}
+
+/// The other way round, the notch comes while the press still has its scroll to make.
+#[test]
+fn a_wheel_notch_at_the_clamp_drops_the_scroll_of_a_press() {
+    for turns in 0..=2 {
+        let mut m = between_pages(1);
+        drawn_at(&mut m, "PageUp");
+        m.key("Home");
+        m.sent.take();
+        m.tap("Show code");
+        for _ in 0..turns {
+            m.turn();
+        }
+        m.notch(-1.0);
+        m.settle();
+        assert_eq!(m.offsets[&m.list()], 0.0, "after {turns}");
+        assert_eq!(pages_read(&mut m, &[]), 1, "after {turns}");
+    }
 }
 
 #[test]
@@ -1488,7 +1510,7 @@ fn showing_a_button_beside_the_older_edge_reads_no_page() {
     let top = m.core.measure(button).expect("it is laid out").page.y.0;
     let clear = LIST_TOP + RING_REACH;
     assert!((clear..clear + 8.0).contains(&(top - list)), "{top}");
-    assert_eq!(pages_read(&mut m), 0);
+    assert_eq!(pages_read(&mut m, &[]), 0);
 }
 
 /// The 50 events from `from`, newest first, where `at` holds `diagram`.

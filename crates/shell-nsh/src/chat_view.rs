@@ -563,8 +563,8 @@ struct List {
     cursor: Signal<Option<RowKey>>,
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
-    /// Counts what moves the reader, and the presses and page keys, with the diagram whose button was
-    /// pressed since the last of either and its rows.
+    /// Counts what moves the reader, and the presses, page keys and wheel notches, with the diagram
+    /// whose button was pressed since the last of those and its rows.
     serial: Stored<(u64, u64, Option<pictures::Pressed>)>,
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
