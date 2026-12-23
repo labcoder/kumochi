@@ -2399,7 +2399,8 @@ flowchart LR
   Larger only once its picture lands. The list then scrolls just far enough to show the button and
   its focus ring (`List::keep_in_view`; the pin's `reveal` doesn't scroll lists). It doesn't move
   when they already show, after another press, when the reader or the rows have moved since, or while
-  it follows its end.
+  it follows its end. Known limit: Show picture on code more than about two list heights taller than
+  its picture unmounts the card before it can be measured, so the reader has to scroll back up.
 
 #### Issue cards
 

@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::SystemTime;
@@ -12,8 +13,8 @@ use kumochi_protocol::message::{
     PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId, Tool, Work,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
-use kumochi_shell_core::threads::Threads;
 use kumochi_shell_core::threads::chat::Reading;
+use kumochi_shell_core::threads::{HistoryEdge, Threads};
 use nsh_core::element::{
     Component, IntoElement, JsEvent, NoEvent, Root, Scope, computed, effect, element_ref,
 };
@@ -23,10 +24,10 @@ use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, EventPayload, KeyEvent,
-    MountItem, NodeId, PressEvent, ViewProps,
+    MountItem, NodeId, PressEvent, ViewProps, WheelDelta, WheelEvent, keymap::Modifiers,
 };
 
-use super::super::{Conversation, Moves, content};
+use super::super::{Conversation, LIST_TOP, Moves, content};
 use super::*;
 use crate::platform::shell::Shell;
 use crate::platform::shell::chat::{Chat, Host, Input, Visit};
@@ -60,7 +61,9 @@ struct App;
 
 /// Told the conversation and whether its host is active.
 type Told = Box<dyn FnOnce(Conversation, Signal<bool>)>;
-type Fixture = (Chat, Option<Draw>, Receiver<Told>);
+type Fixture = (Chat, Option<Draw>, Receiver<Told>, Sent);
+/// What the list told the shell, which hears it only from [`Mounted::hear_list`].
+type Sent = Rc<RefCell<Vec<Input>>>;
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
@@ -71,7 +74,7 @@ impl Component for App {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let (chat, draw, told) = FIXTURE.take().expect("one mounted conversation");
+        let (chat, draw, told, sent) = FIXTURE.take().expect("one mounted conversation");
         let conversation = Conversation::with_pictures(chat, Pictures::new(draw));
         let active = signal(true);
         spawn(async move {
@@ -86,7 +89,7 @@ impl Component for App {
             element_ref(),
             move || active.get(),
             visit,
-            |_, _| {},
+            move |_, input| sent.borrow_mut().push(input),
             || {},
             (
                 Moves {
@@ -110,6 +113,7 @@ struct Mounted {
     woken: Arc<AtomicBool>,
     asked: mpsc::Receiver<Asked>,
     tell: async_channel::Sender<Told>,
+    sent: Sent,
     props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
     parents: HashMap<NodeId, NodeId>,
@@ -143,6 +147,13 @@ impl Mounted {
     /// The conversation of `events`, oldest first.
     fn of(mut events: Vec<PageEvent>, switch: fn(Draw) -> Option<Draw>) -> Self {
         events.reverse();
+        Self::loaded(switch, |threads| {
+            serve(threads, &events, None);
+        })
+    }
+
+    /// The conversation whose history `load` reads.
+    fn loaded(switch: fn(Draw) -> Option<Draw>, load: impl FnOnce(&mut Threads)) -> Self {
         let mut shell = Shell::new(LinkHandle::detached());
         let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
         let chat = shell.chat.clone();
@@ -150,7 +161,7 @@ impl Mounted {
             runs.settings(MAIN);
             threads.connected();
             threads.show_for(Some(MAIN));
-            serve(threads, &events);
+            load(threads);
         });
         chat.fixture_input(&Input::Enter);
         let (ask, asked) = mpsc::channel();
@@ -166,7 +177,8 @@ impl Mounted {
             answers.recv().unwrap_or(Drawn::Unknown)
         });
         let (tell, told) = async_channel::unbounded();
-        FIXTURE.replace(Some((chat, switch(draw), told)));
+        let sent = Sent::default();
+        FIXTURE.replace(Some((chat, switch(draw), told, Rc::clone(&sent))));
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(480.0), Points(300.0)));
@@ -184,6 +196,7 @@ impl Mounted {
             woken,
             asked,
             tell,
+            sent,
             props: HashMap::new(),
             text: HashMap::new(),
             parents: HashMap::new(),
@@ -378,6 +391,20 @@ impl Mounted {
         self.settle();
     }
 
+    /// The shell hears what the list said, until it says no more.
+    fn hear_list(&mut self) {
+        loop {
+            let said = self.sent.take();
+            if said.is_empty() {
+                return;
+            }
+            for input in said {
+                self.shell.chat.fixture_input(&input);
+            }
+            self.tell(|conversation, _| conversation.changed());
+        }
+    }
+
     fn key(&mut self, name: &'static str) {
         let mut key = KeyEvent::default();
         key.key = name.into();
@@ -454,23 +481,27 @@ impl Mounted {
     }
 }
 
-/// Answers every read of the history with `events`, newest first.
-fn serve(threads: &mut Threads, events: &[PageEvent]) {
+/// Answers every read of the history with `events`, newest first, and `next` where more follow, and
+/// returns how many reads there were.
+fn serve(threads: &mut Threads, events: &[PageEvent], next: Option<EventId>) -> usize {
+    let mut reads = 0;
     for message in threads.requests() {
         if let DataToBrain::PageRequest {
             request,
-            page: PageOf::Events { thread, .. },
+            page: PageOf::Events { thread, .. } | PageOf::EventsAfter { thread, .. },
         } = message
         {
             let page = DataToShell::Page {
                 request,
                 thread,
                 events: events.to_vec(),
-                next: None,
+                next,
             };
             threads.receive(page, 1);
+            reads += 1;
         }
     }
+    reads
 }
 
 fn picture(size: [u32; 2], title: Option<&str>) -> Drawn {
@@ -919,7 +950,7 @@ fn an_answer_just_written_counts_its_svgs_once_history_takes_its_rows() {
             events.insert(0, event(id, call, String::new()));
             events.insert(0, event(id + 1, PageEventKind::AssistantText, text));
         }
-        serve(threads, &events);
+        serve(threads, &events, None);
     });
     m.tell(|conversation, _| conversation.changed());
     let live = m.ask(|conversation| conversation.page.with(|page| page.alias.is_some()));
@@ -1329,6 +1360,120 @@ fn the_code_shows_its_button_while_a_larger_picture_is_still_to_come() {
     let _asked = m.next();
     m.press("Show code");
     assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+}
+
+/// A full window of history with more on both sides, and a diagram alone in event `at`.
+fn between_pages(at: u64) -> Mounted {
+    let long = SVG.replace("<rect/>", &"\n<rect/>".repeat(20));
+    Mounted::loaded(Some, |threads| {
+        for from in [201, 151, 101, 51, 1] {
+            let events = page_of(from, at, &fenced(&long));
+            assert_eq!(serve(threads, &events, Some(EventId(from))), 1);
+            if from > 1 {
+                threads.history_scrolled(HistoryEdge::Older);
+            }
+        }
+    })
+}
+
+/// Turns pages with `key` until the diagram at that end of the rows is drawn.
+fn drawn_at(m: &mut Mounted, key: &'static str) {
+    for _ in 0..100 {
+        if m.says("<rect") {
+            break;
+        }
+        m.key(key);
+    }
+    m.key(key);
+    let asked = m.next();
+    m.answer(asked, limited([440, 100]));
+}
+
+/// The shell hears the list, and how many pages it then reads, the newest 50 events for each.
+fn pages_read(m: &mut Mounted) -> usize {
+    m.hear_list();
+    let mut read = 0;
+    for _ in 0..3 {
+        let (tell, told) = mpsc::channel();
+        m.shell.chat.fixture_update(|threads, _| {
+            let served = serve(threads, &page_of(201, 0, ""), None);
+            tell.send(served).expect("the test waits");
+        });
+        read += told.recv().expect("it answers at once");
+        m.tell(|conversation, _| conversation.changed());
+        m.hear_list();
+    }
+    read
+}
+
+/// The scroll stops short of the clamp, so by itself it brings no edge in view and reads no page.
+/// If the panel then grows and shows that edge, one page is read and the button stays put.
+#[test]
+fn showing_a_button_beside_the_newer_edge_reads_one_page_at_most() {
+    let mut m = between_pages(200);
+    drawn_at(&mut m, "PageDown");
+    let at = m.offsets[&m.list()] + below(&m, "Show code");
+    m.scroll_to(at);
+    m.sent.take();
+    m.press("Show code");
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+    assert_eq!(pages_read(&mut m), 0);
+    assert!((below(&m, "Show picture") + RING_REACH).abs() < 0.5);
+
+    let top = |m: &Mounted| m.top("Show picture");
+    let before = top(&m);
+    m.core.set_viewport(Size::new(Points(480.0), Points(400.0)));
+    m.settle();
+    assert_eq!(pages_read(&mut m), 1);
+    assert!(m.says("Line 201 of it."));
+    assert!((top(&m) - before).abs() < 0.5, "{} {before}", top(&m));
+}
+
+/// The notch moves nothing at the clamp, so the list is looked at on the next frame.
+#[test]
+fn a_press_leaves_a_wheel_notch_its_page() {
+    let mut m = between_pages(200);
+    drawn_at(&mut m, "PageDown");
+    m.sent.take();
+    let at = point(Points(10.0), Points(10.0));
+    let down = WheelDelta::Lines(point(0.0, 1.0));
+    let notch = EventPayload::Wheel(WheelEvent::new(at, at, down, Modifiers::default()));
+    assert!(m.core.component_event(m.list(), EventKind::Wheel, &notch));
+    m.tap("Larger");
+    m.settle();
+    assert_eq!(pages_read(&mut m), 1);
+}
+
+#[test]
+fn showing_a_button_beside_the_older_edge_reads_no_page() {
+    let mut m = between_pages(1);
+    drawn_at(&mut m, "PageUp");
+    m.press("Show code");
+    m.sent.take();
+    m.press("Show picture");
+    let list = m.core.measure(m.list()).expect("it is laid out").page.y.0;
+    let button = m.button("Show code").expect("the button shows");
+    let top = m.core.measure(button).expect("it is laid out").page.y.0;
+    let clear = LIST_TOP + RING_REACH;
+    assert!((clear..clear + 8.0).contains(&(top - list)), "{top}");
+    assert_eq!(pages_read(&mut m), 0);
+}
+
+/// The 50 events from `from`, newest first, where `at` holds `diagram`.
+fn page_of(from: u64, at: u64, diagram: &str) -> Vec<PageEvent> {
+    let event = |id| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run: None,
+        kind: PageEventKind::AssistantText,
+        text: if id == at {
+            diagram.to_owned()
+        } else {
+            format!("Line {id} of it.")
+        },
+        cut: false,
+    };
+    (from..from + 50).rev().map(event).collect()
 }
 
 /// The model's rows change before the list has them, so what was measured is no longer the place.

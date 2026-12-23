@@ -285,9 +285,9 @@ impl List {
             && y.abs() > x.abs()
         {
             self.send(Input::Heading(ScrollIntent::for_motion(px(y)).edge()));
-            let serial = self.serial.get();
+            let (serial, ..) = self.serial.get();
             request_animation_frame(move |_| {
-                if self.accepts(visit) && self.serial.get() == serial {
+                if self.accepts(visit) && self.serial.get().0 == serial {
                     self.look();
                 }
             });
