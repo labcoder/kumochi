@@ -278,11 +278,6 @@ fn overloaded() -> EngineFailure {
 /// What a move to model `m` for `why` does: it closes the cloud attempt, writes the move and tells
 /// the shell nothing.
 fn moves(why: FallbackReason) -> Vec<Effect> {
-    moves_with(why, false)
-}
-
-/// [`moves`], where the message may have been held to share the screen.
-fn moves_with(why: FallbackReason, without_screen: bool) -> Vec<Effect> {
     vec![
         Effect::CancelEngine { run: R },
         Effect::Store(StoreOp::FallBack {
@@ -293,7 +288,7 @@ fn moves_with(why: FallbackReason, without_screen: bool) -> Vec<Effect> {
                 why,
                 from: KEY,
                 model: ModelName::new("Qwen").expect("name"),
-                without_screen,
+                without_screen: false,
             },
         }),
     ]
@@ -810,7 +805,11 @@ fn a_hold_whose_model_is_out_is_answered_by_the_local_one() {
                 .expect("admitted");
             core.handle(Input::TurnStored { run: R }).expect("current");
             let effects = core.handle(spoken_build(&core)).expect("current");
-            let moved = moves_with(FallbackReason::KeyRefused, pictured);
+            let mut moved = moves(FallbackReason::KeyRefused);
+            let Effect::Store(StoreOp::FallBack { moved: line, .. }) = &mut moved[1] else {
+                unreachable!("a move is stored")
+            };
+            line.without_screen = pictured;
             assert!(
                 effects.ends_with(&moved[1..]),
                 "{before} {pictured}: {effects:?}"
