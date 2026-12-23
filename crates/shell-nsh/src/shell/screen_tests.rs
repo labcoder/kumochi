@@ -171,6 +171,26 @@ fn a_tasks_own_screen_offer_is_used_when_the_default_cannot_see() {
     ));
 }
 
+/// A lost hold that was to show the screen gives its words back and says its picture is gone.
+/// Mutation: keep the words as a voice hold's.
+#[test]
+fn a_lost_screen_holds_words_say_the_picture_wasnt_kept() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = screen_ready(now);
+    let _ = screen_hold(&mut shell, &stage, now);
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: G1,
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(now).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestoredPictured));
+}
+
 #[test]
 fn an_own_model_answer_after_key_down_cannot_upgrade_the_hold() {
     let now = Instant::now();
