@@ -329,6 +329,8 @@ pub enum RunEnd {
 pub enum Interruption {
     /// The user pressed Esc or Stop.
     Stop,
+    /// The user pressed Esc or Stop before any grant could carry the turn's words.
+    StoppedUnsent,
     /// A new turn began.
     Replaced,
     /// A new turn began before any grant could carry this one's words.
@@ -704,6 +706,7 @@ impl Store {
                 "interrupted",
                 Some(match why {
                     Interruption::Stop => "stop",
+                    Interruption::StoppedUnsent => history_failure::STOPPED_UNSENT,
                     Interruption::Replaced => "replaced",
                     Interruption::ReplacedUnsent => history_failure::REPLACED_UNSENT,
                     Interruption::ShellLost => "shell_lost",
