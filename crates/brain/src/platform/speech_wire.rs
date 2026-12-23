@@ -46,8 +46,8 @@ pub enum NativeError {
     /// Someone other than this user or the system can change the load path.
     #[error("someone other than this user or the system can change the load path")]
     Unsafe,
-    /// A native library doesn't match its pin.
-    #[error("a native library doesn't match its pin")]
+    /// A native library or one of the voice's model files doesn't match its pin.
+    #[error("a native library or model file doesn't match its pin")]
     Pin,
     /// A module the native libraries import is already loaded from another folder.
     #[error("a module the native libraries import is already loaded from another folder")]

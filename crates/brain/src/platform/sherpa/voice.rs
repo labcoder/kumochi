@@ -5,6 +5,9 @@ use std::mem;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
+use kumochi_protocol::voice::SUPERTONIC_FILES;
+
+use super::super::library::{PinError, check_pin};
 use super::super::speech_wire::{VoiceLanguage, check_speech, check_text};
 use super::super::{ModelFiles, Untrusted};
 use super::abi::{GeneratedAudio, GenerationConfig, RawTts, TtsConfig};
@@ -17,16 +20,6 @@ const STEPS: i32 = 8;
 /// The pack's first voice, picked by ear in Spanish against its other four female ones. Nobody has
 /// judged it in French or Portuguese yet.
 const SPEAKER: i32 = 0;
-pub(super) const VOICE_FILES: [&str; 7] = [
-    "duration_predictor.int8.onnx",
-    "text_encoder.int8.onnx",
-    "vector_estimator.int8.onnx",
-    "vocoder.int8.onnx",
-    "tts.json",
-    "unicode_indexer.bin",
-    "voice.bin",
-];
-
 /// Supertonic's voice. Dropping it destroys the native engine.
 pub(crate) struct Voice<'s> {
     sherpa: &'s Sherpa,
@@ -35,14 +28,25 @@ pub(crate) struct Voice<'s> {
 }
 
 impl Sherpa {
-    /// Creates Supertonic's voice from the model files in `models`.
+    /// Creates Supertonic's voice from the model files in `models`, each checked against its pin
+    /// through the handle that keeps it from being changed until the voice drops.
     pub(crate) fn voice(&self, models: &Path) -> Result<Voice<'_>, NativeError> {
-        let held = ModelFiles::open(models, &VOICE_FILES).map_err(|error| match error {
+        let pins = SUPERTONIC_FILES;
+        #[cfg(all(test, windows))]
+        let pins = super::tests::voice_pins(self, pins);
+        let names = pins.each_ref().map(|pin| pin.name);
+        let mut held = ModelFiles::open(models, &names).map_err(|error| match error {
             Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
             error => untrusted(error),
         })?;
+        for (file, pin) in held.files.iter_mut().zip(&pins) {
+            check_pin(file, pin.bytes, pin.sha256, None).map_err(|error| match error {
+                PinError::Mismatch => NativeError::Pin,
+                PinError::Io => NativeError::Load,
+            })?;
+        }
         let [duration, encoder, estimator, vocoder, json, indexer, style] =
-            VOICE_FILES.map(|name| c_path(&models.join(name)));
+            names.map(|name| c_path(&models.join(name)));
         let (duration, encoder, estimator, vocoder) = (duration?, encoder?, estimator?, vocoder?);
         let (json, indexer, style) = (json?, indexer?, style?);
         // SAFETY: the struct holds only integers, floats and raw pointers, for which all-zero is

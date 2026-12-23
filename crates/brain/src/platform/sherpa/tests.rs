@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kumochi_protocol::voice::NativeFile;
+use kumochi_protocol::voice::{NativeFile, SUPERTONIC_FILES};
 use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -37,7 +37,6 @@ use super::abi::{
     RecognizerResult, TtsConfig,
 };
 use super::staging::{NATIVE_CLOSURE, ORT, SHERPA, check_closure, only_expected_added, stage};
-use super::voice::VOICE_FILES;
 use super::{Fns, MAX_TRANSCRIPT_BYTES, MODEL_FILES, NativeError, Sherpa, sample_count};
 use crate::scratch::Scratch as ScratchDir;
 use crate::speech::{SpeechSupervisor, VoiceLanguage};
@@ -310,6 +309,18 @@ struct FakeAudio {
     audio: GeneratedAudio,
     samples: Vec<f32>,
     fixture: Arc<Mutex<Fake>>,
+}
+
+/// The fake table's voice takes files that all hold `fixture`, so its pins are that content's.
+pub(super) fn voice_pins(sherpa: &Sherpa, pins: [NativeFile; 7]) -> [NativeFile; 7] {
+    if sherpa.fake.is_none() {
+        return pins;
+    }
+    pins.map(|pin| NativeFile {
+        bytes: 7,
+        sha256: "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d",
+        ..pin
+    })
 }
 
 pub(super) fn create_tts_for(sherpa: &Sherpa, config: &TtsConfig) -> *const RawTts {
@@ -684,8 +695,8 @@ fn bad_input_is_refused_before_any_stream() {
 fn voice_fixture() -> Scratch {
     let scratch = Scratch::trusted("speech-voice");
     std::fs::create_dir_all(scratch.dir()).unwrap();
-    for name in VOICE_FILES {
-        std::fs::write(scratch.dir().join(name), b"fixture").unwrap();
+    for file in SUPERTONIC_FILES {
+        std::fs::write(scratch.dir().join(file.name), b"fixture").unwrap();
     }
     scratch
 }
@@ -719,7 +730,8 @@ fn a_voice_gets_supertonics_files_and_speaks_each_language_by_its_code() {
         );
     }
     drop(voice);
-    let files = VOICE_FILES.map(|name| models.dir().join(name).to_str().unwrap().to_owned());
+    let files =
+        SUPERTONIC_FILES.map(|file| models.dir().join(file.name).to_str().unwrap().to_owned());
     assert_eq!(
         fake(&sherpa, |fake| fake.voice.clone()),
         Some((files.to_vec(), 4, "cpu".to_owned()))
@@ -780,12 +792,20 @@ fn unusable_audio_fails_and_is_still_destroyed() {
 }
 
 #[test]
-fn a_null_voice_is_create_and_a_missing_file_makes_no_native_call() {
+fn a_null_voice_is_create_and_a_missing_or_changed_file_makes_no_native_call() {
     let (sherpa, models) = voice_load(None);
     fake(&sherpa, |fake| fake.null_recognizer = true);
     assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Create));
     assert_eq!(calls(&sherpa), ["create voice"]);
-    std::fs::remove_file(models.dir().join(VOICE_FILES[6])).unwrap();
+    for file in &SUPERTONIC_FILES {
+        let path = models.dir().join(file.name);
+        for changed in [&b"fixturE"[..], b"fixture."] {
+            std::fs::write(&path, changed).unwrap();
+            assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Pin));
+        }
+        std::fs::write(&path, b"fixture").unwrap();
+    }
+    std::fs::remove_file(models.dir().join(SUPERTONIC_FILES[6].name)).unwrap();
     assert_eq!(sherpa.voice(models.dir()).err(), Some(NativeError::Missing));
     assert_eq!(calls(&sherpa), ["create voice"]);
 }
