@@ -21,10 +21,8 @@ const MAX_ITEMS: usize = 32;
 pub enum SmallError {
     #[error("Invalid drawing fields.")]
     Invalid,
-    #[error(
-        "Shapes beside links are not drawn, and one has words no link names. Put every box in links, a standalone one as `from` alone, and call draw again."
-    )]
-    LooseBox,
+    #[error("Shapes beside links are not drawn, and some have words no link names.")]
+    LooseBox(Vec<String>),
     #[error("Drawing arguments are too large.")]
     TooLarge,
     #[error("Nothing to draw.")]
@@ -74,11 +72,19 @@ impl SmallError {
     }
 
     pub(super) fn tool_text(&self) -> String {
-        if let Self::AmbiguousTarget(names) = self {
-            let names = serde_json::to_string(names).expect("box names are JSON strings");
-            format!("These box names do not identify one diagram: {names}.")
-        } else {
-            self.to_string()
+        match self {
+            Self::AmbiguousTarget(names) => {
+                let names = serde_json::to_string(names).expect("box names are JSON strings");
+                format!("These box names do not identify one diagram: {names}.")
+            }
+            Self::LooseBox(words) => {
+                let boxes: Vec<_> = words.iter().map(|words| json!({"from":words})).collect();
+                format!(
+                    "Shapes beside links are not drawn, so a box would be lost. Add {} to links, leave out shapes, and call draw again.",
+                    Value::from(boxes)
+                )
+            }
+            _ => self.to_string(),
         }
     }
 }
@@ -478,8 +484,9 @@ fn expand_inner<'a>(
     // Links win over shapes, so a shape that doesn't read never refuses them.
     let shapes = match (shapes, &links) {
         (Some(raw), Some(links)) if serde_json::from_str::<[IgnoredAny; 0]>(raw.get()).is_err() => {
-            if read_shapes(&raw).is_ok_and(|shapes| names_more(&shapes, links)) {
-                return Err(SmallError::LooseBox);
+            let lost = read_shapes(&raw).map_or_else(|_| Vec::new(), |shapes| lost(&shapes, links));
+            if !lost.is_empty() {
+                return Err(SmallError::LooseBox(lost));
             }
             notes.push("Used links and skipped the shapes.");
             None
@@ -550,17 +557,19 @@ fn expand_inner<'a>(
     })
 }
 
-/// Whether a shape has words that no link names, so skipping it would lose them.
-fn names_more(shapes: &[Shape], links: &[Link]) -> bool {
-    let mut words = shapes.iter().filter_map(|shape| shape.text.as_ref());
-    words.any(|words| {
+/// The shapes' words that no link names, each once: skipping the shapes would lose them.
+fn lost(shapes: &[Shape], links: &[Link]) -> Vec<String> {
+    let mut lost: Vec<String> = Vec::new();
+    for words in shapes.iter().filter_map(|shape| shape.text.as_ref()) {
         let words = words.as_str().trim();
         let names = |name: &Text| name.as_str() == words;
-        !words.is_empty()
-            && !links
-                .iter()
-                .any(|link| names(&link.from) || link.to.as_ref().is_some_and(names))
-    })
+        let linked = |link: &Link| names(&link.from) || link.to.as_ref().is_some_and(names);
+        if !words.is_empty() && !links.iter().any(linked) && !lost.iter().any(|lost| lost == words)
+        {
+            lost.push(words.to_owned());
+        }
+    }
+    lost
 }
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {

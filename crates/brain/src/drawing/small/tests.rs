@@ -123,6 +123,21 @@ fn staged_links_make_only_the_requested_nodes_and_arrows() {
 }
 
 #[test]
+fn a_box_can_come_alone_and_be_linked_in_a_later_stage() {
+    let expansion = new(
+        r#"{"alt":"Stages","links":[{"from":"Alone","stage":1},{"from":"Alone","to":"Next","stage":2}]}"#,
+    );
+    let (_, steps) = records(expansion.expect("two stages"));
+    let [first, second] = steps.as_slice() else {
+        panic!("one step a stage");
+    };
+    assert!(matches!(&*first.put, [Op::Node(node)] if node.label.as_str() == "Alone"));
+    assert!(
+        matches!(&*second.put, [Op::Node(node), Op::Edge(_)] if node.label.as_str() == "Next")
+    );
+}
+
+#[test]
 fn empty_lists_and_a_mixed_call_have_explicit_feedback() {
     let expansion =
         new(r#"{"alt":"Badge","links":[],"shapes":[{"kind":"circle"}]}"#).expect("one shape");
@@ -177,15 +192,29 @@ fn shapes_beside_links_are_refused_only_for_words_no_link_names() {
             r#"{{"alt":"Flow","links":[{{"from":"Idea","to":"Draft"}},{{"from":"Aside"}}],"shapes":{shapes}}}"#
         ))
     };
-    for shapes in [
-        r#"[{"kind":"rectangle","text":"Idea"},{"kind":"rectangle","position":"bottom","text":"Notes"}]"#,
-        r#"[{"kind":"text","text":"idea"}]"#,
+    for (shapes, boxes) in [
+        (
+            r#"[{"kind":"rectangle","text":"Idea"},{"kind":"rectangle","position":"bottom","text":"Notes"}]"#,
+            r#"[{"from":"Notes"}]"#,
+        ),
+        (
+            r#"[{"kind":"text","text":"idea"},{"kind":"circle","text":" A \"b\" "},{"kind":"text","text":"idea"}]"#,
+            r#"[{"from":"idea"},{"from":"A \"b\""}]"#,
+        ),
     ] {
+        let error = beside(shapes).unwrap_err();
         assert_eq!(
-            beside(shapes).unwrap_err(),
-            SmallError::LooseBox,
-            "{shapes}"
+            error.tool_text(),
+            format!(
+                "Shapes beside links are not drawn, so a box would be lost. Add {boxes} to links, leave out shapes, and call draw again."
+            )
         );
+        for shown in [format!("{error:?}"), error.to_string()] {
+            assert_eq!(
+                shown,
+                "Shapes beside links are not drawn, and some have words no link names."
+            );
+        }
     }
     for shapes in [
         r#"[{"kind":"rectangle","text":"Idea"},{"kind":"circle","text":" Draft "},{"kind":"text","text":"Aside"}]"#,
