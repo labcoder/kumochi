@@ -331,6 +331,7 @@ mod tests {
             microphone: None,
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: kumochi_protocol::message::SpokenLanguage::English,
         };
         let row = ThreadRow {
             id: ThreadId(2),

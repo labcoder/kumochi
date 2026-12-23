@@ -29,6 +29,7 @@ pub(super) fn view(assistant: &str, user: Option<&str>) -> SettingsView {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     }
 }
 
@@ -310,7 +311,8 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
         7,
         kumochi_protocol::message::VoiceView {
             speech_input: PartState::Unloaded,
-            spoken_replies: PartState::Ready
+            spoken_replies: PartState::Ready,
+            multilingual: None,
         }
     ));
     let reload = state

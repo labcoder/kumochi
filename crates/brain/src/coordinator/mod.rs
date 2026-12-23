@@ -54,8 +54,8 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{
     AppName, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort,
     HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, RunOrigin, SceneId, SegmentId,
-    SpeechDecision, SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
-    WorkingTask,
+    SpeechDecision, SpeechDispatch, SpeechRetirement, SpokenLanguage, Step, ThreadId, ThreadOp,
+    UserError, WorkingTask,
 };
 
 use crate::config::DefaultIntent;
@@ -619,11 +619,11 @@ pub enum Input {
         /// The generation withdrawn.
         generation: OutputGeneration,
     },
-    /// Spoken replies were loaded or unloaded; a run admitted while they're loaded, with an output
-    /// device, speaks its answer.
+    /// Whether spoken replies are loaded, and their language, changed; a run admitted while
+    /// they're loaded, with an output device, speaks its whole answer in that language.
     SpokenReplies {
-        /// They're loaded.
-        loaded: bool,
+        /// The language they're loaded for.
+        language: Option<SpokenLanguage>,
     },
     /// The user turned showing the screen off: every run's screen picture is withdrawn.
     ShowScreenOff,
@@ -862,6 +862,8 @@ pub enum Effect {
         rate: u32,
         /// What to say.
         text: Content,
+        /// The language the run was admitted to speak.
+        language: SpokenLanguage,
     },
     /// Let the pump forward `samples` more of `run`'s audio.
     Credit {
@@ -1274,8 +1276,8 @@ pub struct Coordinator {
     output: Option<(u32, OutputGeneration, ReportMode)>,
     /// The newest generation the shell withdrew on this connection; it never announces again.
     withdrawn: Option<OutputGeneration>,
-    /// Spoken replies are loaded.
-    spoken: bool,
+    /// The language spoken replies are loaded for.
+    spoken: Option<SpokenLanguage>,
     /// The registered queued pair's narration; `None` on a Legacy pair or before registration.
     narration: Option<Narration>,
     preview: preview::Preview,
@@ -1370,7 +1372,7 @@ impl Coordinator {
             signed_out: None,
             output: None,
             withdrawn: None,
-            spoken: false,
+            spoken: None,
             narration: None,
             preview: preview::Preview::default(),
             task_app: None,
@@ -2369,9 +2371,10 @@ impl Coordinator {
             ending: None,
             reply: self
                 .output
-                .filter(|_| self.spoken && !self.preview_busy())
-                .map(|(rate, generation, mode)| {
-                    crate::voice::reply::Reply::new(run, rate, generation, mode)
+                .zip(self.spoken)
+                .filter(|_| !self.preview_busy())
+                .map(|((rate, generation, mode), language)| {
+                    crate::voice::reply::Reply::new(run, language, rate, generation, mode)
                 }),
         }
     }
