@@ -4202,7 +4202,8 @@ fn watch<const SCOPED: bool>(
             Ok(Some(
                 ControlToShell::NoVisual { .. }
                 | ControlToShell::AnthropicKeyCheck { .. }
-                | ControlToShell::LocalServer(_),
+                | ControlToShell::LocalServer(_)
+                | ControlToShell::LocalModels { .. },
             )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]

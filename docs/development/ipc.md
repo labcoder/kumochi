@@ -892,6 +892,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
   `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
   ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
+  `SettingsOp::ListLocalModels` appends tag 26, and `ControlToShell::LocalModels` (52) answers the last
+  one with what the server at its address lists, or why that wasn't read.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

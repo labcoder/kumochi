@@ -8,7 +8,10 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, listed, lists, sized};
+use super::{
+    CATALOG_DEADLINE, Entry, Listed, MAX_CATALOG_BYTES, MAX_LISTED, Offered, listed, lists, offers,
+    sized,
+};
 use crate::connections::local::Failure;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::tests::read_request;
@@ -295,6 +298,25 @@ async fn a_model_is_sized_by_its_own_meta() {
     }
 }
 
+/// A server that answers each of `answers` in turn, then checks that nothing more is asked; and the
+/// requests it got.
+async fn answering(answers: Vec<Vec<u8>>) -> (LoopbackEndpoint, JoinHandle<Vec<String>>) {
+    let (listener, endpoint) = listener().await;
+    let server = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        for answer in answers {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let request = read_request(&mut stream).await;
+            stream.write_all(&answer).await.expect("write");
+            asked.push(String::from_utf8(request).expect("utf-8"));
+        }
+        let more = timeout(QUIET, listener.accept()).await;
+        assert!(more.is_err(), "nothing more is asked");
+        asked
+    });
+    (endpoint, server)
+}
+
 /// Asks a server that answers each of `answers` in turn how large the context of `model` is, its list
 /// having said `listed`; and the requests it got.
 async fn asked_for(
@@ -312,19 +334,7 @@ async fn named_for(
     listed: Option<u32>,
     answers: Vec<Vec<u8>>,
 ) -> (Result<(String, Option<u32>), Failure>, Vec<String>) {
-    let (listener, endpoint) = listener().await;
-    let server = tokio::spawn(async move {
-        let mut asked = Vec::new();
-        for answer in answers {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let request = read_request(&mut stream).await;
-            stream.write_all(&answer).await.expect("write");
-            asked.push(String::from_utf8(request).expect("utf-8"));
-        }
-        let more = timeout(QUIET, listener.accept()).await;
-        assert!(more.is_err(), "nothing more is asked");
-        asked
-    });
+    let (endpoint, server) = answering(answers).await;
     let (fence, budget) = (Fence::default(), Budget::default());
     let found = sized(endpoint, &fence, &budget, &id(model), listed).await;
     let asked = timeout(BOUND, server).await.expect("served");
@@ -652,6 +662,102 @@ async fn the_list_may_hold_its_cap_of_entries_counted_before_any_is_skipped() {
     assert_eq!(check(ok(&entries(skipped))).await, Err(Failure::Protocol));
     let repeated = std::iter::repeat_n("same".to_owned(), MAX_LISTED + 1);
     assert_eq!(check(ok(&entries(repeated))).await, Err(Failure::Protocol));
+}
+
+/// What a server that answers each of `answers` in turn offers, and the requests it got.
+async fn offered_by(answers: Vec<Vec<u8>>) -> (Result<Vec<Offered>, Failure>, Vec<String>) {
+    let (endpoint, server) = answering(answers).await;
+    let (fence, budget) = (Fence::default(), Budget::default());
+    let offered = offers(endpoint, &fence, &budget, CATALOG_DEADLINE).await;
+    let asked = timeout(BOUND, server).await.expect("served");
+    (offered, asked.expect("server"))
+}
+
+#[derive(Clone, Copy)]
+enum Runs {
+    Here,
+    HereTextOnly,
+    Away,
+}
+
+fn offer(model: &str, runs: Runs) -> Offered {
+    Offered {
+        model: id(model),
+        text_only: matches!(runs, Runs::HereTextOnly),
+        remote: matches!(runs, Runs::Away),
+    }
+}
+
+/// Ollama's own list says which models it passes on, by any entry of an exact name. A name alone says
+/// so only there: `llama-server`, which doesn't know that list, can call a model anything.
+#[tokio::test]
+async fn a_server_offers_its_models_and_says_which_run_elsewhere() {
+    let listing = ok(
+        r#"{"data":[{"id":"qwen3:8b"},{"id":"kimi-k3:cloud"},{"id":"mine"},{"id":"a\u0007b"},
+        {"id":"qwen3:8b-x"},{"id":"t","architecture":{"input_modalities":["text"]}}]}"#,
+    );
+    let tags = ok(
+        r#"{"models":[{"model":"qwen3:8b","remote_host":""},{"model":"mine"},
+        {"model":"mine","remote_host":"https://ollama.com"},{"model":"qwen3:8b-x","remote_model":"y"}]}"#,
+    );
+    let (found, asked) = offered_by(vec![listing.clone(), tags]).await;
+    assert_eq!(
+        found,
+        Ok(vec![
+            offer("qwen3:8b", Runs::Here),
+            offer("kimi-k3:cloud", Runs::Away),
+            offer("mine", Runs::Away),
+            offer("qwen3:8b-x", Runs::Away),
+            offer("t", Runs::HereTextOnly),
+        ])
+    );
+    assert_eq!(starts(&asked), ["GET /v1/models", "GET /api/tags"]);
+    let (found, _) = offered_by(vec![listing, status(404)]).await;
+    assert_eq!(
+        found,
+        Ok(vec![
+            offer("qwen3:8b", Runs::Here),
+            offer("kimi-k3:cloud", Runs::Here),
+            offer("mine", Runs::Here),
+            offer("qwen3:8b-x", Runs::Here),
+            offer("t", Runs::HereTextOnly),
+        ])
+    );
+}
+
+/// A list that can't be told local from remote isn't offered, and one that wasn't read asks no more.
+#[tokio::test]
+async fn nothing_is_offered_from_a_server_that_fails() {
+    let listing = ok(r#"{"data":[{"id":"m"}]}"#);
+    let (found, _) = offered_by(vec![listing, status(500)]).await;
+    assert_eq!(found, Err(Failure::Refused { status: 500 }));
+    let (found, asked) = offered_by(vec![status(404)]).await;
+    assert_eq!(found, Err(Failure::Refused { status: 404 }));
+    assert_eq!(starts(&asked), ["GET /v1/models"]);
+}
+
+/// Both lists share one deadline, so a slow first one leaves the second less.
+#[tokio::test]
+async fn a_server_silent_about_its_tags_ends_the_offer_at_the_deadline() {
+    let (listener, endpoint) = listener().await;
+    let deadline = Duration::from_millis(800);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        tokio::time::sleep(deadline / 2).await;
+        let listing = ok(r#"{"data":[{"id":"m"}]}"#);
+        stream.write_all(&listing).await.expect("write");
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        stream.read(&mut [0; 8]).await.unwrap_or(0)
+    });
+    let started = tokio::time::Instant::now();
+    let (fence, budget) = (Fence::default(), Budget::default());
+    let found = offers(endpoint, &fence, &budget, deadline).await;
+    assert_eq!(found, Err(Failure::Deadline));
+    assert!(started.elapsed() < deadline + QUIET, "one deadline");
+    let left = timeout(BOUND, server).await.expect("closed");
+    assert_eq!(left.expect("server"), 0);
 }
 
 #[tokio::test]
