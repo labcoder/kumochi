@@ -17,8 +17,7 @@ cargo xtask package-windows target/package
 
 Use a new directory with an existing parent. The task builds the locked x64 MSVC
 release shell and brain together, checks their release identity without running
-them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE.txt`, `third-party.txt`,
-`supertonic-license.txt` and
+them, then writes `kumochi.exe`, `kumochid.exe`, the license files in `constants::DOCUMENTS` and
 `Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
 failed command can leave an incomplete output directory; it never reuses one.
 
@@ -28,8 +27,8 @@ the voice-input add-on Setup doesn't carry, split into its pinned natives (the s
 ONNX Runtime pair) and its Parakeet models. Targets for the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
 assistants; no build fails on them yet. Setup is one solid bzip2 block: on the GPUI release at
 the time of writing that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
-install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. `LICENSE`,
-`third-party.txt` and the Supertonic license are checked out with LF line endings (`.gitattributes`), so the installed
+install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. The
+license files are checked out with LF line endings (`.gitattributes`), so the installed
 count is the same on every checkout.
 
 `--shell nsh` packages the NativeShell shell instead:

@@ -29,10 +29,12 @@ pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/
 pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
 
 /// Kumochi's own documents: where the repository keeps each, and the name the package gives
-/// it. About opens the first two by that name.
-pub const DOCUMENTS: [(&str, &str); 3] = [
+/// it. About opens them by that name.
+pub const DOCUMENTS: [(&str, &str); 5] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
+    ("assets/licenses/CC-BY-4.0.txt", "parakeet-license.txt"),
+    ("assets/licenses/Apache-2.0.txt", "phonon-license.txt"),
     (
         "assets/licenses/BigScience-Open-RAIL-M.txt",
         "supertonic-license.txt",
