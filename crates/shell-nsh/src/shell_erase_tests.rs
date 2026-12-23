@@ -192,7 +192,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         }
     }
 
-    let capable = "With screen sharing on, releasing the default talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
+    let capable = "With screen sharing on, releasing the talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
     let save_only = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
     for (drawing, counter, expected) in [
         (false, Some(false), save_only),

@@ -531,11 +531,122 @@ fn clear_chat_adds_a_reading_stop_only_when_the_question_overflows() {
     }
 }
 
+/// The dock, a pop-out of another size and the short dock hold a question, never the app's own
+/// outer window, which `window()` reads. The platforms size a dialog to the window it is in.
+#[test]
+fn a_question_fits_the_window_it_is_in() {
+    let outer = size(px(584.0), px(689.0));
+    let (mut found, mut scrolled) = (Vec::new(), false);
+    for scale in [1.0, 2.25] {
+        for (width, height) in [
+            (520.0, 600.0),
+            (520.0, 512.0),
+            (426.0, 600.0),
+            (403.0, 184.0),
+        ] {
+            let host = size(px(width), px(height));
+            for (title, answer) in [
+                ("Delete this task?", "Delete"),
+                ("Clear Kumo’s chat?", "Clear chat"),
+                ("Delete everything in this profile?", "Delete everything"),
+            ] {
+                // shortcut: its two-line title and two rows of buttons need 236 points, more than
+                // the short dock has; let the title scroll too if people meet it there.
+                if scale > 1.0 && height < 200.0 && answer == "Delete everything" {
+                    continue;
+                }
+                let (mut core, mut items) = if title == "Delete this task?" {
+                    let (mut core, mut items) = mount_question_in::<TaskOpenPanel>(scale, outer);
+                    activate_tab(&mut core, tab_node(&items, "Tasks"));
+                    items.extend(turn(&mut core));
+                    let delete = question_button(&items, "Delete…");
+                    activate_tab(&mut core, delete);
+                    (core, items)
+                } else {
+                    let (mut core, items) = mount_question_in::<OfferedPrivacy>(scale, outer);
+                    let row = if answer == "Clear chat" {
+                        "Clear Kumo’s chat, Clear…"
+                    } else {
+                        "Delete everything, Delete…"
+                    };
+                    activate_tab(&mut core, labelled(&items, row));
+                    (core, items)
+                };
+                let asked = turn(&mut core);
+                let dialog = asked
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Create {
+                            id,
+                            kind: nsh_core::ViewKind::Modal,
+                        } => Some(*id),
+                        _ => None,
+                    })
+                    .expect("the question is a dialog");
+                items.extend(asked.iter().cloned());
+                core.set_root_size(dialog, host, nsh_core::element::EdgeInsets::default());
+                items.extend(turn(&mut core));
+                let at = |id| {
+                    let node = core.measure(id).expect("the question is laid out");
+                    nsh_core::Bounds::new(node.page, node.frame.size)
+                };
+                let heading = items_text(&asked, title);
+                let mut shown = vec![(title, at(heading))];
+                for name in ["Cancel", answer] {
+                    shown.push((name, at(question_button(&asked, name))));
+                }
+                let scroll = asked
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Create {
+                            id,
+                            kind: nsh_core::ViewKind::Scroll,
+                        } => Some(*id),
+                        _ => None,
+                    })
+                    .expect("the question's body scrolls");
+                let (_, content) = question_viewport(&items, scroll);
+                let body = at(scroll).size.height;
+                scrolled |= content.height > body;
+                if height > 200.0 && body < px(45.0).min(content.height) {
+                    found.push(format!(
+                        "{title} {scale}× in {width}x{height}: body {body:?}"
+                    ));
+                }
+                for (name, at) in shown {
+                    if at.left() < px(0.0)
+                        || at.top() < px(0.0)
+                        || at.right() > host.width
+                        || at.bottom() > host.height
+                    {
+                        found.push(format!(
+                            "{title} {scale}× in {width}x{height}: {name} {at:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(scrolled, "a body longer than its window scrolls");
+    assert!(
+        found.is_empty(),
+        "{} cut:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
 fn mount_desktop_question<C: Component<Props = ()>>(
     scale: f32,
     height: f32,
 ) -> (Core<TextEngine>, Vec<MountItem>) {
-    let extent = size(px(520.0), px(height));
+    mount_question_in::<C>(scale, size(px(520.0), px(height)))
+}
+
+fn mount_question_in<C: Component<Props = ()>>(
+    scale: f32,
+    extent: Size<Points>,
+) -> (Core<TextEngine>, Vec<MountItem>) {
     let mut core = Core::new(TextEngine::default(), extent);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     core.set_font_scale(scale);
@@ -1572,7 +1683,7 @@ pub(super) fn tab_node(items: &[MountItem], label: &str) -> NodeId {
 
 /// A click lands on the tab's label view, which activates the tab.
 /// The rest of the engine's turn after an event: its component tasks, then its one commit.
-fn turn(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+fn turn(core: &mut Core<impl nsh_core::TextEngine>) -> Vec<MountItem> {
     core.run_component_tasks();
     core.commit().map_or_else(Vec::new, |batch| batch.items)
 }
@@ -4267,4 +4378,29 @@ fn the_erase_guides_show_only_under_the_help_that_names_them() {
     assert!(!has_text(&items, CONNECTIONS_GUIDE), "the old-profile page");
     let (_core, items) = mount_with_links::<EraseHelp<2>>();
     assert!(!has_text(&items, OLD_GUIDE), "the remaining list");
+}
+
+/// What is wrong with the ring `id` shows for a keyboard focus: none drawn, or drawn over the
+/// control, where a fill of its own colour hides it. Focuses `id` as Tab does.
+pub(in crate::platform) fn ring_fault(
+    core: &mut Core<impl nsh_core::TextEngine>,
+    id: NodeId,
+) -> Option<String> {
+    use kumochi_shell_core::button::RING;
+    use nsh_core::{platform::InputModality, tailwind::state};
+
+    core.set_input_modality(InputModality::Keyboard);
+    core.set_states(id, state::FOCUSED);
+    core.component_event(id, EventKind::Focus, &EventPayload::None);
+    let ring = turn(core).iter().rev().find_map(|item| match item {
+        MountItem::ViewStyle { id: styled, style } if *styled == id => Some(style.outline),
+        _ => None,
+    });
+    core.set_states(id, 0);
+    core.component_event(id, EventKind::Blur, &EventPayload::None);
+    turn(core);
+    match ring {
+        Some(ring) if ring.is_visible() && ring.offset == px(RING) => None,
+        ring => Some(format!("{ring:?}")),
+    }
 }

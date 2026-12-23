@@ -82,6 +82,10 @@ source node and named-group ids and privately generates the root, anonymous-grou
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
 
+At draw-tool intake, a node whose `shape` is a name the format doesn't have is a plain box, so
+a made-up name such as `cloud` doesn't cost another model call. A number there is still refused,
+and the stored record reader refuses an unknown name.
+
 Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
 within ±20,000. Chart data uses finite f64 values instead of coordinate-bounded
@@ -1147,7 +1151,14 @@ On a known backing `Theme::shape_label` pairs the palette's inks with `theme.sur
 the `surface` token (raised surface) with `theme.fg`, and fixed `white` and `black` with
 each other. These pairs meet 4.5:1 in both built-in palettes for solid, unmodified paint.
 This is a local layout decision, not a check of glyph overhang, transformed or overlapping
-art, the desktop or sampled motion. Colour and opacity tracks still apply to the whole item.
+art, the desktop or sampled motion. Opacity tracks still apply to the whole item. A colour track
+recolours the whole item too, except words on its own fill: the NativeShell renderer picks their
+ink from the fill's colour in each frame, by the same pair (see [Words on a recoloured
+fill](render.md)). Layout decides which those are once, in `Item::grounded`: a diagram node's,
+a callout's and a table's title and column names always, and a filled shape's only when the
+label's whole measured box lies inside the shape's outline. A label over a cutout, or only
+partly on the fill, takes the track's colour, as do the words of unfilled shapes, plain text,
+plated labels, charts, and rows, whose emphasis is only a tint.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
 (OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds
@@ -1383,8 +1394,8 @@ then works like this:
    is sealed exactly as by a pending write, so nothing else changes a scene or the budget.
    Closing the run, a Stop, a clear or a thread deletion cancels it, and nothing is written.
 3. If the scene's charge with the new layout, plus every other scene's, fits the caps, the
-   step is written and the scene keeps the prepared layout. A new scene's replacement victims
-   aren't counted, since they leave in the same write. If it doesn't fit, the call ends with
+   step is written and the scene keeps the prepared layout. Victims of a same-write replacement
+   aren't counted, since they leave in that write. If it doesn't fit, the call ends with
    `drawing.TooMuchToPaint` and nothing is written: a refused first step writes no `begin`,
    fires no replacement and keeps the earlier drawings.
 
@@ -2834,6 +2845,44 @@ drawing as it is.
 told: the sources' start, then `ScreenRelease`. An input before the start is older than the
 picture and isn't seen. What it set off can still reach the screen after the picture (a click
 whose page lands late), with no later event to see, and the order can't close that.
+
+### Durable cloud redraw with a spare slot
+
+A cloud model's direct `draw` can replace its thread's overlays without deleting them first.
+When the successor has something to paint, there is a spare slot, and the painted, semantic
+and retained layout charges fit for both sets, the brain stores it with no clears. It pins the old
+scene IDs, revisions, cuts and authors. The first matching `StepShown` for any kept step of
+the successor clears only originals that still match those pins; a changed or dismissed
+original does not cancel the successor. `StepReady` does not authorize deletion. Before the
+clear is submitted, a shell refusal or Stop clears only the successor. Disconnect forgets
+the hold and deletes neither drawing, including when the first write is still in flight.
+Both drawings can overlap after reconnecting. The extra saved drawing occupies a stage slot,
+so adding a kept drawing can evict another task's drawing. PR 2 (OSC-1906) must prevent that
+extra eviction without deleting either saved drawing.
+Provider failure alone does not clear a saved drawing. A hidden host may not paint until it
+is visible again, so elapsed time alone leaves both drawings saved.
+
+Only one redraw holds originals. If another drawing write arrives before first paint, the brain
+clears the still-matching originals before admitting that write, using the existing durable
+clear and retry path. A step continuing an original does not clear its own target. This keeps
+the old drawings from consuming room needed for the next step or forcing another drawing off
+the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
+A refusal before paint then reports the loss through the existing replacement notice.
+If the process stops before the old clear commits, recovery may show both.
+
+Four occupied slots, a redraw that fits only when its prior drawings leave, a redraw with another
+step already queued (including from a companion call), and a replacement that must retire an
+unpainted speech-start step still use the same-write replacement below. A Stop cut can drop that
+step's objects while its promised speech frames still need the retirement marker, so that redraw
+also uses the same-write path.
+So do local draws, redraws replacing a local drawing, and Claude Code's MCP draws. That preserves
+the visual handoff, speech promise's ordering and full-stage redraws. On those paths, or after
+another write ends the hold, failure before paint can still lose the old drawing. The visual
+hold is not a durable backup.
+
+On the spare-slot path both drawings can overlap at the swap for as long as the successor's
+paint report and the old drawing's removal take. That interval has not been measured.
+The follow-up for full-stage redraws (OSC-1906) also removes this overlap.
 
 ### Bounded visual replacement
 

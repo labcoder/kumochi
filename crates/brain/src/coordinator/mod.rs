@@ -1023,6 +1023,8 @@ struct TurnProgress {
     speech_hints: speech::Hints,
     mood: reply_mood::Opening,
     wrote_reply: bool,
+    /// The engine answered the user's turn, with text or without.
+    answered: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
@@ -1642,6 +1644,7 @@ impl Coordinator {
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
             Input::ShellLost => {
+                self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
@@ -2511,6 +2514,7 @@ impl Coordinator {
         let loss = match outcome {
             RunEnd::Interrupted(
                 Interruption::Stop
+                | Interruption::StoppedUnsent
                 | Interruption::Replaced
                 | Interruption::ReplacedUnsent
                 | Interruption::Deleted,

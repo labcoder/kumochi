@@ -9,7 +9,7 @@ use nsh_core::{
     Size as Bounds,
 };
 
-use super::super::{RowKey, names};
+use super::super::{Named, RowKey, names};
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::chat_view::Conversation;
@@ -146,9 +146,7 @@ impl Component for RowView {
         let name = names(
             &strings,
             "Kumo".into(),
-            Some(live),
-            None,
-            None,
+            Some(Named::Writing(live)),
             focus,
             current,
         );

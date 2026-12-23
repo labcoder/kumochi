@@ -86,6 +86,7 @@ impl PeekCopy {
                 Glance::default()
             } else {
                 Glance {
+                    chord: Some(shortcut::DEFAULT),
                     voice: Some(if mood == Mood::Quiet {
                         Text::PeekVoiceOff
                     } else {
@@ -111,22 +112,38 @@ impl PeekCopy {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Glance<'a> {
+    /// The chord the hint names; none while none can be heard.
+    chord: Option<ShortcutChord>,
     voice: Option<Text>,
     model: &'a str,
 }
 
+impl Default for Glance<'_> {
+    fn default() -> Self {
+        Self {
+            chord: Some(shortcut::DEFAULT),
+            voice: None,
+            model: "",
+        }
+    }
+}
+
 impl<'a> Glance<'a> {
     pub(super) fn read(session: Option<&Session>, prefs: &'a Settings) -> Self {
+        let unread = Self {
+            chord: prefs.shortcut.named(),
+            ..Self::default()
+        };
         let Some(generation) = session.filter(|pair| pair.open()).map(Session::generation) else {
-            return Self::default();
+            return unread;
         };
         let Some(view) = prefs
             .view()
             .filter(|_| prefs.view_generation() == Some(generation))
         else {
-            return Self::default();
+            return unread;
         };
         let voice = if view.hold_to_talk {
             prefs.speech_input(generation).map(|part| match part {
@@ -146,6 +163,7 @@ impl<'a> Glance<'a> {
                 .default_model
                 .as_ref()
                 .map_or("", |model| model.model.as_str()),
+            ..unread
         }
     }
 
@@ -275,8 +293,10 @@ impl<'a> Key<'a> {
                 key.second = glance.voice;
                 key.model = Cow::Borrowed(glance.model);
             }
-            if keys.heard() && matches!(mood, Mood::Ready | Mood::Quiet) {
-                let chord = shortcut::HEARD;
+            if let Some(chord) = glance.chord
+                && keys.heard()
+                && matches!(mood, Mood::Ready | Mood::Quiet)
+            {
                 key.hint = Some((hint_line(glance.voice, chord), chord));
             }
         }
