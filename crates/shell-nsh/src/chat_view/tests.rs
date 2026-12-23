@@ -3231,13 +3231,20 @@ fn mounting_a_history_shorter_than_the_viewport_loads_at_most_one_extra_page() {
 
 #[test]
 fn a_still_clamped_wheel_loads_the_first_older_page_after_a_refresh() {
+    clamped_wheel_after_refresh::<true>();
+    clamped_wheel_after_refresh::<false>();
+}
+
+fn clamped_wheel_after_refresh<const PUBLISH_PENDING: bool>() {
     let mut m = Mounted::new(1);
     let mut pending = 0;
     m.chat.fixture_update(|threads, _| {
         threads.events_changed(MAIN);
         pending = request(threads, &older(None));
     });
-    m.change(Change::Publish);
+    if PUBLISH_PENDING {
+        m.change(Change::Publish);
+    }
 
     let mut sample = m.sample_to(0.0);
     assert_eq!(sample.offset.y, px(0.0));

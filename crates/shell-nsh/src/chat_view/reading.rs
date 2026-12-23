@@ -372,7 +372,6 @@ impl List {
     }
 
     fn page_edge(self, edges: Edges, preferred: HistoryEdge) -> HistoryEdge {
-        self.viewport.with(|state| state.edge_wake = None);
         let Some(visit) = self.visit.get_untracked() else {
             return HistoryEdge::Inside;
         };
@@ -381,9 +380,16 @@ impl List {
                 .viewport
                 .with(|state| state.paged.is_some_and(|(served, _)| served == visit))
         {
+            self.viewport.with(|state| state.edge_wake = None);
             return HistoryEdge::Inside;
         }
         let c = self.conversation;
+        if c.chat
+            .with(|chat| chat.read(|threads, _, _| threads.reading()))
+        {
+            self.viewport.with(|state| state.edge_wake = Some(visit));
+            return HistoryEdge::Inside;
+        }
         let (edge, mapping) = c.page.with_untracked(|p| {
             let older = edges.start && p.older;
             let newer = edges.end && p.newer;
@@ -396,15 +402,12 @@ impl List {
             };
             (edge, p.mapping)
         });
-        if edge != HistoryEdge::Inside {
-            if c.chat
-                .with(|chat| chat.read(|threads, _, _| threads.reading()))
-            {
-                return HistoryEdge::Inside;
+        self.viewport.with(|state| {
+            state.edge_wake = None;
+            if edge != HistoryEdge::Inside {
+                state.paged = Some((visit, mapping));
             }
-            self.viewport
-                .with(|state| state.paged = Some((visit, mapping)));
-        }
+        });
         edge
     }
 
