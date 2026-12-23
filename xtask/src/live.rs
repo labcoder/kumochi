@@ -202,7 +202,7 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
                 ))
         })
         .context(
-            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare | decide <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N",
+            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare | decide <tool.json> [--budget N [--only <account>/<case>[/<tool>],...]]] | voice-fetch | chatgpt-text first-text --budget N",
         )?
     };
     Ok(if inner {
@@ -223,7 +223,7 @@ fn draw_compare(list: &str, tool: &str, options: &[String]) -> Result<Vec<String
             (budget.as_str(), Some(only))
         }
         _ => bail!(
-            "usage: cargo xtask live draw {list} <tool.json> [--budget N [--only <account>/<case>,...]]"
+            "usage: cargo xtask live draw {list} <tool.json> [--budget N [--only <account>/<case>[/<tool>],...]]"
         ),
     };
     let decide = list == "decide";
@@ -927,7 +927,7 @@ mod tests {
             let error = entry(ProductIdentity::DEV, &args(list)).expect_err("refused");
             assert_eq!(
                 format!("{error:#}"),
-                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare | decide <tool.json> [--budget N [--only <account>/<case>,...]]] | voice-fetch | chatgpt-text first-text --budget N"
+                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw [compare | decide <tool.json> [--budget N [--only <account>/<case>[/<tool>],...]]] | voice-fetch | chatgpt-text first-text --budget N"
             );
         }
     }

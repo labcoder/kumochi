@@ -31,7 +31,7 @@ const fn one_mark(on: &'static [usize]) -> Want {
         on,
         beside: &[],
         steps: 1,
-        said: "",
+        said: &[],
     })
 }
 
@@ -47,7 +47,7 @@ pub(super) const CASES: [Case; 12] = [
             on: &[TRAVEL, TOTAL],
             beside: &[DESIGN, HOSTING],
             steps: 2,
-            said: "1240",
+            said: &["travel", "1240"],
         }),
     },
     Case {
@@ -119,7 +119,7 @@ pub(super) const CASES: [Case; 12] = [
 ];
 
 /// What an answer's marks on the desk lack: one on a wanted thing, none astray, nothing drawn
-/// beside the chat, enough steps, and the words in the reply or a say.
+/// beside the chat, enough steps, and each word somewhere in the reply, a say or a label.
 pub(super) fn marked(want: &Marks, puts: &[Put], text: &str) -> Vec<&'static str> {
     let marks = || puts.iter().flat_map(|put| &put.marks);
     let on =
@@ -128,8 +128,13 @@ pub(super) fn marked(want: &Marks, puts: &[Put], text: &str) -> Vec<&'static str
         let mut allowed = want.on.iter().chain(want.beside);
         !allowed.any(|&thing| touches_desk(*mark, thing))
     });
-    let said = puts.iter().map(|put| put.say.as_str()).chain([text]);
+    let said = || {
+        let labels = puts.iter().flat_map(|put| &put.labels);
+        let says = puts.iter().map(|put| &put.say);
+        says.chain(labels).map(String::as_str).chain([text])
+    };
     let plain = |words: &str| words.to_lowercase().replace(',', "");
+    let holds = |word: &&str| said().any(|said| plain(said).contains(*word));
     lacking([
         (on(want.on), "mark"),
         (!stray, "only-targets"),
@@ -138,9 +143,6 @@ pub(super) fn marked(want: &Marks, puts: &[Put], text: &str) -> Vec<&'static str
             puts.iter().filter(|put| !put.marks.is_empty()).count() >= want.steps,
             "steps",
         ),
-        (
-            said.map(plain).any(|said| said.contains(want.said)),
-            "words",
-        ),
+        (want.said.iter().all(holds), "words"),
     ])
 }

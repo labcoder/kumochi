@@ -579,7 +579,7 @@ fn a_spent_budget_a_damaged_ledger_and_a_grant_missing_or_for_another_run_start_
     let path = granted(dir.join("starts.ledger"));
     let mut ledger = open(&path, 1).expect("a new ledger");
     assert!(
-        !ledger.has_pair(Route::ChatGpt, 0),
+        !ledger.has_room(Route::ChatGpt, 2, 0),
         "one start isn't a pair"
     );
     assert!(ledger.start(Route::ChatGpt, 0).expect("counted"));

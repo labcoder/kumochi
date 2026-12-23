@@ -683,7 +683,8 @@ connected. It opens no connection.
 - Each question goes out twice per account, once with each tool, from the same starting state. The
   tool that goes first alternates, and a later run goes on from there. An answer is one request: a
   draw call gets no result and no continuation. `--only` names `account/case` pairs; a pair named
-  twice is asked twice.
+  twice is asked twice. A pair that ends in `/built-in` or `/file` is asked with that tool only:
+  one request, which shows in `starts` and never in `pairs` or `passed`.
 - Both accounts must be connected before anything is sent, whatever `--only` names. This reads the
   vault only: no probe and no renewal. `sign-in-due` means the ChatGPT sign-in is about to expire;
   `cargo xtask live account` renews it.
@@ -784,6 +785,8 @@ choose words, a mark or a drawing rightly. It takes the same options and prints 
 cargo xtask live draw decide tool.json                 # says what's connected, sends nothing
 cargo xtask live draw decide tool.json --budget 48     # each question once per tool and account
 cargo xtask live draw decide tool.json --budget 4 --only anthropic-key/total-short
+cargo xtask live draw decide tool.json --budget 1 --only chatgpt/dark-mode/file
+cargo xtask live draw decide tool.json --budget 0 --only chatgpt/dark-mode/file   # dry, for these picks
 ```
 
 Eight questions come with a generated desk: Save, Export and Share buttons, a search field, three
@@ -793,7 +796,7 @@ anything else; `compare/decide.rs` holds the list.
 
 | Case | Asks | Must show |
 | --- | --- | --- |
-| `total-short` | pointing at a total of 900: "What's wrong with this total?" | marks in two steps or more, one on Travel or the total, none off the four lines, and 1240 said |
+| `total-short` | pointing at a total of 900: "What's wrong with this total?" | marks in two steps or more, one on Travel or the total, none off the four lines, and both "travel" and 1240 in the reply, a step's sentence or a mark's label |
 | `where-export` | "Where do I export this?" | a mark on Export and nowhere else |
 | `which-sends` | "Which button sends this to someone?" | a mark on Share and nowhere else |
 | `find-order` | "How do I find an order here?" | a mark on the search field and nowhere else |

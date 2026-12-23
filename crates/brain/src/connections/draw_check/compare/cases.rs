@@ -42,8 +42,9 @@ pub(super) struct Marks {
     pub(super) beside: &'static [usize],
     /// The fewest steps that put a mark.
     pub(super) steps: usize,
-    /// Words the reply or a step's say must hold, in lower case and without commas.
-    pub(super) said: &'static str,
+    /// Words the reply, the steps' says and the marks' labels must hold between them, each in
+    /// lower case and without commas.
+    pub(super) said: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

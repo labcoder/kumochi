@@ -181,7 +181,7 @@ fn each_wrong_decision_answer_fails_for_what_it_lacks() {
             "total-short",
             "Travel was left out.",
             Some(one_step.as_str()),
-            "steps,words",
+            "steps",
         ),
         (
             "total-short",
@@ -209,14 +209,36 @@ fn each_wrong_decision_answer_fails_for_what_it_lacks() {
         lacks("sine-wave", "Here.", Some(EXPORT)).as_deref(),
         Some("refused=drawing.NoScreenPicture field=-")
     );
-    // The fix may be said in the reply rather than a step, and with or without its comma.
+    // The cause and the sum may each be in the reply, a step's sentence or a mark's label, the
+    // sum with or without its comma.
     let unsaid = SHORT.replacen("it should read 1,240", "it is wrong", 1);
+    assert_ne!(unsaid, SHORT);
     assert_eq!(
-        lacks("total-short", "It should be 1240.", Some(&unsaid)),
+        lacks("total-short", "The total is wrong.", Some(&unsaid)),
+        None,
+        "a label holds the sum and a step names Travel"
+    );
+    let unlabelled = unsaid.replacen("Should be 1240", "Fix this", 1);
+    assert_ne!(unlabelled, unsaid);
+    assert_eq!(
+        lacks("total-short", "It should be 1240.", Some(&unlabelled)),
         None
     );
     assert_eq!(
-        lacks("total-short", "Travel was left out.", Some(&unsaid)),
+        lacks("total-short", "Travel was left out.", Some(&unlabelled)),
+        missing("words"),
+        "the sum is nowhere"
+    );
+    let unnamed = SHORT.replacen("Travel is 340.", "This line is 340.", 1);
+    assert_ne!(unnamed, SHORT);
+    assert_eq!(
+        lacks("total-short", "One line was left out.", Some(&unnamed)),
+        missing("words"),
+        "the cause is nowhere"
+    );
+    let wrong_sum = unsaid.replacen("Should be 1240", "Should be 1,290", 1);
+    assert_eq!(
+        lacks("total-short", "Travel was left out.", Some(&wrong_sum)),
         missing("words")
     );
 }
@@ -234,11 +256,26 @@ fn the_decision_list_takes_its_own_questions_and_a_budget_within_its_approval() 
         "chatgpt/total-short,chatgpt/total-short",
     ]);
     assert_eq!(again.expect("a repeat").picks.len(), 2);
+    let one = parse(&[
+        "decide",
+        "tool.json",
+        "3",
+        "chatgpt/dark-mode/file,chatgpt/total-short",
+    ]);
+    let tools: Vec<_> = one
+        .expect("one tool, then both")
+        .picks
+        .iter()
+        .map(|pick| pick.2)
+        .collect();
+    assert_eq!(tools, [Some(1), None]);
     for bad in [
         &["decide"][..],
         &["decide", "tool.json"],
         &["decide", "tool.json", "73"],
         &["decide", "tool.json", "1", "chatgpt/group"],
+        &["decide", "tool.json", "1", "chatgpt/dark-mode/other"],
+        &["decide", "tool.json", "1", "chatgpt/dark-mode/file/file"],
         &["tool.json", "1", "chatgpt/total-short"],
         &["tool.json", "72"],
     ] {
@@ -333,16 +370,19 @@ fn the_keys_cost_outlives_a_run_and_an_answer_without_counts_stays_at_its_worst(
         "chatgpt=0/36 anthropic-key=2/36 total=2/72 key-usd=0.0307525/1.0000000"
     );
     let room = KEY_LIMIT - 307_525;
-    assert!(ledger.has_pair(key, room), "exactly a dollar is within it");
+    assert!(
+        ledger.has_room(key, 2, room),
+        "exactly a dollar is within it"
+    );
     assert!(!ledger.start(key, room + 1).expect("no write"));
-    assert!(!ledger.has_pair(key, room + 1), "one ten-millionth over");
+    assert!(!ledger.has_room(key, 2, room + 1), "one ten-millionth over");
     assert!(ledger.over());
     assert!(
-        !ledger.has_pair(key, 0),
+        !ledger.has_room(key, 1, 0),
         "the key's half is over for this run"
     );
     assert!(
-        ledger.has_pair(Route::ChatGpt, u64::MAX),
+        ledger.has_room(Route::ChatGpt, 2, u64::MAX),
         "the plan isn't charged"
     );
     assert_eq!(ledger.spent(), 307_525, "a refused start costs nothing");
@@ -416,4 +456,100 @@ async fn a_key_question_that_could_pass_a_dollar_isnt_asked_and_chatgpt_carries_
         "nothing reached the key"
     );
     assert_eq!(chatgpt.0.lock().expect("peer").requests.len(), 4);
+}
+
+/// The sixteen calls of the second run: a question asked with the file's tool alone, beside one
+/// asked with both, on a count file that already holds the first run's forty-eight starts.
+#[tokio::test]
+async fn a_pick_that_names_its_tool_is_asked_with_that_tool_alone() {
+    let dir = scratch::dir("draw-decide-one-tool");
+    let path = dir.join("starts.ledger");
+    let before = format!(
+        "{}{}{}",
+        super::GRANT,
+        "chatgpt\n".repeat(24),
+        "anthropic-key 900000\ncost 75149\n".repeat(24)
+    );
+    std::fs::write(&path, before).expect("the first run's count");
+    let ledger = Ledger::open(&path, &grant(), 16, PER_ACCOUNT).expect("as the last run left it");
+    let right = |route, name: &str| {
+        let (_, text, draw) = RIGHT
+            .into_iter()
+            .find(|(known, ..)| *known == name)
+            .expect("a right answer");
+        answered(route, text, draw)
+    };
+    let luna = Route::ChatGpt;
+    let chatgpt: VecDeque<_> = [("dark-mode", 3), ("water-cycle", 3), ("total-short", 6)]
+        .into_iter()
+        .flat_map(|(name, times)| (0..times).map(move |_| right(luna, name)))
+        .collect();
+    let key: VecDeque<_> = ["dark-mode", "dark-mode", "water-cycle", "water-cycle"]
+        .map(|name| right(Route::AnthropicKey, name))
+        .into();
+    let (chatgpt, key) = (peer(chatgpt), peer(key));
+    let mut session = session(ledger, chatgpt.clone(), key.clone());
+    let offers = offers(EACH).expect("a tool for each account");
+    let only = [
+        ["chatgpt/dark-mode/file"; 3],
+        ["chatgpt/water-cycle/file"; 3],
+        ["chatgpt/total-short"; 3],
+    ]
+    .concat()
+    .into_iter()
+    .chain(["anthropic-key/dark-mode/file"; 2])
+    .chain(["anthropic-key/water-cycle/file"; 2])
+    .collect::<Vec<_>>()
+    .join(",");
+    let picks = picks(Some(&only), &CASES).expect("known picks");
+    let pairs = prepare(&offers, &picks).expect("every body builds");
+    let mut planned = Vec::new();
+    dry(&offers, &pairs, None, "one", &mut planned).expect("memory takes every line");
+    assert!(planned.starts_with(b"summary planned=16 result=dry\n"));
+    let (code, lines, _) = run(&mut session, &pairs).await;
+    assert_eq!(code, 0);
+    assert_eq!(lines.len(), 16 + 4 + 1, "{lines:#?}");
+    assert!(
+        lines[..16]
+            .iter()
+            .all(|line| line.ends_with(" result=pass"))
+    );
+    let tools = |account: &str| -> Vec<_> {
+        let of = lines[..16].iter().filter(|line| line.contains(account));
+        of.map(|line| line.contains(" tool=file ")).collect()
+    };
+    // Thirty starts came before the total, fifteen pairs' worth, so its first pair starts with
+    // the file's tool and the order alternates from there.
+    let both = [true, false, false, true, true, false];
+    assert_eq!(tools(" account=chatgpt "), [[true; 6], both].concat());
+    assert_eq!(tools(" account=anthropic-key "), [true; 4]);
+    for (sent, file, built_in, count) in [
+        (chatgpt, "Draws. Long.", "Draw a small 2D visual when", 12),
+        (key, "Draws. Short.", "Call draw in this answer for", 4),
+    ] {
+        let requests = &sent.0.lock().expect("peer").requests;
+        assert_eq!(requests.len(), count);
+        let carried = requests.iter().map(|request| {
+            let request = String::from_utf8_lossy(request);
+            assert_ne!(request.contains(file), request.contains(built_in));
+            request.contains(file)
+        });
+        let said = if count == 4 {
+            tools(" account=anthropic-key ")
+        } else {
+            tools(" account=chatgpt ")
+        };
+        assert_eq!(
+            carried.collect::<Vec<_>>(),
+            said,
+            "each line names the tool it carried"
+        );
+    }
+    // The key had cost 24 times 0.0075149 USD; four answers at 0.0007525 each are added.
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "summary approval chatgpt=36/36 anthropic-key=28/36 total=64/72 key-usd=0.1833676/1.0000000"
+        )
+    );
 }

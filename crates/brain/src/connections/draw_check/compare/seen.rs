@@ -165,6 +165,14 @@ impl Stage {
                         _ => None,
                     })
                     .collect(),
+                labels: step
+                    .put
+                    .iter()
+                    .filter_map(|op| match op {
+                        Op::Callout(callout) => Some(callout.text.as_str().to_owned()),
+                        _ => None,
+                    })
+                    .collect(),
             })
             .collect()
     }
@@ -215,12 +223,13 @@ impl Stage {
     }
 }
 
-/// A step that put something: where, what it said and the boxes its highlights mark, in the
-/// picture's pixels on the screen.
+/// A step that put something: where, what it said, the boxes its highlights mark, in the
+/// picture's pixels on the screen, and its callouts' text.
 pub(super) struct Put {
     pub(super) screen: bool,
     pub(super) say: String,
     pub(super) marks: Vec<[f32; 4]>,
+    pub(super) labels: Vec<String>,
 }
 
 /// One scene laid out and at rest, as the shell would paint it with the brain's text widths.

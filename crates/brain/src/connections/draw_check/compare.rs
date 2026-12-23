@@ -1,4 +1,4 @@
-//! `kumochid --draw-check compare [decide] <tool file> <budget> [<account>/<case>,...]`, behind
+//! `kumochid --draw-check compare [decide] <tool file> <budget> [<account>/<case>[/<tool>],...]`, behind
 //! `cargo xtask live draw compare` and `draw decide`: the built-in `draw` tool beside one read from
 //! a file, on the eight questions in [`cases`] or the twelve in [`decide`], through the user's own
 //! `ChatGPT` connection and Anthropic key.
@@ -123,7 +123,8 @@ impl Route {
     }
 }
 
-type Pick = (Route, &'static Case);
+/// A question on an account, and the one tool to ask it with when not both.
+type Pick = (Route, &'static Case, Option<usize>);
 
 /// A list of questions and the approval it runs under, counted in a file of its own.
 struct Set {
@@ -173,22 +174,28 @@ impl Ask {
 }
 
 /// The questions to ask and where: every one on both accounts, or the `account/case` pairs
-/// named, in order, where a pair named twice is asked twice.
+/// named, in order, where a pair named twice is asked twice. A pair that ends in `/built-in` or
+/// `/file` is asked with that tool only.
 fn picks(only: Option<&str>, cases: &'static [Case]) -> Option<Vec<Pick>> {
     let Some(only) = only else {
         return Some(
             cases
                 .iter()
-                .flat_map(|case| Route::ALL.map(|route| (route, case)))
+                .flat_map(|case| Route::ALL.map(|route| (route, case, None)))
                 .collect(),
         );
     };
     only.split(',')
         .map(|pick| {
             let (route, case) = pick.split_once('/')?;
+            let (case, only) = match case.split_once('/') {
+                Some((case, tool)) => (case, Some(ARMS.iter().position(|arm| *arm == tool)?)),
+                None => (case, None),
+            };
             Some((
                 Route::ALL.into_iter().find(|known| known.name() == route)?,
                 cases.iter().find(|known| known.name == case)?,
+                only,
             ))
         })
         .collect()
@@ -280,9 +287,21 @@ struct Pair {
     case: &'static Case,
     route: Route,
     bodies: [Body; ARMS.len()],
+    /// The one tool to ask with, when not both.
+    only: Option<usize>,
 }
 
 impl Pair {
+    /// Whether this tool is asked.
+    fn asks(&self, arm: usize) -> bool {
+        self.only.is_none_or(|only| only == arm)
+    }
+
+    /// How many requests this is.
+    fn starts(&self) -> u32 {
+        if self.only.is_some() { 1 } else { 2 }
+    }
+
     fn label(&self, arm: usize) -> String {
         format!(
             "case={} account={} tool={}",
@@ -307,13 +326,14 @@ fn offers(file: &str) -> Option<Offers> {
 fn prepare(offers: &Offers, picks: &[Pick]) -> Option<Vec<Pair>> {
     picks
         .iter()
-        .map(|&(route, case)| {
+        .map(|&(route, case, only)| {
             let tools = &offers[route.index()];
             let body = |tool: &ToolSchema| encode(&request(case, route, tool.clone())?, route);
             Some(Pair {
                 case,
                 route,
                 bodies: [body(&tools[0])?, body(&tools[1])?],
+                only,
             })
         })
         .collect()
@@ -675,10 +695,14 @@ impl<C: Connect, A: AnthropicConnect> Session<C, A> {
         for pair in pairs {
             let tally = &mut tally[pair.route.index()];
             let first = usize::from(!self.ledger.pairs(pair.route).is_multiple_of(2));
-            let worst = pair.bodies.iter().map(Body::worst).sum();
-            let room = self.ledger.has_pair(pair.route, worst);
+            let asked = (0..ARMS.len()).filter(|arm| pair.asks(*arm));
+            let worst = asked.map(|arm| pair.bodies[arm].worst()).sum();
+            let room = self.ledger.has_room(pair.route, pair.starts(), worst);
             let mut finished = [None; ARMS.len()];
             for arm in [first, 1 - first] {
+                if !pair.asks(arm) {
+                    continue;
+                }
                 let label = pair.label(arm);
                 let start = Instant::now();
                 let (answer, end) = if exit == 0 && room {
@@ -1002,7 +1026,7 @@ fn dry(
     writeln!(
         out,
         "summary planned={} result=dry",
-        pairs.len() * ARMS.len()
+        pairs.iter().map(Pair::starts).sum::<u32>()
     )?;
     for (route, tools) in Route::ALL.into_iter().zip(offers) {
         let [built_in, file] = tools

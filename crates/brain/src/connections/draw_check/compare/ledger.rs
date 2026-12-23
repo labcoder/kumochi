@@ -139,13 +139,13 @@ impl Ledger {
         Ok(ledger)
     }
 
-    /// Whether both tools can still be asked one question on `route`, whose two calls can cost
-    /// `worst` at most. The first key question that could pass [`KEY_LIMIT`] ends the key's half
-    /// of the run, so a cheaper one after it isn't asked either.
-    pub(super) fn has_pair(&mut self, route: Route, worst: u64) -> bool {
+    /// Whether one question can still be asked on `route` with every tool it names: `starts`
+    /// calls that can cost `worst` at most. The first key question that could pass [`KEY_LIMIT`]
+    /// ends the key's half of the run, so a cheaper one after it isn't asked either.
+    pub(super) fn has_room(&mut self, route: Route, starts: u32, worst: u64) -> bool {
         self.over |= !self.affords(route, worst);
         let paid = route != Route::AnthropicKey || !self.over;
-        paid && self.left >= 2 && self.started[route.index()] + 2 <= self.per_account
+        paid && self.left >= starts && self.started[route.index()] + starts <= self.per_account
     }
 
     /// What the key's starts have cost so far, in ten-millionths of a dollar.
