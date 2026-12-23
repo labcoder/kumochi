@@ -68,11 +68,11 @@ const ARGUMENTS: usize = 64 * 1024;
 const INSTRUCTIONS: &str = "You are Kumo, a desktop assistant. Answer the user's question about \
                             their screen, and use the draw tool to point at what they ask about.";
 /// The draw prompt with the marking paragraph pull request 4 adds to it, both unchanged.
-const DESCRIPTION: &str = concat!(
+const DESCRIPTION: &str = crate::dispatch::sent(concat!(
     include_str!("../../prompts/draw.md"),
     "\n\n",
     include_str!("marks_check/marking.md")
-);
+));
 const DRAWN: &str = "Drawn.";
 const FOLLOW_UP: &str = "Thanks. Which one did you mark first?";
 /// Which of a layout's ten things each version names.

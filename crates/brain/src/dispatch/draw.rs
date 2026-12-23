@@ -2,10 +2,12 @@
 
 use std::fmt;
 
+use kumochi_protocol::message::{ConnectionKind, ModelChoice};
 use kumochi_scene::{DrawRecord, StepError, TokenError, Tokenizer, parse_draw_input};
 use sha2::{Digest as _, Sha256};
 
 use super::{Caller, DrawAction, Ledger, LedgerKey, Prepared, Step, Tool};
+use crate::context::ToolSchema;
 use crate::drawing::CallError;
 use crate::engines::ToolName;
 
@@ -38,7 +40,38 @@ pub(super) const DRAW: Tool = Tool {
     prepare: |args| Ok(Prepared::Draw(validate(args))),
 };
 
-const DESCRIPTION: &str = include_str!("../../prompts/draw.md");
+const DESCRIPTION: &str = sent(include_str!("../../prompts/draw.md"));
+const SHORT: &str = sent(include_str!("../../prompts/draw-short.md"));
+const SHORT_SCHEMA: &str = include_str!("../../prompts/draw-short.json");
+
+/// A draw prompt without its first line, a note to whoever edits it.
+pub(crate) const fn sent(prompt: &str) -> &str {
+    let mut end = 0;
+    while prompt.as_bytes()[end] != b'\n' {
+        end += 1;
+    }
+    prompt.split_at(end + 1).1
+}
+
+/// Swaps in the smaller `draw` for the one model it was tested with. The match is exact, so a
+/// later Sonnet keeps the full one until it is tested too.
+pub(crate) fn fit_draw(
+    mut tools: Vec<ToolSchema>,
+    choice: Option<&ModelChoice>,
+) -> Vec<ToolSchema> {
+    let tested = choice.is_some_and(|choice| {
+        choice.connection == ConnectionKind::AnthropicKey
+            && choice.model.as_str() == "claude-sonnet-5-6"
+    });
+    if let Some(draw) = tools
+        .iter_mut()
+        .find(|tool| tested && tool.name == DRAW.wire)
+    {
+        draw.description = SHORT;
+        draw.parameters = serde_json::from_str(SHORT_SCHEMA).expect("the schema file is JSON");
+    }
+    tools
+}
 
 pub(super) fn complete(
     ledger: &mut Ledger,
@@ -356,11 +389,66 @@ mod tests {
             mcp,
             draw(super::super::model_schemas(crate::context::Origin::Kumo))
         );
-        assert_eq!(mcp.0, include_str!("../../prompts/draw.md"));
+        assert_eq!(mcp.0, sent(include_str!("../../prompts/draw.md")));
         assert_eq!(
             mcp.1["$defs"]["Surface"],
             json!({"type": "string", "enum": ["overlay", "screen"]})
         );
+    }
+
+    /// Every field in `schema` by its path, and every fixed choice as `path=choice`.
+    fn fields(
+        schema: &serde_json::Value,
+        node: &serde_json::Value,
+        path: &str,
+        found: &mut std::collections::BTreeSet<String>,
+    ) {
+        if let Some(name) = node["$ref"].as_str() {
+            let name = name.trim_start_matches("#/$defs/");
+            fields(schema, &schema["$defs"][name], path, found);
+        }
+        for (name, field) in node["properties"].as_object().into_iter().flatten() {
+            let path = format!("{path}/{name}");
+            fields(schema, field, &path, found);
+            found.insert(path);
+        }
+        let choices = node["enum"].as_array().into_iter().flatten();
+        for choice in choices.chain(node.get("const")) {
+            found.insert(format!("{path}={choice}"));
+        }
+        for forms in ["anyOf", "oneOf", "prefixItems"] {
+            for form in node[forms].as_array().into_iter().flatten() {
+                fields(schema, form, path, found);
+            }
+        }
+        if node["items"].is_object() {
+            fields(schema, &node["items"], path, found);
+        }
+    }
+
+    #[test]
+    fn the_smaller_draw_offers_every_field_and_choice_of_the_full_one() {
+        let all = |schema: serde_json::Value| {
+            let mut found = std::collections::BTreeSet::new();
+            fields(&schema, &schema, "", &mut found);
+            found
+        };
+        let full = all(parameters());
+        let short = all(serde_json::from_str(SHORT_SCHEMA).expect("JSON"));
+        assert!(full.contains("/records/step/put/node/shape=\"cylinder\""));
+        assert_eq!(short.difference(&full).next(), None, "not in the full draw");
+        let (_, palette) = SHORT.split_once("color and fill: ").expect("the palette");
+        let (palette, _) = palette.split_once(" or #rrggbb").expect("its end");
+        for missing in full.difference(&short) {
+            let in_words = missing.split_once('=').is_some_and(|(field, color)| {
+                let color = color.trim_matches('"');
+                ["color", "fill", "keys"]
+                    .iter()
+                    .any(|name| field.ends_with(name))
+                    && (color == "grey" || palette.split(' ').any(|name| name == color))
+            });
+            assert!(in_words, "the smaller draw lacks {missing}");
+        }
     }
 
     #[test]
