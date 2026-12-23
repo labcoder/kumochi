@@ -5041,6 +5041,35 @@ mod tests {
         assert_eq!(input.shown_stamp.get(), 2);
     }
 
+    /// A composition that ends as the next begins over a selection says no range: the text
+    /// reported then lacks the words the new one took, so where the first began no longer says
+    /// what it replaced. Mutation: say the range the first composition began on.
+    #[test]
+    fn a_draft_composition_that_ends_as_the_next_begins_says_no_range() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "abc", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 1, 1);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "XY");
+        process(&surface, &view, &input);
+        input.with_editor(Editor::end_composition);
+        input.send(EM_SETSEL, 4, 5);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "Z");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("aXYb", 1, 1)]);
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("aXYbZ", 2, 1)]);
+    }
+
     /// A letter typed and undone before the field looks leaves the text as it was: the field
     /// reports nothing, where the letter's range alone would say the words were typed over.
     /// Mutation: keep what an edit message replaced though another change followed it.

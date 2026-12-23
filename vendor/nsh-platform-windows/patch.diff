@@ -10551,7 +10551,7 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..6c7cd90 100644
+index d0da5e7..bf6bff5 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -12569,7 +12569,7 @@ index d0da5e7..6c7cd90 100644
                      },
                  ),
                  (
-@@ -3873,6 +4830,460 @@ mod tests {
+@@ -3873,6 +4830,489 @@ mod tests {
          assert_eq!(input.count.get(), 2);
      }
  
@@ -12782,6 +12782,35 @@ index d0da5e7..6c7cd90 100644
 +        assert_eq!(input.count.get(), 0);
 +        assert_eq!(input.text(), "new", "the held value is shown");
 +        assert_eq!(input.shown_stamp.get(), 2);
++    }
++
++    /// A composition that ends as the next begins over a selection says no range: the text
++    /// reported then lacks the words the new one took, so where the first began no longer says
++    /// what it replaced. Mutation: say the range the first composition began on.
++    #[test]
++    fn a_draft_composition_that_ends_as_the_next_begins_says_no_range() {
++        let surface = Surface::new(Default::default());
++        surface.record_events();
++        let view = NshView::new(7, nsh_core::ViewKind::Input);
++        create(&surface, &view);
++        let input = input_of(&view).expect("input");
++        assert!(!value(&view, "abc", 0, 1));
++        edits(&surface);
++
++        input.send(EM_SETSEL, 1, 1);
++        input.with_editor(Editor::take_notes);
++        input.with_editor(Editor::start_composition);
++        replace_selection(&input, "XY");
++        process(&surface, &view, &input);
++        input.with_editor(Editor::end_composition);
++        input.send(EM_SETSEL, 4, 5);
++        input.with_editor(Editor::start_composition);
++        replace_selection(&input, "Z");
++        process(&surface, &view, &input);
++        assert_eq!(edits(&surface), [unsaid("aXYb", 1, 1)]);
++        input.with_editor(Editor::end_composition);
++        process(&surface, &view, &input);
++        assert_eq!(edits(&surface), [unsaid("aXYbZ", 2, 1)]);
 +    }
 +
 +    /// A letter typed and undone before the field looks leaves the text as it was: the field
@@ -13030,7 +13059,7 @@ index d0da5e7..6c7cd90 100644
      #[test]
      fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
          let surface = Surface::new(Default::default());
-@@ -3906,7 +5317,7 @@ mod tests {
+@@ -3906,7 +5346,7 @@ mod tests {
              ..Default::default()
          };
          config(&surface, &view, &cfg);
@@ -13039,7 +13068,7 @@ index d0da5e7..6c7cd90 100644
          // Stamp surrounding runs with a different sentinel LCID so we can prove
          // coalesced and ended-unseen commits retarget only the committed spans.
          input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
-@@ -3945,6 +5356,8 @@ mod tests {
+@@ -3945,6 +5385,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你b".into(),
                          count: 1,
@@ -13048,7 +13077,7 @@ index d0da5e7..6c7cd90 100644
                      },
                  ),
                  (
-@@ -3977,6 +5390,8 @@ mod tests {
+@@ -3977,6 +5419,8 @@ mod tests {
                      EventPayload::Text {
                          text: "a你好b".into(),
                          count: 2,
@@ -13057,7 +13086,7 @@ index d0da5e7..6c7cd90 100644
                      },
                  ),
                  (
-@@ -4011,6 +5426,8 @@ mod tests {
+@@ -4011,6 +5455,8 @@ mod tests {
                  EventPayload::Text {
                      text: "a你好!b".into(),
                      count: 3,
@@ -13066,7 +13095,7 @@ index d0da5e7..6c7cd90 100644
                  },
              )]
          );
-@@ -4029,7 +5446,7 @@ mod tests {
+@@ -4029,7 +5475,7 @@ mod tests {
          input.with_editor(Editor::start_composition);
          replace_selection(&input, "n");
          process(&surface, &view, &input);
@@ -13075,7 +13104,7 @@ index d0da5e7..6c7cd90 100644
          assert_eq!(input.text(), "n");
  
          // Cancel the first composition and immediately start a second one in
-@@ -4124,7 +5541,7 @@ mod tests {
+@@ -4124,7 +5570,7 @@ mod tests {
      fn a_resized_field_wraps_its_lines_at_its_new_width() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
@@ -13084,7 +13113,7 @@ index d0da5e7..6c7cd90 100644
          let e = editor(&input);
          let inside = |input: &InputState| {
              let client = input.client();
-@@ -4172,7 +5589,7 @@ mod tests {
+@@ -4172,7 +5618,7 @@ mod tests {
          let pressed = |first: (f32, f32)| {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, 20.0, first);
@@ -13093,7 +13122,7 @@ index d0da5e7..6c7cd90 100644
              resize(&view, (300.0, 60.0));
              for kind in [PointerKind::Down, PointerKind::Up] {
                  let event = ItemPointer {
-@@ -4206,7 +5623,7 @@ mod tests {
+@@ -4206,7 +5652,7 @@ mod tests {
      fn end_goes_to_the_end_of_the_line_shown() {
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
@@ -13102,7 +13131,7 @@ index d0da5e7..6c7cd90 100644
          resize(&view, (300.0, 60.0));
          focus_editor(&input);
          input.send(EM_SETSEL, 0, 0);
-@@ -4244,7 +5661,7 @@ mod tests {
+@@ -4244,7 +5690,7 @@ mod tests {
              let surface = Surface::new(Default::default());
              let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
              let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
@@ -13111,7 +13140,7 @@ index d0da5e7..6c7cd90 100644
              let mut text = AttributedText::default();
              text.push(
                  &lines,
-@@ -4286,7 +5703,7 @@ mod tests {
+@@ -4286,7 +5732,7 @@ mod tests {
          };
          let surface = Surface::new(Default::default());
          let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
@@ -13120,7 +13149,7 @@ index d0da5e7..6c7cd90 100644
          assert_eq!((input.client().left, input.client().top), (20, 30));
          // A composer laid out 50 points higher (the list above it shrank).
          view.state_mut().frame.origin.y = Points(-20.0);
-@@ -4422,6 +5839,20 @@ mod tests {
+@@ -4422,6 +5868,20 @@ mod tests {
      /// the same D2D / GDI rendering path as [`InputState::record`], and returns
      /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
      fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
@@ -13141,7 +13170,7 @@ index d0da5e7..6c7cd90 100644
          use windows::Win32::Graphics::{
              Direct2D::{
                  Common::{
-@@ -4539,26 +5970,16 @@ mod tests {
+@@ -4539,26 +5999,16 @@ mod tests {
              )
              .expect("CopyFromBitmap");
              let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
@@ -13171,7 +13200,7 @@ index d0da5e7..6c7cd90 100644
          }
      }
  
-@@ -4584,7 +6005,7 @@ mod tests {
+@@ -4584,7 +6034,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
          );
@@ -13180,7 +13209,7 @@ index d0da5e7..6c7cd90 100644
          (view, input, cfg)
      }
  
-@@ -4615,6 +6036,69 @@ mod tests {
+@@ -4615,6 +6065,69 @@ mod tests {
          assert!(!acetate_off(&input));
      }
  
@@ -13250,7 +13279,7 @@ index d0da5e7..6c7cd90 100644
      #[test]
      fn families() {
          assert_eq!(family(Some("ui-monospace")), "Consolas");
-@@ -4691,6 +6175,9 @@ mod tests {
+@@ -4691,6 +6204,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -13260,7 +13289,7 @@ index d0da5e7..6c7cd90 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -4884,6 +6371,8 @@ mod tests {
+@@ -4884,6 +6400,8 @@ mod tests {
                  id: 30,
                  text: "a".into(),
                  count: 0,
@@ -13269,7 +13298,7 @@ index d0da5e7..6c7cd90 100644
              },
          ]);
          let view = surface.mounter.borrow().views.get(30).unwrap();
-@@ -4897,6 +6386,8 @@ mod tests {
+@@ -4897,6 +6415,8 @@ mod tests {
                  id: 30,
                  text: "A".into(),
                  count: 0,
@@ -13278,7 +13307,7 @@ index d0da5e7..6c7cd90 100644
              },
              MountItem::Command {
                  id: 30,
-@@ -4985,7 +6476,7 @@ mod tests {
+@@ -4985,7 +6505,7 @@ mod tests {
          input.follow(&view);
  
          // Editing the text marks RichEdit dirty and re-records once.
@@ -13287,7 +13316,7 @@ index d0da5e7..6c7cd90 100644
          draw_once();
          assert_eq!(input.record_count.get(), after_focus + 1);
  
-@@ -5239,6 +6730,10 @@ mod tests {
+@@ -5239,6 +6759,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -13298,7 +13327,7 @@ index d0da5e7..6c7cd90 100644
          let surface = Surface::new(Default::default());
          surface.resized((400, 200), 1.0);
          let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
-@@ -5446,6 +6941,8 @@ mod tests {
+@@ -5446,6 +6970,8 @@ mod tests {
                  EventPayload::Text {
                      text: "a你b".into(),
                      count: 1,
@@ -13307,7 +13336,7 @@ index d0da5e7..6c7cd90 100644
                  },
              )]
          );
-@@ -5713,7 +7210,7 @@ mod tests {
+@@ -5713,7 +7239,7 @@ mod tests {
              &view,
              Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
          );
@@ -13316,7 +13345,7 @@ index d0da5e7..6c7cd90 100644
          focus(&view);
          set_selection(&view, 5, 5);
  
-@@ -5814,7 +7311,7 @@ mod tests {
+@@ -5814,7 +7340,7 @@ mod tests {
          // cannot identify the edited span: only the actual inserted run must get
          // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
          // single-step undo remains intact.
