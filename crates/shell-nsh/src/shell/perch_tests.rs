@@ -6,26 +6,37 @@ use kumochi_shell_core::presence::perch::target_fixtures::{HOST, OTHER, facts};
 use super::*;
 
 /// On `facts(HOST, 0)`'s title bar, and over nothing.
-const BAR: [i32; 2] = [300, 210];
+pub(in crate::platform::shell) const BAR: [i32; 2] = [300, 210];
 const AWAY: [i32; 2] = [1500, 900];
 
+/// What was done to his own window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::platform::shell) enum Own {
+    Place([i32; 4]),
+    Stand(Option<HostId>),
+    Hide,
+}
+
 #[derive(Default)]
-struct System {
+pub(in crate::platform::shell) struct System {
     /// The window under every point its title bar holds, front first.
-    windows: RefCell<Vec<HostFacts>>,
-    reading: Cell<Option<Reading>>,
-    watches: Cell<usize>,
+    pub(in crate::platform::shell) windows: RefCell<Vec<HostFacts>>,
+    pub(in crate::platform::shell) reading: Cell<Option<Reading>>,
+    pub(in crate::platform::shell) watches: Cell<usize>,
     most: Cell<usize>,
     refuses: Cell<bool>,
     /// Told the next time a point is read, as a watch can be inside a native call.
     inside: RefCell<Vec<(WatchGen, HostChange)>>,
-    notices: Notices,
+    pub(in crate::platform::shell) notices: Notices,
+    pub(in crate::platform::shell) own: RefCell<Vec<Own>>,
+    /// The system won't put his window anywhere.
+    pub(in crate::platform::shell) stuck: Cell<bool>,
 }
 
 #[derive(Clone, Default)]
-struct Fake(Rc<System>);
+pub(in crate::platform::shell) struct Fake(pub(in crate::platform::shell) Rc<System>);
 
-struct Watched(Rc<System>);
+pub(in crate::platform::shell) struct Watched(Rc<System>);
 
 impl Drop for Watched {
     fn drop(&mut self) {
@@ -57,6 +68,19 @@ impl Hosts for Fake {
         self.0.watches.set(self.0.watches.get() + 1);
         self.0.most.set(self.0.most.get().max(self.0.watches.get()));
         Some(Watched(Rc::clone(&self.0)))
+    }
+
+    fn place(&self, frame: [i32; 4], _: f32) {
+        self.0.own.borrow_mut().push(Own::Place(frame));
+    }
+
+    fn stand(&self, host: Option<HostId>) -> bool {
+        self.0.own.borrow_mut().push(Own::Stand(host));
+        !self.0.stuck.get()
+    }
+
+    fn hide(&self) {
+        self.0.own.borrow_mut().push(Own::Hide);
     }
 }
 

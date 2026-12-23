@@ -24,7 +24,7 @@ thread_local! {
 
 /// Where `place` draws his floor's centre on the desktop, in a window at `frame`.
 fn floor(place: Place, frame: [i32; 4], scale: f64) -> [f64; 2] {
-    [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.k[i]) * scale)
+    [0, 1].map(|i| f64::from(frame[i]) + f64::from(place.frame[i] + place.k[i]) * scale)
 }
 
 /// Mutations: round the window at home; size it for the hand alone; keep his width in pixels.
@@ -43,7 +43,7 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
             "{scale}: {frame:?}"
         );
         let perch = super::super::tests::place(g, None, 1.0, 0.0).expect("the peek holds him");
-        let drawn = sheet.place(home, perch, wide);
+        let drawn = sheet.place(home, perch.k[3], wide);
         let at = floor(drawn, frame, wide);
         assert!(
             (at[0] - home.floor[0])
@@ -63,7 +63,7 @@ fn his_window_holds_him_at_every_scale_and_lands_him_on_the_peek_s_own_pixels() 
         };
         let away = sheet.frame(held);
         assert_eq!(away[2..], frame[2..], "it moves and never resizes");
-        let drawn = sheet.place(held, perch, wide);
+        let drawn = sheet.place(held, perch.k[3], wide);
         let at = floor(drawn, away, wide);
         assert!(
             (at[0] - held.floor[0])

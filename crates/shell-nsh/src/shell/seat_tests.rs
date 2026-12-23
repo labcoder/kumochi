@@ -1,0 +1,188 @@
+use std::rc::Rc;
+
+use kumochi_shell_core::platform::host::HostChange;
+use kumochi_shell_core::presence::perch::target_fixtures::{HOST, facts};
+
+use super::super::perch::tests::{BAR, Fake, Own, System as Windows};
+use super::*;
+
+/// What the pump hears, for comparing.
+#[derive(Debug, PartialEq)]
+enum Told {
+    Pull(PullInput),
+    Offer(Option<WatchGen>),
+    Seat(Option<Perched>),
+}
+
+struct Rig {
+    windows: Rc<Windows>,
+    desk: Desk<Fake>,
+    now: Instant,
+}
+
+fn sheet() -> Sheet {
+    let home = Body {
+        floor: [720.0, 70.0],
+        width: 64.0,
+    };
+    Sheet::new(home, 1.0)
+}
+
+fn body(x: f64) -> Body {
+    Body {
+        floor: [x, 200.0],
+        width: 32.0,
+    }
+}
+
+impl Rig {
+    fn new() -> Self {
+        let windows = Rc::new(Windows::default());
+        windows.windows.replace(vec![facts(HOST, 0)]);
+        windows.reading.set(Some(Reading::Seen(facts(HOST, 0))));
+        let desk = Desk::new(Fake(Rc::clone(&windows)), windows.notices.clone());
+        Self {
+            windows,
+            desk,
+            now: now(),
+        }
+    }
+
+    fn ask(&mut self, ask: Ask) -> Vec<Told> {
+        said(self.desk.answer(ask, self.now))
+    }
+
+    fn pose(&mut self, body: Body, seat: Option<u64>) -> Vec<Own> {
+        self.ask(Ask::Pose(Pose {
+            sheet: sheet(),
+            scale: 1.0,
+            body,
+            seat,
+        }));
+        self.windows.own.take()
+    }
+
+    /// Carries him over `HOST` in the pull 7, with its label on screen, and lets go.
+    fn let_go(&mut self) -> (WatchGen, Vec<Told>) {
+        assert_eq!(self.pose(body(300.0), None).len(), 1, "in the hand");
+        let told = self.ask(Ask::Step(7, PullInput::Move(BAR)));
+        let [Told::Pull(PullInput::Move(BAR)), Told::Offer(Some(watch))] = told[..] else {
+            panic!("the move, then its offer: {told:?}");
+        };
+        self.ask(Ask::Shown(7, watch));
+        (watch, self.ask(Ask::Step(7, PullInput::Up(BAR))))
+    }
+
+    /// Seats him on `HOST`.
+    fn seated(&mut self) -> (WatchGen, Perched) {
+        let (watch, told) = self.let_go();
+        let [Told::Pull(PullInput::Landed(seat))] = told[..] else {
+            panic!("he landed: {told:?}");
+        };
+        assert_eq!(seat.body, body(500.0));
+        assert_eq!(self.windows.own.take(), [Own::Stand(Some(HOST))]);
+        (watch, seat)
+    }
+
+    /// His host changes and reads as `reading`: what the pump hears.
+    fn changed(&mut self, watch: WatchGen, reading: Option<Reading>) -> Vec<Told> {
+        self.windows.reading.set(reading);
+        self.windows.notices.tell(watch, HostChange::Moved);
+        said(self.desk.look(self.now))
+    }
+}
+
+fn said(told: [Option<NativeEvent>; 2]) -> Vec<Told> {
+    let told = told.into_iter().flatten().map(|event| match event {
+        NativeEvent::Pull(7, input) => Told::Pull(input),
+        NativeEvent::KumoOffer(7, offer) => Told::Offer(offer.map(|offer| offer.watch)),
+        NativeEvent::Perched(seat) => Told::Seat(seat),
+        _ => panic!("only the pull and the seat are told"),
+    });
+    told.collect()
+}
+
+/// Mutations: tell the release beside the landing; keep a seat his window can't stand on.
+#[test]
+fn a_release_is_told_once_as_a_landing_only_where_his_window_can_stand() {
+    Rig::new().seated();
+
+    let mut rig = Rig::new();
+    rig.windows.stuck.set(true);
+    let (_, told) = rig.let_go();
+    assert_eq!(told, [Told::Pull(PullInput::Up(BAR))], "home");
+    assert_eq!(rig.windows.watches.get(), 0);
+}
+
+/// Mutations: leave his window to the pump; skip the stacking; follow a pose worked out before the
+/// host moved, even back to the same place.
+#[test]
+fn his_window_goes_with_his_host_and_no_late_pose_takes_it_back() {
+    let mut rig = Rig::new();
+    let (watch, first) = rig.seated();
+    assert_eq!(rig.pose(body(400.0), None), [], "from before he landed");
+    let settling = sheet().frame(body(480.0));
+    let pose = rig.pose(body(480.0), Some(first.revision));
+    assert_eq!(pose, [Own::Place(settling)]);
+
+    let mut last = first.revision;
+    for (shift, x) in [(50, 550.0), (0, 500.0)] {
+        let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, shift))));
+        let [Told::Seat(Some(seat))] = told[..] else {
+            panic!("the pump hears where he is: {told:?}");
+        };
+        assert_eq!(seat.body, body(x));
+        assert!(seat.revision > last);
+        let moved = [Own::Place(sheet().frame(body(x))), Own::Stand(Some(HOST))];
+        assert_eq!(rig.windows.own.take(), moved);
+        assert_eq!(rig.pose(body(480.0), Some(last)), [], "a late one");
+        last = seat.revision;
+    }
+
+    assert_eq!(rig.changed(watch, Some(Reading::Seen(facts(HOST, 0)))), []);
+    assert_eq!(rig.windows.own.take(), [Own::Stand(Some(HOST))], "raised");
+}
+
+/// Mutations: show him over whatever covers his host; leave him hidden, or low among other
+/// windows, on the way home.
+#[test]
+fn he_hides_with_his_host_and_flies_home_above_everything() {
+    let mut rig = Rig::new();
+    let (watch, seat) = rig.seated();
+    assert_eq!(rig.changed(watch, Some(Reading::Covered)), []);
+    assert_eq!(rig.windows.own.take(), [Own::Hide]);
+    assert_eq!(rig.pose(body(500.0), Some(seat.revision)), []);
+    let told = rig.changed(watch, Some(Reading::Seen(facts(HOST, 0))));
+    assert!(matches!(told[..], [Told::Seat(Some(_))]), "{told:?}");
+    let shown = Own::Place(sheet().frame(body(500.0)));
+    assert_eq!(rig.windows.own.take(), [shown, Own::Stand(Some(HOST))]);
+
+    rig.changed(watch, Some(Reading::Covered));
+    rig.windows.own.take();
+    assert_eq!(rig.changed(watch, None), [Told::Seat(None)]);
+    let flying = Own::Place(sheet().frame(body(480.0)));
+    assert_eq!(rig.pose(body(480.0), None), [Own::Stand(None), flying]);
+    assert_eq!(rig.pose(body(480.0), None), [flying], "raised once");
+}
+
+/// Mutations: keep him on a host he can't be put above; send him home for the peek he left open;
+/// keep him when the dock opens.
+#[test]
+fn a_refused_place_and_an_opening_dock_send_him_home() {
+    let mut rig = Rig::new();
+    let (watch, _) = rig.seated();
+    rig.windows.stuck.set(true);
+    let raised = Some(Reading::Seen(facts(HOST, 0)));
+    assert_eq!(rig.changed(watch, raised), [Told::Seat(None)]);
+    assert_eq!(rig.windows.watches.get(), 0);
+
+    for opened in [[true, false], [false, true]] {
+        let mut rig = Rig::new();
+        assert_eq!(rig.ask(Ask::Dock([true, false])), []);
+        rig.seated();
+        assert_eq!(rig.ask(Ask::Dock([true, false])), [], "still open");
+        assert_eq!(rig.ask(Ask::Dock([false; 2])), []);
+        assert_eq!(rig.ask(Ask::Dock(opened)), [Told::Seat(None)]);
+        assert_eq!(rig.windows.watches.get(), 0);
+    }
+}

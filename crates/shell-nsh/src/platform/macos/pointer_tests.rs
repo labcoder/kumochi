@@ -1233,7 +1233,7 @@ fn pressed_kumo() -> (u64, async_channel::Receiver<NativeEvent>) {
 /// Opens the peek afresh and presses Kumo on it.
 fn press_kumo(heard: &async_channel::Receiver<NativeEvent>) -> u64 {
     let (g, regions) = with_kumo(placed(Visibility::Open).confirmed_after(None));
-    POINTER.with_borrow_mut(|pointer| {
+    with_pointer(|pointer| {
         pointer.set(Some(g), regions, Some(KUMO), AWAY);
     });
     hear(Contact::Down(KUMO));
@@ -1245,7 +1245,7 @@ fn press_kumo(heard: &async_channel::Receiver<NativeEvent>) -> u64 {
 }
 
 /// What the pump hears of the pull, of a leave, and of any Esc, in order.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Step {
     Pull(u64, PullInput),
     HoverLeft,
@@ -1350,7 +1350,7 @@ fn anything_that_takes_the_pointer_or_the_peek_ends_a_pull_once() {
         }),
         ("a new opening", &|| {
             let (g, regions) = with_kumo(placed(Visibility::Open).confirmed_after(None));
-            POINTER.with_borrow_mut(|pointer| pointer.set(Some(g), regions, Some(KUMO), AWAY));
+            with_pointer(|pointer| pointer.set(Some(g), regions, Some(KUMO), AWAY));
         }),
         ("a hidden dock", &|| drop(hide())),
         ("a link on its way out", &|| {
@@ -1375,7 +1375,7 @@ fn anything_that_takes_the_pointer_or_the_peek_ends_a_pull_once() {
                 grant_pull(stamp);
                 assert_eq!(steps(&heard), [Step::Pull(stamp, PullInput::Move(KUMO))]);
             }
-            POINTER.with_borrow_mut(|pointer| {
+            with_pointer(|pointer| {
                 let (g, regions) = (pointer.geometry, pointer.regions);
                 assert!(pointer.set(g, regions, Some(CLEAR), AWAY).is_none());
             });

@@ -10,7 +10,7 @@ use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::{Action, KUMO_SILHOUETTE as SILHOUETTE};
-use kumochi_shell_core::presence::kumo::{Body, Facts, Mood, Motion, Wake};
+use kumochi_shell_core::presence::kumo::{Facts, Mood, Motion, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::TransformKind;
@@ -29,7 +29,7 @@ use nsh_core::time::now;
 
 use super::away::{Picture, off_the_peek};
 use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
-use crate::platform::shell::pull::KumoPull;
+use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
@@ -167,6 +167,15 @@ pub(crate) fn on_peek(
         }
         Some(placement.get()?.at(reveal.kumo_travel()))
     });
+    // He outlives the peek he left, so what draws him does too.
+    let away = signal(false);
+    let told: Rc<dyn Fn(bool)> = Rc::new(move |is| {
+        if away.get_untracked() != is {
+            away.set(is);
+        }
+    });
+    pulls.watch_away(&told);
+    cleanup(move || drop(told));
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
     let program = move || {
@@ -215,7 +224,7 @@ pub(crate) fn on_peek(
         )
         .into_element(),
         when(
-            move || place.with(Option::is_some),
+            move || place.with(Option::is_some) || away.get(),
             move || {
                 mounted(
                     facts,
@@ -254,7 +263,10 @@ fn mounted(
     let compiles = program.is_some();
     let plain_only = signal(false);
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
-    let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
+    let lifted = signal(None::<Off>);
+    let fits = computed(move || {
+        lifted.with(Option::is_some) || place.with(|place| place.is_some_and(Place::drawn))
+    });
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
     let read = move || {
         let mut input = Input::new(
@@ -268,7 +280,6 @@ fn mounted(
         }
         input
     };
-    let lifted = signal(None);
     let (words, mood) = staged(
         read,
         start,
@@ -280,7 +291,7 @@ fn mounted(
     let perch = computed(move || {
         let place = place.get()?;
         Some(match (lifted.get(), geometry.get()) {
-            (Some(body), Some(geometry)) => place.lifted(body, geometry),
+            (Some(off), Some(geometry)) => place.lifted(off.body, geometry),
             _ => place,
         })
     });
@@ -335,7 +346,7 @@ fn staged(
     start: Instant,
     appearance: Signal<AppearanceSettings>,
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
-    pull: Option<(KumoPull, Signal<Option<Body>>)>,
+    pull: Option<(KumoPull, Signal<Option<Off>>)>,
 ) -> (Signal<Words>, Signal<Mood>) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
@@ -376,15 +387,15 @@ fn staged(
         } else {
             Motion::Reduced
         };
-        let (body, frames) = pulls.sample(now, motion);
+        let (off, frames) = pulls.sample(now, motion);
         let next = {
             let mut stage = stage.borrow_mut();
             stage.presenter.set_carried(frames);
             stage.step(input, now)
         };
         batch(|| {
-            if lifted.with_untracked(|shown| *shown != body) {
-                lifted.set(body);
+            if lifted.with_untracked(|shown| *shown != off) {
+                lifted.set(off);
             }
             show(next)
         })

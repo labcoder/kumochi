@@ -81,7 +81,7 @@ fn rollback_and_final_restore_failures_retain_debt_and_block_regrant() {
         }
         assert_eq!(
             fake.affinities(),
-            [0, EXCLUDED, EXCLUDED, 4, 8, 16, EXCLUDED, 64]
+            [0, EXCLUDED, EXCLUDED, 4, 8, 16, EXCLUDED, 64, 128]
         );
         fake.set_failure = None;
         assert_eq!(
@@ -154,13 +154,13 @@ fn destruction_and_recycled_numbers_never_transfer_a_prior_affinity() {
     let _key = acquire(&mut owner, &mut fake, Instant::now());
     fake.replace(Slot::Drawing, 91);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 91, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 91, 64, 128]);
     let _next = acquire(&mut owner, &mut fake, Instant::now());
     fake.replace(Slot::Drawing, 92);
     assert_eq!(owner.attach(Slot::Drawing, &mut fake), Ok(()));
     assert_eq!(fake.affinities(), [EXCLUDED; 9]);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 92, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 92, 64, 128]);
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn an_unconfirmed_lost_instance_keeps_debt_without_touching_a_recycled_number() 
     });
     assert_eq!(owner.attach(Slot::Drawing, &mut fake), Err(Error::Surface));
     assert_eq!(owner.cleanup(&mut fake), Err(Error::Surface));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64, 128]);
     assert!(
         !owner.live(key.generation()),
         "an uncertain surface revokes capture"
@@ -187,14 +187,14 @@ fn an_unconfirmed_lost_instance_keeps_debt_without_touching_a_recycled_number() 
     );
     old.destroyed.set(true);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64, 128]);
     let next = acquire(&mut owner, &mut fake, Instant::now());
     assert!(
         owner.live(next.generation()),
         "destruction proof releases the slot"
     );
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64, 128]);
 }
 
 #[test]

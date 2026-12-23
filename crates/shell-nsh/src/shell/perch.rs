@@ -12,7 +12,7 @@ use kumochi_shell_core::presence::drag::Generation;
 use kumochi_shell_core::presence::kumo::Body;
 use kumochi_shell_core::presence::perch::{Answer, Seat, seat_target};
 
-/// Other apps' windows, as the system reads them.
+/// Other apps' windows and his own, as the system has them.
 pub(crate) trait Hosts: Clone {
     /// Its drop ends the watch.
     type Watch;
@@ -23,6 +23,14 @@ pub(crate) trait Hosts: Clone {
 
     /// Watches `id` under `w`, each change going to `heard`; none when it can't.
     fn watch(&self, id: HostId, w: WatchGen, heard: &Notices) -> Option<Self::Watch>;
+
+    /// Moves his window to `frame`, where `scale` pixels make a point of the dock's display.
+    fn place(&self, frame: [i32; 4], scale: f32);
+
+    /// Shows his window directly above `host`'s, or above everything; whether it's there.
+    fn stand(&self, host: Option<HostId>) -> bool;
+
+    fn hide(&self);
 }
 
 /// What the watches told and nobody has read yet. A watch can speak up inside any native call, so
@@ -33,6 +41,10 @@ pub(crate) struct Notices(Rc<RefCell<Vec<(WatchGen, HostChange)>>>);
 impl Notices {
     pub(crate) fn tell(&self, watch: WatchGen, change: HostChange) {
         self.0.borrow_mut().push((watch, change));
+    }
+
+    fn waiting(&self) -> bool {
+        !self.0.borrow().is_empty()
     }
 
     fn take(&self) -> Vec<(WatchGen, HostChange)> {
@@ -101,9 +113,20 @@ impl<H: Hosts> Perch<H> {
         self.revision
     }
 
-    /// The window he sits on.
+    /// The window he sits on, unless a pull has him off it.
     pub(crate) fn host(&self) -> Option<HostId> {
-        self.seat.as_ref().map(|(seat, _)| seat.host())
+        let (seat, _) = self.seat.as_ref().filter(|_| self.lifted.is_none())?;
+        Some(seat.host())
+    }
+
+    /// The pull under way.
+    pub(crate) fn carried(&self) -> Option<u64> {
+        self.carry.as_ref().map(|carry| carry.stamp)
+    }
+
+    /// Whether a watch told something nobody has read yet.
+    pub(crate) fn waiting(&self) -> bool {
+        self.notices.waiting()
     }
 
     /// The pull `stamp` took him off his seat, kept for as long as the pull may put him back.
@@ -284,6 +307,13 @@ impl<H: Hosts> Perch<H> {
         self.look()
     }
 
+    /// Ends the pull and the seat with their watches.
+    pub(crate) fn quit(&mut self) {
+        self.candidates.end();
+        (self.carry, self.seat, self.lifted) = (None, None, None);
+        self.revision += 1;
+    }
+
     fn over(&mut self, drag: Generation) {
         if self.candidates.carries(drag) {
             self.candidates.end();
@@ -302,4 +332,4 @@ impl<H: Hosts> Perch<H> {
 
 #[cfg(test)]
 #[path = "perch_tests.rs"]
-mod tests;
+pub(super) mod tests;

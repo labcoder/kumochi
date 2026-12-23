@@ -1,17 +1,22 @@
 //! Kumo's own window while he is off the peek: small, moved with him, and passing every click
 //! through. The peek's mount opens it for a pull and shares its picture, and the peek leaves his
-//! body out once he shows here. How it works: docs/development/kumo.md, "The pull".
+//! body out once he shows here. The label for the window he would be dropped on hangs under him. How
+//! it works: docs/development/kumo.md, "The pull".
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use kumochi_shell_core::platform::host::Label;
 use kumochi_shell_core::presence::kumo::{Body, HELD_WIDTH};
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_base::theme;
 use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
-    Accessible, IntoElement, Memo, ParentElement, Signal, Styled, cleanup, computed, effect,
-    native, next_frame, point, px, run_on_main_thread, signal, size, spawn, untracked, view,
+    Accessible, FontWeight, IntoElement, Memo, ParentElement, Signal, Styled, View, cleanup,
+    computed, effect, native, next_frame, point, px, run_on_main_thread, signal, size, spawn, text,
+    untracked, view, when,
 };
 use nsh_core::shader::Shader;
 
@@ -19,33 +24,55 @@ use super::view::{LateFrame, cloud};
 use super::{BODY, BOX, Place, Words, pull_body};
 use crate::platform::app::dock_window_attributes;
 use crate::platform::shell::DockGeometry;
-use crate::platform::shell::pull::KumoPull;
-use crate::platform::{ADOPTED, Dock as _, KUMO_MARKER, Os};
+use crate::platform::shell::pull::{KumoPull, Off};
+use crate::platform::shell::seat::{self, Pose};
+use crate::platform::{ADOPTED, KUMO_MARKER};
+use crate::ui::theme::{Size, length};
+use crate::words::with_catalog;
 
-/// The window in physical pixels: its size, and where in it the centre of his floor stands.
+/// The widest the label gets, its height and how far its top hangs under his floor, in points; a
+/// longer name is cut short.
+const LABEL: [f64; 3] = [320.0, 32.0, 10.0];
+
+/// The surface under him where there is none: too far below to take his shadow, in body units.
+const NOWHERE: f32 = -1e3;
+
+/// The window in physical pixels: its size, where in it the centre of his floor stands, and the
+/// box his picture draws in: its left and size.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Sheet {
+pub(crate) struct Sheet {
     size: [i32; 2],
     foot: [f64; 2],
+    cloud: [i32; 3],
 }
 
 impl Sheet {
-    /// Room for him as he rests at `home` and in the hand. Its corner there is on a whole point,
-    /// the only place the Mac puts a window, so he lands on the pixels his perch draws him at.
+    /// Room for him as he rests at `home` and in the hand, and for his label. Its corner there is on
+    /// a whole point, the only place the Mac puts a window, so he lands on the pixels his perch
+    /// draws him at.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "a few hundred pixels"
     )]
-    fn new(home: Body, scale: f32) -> Self {
+    pub(crate) fn new(home: Body, scale: f32) -> Self {
         let [across, rise, drop] = BOX.map(f64::from);
         let unit = home.width.max(HELD_WIDTH * f64::from(scale)) / f64::from(BODY);
         let step = f64::from(scale).ceil();
-        let reach = [across, rise].map(|part| part * unit);
+        let whole = |part: f64| ((part / step).ceil() * step + step) as i32;
+        let [label, high, gap] = LABEL.map(|part| part * f64::from(scale));
+        let half = (across * unit).max(label / 2.0);
+        let reach = [half, rise * unit];
+        let left = ((half - across * unit) / step).floor() * step;
+        let below = (drop * unit).max(gap + high);
         Self {
-            size: [2.0 * across, rise + drop]
-                .map(|part| ((part * unit / step).ceil() * step + step) as i32),
+            size: [whole(2.0 * half), whole(rise * unit + below)],
             foot: [0, 1].map(|i| reach[i] + (home.floor[i] - reach[i]).rem_euclid(step)),
+            cloud: [
+                left as i32,
+                whole(2.0 * across * unit + step),
+                whole((rise + drop) * unit),
+            ],
         }
     }
 
@@ -55,28 +82,28 @@ impl Sheet {
         clippy::as_conversions,
         reason = "a place on the desktop fits an i32"
     )]
-    fn frame(self, body: Body) -> [i32; 4] {
+    pub(crate) fn frame(self, body: Body) -> [i32; 4] {
         let [x, y] = [0, 1].map(|i| (body.floor[i] - self.foot[i]).round() as i32);
         let [width, height] = self.size;
         [x, y, width, height]
     }
 
-    /// `body` in this window, `scale` of whose pixels make a point, lit and shaded by the `perch`
-    /// as the peek has it.
+    /// `body` in this window, `scale` of whose pixels make a point, over a `surface` that many body
+    /// units above his floor.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "a few hundred points"
     )]
-    fn place(self, body: Body, perch: Place, scale: f64) -> Place {
-        let [width, height] = self.size.map(|side| (f64::from(side) / scale) as f32);
+    fn place(self, body: Body, surface: f32, scale: f64) -> Place {
+        let [left, width, height] = self.cloud.map(|side| (f64::from(side) / scale) as f32);
         let [x, y] = self.foot.map(|side| (side / scale) as f32);
         let unit = (body.width / scale) as f32 / BODY;
         Place {
-            frame: [0.0, 0.0, width, height],
-            k: [x, y, unit, perch.k[3]],
+            frame: [left, 0.0, width, height],
+            k: [x - left, y, unit, surface],
             reach: y / unit,
-            peek_share: perch.peek_share,
+            peek_share: 1.0,
             ..Place::default()
         }
     }
@@ -94,12 +121,12 @@ pub(super) struct Picture {
 
 /// Opens his window while `lifted` has him off the peek, and says when he shows there instead.
 pub(super) fn off_the_peek(
-    lifted: Signal<Option<Body>>,
+    lifted: Signal<Option<Off>>,
     geometry: Signal<Option<DockGeometry>>,
     pulls: KumoPull,
     picture: Picture,
 ) -> Memo<bool> {
-    let body = signal(Body::default());
+    let shown = signal(Off::default());
     let live = signal(false);
     let open: Rc<RefCell<Option<WindowRef>>> = Rc::default();
     let close = {
@@ -127,19 +154,20 @@ pub(super) fn off_the_peek(
             }
             return;
         };
-        body.set(at);
+        shown.set(at);
         if open.borrow().is_some() {
             return;
         }
         let Some(g) = geometry.get_untracked() else {
             return;
         };
+        // Only a pull off the open peek opens it.
         let Some(home) = pull_body(g) else {
             return;
         };
         live.set(false);
         let sheet = Sheet::new(home, g.scale);
-        let opened = untracked(|| open_at(sheet, g.scale, body, live, picture.clone()));
+        let opened = untracked(|| open_at(sheet, g.scale, shown, live, picture.clone()));
         if opened.is_some() {
             pulls.window_opened();
         }
@@ -148,7 +176,7 @@ pub(super) fn off_the_peek(
     computed(move || live.get() && lifted.with(Option::is_some))
 }
 
-/// The window around `body`; `live` once he shows in it. None if it can't open: the peek goes on
+/// The window around him as `off` has him; `live` once he shows in it. None if it can't open: the peek goes on
 /// drawing him.
 #[expect(
     clippy::cast_precision_loss,
@@ -158,12 +186,12 @@ pub(super) fn off_the_peek(
 fn open_at(
     sheet: Sheet,
     scale: f32,
-    body: Signal<Body>,
+    off: Signal<Off>,
     live: Signal<bool>,
     picture: Picture,
 ) -> Option<WindowRef> {
     let [x, y, width, height] = sheet
-        .frame(body.get_untracked())
+        .frame(off.get_untracked().body)
         .map(|side| px(side as f32 / scale));
     open_window(
         window()
@@ -172,14 +200,14 @@ fn open_at(
             .attributes(dock_window_attributes())
             .default_size(size(width, height))
             .default_position(WindowPosition::At(point(x, y)))
-            .content(move || content(sheet, scale, body, live, &picture)),
+            .content(move || content(sheet, scale, off, live, &picture)),
     )
 }
 
 fn content(
     sheet: Sheet,
     scale: f32,
-    body: Signal<Body>,
+    off: Signal<Off>,
     live: Signal<bool>,
     picture: &Picture,
 ) -> impl IntoElement + use<> {
@@ -193,12 +221,20 @@ fn content(
     effect(move || live.set(adopted.get() && ready.get()));
     let placed = Cell::new(None);
     effect(move || {
-        let frame = sheet.frame(body.get());
+        let Off { body, seat, .. } = off.get();
+        let seat = seat.map(|seat| seat.revision);
+        let next = Some((sheet.frame(body), seat));
         // Moved after this commit's views are mounted, the marker's pin among them.
-        if adopted.get() && placed.replace(Some(frame)) != Some(frame) {
+        if adopted.get() && placed.replace(next) != next {
             #[cfg(test)]
-            tests::PLACED.with_borrow_mut(|placed| placed.push(frame));
-            drop(run_on_main_thread(move || Os::place_kumo(frame, scale)));
+            tests::PLACED.with_borrow_mut(|placed| placed.push(sheet.frame(body)));
+            let pose = Pose {
+                sheet,
+                scale,
+                body,
+                seat,
+            };
+            drop(run_on_main_thread(move || seat::pose(pose)));
         }
     });
     let (perch, drawn) = (picture.perch, picture.drawn);
@@ -211,7 +247,16 @@ fn content(
         let scale = points
             .filter(|points| *points > 0.0)
             .map_or(f64::from(scale), |points| f64::from(sheet.size[0]) / points);
-        let place = sheet.place(body.get(), perch.get()?, scale);
+        let Off { body, seat, .. } = off.get();
+        let surface = match seat {
+            Some(seat) => -fall(body, seat.body),
+            None => perch.with(|perch| {
+                perch
+                    .filter(|perch| perch.drawn())
+                    .map_or(NOWHERE, |perch| perch.k[3])
+            }),
+        };
+        let place = sheet.place(body, surface, scale);
         Some(if live.get() { place } else { place.vacated() })
     });
     let refused = signal(false);
@@ -227,6 +272,10 @@ fn content(
             }
         },
     );
+    let cloud = view().absolute().child(cloud).style_with(move |style| {
+        let [left, top, width, height] = place.with(|place| place.unwrap_or_default().frame);
+        style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
+    });
     view()
         .size_full()
         .pointer_events(nsh_core::PointerEvents::None)
@@ -239,6 +288,100 @@ fn content(
                 .h(px(0.0)),
         )
         .child(cloud)
+        .child(label(off, live, move || {
+            place.with(|place| {
+                let place = place.unwrap_or_default();
+                [place.frame[0] + place.k[0], place.k[1]]
+            })
+        }))
+}
+
+/// How far `body` is from `seat`, in his own body units.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    reason = "a distance on the desktop fits an f32"
+)]
+fn fall(body: Body, seat: Body) -> f32 {
+    let [across, down] = [0, 1].map(|i| body.floor[i] - seat.floor[i]);
+    (across.hypot(down) / body.width) as f32 * BODY
+}
+
+/// The label for the window he would be dropped on, centred under `foot`, his floor in the window,
+/// in points. Once it has shown, that window can take him.
+fn label(
+    off: Signal<Off>,
+    live: Signal<bool>,
+    foot: impl Fn() -> [f32; 2] + Copy + 'static,
+) -> impl IntoElement {
+    let offer = computed(move || off.with(|off| off.offer).filter(|_| live.get()));
+    effect(move || {
+        let Some((stamp, offer)) = offer.get() else {
+            return;
+        };
+        // Another offer before then runs this again, which drops the task.
+        spawn(async move {
+            next_frame().await;
+            next_frame().await;
+            drop(run_on_main_thread(move || seat::shown(stamp, offer.watch)));
+        });
+    });
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "small whole sizes"
+    )]
+    let [width, height, gap] = LABEL.map(|part| part as f32);
+    when(
+        move || offer.with(Option::is_some),
+        move || {
+            let name = text(move || {
+                offer.with(|offer| {
+                    offer.map_or_else(String::new, |(_, offer)| {
+                        with_catalog(|words| drop_on(words, &offer.label))
+                    })
+                })
+            })
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(|| px(length(Size::TextBody, 14.0)))
+            .text_color(|| theme().foreground);
+            row(name)
+                .style_with(move |style| {
+                    let [x, y] = foot();
+                    style.left(px(x - width / 2.0)).top(px(y + gap))
+                })
+                .w(px(width))
+                .h(px(height))
+        },
+    )
+}
+
+/// `name` on its own ground, in the middle of its row.
+fn row(name: nsh_core::element::Text) -> View {
+    let ground = view()
+        .max_w_full()
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(8.0))
+        .bg(|| theme().background)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(name);
+    view()
+        .absolute()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(ground)
+}
+
+fn drop_on(words: &Strings, label: &Label) -> String {
+    if label.units().is_empty() {
+        words.get(Text::PerchUntitled)
+    } else {
+        words.perch_on(&String::from_utf16_lossy(label.units()))
+    }
 }
 
 #[cfg(test)]
