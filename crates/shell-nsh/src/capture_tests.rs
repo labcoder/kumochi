@@ -1650,7 +1650,9 @@ fn an_open_that_fails_after_its_lease_ended_revokes_no_later_lease() {
     assert_eq!(sent(&heard).len(), 0);
 }
 
-/// A capture and a pull refuse each other for as long as the other may still show or see him move. Mutations: read only the held pull; admit a pull under a lease.
+/// A capture and a pull refuse each other for as long as the other may still show or see him move.
+/// Mutations: read only the held pull; admit a pull under a lease, or once its windows are back
+/// while the brain's capture is still out.
 #[test]
 fn a_capture_and_a_pull_refuse_each_other() {
     let now = Instant::now();
@@ -1682,7 +1684,11 @@ fn a_capture_and_a_pull_refuse_each_other() {
     shell.exclusion_turn(now);
     let restore = asks(&mut shell);
     land(&mut shell, restore, now);
-    assert!(grab(&mut shell, 10));
+    assert_eq!(shell.capture.stand(), Stand::Idle);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    assert!(!grab(&mut shell, 10), "the brain may still be taking it");
+    shell.capture.finished(1, HOLD);
+    assert!(grab(&mut shell, 11));
 }
 
 /// Seated, he is left out of a capture in his own slot. Mutations: refuse while he sits, for hours;

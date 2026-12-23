@@ -296,6 +296,34 @@ fn he_is_drawn_once_from_the_grab_to_the_landing() {
     assert!(!pulls.away(), "a capture may go ahead");
 }
 
+/// Mutation: hand over once his window has drawn, though the system can't move it yet.
+#[test]
+fn a_window_that_draws_before_the_system_has_it_leaves_him_on_the_peek() {
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    let g = peek(Position::TopCenter, 1.0);
+    pulls.placed(Some(g), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+    PLACED.take();
+
+    let mut desktop = Desktop::mounted(clock);
+    desktop.draws = true;
+    desktop.run(5);
+    assert_eq!(desktop.draws_him(), [true, false]);
+    assert!(PLACED.take().is_empty(), "nowhere to put him yet");
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a small window"
+    )]
+    desktop.shown(Sheet::new(pull_body(g).expect("open"), 1.0).size[0] as f32);
+    desktop.run(1);
+    assert_eq!(desktop.draws_him(), [false, true]);
+}
+
 /// Mutations: end his window with the peek he left; draw him nowhere on a closed dock; tell a label
 /// as shown before it could be, or for a pull with none.
 #[test]
