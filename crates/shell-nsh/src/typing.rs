@@ -962,12 +962,19 @@ fn notice_rows(
         let said = refusal.get().map(Said::Text).or(given_back.get());
         composer.with(|c| notice(said, c))
     });
-    let returned_live = said_once(composer, move || {
-        refusal.with(Option::is_none) && given_back.with(Option::is_some)
-    });
-    let drawing_live = said_once(composer, move || {
-        composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned))
-    });
+    let returned_live = said_once(
+        composer,
+        move || refusal.with(Option::is_none) && given_back.with(Option::is_some),
+        || true,
+    );
+    let shows_drawing = move || {
+        reminder.with(Option::is_none) && shown.get() == Some(Said::Text(Text::DrawingNotReturned))
+    };
+    let drawing_live = said_once(
+        composer,
+        move || composer.with(|c| c.drawing_notice == Some(Text::DrawingNotReturned)),
+        shows_drawing,
+    );
     let arrows = KeyCapture::keys([Key::Up, Key::Down].map(|key| Keystroke {
         key,
         modifiers: Modifiers::default(),
@@ -1008,7 +1015,7 @@ fn notice_rows(
         .element_ref(&warning)
         .accessibility_live_region(move || {
             let (returned, drawing) = (returned_live.get(), drawing_live.get());
-            if shown.get() == Some(Said::Text(Text::DrawingNotReturned)) {
+            if shows_drawing() {
                 drawing
             } else {
                 returned
@@ -1054,16 +1061,20 @@ fn notice_rows(
 /// it is for stay mounted, since a platform announces a text's change and never a new text.
 // shortcut: it remembers one conversation, so lines standing in two are announced at each switch
 // between them; keep a set if that bites.
-fn said_once(composer: Signal<Composer>, stands: impl Fn() -> bool + 'static) -> Memo<LiveRegion> {
-    let at = computed(move || (composer.with(|c| c.slot.map(|(slot, _)| slot)), stands()));
+fn said_once(
+    composer: Signal<Composer>,
+    stands: impl Fn() -> bool + 'static,
+    visible: impl Fn() -> bool + 'static,
+) -> Memo<LiveRegion> {
+    let at = computed(move || (composer.with(|c| c.slot.map(|(slot, _)| slot)), stands(), visible()));
     let said = stored(None);
     computed(move || {
-        let (slot, stands) = at.get();
-        match (stands, said.get() == Some(slot)) {
-            (true, true) => return LiveRegion::None,
-            (true, false) => drop(said.replace(Some(slot))),
-            (false, true) => drop(said.replace(None)),
-            (false, false) => {}
+        let (slot, stands, visible) = at.get();
+        match (stands, visible, said.get() == Some(slot)) {
+            (true, true, true) => return LiveRegion::None,
+            (true, true, false) => drop(said.replace(Some(slot))),
+            (false, _, true) => drop(said.replace(None)),
+            _ => {}
         }
         LiveRegion::Polite
     })
@@ -1301,7 +1312,7 @@ fn held_row(
     } = *state;
     let held = computed(move || composer.with(|c| Some((c.held?, c.held_for, c.held_pictured))));
     let holds = move || held.with(Option::is_some);
-    let live = said_once(composer, holds);
+    let live = said_once(composer, holds, || true);
     let strings = catalog();
     let why = move || {
         held.get().map_or_default(|(why, reason, pictured)| {
@@ -1361,7 +1372,7 @@ fn linked_row(
     } = *state;
     let app = computed(move || composer.with(|c| c.app.clone()));
     let linked = move || app.with(Option::is_some);
-    let live = said_once(composer, linked);
+    let live = said_once(composer, linked, || true);
     let strings = catalog();
     view()
         .flex_shrink_0()
@@ -3040,17 +3051,18 @@ pub(super) mod tests {
             core.measure(history).expect("the same answer").page.y,
             resting
         );
+        let returned_words = Some(Said::Text(Text::HoldLostRestored));
+        drop(project(&mut core, SlotKey::Kumo, notice, returned_words));
+        let uncovered = project(&mut core, SlotKey::Kumo, notice, None);
+        assert_eq!(find_text(&uncovered, LINE), Some(node));
+        assert_eq!(region(&uncovered), Some(LiveRegion::None));
+
         drop(project(&mut core, SlotKey::Task(ThreadId(9)), None, None));
         let back = project(&mut core, SlotKey::Kumo, notice, None);
         assert_eq!(find_text(&back, LINE), Some(node));
         assert_eq!(region(&back), Some(LiveRegion::None));
 
-        let returned = project(
-            &mut core,
-            SlotKey::Kumo,
-            notice,
-            Some(Said::Text(Text::HoldLostRestored)),
-        );
+        let returned = project(&mut core, SlotKey::Kumo, notice, returned_words);
         assert_eq!(
             find_text(&returned, "Not sent. Your words are in the box."),
             Some(node)
@@ -3799,6 +3811,72 @@ pub(super) mod tests {
         remind(&mut core);
         first_edit(&mut core, input, "mine too");
         assert_eq!(says(&mut core), again, "an edit leaves whose they were");
+    }
+
+    #[test]
+    fn a_drawing_notice_never_silences_the_send_again_warning() {
+        use crate::platform::shell::chat::boxed::BoxTold;
+        use kumochi_protocol::message::ThreadId;
+        use kumochi_shell_core::custody::{Custody, EditorId, SlotKey};
+
+        const AGAIN: &str =
+            "You wrote this for the model on this computer. Press Send again to send it to Luna.";
+        let (mut core, _, _) = relinking_mounted();
+        for slot in [SlotKey::Kumo, SlotKey::Task(ThreadId(9)), SlotKey::Kumo] {
+            step(
+                &mut core,
+                Box::new(move |_, composer, _| {
+                    composer.update(|c| {
+                        c.slot = Some((slot, Custody::default().pane()));
+                        c.drawing_notice =
+                            (slot == SlotKey::Kumo).then_some(Text::DrawingNotReturned);
+                    });
+                }),
+            );
+            drop(core.commit());
+        }
+        take_over(&mut core, "mine");
+        let line = a_line();
+        step(
+            &mut core,
+            Box::new(move |editors, _, _| {
+                assert_eq!(
+                    editors.told(BoxTold::Remind {
+                        editor: EditorId(3),
+                        line,
+                        model: "Luna".into(),
+                    }),
+                    None
+                );
+            }),
+        );
+        let items = core.commit().expect("the warning changed").items;
+        let writes: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == AGAIN => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let &[warning] = writes.as_slice() else {
+            panic!("the warning is projected once");
+        };
+        assert_eq!(
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == warning => {
+                    Some(props.accessibility.live_region)
+                }
+                _ => None,
+            }),
+            Some(LiveRegion::Polite)
+        );
+        assert!(
+            !core
+                .commit()
+                .into_iter()
+                .flat_map(|b| b.items)
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == AGAIN))
+        );
     }
 
     /// The line custody shows for a local model's words about to go to a cloud one.
