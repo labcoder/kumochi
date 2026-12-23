@@ -89,12 +89,6 @@ pub(crate) fn entrance_envelope(enter: Enter) -> (f32, f32, f32) {
     }
 }
 
-/// Whether an entrance draws ink outside its resting place.
-pub(crate) fn entrance_travels(enter: Enter) -> bool {
-    let (_, grown, offset) = entrance_envelope(enter);
-    grown > 1.0 || offset != 0.0
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Effect {
     alpha: f32,
@@ -1075,10 +1069,10 @@ impl SceneView {
             && (self.tracks.iter().any(|live| {
                 now < live.end()
                     && !matches!(live.track, Track::Opacity | Track::Draw | Track::Color)
-            }) || self
-                .nodes
-                .iter()
-                .any(|node| now < node.timing.end && entrance_travels(node.timing.enter)))
+            }) || self.nodes.iter().any(|node| {
+                let (_, grown, offset) = entrance_envelope(node.timing.enter);
+                now < node.timing.end && (grown > 1.0 || offset != 0.0)
+            }))
     }
 
     /// Whether nothing still runs or waits to start at `now`, 2D or 3D: no track ending later,

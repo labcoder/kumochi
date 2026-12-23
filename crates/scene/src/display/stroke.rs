@@ -6,18 +6,18 @@ use lyon::{
     },
 };
 
-use super::{DASH, Prim};
+use super::{DASH, HALO, Prim};
 use crate::geom::Vec2;
 
 impl Prim {
-    /// How far a stroke can paint past its points: half its width, or a join's longest miter.
-    pub(crate) fn stroke_reach(&self) -> f32 {
+    /// How far ink and its halo can paint past the points: half the stroke, or its longest miter.
+    pub(crate) fn reach(&self) -> f32 {
         match self {
             Self::Line { points, width, .. } if points.len() > 2 => {
-                width * StrokeOptions::DEFAULT_MITER_LIMIT * 0.5
+                (width * 0.5 + HALO) * StrokeOptions::DEFAULT_MITER_LIMIT
             }
-            Self::Line { width, .. } => width * 0.5,
-            Self::Rect { .. } | Self::Fill { .. } | Self::Text { .. } => 0.0,
+            Self::Line { width, .. } => width * 0.5 + HALO,
+            Self::Rect { .. } | Self::Fill { .. } | Self::Text { .. } => HALO,
         }
     }
 
@@ -34,7 +34,7 @@ impl Prim {
         else {
             return Some(false);
         };
-        let reach = self.stroke_reach();
+        let reach = width * StrokeOptions::DEFAULT_MITER_LIMIT * 0.5;
         if points.len() < 2
             || [|p: Vec2| p.x, |p: Vec2| p.y].into_iter().any(|axis| {
                 points.iter().all(|&p| axis(p) - reach > axis(at))

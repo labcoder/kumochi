@@ -1814,7 +1814,7 @@ fn two_kept_diagrams_each_get_a_plate_round_their_own_boxes_and_title() {
     }
 }
 
-/// Mutations: trim the card to a stroke's points, or to where moving ink rests.
+/// Mutations: trim the card to a stroke's points or without its halo, or to where moving ink rests.
 #[test]
 fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
     use crate::presenter::DismissTarget;
@@ -1824,12 +1824,20 @@ fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
     let moving = r##"{"shape":{"id":"a","kind":"rect","box":[260,60,80,4],"fill":"#d5dde9","enter":"none"}},
         {"anim":{"target":"a","track":"x","ease":"linear","keys":[[0,0],[2000,0],[3000,200]]}}"##;
     let stroke = r#"{"line":{"id":"a","from":[100,78],"to":[500,78],"width":40,"enter":"none"}}"#;
-    for (older, top) in [(resting, next), (moving, LIVE), (stroke, LIVE)] {
+    for (older, y, picked) in [
+        (resting, 16_u8, Some(next)),
+        (moving, 16, Some(LIVE)),
+        (stroke, 16, Some(LIVE)),
+        // Only the halo is under this plate.
+        (stroke, 7, None),
+    ] {
         let (mut presenter, now) = live();
         presenter.set_stage(at(0.0, 0.0, 1240.0, 760.0));
-        let newer = r#"{"diagram":{"id":"d","enter":"none"}},
-            {"shape":{"id":"s","in":"d","kind":"rect","box":[260,16,80,40],"enter":"none"}}"#;
-        for (id, others, put) in [(LIVE, Others::Clear, older), (next, Others::Keep, newer)] {
+        let newer = format!(
+            r#"{{"diagram":{{"id":"d","enter":"none"}}}},
+            {{"shape":{{"id":"s","in":"d","kind":"rect","box":[260,{y},80,40],"enter":"none"}}}}"#
+        );
+        for (id, others, put) in [(LIVE, Others::Clear, older), (next, Others::Keep, &newer)] {
             let mut header = header();
             header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
             header.begin.others = others;
@@ -1846,7 +1854,7 @@ fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
         }
         presenter.sample(1_000);
         presenter.frames.borrow_mut().shown = true;
-        let plate = CardRect(at(520.0, 32.0, 200.0, 120.0));
+        let plate = CardRect(at(520.0, f32::from(y) * 2.0, 200.0, 120.0));
         let covers = |presenter: &Presenter| {
             let frames = presenter.frames.borrow();
             assert_eq!(
@@ -1855,10 +1863,10 @@ fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
             );
             frames.card(LIVE).expect("a card").0.intersects(plate.0)
         };
-        assert_eq!(covers(&presenter), top == LIVE, "{older}");
+        assert_eq!(covers(&presenter), picked != Some(next), "{older}");
         assert_eq!(
-            presenter.pick_dismissal(Vec2::new(620.0, 142.0)),
-            Some(DismissTarget::Card(top)),
+            presenter.pick_dismissal(Vec2::new(620.0, plate.0.max().y - 10.0)),
+            picked.map(DismissTarget::Card),
             "{older}"
         );
         let replaced = DataToShell::ScenesReplaced {
@@ -1866,7 +1874,7 @@ fn a_newer_plate_stays_off_a_wide_stroke_and_ink_that_moves() {
             successor: SceneId(LIVE.0 + 2),
         };
         data(&mut presenter, replaced, now).expect("replaced");
-        assert_eq!(covers(&presenter), top == LIVE, "frozen: {older}");
+        assert_eq!(covers(&presenter), picked != Some(next), "frozen: {older}");
     }
 }
 

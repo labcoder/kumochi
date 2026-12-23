@@ -175,9 +175,8 @@ A declared canvas sizes the fit, so a drawing keeps its scale and place while it
 arrive, but its empty edges get no card. `SceneView::card` gives a staged, nonempty 2D
 view's card, which ends the same pad past what is drawn; it grows as steps add to the
 drawing and, like the extent, doesn't shrink when one removes something. It has to hold
-everything the drawing can show at any moment, so a stroke that reaches past the pad widens
-it, and a drawing with a track or an entrance that takes ink off its resting place keeps
-the whole canvas. The backing,
+everything the drawing can show at any moment, so ink that a stroke, its halo, an entrance,
+a track or a glide takes past the pad widens it, up to the reserved card. The backing,
 dismissal and the panel's overlap check all use it. `SceneView::card_geometry` gives the
 reserved card, that of the whole fit extent, which only the search for room below uses.
 Without a declared canvas the two are the same. Screen scenes, inline views and 3D views
