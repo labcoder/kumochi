@@ -1,3 +1,4 @@
+// Modified for Kumochi: one open file as a video's source (docs/development/shell-nsh.md).
 //! Native controls (videos, web views) and the native components the
 //! embedding app registers (`nsh/native`'s `nativeComponent`).
 //!
@@ -53,10 +54,12 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+mod open_file;
+
 use block2::RcBlock;
 use nsh_core::{
     Bounds, Command, EventKind, EventPayload, JsonValue, NativeProps, NodeId, PayloadValue, Points,
-    ResizeMode, Size, VideoProps, ViewKind, WebInput, WebKey, WebProps, WebSource,
+    ResizeMode, Size, VideoFile, VideoProps, ViewKind, WebInput, WebKey, WebProps, WebSource,
     access::WebMedia,
     geometry::Point,
     webview::{WebViewOperation, WebViewRequest},
@@ -1444,7 +1447,9 @@ struct VideoHost {
     ended: Rc<Cell<bool>>,
     /// The source a player was opened with ahead of the first props
     /// ([`Self::prepare`]).
-    prepared: Option<Option<Arc<str>>>,
+    prepared: Option<(Option<Arc<str>>, Option<VideoFile>)>,
+    /// What answers for an open file, which the player doesn't keep alive.
+    loader: Option<Retained<open_file::FileLoader>>,
 }
 
 impl VideoHost {
@@ -1463,14 +1468,15 @@ impl VideoHost {
             repeat: Rc::default(),
             ended: Rc::default(),
             prepared: None,
+            loader: None,
         }
     }
 
     /// Opens the player for `p`'s source ahead of its first props (in a
     /// frame of its own: [`video_step`]); they show it.
     fn prepare(&mut self, p: &VideoProps, base: Option<&AssetBase>) {
-        self.open(p.source.as_deref(), base);
-        self.prepared = Some(p.source.clone());
+        self.open(p.source.as_deref(), p.file.as_ref(), base);
+        self.prepared = Some((p.source.clone(), p.file.clone()));
     }
 
     fn set(&mut self, surface: &Rc<Surface>, p: &VideoProps, base: Option<&AssetBase>) {
@@ -1482,12 +1488,14 @@ impl VideoHost {
         let old = old.unwrap_or_default();
         let reopened = if first {
             // Opened ahead with this source: kept.
-            self.prepared.take().is_none_or(|source| source != p.source)
+            self.prepared
+                .take()
+                .is_none_or(|(source, file)| source != p.source || file != p.file)
         } else {
-            p.source != old.source
+            p.source != old.source || p.file != old.file
         };
         if reopened {
-            self.open(p.source.as_deref(), base);
+            self.open(p.source.as_deref(), p.file.as_ref(), base);
         }
         if reopened || p.poster != old.poster {
             self.set_poster(surface, p.poster.as_deref(), p.resize_mode);
@@ -1604,37 +1612,47 @@ impl VideoHost {
         }
     }
 
-    /// Opens `source` (or nothing).
-    fn open(&mut self, source: Option<&str>, base: Option<&AssetBase>) {
+    /// Opens `source`, or `file` in its place (or nothing).
+    fn open(&mut self, source: Option<&str>, file: Option<&VideoFile>, base: Option<&AssetBase>) {
         self.close();
         self.status = Rc::default();
         self.ended.set(false);
-        let Some(source) = source else { return };
-        let url = match locate(source, base) {
-            Some(Location::Uri(uri)) => NSURL::URLWithString(&NSString::from_str(&uri)),
-            Some(Location::Path(path)) => Some(NSURL::fileURLWithPath(&NSString::from_str(
-                &path.to_string_lossy(),
-            ))),
-            None => None,
+        let asset = match (file, source) {
+            (None, None) => return,
+            (Some(file), _) => open_file::asset(file).map(|(asset, loader)| {
+                self.loader = Some(loader);
+                asset
+            }),
+            (None, Some(source)) => {
+                let url = match locate(source, base) {
+                    Some(Location::Uri(uri)) => NSURL::URLWithString(&NSString::from_str(&uri)),
+                    Some(Location::Path(path)) => Some(NSURL::fileURLWithPath(
+                        &NSString::from_str(&path.to_string_lossy()),
+                    )),
+                    None => None,
+                };
+                let (Some(url), Some(_)) = (url, class(c"AVPlayer")) else {
+                    self.status.failed.set(true);
+                    let message = format!("{source}: cannot resolve the video's location");
+                    self.emitter.emit(EventKind::Error, || error(message));
+                    return;
+                };
+                // SAFETY: AVFoundation's documented API.
+                class(c"AVURLAsset").map(|cls| unsafe {
+                    msg_send![cls, URLAssetWithURL: &*url, options: std::ptr::null::<AnyObject>()]
+                })
+            }
         };
-        let (Some(url), Some(cls)) = (url, class(c"AVPlayer")) else {
-            self.status.failed.set(true);
-            let message = format!("{source}: cannot resolve the video's location");
-            self.emitter.emit(EventKind::Error, || error(message));
-            return;
-        };
+        let source = source.unwrap_or("an open file");
         // What `playerWithURL:` makes, step by step.
         // SAFETY: AVFoundation's documented API.
         let player: Option<Retained<AnyObject>> = unsafe {
             (|| {
-                let asset: Retained<AnyObject> = msg_send![
-                    class(c"AVURLAsset")?,
-                    URLAssetWithURL: &*url,
-                    options: std::ptr::null::<AnyObject>()
-                ];
+                let asset: Retained<AnyObject> = asset?;
                 let item: Retained<AnyObject> =
                     msg_send![class(c"AVPlayerItem")?, playerItemWithAsset: &*asset];
-                let player: Retained<AnyObject> = msg_send![cls, playerWithPlayerItem: &*item];
+                let player: Retained<AnyObject> =
+                    msg_send![class(c"AVPlayer")?, playerWithPlayerItem: &*item];
                 Some(player)
             })()
         };
@@ -1699,6 +1717,7 @@ impl VideoHost {
             // SAFETY: AVPlayer's documented API.
             let _: () = unsafe { msg_send![&player, pause] };
         }
+        self.loader = None;
     }
 
     /// Shows the player in a layer, or with the system's controls.

@@ -1,3 +1,4 @@
+// Modified for Kumochi: one open file as a source; Media Foundation loaded by name (docs/development/shell-nsh.md).
 //! Videos: Media Foundation's media engine in frame server mode.
 //!
 //! The engine decodes on the thread's Direct3D device (shared through a
@@ -26,10 +27,11 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    sync::OnceLock,
 };
 
-use nsh_core::{Color, EventKind, EventPayload, NodeId, PayloadValue, ResizeMode, VideoProps};
+use nsh_core::{
+    Color, EventKind, EventPayload, NodeId, PayloadValue, ResizeMode, VideoFile, VideoProps,
+};
 use windows::{
     Win32::{
         Foundation::{RECT, S_OK},
@@ -57,7 +59,7 @@ use windows::{
             },
         },
         Media::MediaFoundation::{
-            CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine,
+            CLSID_MFMediaEngineClassFactory, IMFDXGIDeviceManager, IMFMediaEngine,
             IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
             MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT,
             MF_MEDIA_ENGINE_EVENT_BUFFERINGENDED, MF_MEDIA_ENGINE_EVENT_BUFFERINGSTARTED,
@@ -65,13 +67,15 @@ use windows::{
             MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
             MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_PAUSE,
             MF_MEDIA_ENGINE_EVENT_PLAYING, MF_MEDIA_ENGINE_EVENT_SEEKED,
-            MF_MEDIA_ENGINE_EVENT_WAITING, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFARGB,
-            MFCreateAttributes, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFStartup,
+            MF_MEDIA_ENGINE_EVENT_WAITING, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MFARGB,
         },
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     },
     core::{BSTR, HSTRING, Interface, Result, implement},
 };
+
+mod mf;
+mod open_file;
 
 use super::{Emitter, Location, error, locate};
 use crate::{
@@ -171,9 +175,11 @@ impl VideoItem {
         base: Option<&AssetBase>,
     ) {
         let old = self.props.borrow_mut().take();
-        let reopened = old.as_ref().is_none_or(|o| o.source != p.source);
+        let reopened = old
+            .as_ref()
+            .is_none_or(|o| o.source != p.source || o.file != p.file);
         if reopened {
-            self.open(surface, p.source.as_deref(), base);
+            self.open(surface, p.source.as_deref(), p.file.as_ref(), base);
         }
         // `paused` is acted on when it changes (or for a new source): `Play`
         // on a video that ended starts it over, and one the control bar
@@ -243,27 +249,36 @@ impl VideoItem {
         });
     }
 
-    /// Opens `source` (or nothing).
+    /// Opens `source`, or `file` in its place (or nothing).
     fn open(
         self: &Rc<Self>,
         surface: &Rc<Surface>,
         source: Option<&str>,
+        file: Option<&VideoFile>,
         base: Option<&AssetBase>,
     ) {
         self.close();
-        let Some(source) = source else { return };
-        let url = match locate(source, base) {
-            Some(location) => location.url(),
-            None => {
-                self.status.failed.set(true);
-                let message = format!("{source}: no asset directory to resolve it from");
-                self.emitter.emit(EventKind::Error, || error(message));
-                return;
-            }
+        let url = match (file, source) {
+            (Some(_), _) => None,
+            (None, None) => return,
+            (None, Some(source)) => match locate(source, base) {
+                Some(location) => Some(location.url()),
+                None => {
+                    self.status.failed.set(true);
+                    let message = format!("{source}: no asset directory to resolve it from");
+                    self.emitter.emit(EventKind::Error, || error(message));
+                    return;
+                }
+            },
         };
+        let source = source.unwrap_or("an open file");
         let serial = self.serial.get();
-        let engine = match make_engine(self.key, surface.ui_thread(), self.id, serial) {
-            Ok(engine) => engine,
+        let made = mf::get().and_then(|mf| {
+            let engine = make_engine(mf, self.key, surface.ui_thread(), self.id, serial)?;
+            Ok((mf, engine))
+        });
+        let (mf, engine) = match made {
+            Ok(made) => made,
             Err(err) => {
                 self.status.failed.set(true);
                 log::warn!(target: "js", "video {source}: cannot create a media engine: {err}");
@@ -274,13 +289,20 @@ impl VideoItem {
         };
         self.emitter
             .emit(EventKind::LoadStart, || EventPayload::None);
-        // SAFETY: a call on the engine just made.
-        if let Err(err) = unsafe { engine.SetSource(&BSTR::from(url.as_str())) } {
+        let loading = match (file, &url) {
+            (Some(file), _) => open_file::load(mf, &engine, file),
+            // SAFETY: a call on the engine just made.
+            (None, Some(url)) => unsafe { engine.SetSource(&BSTR::from(url.as_str())) },
+            (None, None) => Ok(()),
+        };
+        if let Err(err) = loading {
             self.status.failed.set(true);
             let message = format!("{source}: {}", err.message());
             self.emitter.emit(EventKind::Error, || error(message));
         }
-        if matches!(locate(source, base), Some(Location::Path(ref p)) if !p.exists()) {
+        if url.is_some()
+            && matches!(locate(source, base), Some(Location::Path(ref p)) if !p.exists())
+        {
             log::warn!(target: "js", "video {source}: no such file");
         }
         *self.engine.borrow_mut() = Some(engine);
@@ -861,22 +883,6 @@ fn media_error(code: u16, hr: i32) -> String {
     }
 }
 
-/// Media Foundation, started once for the process.
-fn mf_started() -> bool {
-    static STARTED: OnceLock<bool> = OnceLock::new();
-    *STARTED.get_or_init(|| {
-        // SAFETY: process-wide startup; never shut down (the process may
-        // play videos until it exits).
-        match unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) } {
-            Ok(()) => true,
-            Err(err) => {
-                log::error!("cannot start Media Foundation: {err}");
-                false
-            }
-        }
-    })
-}
-
 thread_local! {
     /// The device manager media engines decode with: the thread's Direct3D
     /// device, its reset token, and the device generation it holds.
@@ -888,7 +894,7 @@ pub(super) fn clear_thread_cache() {
 }
 
 /// The thread's DXGI device manager, holding the current device.
-fn device_manager() -> Result<IMFDXGIDeviceManager> {
+fn device_manager(mf: mf::Mf) -> Result<IMFDXGIDeviceManager> {
     let gfx = gfx::get()?;
     let generation = gfx::generation();
     MANAGER.with(|slot| {
@@ -903,13 +909,7 @@ fn device_manager() -> Result<IMFDXGIDeviceManager> {
             return Ok(manager.clone());
         }
         protect(&gfx);
-        let mut token = 0u32;
-        let mut manager = None;
-        // SAFETY: out pointers to locals.
-        unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager)? };
-        let manager = manager.ok_or_else(|| {
-            windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
-        })?;
+        let (manager, token) = mf.device_manager()?;
         // SAFETY: a call on the manager just made.
         unsafe { manager.ResetDevice(&gfx.d3d, token)? };
         *slot = Some((manager.clone(), token, generation));
@@ -932,30 +932,37 @@ fn protect(gfx: &gfx::Gfx) {
 
 /// A media engine reporting to a [`Notify`] for video `id` of surface
 /// `key` (which lives on `ui`), source `serial`.
-fn make_engine(key: u64, ui: UiThread, id: NodeId, serial: u64) -> Result<IMFMediaEngine> {
-    if !mf_started() {
-        return Err(windows::core::Error::from_hresult(
-            windows::Win32::Foundation::E_FAIL,
-        ));
-    }
-    let manager = device_manager()?;
-    let notify: IMFMediaEngineNotify = Notify {
+fn make_engine(
+    mf: mf::Mf,
+    key: u64,
+    ui: UiThread,
+    id: NodeId,
+    serial: u64,
+) -> Result<IMFMediaEngine> {
+    let manager = device_manager(mf)?;
+    let notify = Notify {
         key,
         ui,
         id,
         serial,
-    }
-    .into();
+    };
+    engine(mf, Some(&manager), &notify.into())
+}
+
+/// A media engine reporting to `notify`, decoding on `manager`'s device or without one.
+fn engine(
+    mf: mf::Mf,
+    manager: Option<&IMFDXGIDeviceManager>,
+    notify: &IMFMediaEngineNotify,
+) -> Result<IMFMediaEngine> {
+    let attributes = mf.attributes(3)?;
     // SAFETY: COM calls with valid attributes; the factory needs Media
-    // Foundation started (above).
+    // Foundation started (`mf` shows it is).
     unsafe {
-        let mut attributes: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attributes, 3)?;
-        let attributes = attributes.ok_or_else(|| {
-            windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)
-        })?;
-        attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
-        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
+        if let Some(manager) = manager {
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager)?;
+        }
+        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, notify)?;
         attributes.SetUINT32(
             &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
             DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32,

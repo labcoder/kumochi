@@ -991,11 +991,11 @@ index ae5519b..12c67e7 100644
      fn bottom_aligned_list_preserves_native_bottom_bounce() {
          let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..ca9eb17 100644
+index 6c63e63..d95b461 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
-+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; a video's open file (docs/development/shell-nsh.md).
 +mod append_text;
  mod canvas_render;
  mod classes;
@@ -1615,7 +1615,31 @@ index 6c63e63..ca9eb17 100644
              if greedy && size.width.0 <= measured {
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
-@@ -16827,8 +16996,6 @@ fn shown_by(item: &MountItem) -> Shown {
+@@ -16360,13 +16529,22 @@ fn apply_native(control: &mut NativeProps, prop: NativeProp) {
+         (NativeProps::WebView(p), P::Zoomable(v)) => p.zoomable = v,
+         (NativeProps::WebView(p), P::UrlSchemes(v)) => p.url_schemes = v,
+         (NativeProps::WebView(p), P::DeferDownloads(v)) => p.defer_downloads = v,
++        // One source: a URL replaces the open file, and the file the URL.
+         (NativeProps::Video(p), P::Source(v)) => {
++            p.file = None;
+             p.source = match v {
+                 crate::WebSource::Uri(uri) => Some(uri),
+                 _ => None,
+             }
+         }
+-        (NativeProps::Video(p), P::Src(v)) => p.source = v,
++        (NativeProps::Video(p), P::Src(v)) => {
++            p.file = None;
++            p.source = v;
++        }
++        (NativeProps::Video(p), P::File(v)) => {
++            p.source = None;
++            p.file = Some(v);
++        }
+         (NativeProps::Video(p), P::Poster(v)) => p.poster = v,
+         (NativeProps::Video(p), P::Paused(v)) => p.paused = v,
+         (NativeProps::Video(p), P::Muted(v)) => p.muted = v,
+@@ -16827,8 +17005,6 @@ fn shown_by(item: &MountItem) -> Shown {
  struct TextAttachments<'a> {
      /// Where each sits in its line.
      alignments: crate::AttachmentAlignments,
@@ -1625,11 +1649,11 @@ index 6c63e63..ca9eb17 100644
      /// ([`Core::attachment_baselines`]).
      baselines: &'a [(Key, Points)],
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..1e985aa 100644
+index f7b1e56..51b971e 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs; window resize anchoring; a video's open file (docs/development/shell-nsh.md).
  use std::cell::Cell;
  
  use super::*;
@@ -1747,7 +1771,77 @@ index f7b1e56..1e985aa 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -21462,7 +21520,8 @@ mod components {
+@@ -16903,6 +16961,69 @@ fn media_sources_load_the_url_the_check_granted() {
+     );
+ }
+ 
++/// A video has one source: an open file replaces a URL, and a URL the file, refused or not.
++#[test]
++fn a_video_has_one_source() {
++    let path = std::env::temp_dir().join(format!("nsh-one-source-{}", std::process::id()));
++    std::fs::write(&path, b"\0\0\0\x08ftyp").unwrap();
++    let file = std::fs::File::open(&path).unwrap();
++    std::fs::remove_file(&path).ok();
++    let file = crate::VideoFile::mp4(file).unwrap().unwrap();
++    let mut c = core();
++    c.set_access(Arc::new(crate::access::Access {
++        declared: crate::access::Capabilities::from_json(
++            &serde_json::json!({ "network": { "hosts": ["docs.example.com"] } }),
++        )
++        .unwrap(),
++        granted: None,
++    }));
++    apply(
++        &mut c,
++        vec![
++            Op::Create {
++                id: 2,
++                tag: Tag::Video,
++            },
++            Op::Insert {
++                parent: ROOT_ID,
++                child: 2,
++                before: None,
++            },
++        ],
++    );
++    let mut shown = |prop: NativeProp| {
++        apply(
++            &mut c,
++            vec![Op::SetProp {
++                id: 2,
++                prop: Prop::Native(prop),
++            }],
++        );
++        let batch = c.commit().unwrap();
++        batch
++            .items
++            .iter()
++            .rev()
++            .find_map(|item| match item {
++                MountItem::NativeProps {
++                    id: 2,
++                    props: crate::NativeProps::Video(p),
++                } => Some((p.source.as_deref().map(str::to_owned), p.file.clone())),
++                _ => None,
++            })
++            .expect("the video's props")
++    };
++    let url = "https://docs.example.com/v.mp4";
++    let of_url = (Some(url.to_owned()), None);
++    let of_file = (None, Some(file.clone()));
++    let uri = |uri: &str| NativeProp::Source(crate::WebSource::Uri(uri.into()));
++    assert_eq!(shown(uri(url)), of_url);
++    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
++    assert_eq!(shown(NativeProp::Src(Some(url.into()))), of_url);
++    assert_eq!(shown(NativeProp::File(file.clone())), of_file);
++    assert_eq!(shown(uri("file:///clips/other.mp4")), (None, None));
++}
++
+ /// In a native app (no base), a relative image or video source loads
+ /// nothing for an app with capabilities: the platforms read it against the
+ /// working directory.
+@@ -21462,7 +21583,8 @@ mod components {
              EventKind::ChangeText,
              &EventPayload::Text {
                  text: "Ada".into(),
@@ -1757,7 +1851,7 @@ index f7b1e56..1e985aa 100644
              }
          ));
          assert!(c.component_event(input, EventKind::Focus, &EventPayload::None));
-@@ -21504,6 +21563,362 @@ mod components {
+@@ -21504,6 +21626,362 @@ mod components {
          );
      }
  
@@ -2120,7 +2214,7 @@ index f7b1e56..1e985aa 100644
      /// Measures its box when pressed (and a ref no element carries).
      #[component]
      fn Ruler() -> impl IntoElement {
-@@ -25598,6 +26013,769 @@ mod components {
+@@ -25598,6 +26076,769 @@ mod components {
              .collect()
      }
  
@@ -2890,7 +2984,7 @@ index f7b1e56..1e985aa 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -35533,6 +36711,222 @@ mod rust_windows {
+@@ -35533,6 +36774,222 @@ mod rust_windows {
          ));
      }
  
@@ -3113,7 +3207,7 @@ index f7b1e56..1e985aa 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +44897,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +44960,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -3129,7 +3223,7 @@ index f7b1e56..1e985aa 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +44916,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +44979,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -3178,7 +3272,7 @@ index f7b1e56..1e985aa 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -48674,6 +50105,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
+@@ -48674,6 +50168,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
      assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
  }
  
@@ -3309,7 +3403,7 @@ index f7b1e56..1e985aa 100644
  /// A scroll view of height 100 holding `rows` rows of `height` points in a
  /// wrapper (id 4), the rows' ids `10 + 2 * i`, committed (and what waits
  /// made) at the top.
-@@ -59104,6 +60659,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
+@@ -59104,6 +60722,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
      assert_eq!(scrolled(&batch), 0.0);
  }
  
@@ -3373,7 +3467,7 @@ index f7b1e56..1e985aa 100644
  /// A text whose lines change just ahead of its width stops being measured
  /// ahead: it would be typeset twice per width.
  #[test]
-@@ -76545,3 +78157,312 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +78220,312 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -4160,11 +4254,11 @@ index 171f156..dfa642f 100644
      Some(Cow::Owned(Composition {
          composing: flag(p, "composing"),
 diff --git a/src/element/mod.rs b/src/element/mod.rs
-index 0023932..8383136 100644
+index 0023932..b425af0 100644
 --- a/src/element/mod.rs
 +++ b/src/element/mod.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: native reader scroll samples (docs/development/shell-nsh.md).
++// Modified for Kumochi: native reader scroll samples; a video's open file (docs/development/shell-nsh.md).
  //! Elements and the components written in Rust: `nsh`'s primitives (the host
  //! elements) and the components of apps' own crates (their UI sets), run by
  //! the core on the engine thread.
@@ -4190,6 +4284,15 @@ index 0023932..8383136 100644
      },
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
+@@ -181,7 +182,7 @@ pub use self::{
+         IntoUniform, NativeView, NavPage, NavStack, Orientation, Overlay, Painter, Scroll,
+         ShaderView, Svg, Uniform, Video, WebView, canvas, gpu_view, input, input_accessory_view,
+         native, overlay, screen_effect, screen_transition, scroll, shader, shader_effect,
+-        shader_transition, svg, video, web_view, web_view_html,
++        shader_transition, svg, video, video_file, web_view, web_view_html,
+     },
+     js::{JsClass, JsHost, JsIn, JsKind, JsOwned, JsPrimitive, JsRaw},
+     json_host::from_json,
 diff --git a/src/element/reactive.rs b/src/element/reactive.rs
 index 465d4f8..ad025c7 100644
 --- a/src/element/reactive.rs
@@ -4880,15 +4983,32 @@ index be4adbc..90aa994 100644
      /// once (a card or chart appearing in the last row) is followed by an
      /// animated scroll whose target keeps up with the end, rather than a
 diff --git a/src/mount.rs b/src/mount.rs
-index d7eb1a0..0a5688b 100644
+index d7eb1a0..6948ef6 100644
 --- a/src/mount.rs
 +++ b/src/mount.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; a video's open file (docs/development/shell-nsh.md).
  use std::sync::Arc;
  
  use nsh_macros::PropEnum;
-@@ -210,6 +211,8 @@ pub enum NativeProps {
+@@ -155,6 +156,8 @@ pub enum AudioSession {
+ pub struct VideoProps {
+     /// The video's URL (or `asset:/` URI).
+     pub source: Option<Arc<str>>,
++    /// The open file it plays; `source` is `None` beside it.
++    pub file: Option<crate::VideoFile>,
+     /// An image (URL or `asset:/` URI) shown while the video loads, until
+     /// its first frame is ready.
+     pub poster: Option<Arc<str>>,
+@@ -182,6 +185,7 @@ impl Default for VideoProps {
+     fn default() -> Self {
+         Self {
+             source: None,
++            file: None,
+             poster: None,
+             audio_session: AudioSession::default(),
+             paused: false,
+@@ -210,6 +214,8 @@ pub enum NativeProps {
  pub struct ScrollBehavior {
      /// Stops at multiples of the viewport.
      pub paging: bool,
@@ -4897,7 +5017,7 @@ index d7eb1a0..0a5688b 100644
      /// Stops at multiples of this length (0: off).
      pub snap_interval: Points,
      /// Stops at these offsets.
-@@ -270,6 +273,7 @@ impl Default for ScrollBehavior {
+@@ -270,6 +276,7 @@ impl Default for ScrollBehavior {
      fn default() -> Self {
          Self {
              paging: false,
@@ -4905,7 +5025,7 @@ index d7eb1a0..0a5688b 100644
              snap_interval: Points::ZERO,
              snap_offsets: Vec::new(),
              snap_alignment: SnapAlignment::Start,
-@@ -648,6 +652,9 @@ pub struct InputConfig {
+@@ -648,6 +655,9 @@ pub struct InputConfig {
      pub placeholder_color: Option<Color>,
      /// Hide the characters (passwords).
      pub secure: bool,
@@ -4915,7 +5035,7 @@ index d7eb1a0..0a5688b 100644
      /// Keyboard layout.
      pub keyboard: KeyboardType,
      /// The keyboard's look (iOS).
-@@ -746,6 +753,7 @@ impl Default for InputConfig {
+@@ -746,6 +756,7 @@ impl Default for InputConfig {
              placeholder: String::new(),
              placeholder_color: None,
              secure: false,
@@ -4923,7 +5043,7 @@ index d7eb1a0..0a5688b 100644
              keyboard: KeyboardType::Default,
              keyboard_appearance: KeyboardAppearance::Default,
              return_key: ReturnKeyType::Default,
-@@ -1117,6 +1125,11 @@ pub enum MountItem {
+@@ -1117,6 +1128,11 @@ pub enum MountItem {
          /// The input's edit count this value is based on: the platform drops
          /// it if the user typed since (see [`crate::EventPayload::Text`]).
          count: u32,
@@ -4936,11 +5056,11 @@ index d7eb1a0..0a5688b 100644
      /// Where the text of an input goes (inside padding and border).
      InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..b01dd0b 100644
+index c1d8952..ac20089 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content; a video's open file (docs/development/shell-nsh.md).
  use std::sync::Arc;
  
  use crate::{
@@ -5235,7 +5355,16 @@ index c1d8952..b01dd0b 100644
      /// `keyboardType`: the keyboard layout.
      #[prop(js = "keyboardType", on = INPUT)]
      KeyboardType(KeyboardType),
-@@ -4645,7 +4869,16 @@ mod tests {
+@@ -4315,6 +4539,8 @@ pub enum NativeProp {
+     /// What a web view or video loads, as Rust sets it (TS sets `src`,
+     /// `html` and `baseUrl`).
+     Source(WebSource),
++    /// The open file a video plays, in place of a URL (Rust only).
++    File(crate::VideoFile),
+     /// `src` of a web view or video: the URL it loads.
+     #[prop(js = "src", on = WEBVIEW | VIDEO, shared)]
+     Src(Option<Arc<str>>),
+@@ -4645,7 +4871,16 @@ mod tests {
                  Some((name, value.parse().ok()?))
              })
              .collect();
@@ -5252,7 +5381,7 @@ index c1d8952..b01dd0b 100644
              let prop = kind.prop_name().trim_start_matches("on");
              let mut name = String::new();
              for (i, c) in prop.chars().enumerate() {
-@@ -4662,7 +4895,7 @@ mod tests {
+@@ -4662,7 +4897,7 @@ mod tests {
          }
          assert_eq!(
              codes.len(),
@@ -6485,11 +6614,11 @@ index 9b89f8f..a24d297 100644
  scroll::ScrollHost::now ->                                       # time
  scroll::ScrollState.zoom                                         # a zoom scale factor
 diff --git a/src/element/host.rs b/src/element/host.rs
-index 564ac85..03cfbc1 100644
+index 564ac85..0857481 100644
 --- a/src/element/host.rs
 +++ b/src/element/host.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive inputs; retained scroll content (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs; retained scroll content; a video's open file (docs/development/shell-nsh.md).
  //! The host elements beyond views, texts and images: inputs, scroll views,
  //! navigation stacks and their screens, modals, canvases, web views, videos
  //! and the embedder's native components, with their props and typed events. Their props are the
@@ -6524,7 +6653,19 @@ index 564ac85..03cfbc1 100644
  /// Sets the prop `prop` makes of `value`: now when it is static, else as a
  /// bound part.
  pub(crate) fn bind_prop<T: 'static>(
-@@ -750,6 +766,21 @@ impl Input {
+@@ -730,6 +746,11 @@ pub fn video(url: impl IntoReactive<String>) -> Video {
+     })
+ }
+ 
++/// A video playing `file`, which the app already opened: no URL, so no capability decides on it.
++pub fn video_file(file: crate::VideoFile) -> Video {
++    Video(ElNode::new(Tag::Video)).set(Prop::Native(NativeProp::File(file)))
++}
++
+ /// A view whose box a renderer of the app's own draws with the GPU, under
+ /// its children: give it the renderer with `nsh-gpu`'s `GpuViewExt::renderer`
+ /// (or one a UI set registered, [`GpuView::renderer_named`]) and its props
+@@ -750,6 +771,21 @@ impl Input {
          self.bind_prop(text, |text: String| Prop::Value(text))
      }
  
@@ -6546,7 +6687,7 @@ index 564ac85..03cfbc1 100644
      /// The first text, when the input keeps its own.
      pub fn default_value(self, text: impl IntoReactive<String>) -> Self {
          self.bind_prop(text, |text: String| Prop::DefaultValue(text))
-@@ -855,6 +886,34 @@ impl Input {
+@@ -855,6 +891,34 @@ impl Input {
          })
      }
  
@@ -6581,7 +6722,7 @@ index 564ac85..03cfbc1 100644
      /// What a paste does (`pasteBehavior`; default: insert its text).
      /// [`Self::on_paste`] hears what was pasted either way.
      pub fn paste_behavior(self, behavior: impl IntoReactive<PasteBehavior>) -> Self {
-@@ -920,6 +979,27 @@ impl Input {
+@@ -920,6 +984,27 @@ impl Input {
          )
      }
  
@@ -6609,7 +6750,7 @@ index 564ac85..03cfbc1 100644
      /// The return (enter) key was pressed (the text).
      pub fn on_submit<M>(self, listener: impl IntoListener<str, M>) -> Self {
          self.listen(
-@@ -977,6 +1057,12 @@ impl Input {
+@@ -977,6 +1062,12 @@ impl Input {
  }
  
  impl Scroll {
@@ -6643,11 +6784,11 @@ index ac9686d..37a34a6 100644
  
  /// The interfaces of the host props, by the elements their props apply
 diff --git a/src/lib.rs b/src/lib.rs
-index 2452ff3..d472650 100644
+index 2452ff3..46bc024 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; sensitive inputs; a video's open file (docs/development/shell-nsh.md).
  //! Platform-independent core of nsh.
  //!
  //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,
@@ -6659,7 +6800,15 @@ index 2452ff3..d472650 100644
  pub mod shader;
  pub mod shape;
  pub mod single_instance;
-@@ -155,15 +157,16 @@ pub use crate::{
+@@ -106,6 +108,7 @@ pub mod transition;
+ #[doc(hidden)]
+ pub mod url_host;
+ pub mod url_scheme;
++mod video_file;
+ pub mod web_resource;
+ pub mod websocket;
+ pub mod webview;
+@@ -155,15 +158,16 @@ pub use crate::{
          EditAction, EventKind, EventMask, EventPayload, FileContents, FpsMode, Haptic,
          HapticImpact, HapticNotification, HeaderItem, HeaderItemContent, HeaderSlot,
          HeaderSystemItem, HeaderTitleAlign, IMAGE_SCALES, ImageProp, ImageScales, ImageSource,
@@ -6685,6 +6834,12 @@ index 2452ff3..d472650 100644
      },
      props::{
          Accessibility, AccessibilityActionDef, AccessibilityCurrent, AccessibilityProp,
+@@ -189,4 +193,5 @@ pub use crate::{
+     transform::{
+         Decomposed, MAX_TRANSFORMS, Matrix, Transform, TransformKind, TransformOp, translation,
+     },
++    video_file::VideoFile,
+ };
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
 index 0000000..ae3a283
@@ -9130,3 +9285,152 @@ index 120d7ea..e8f7f6c 100644
      }
  
      /// Text block `key` gets its view: what it was laid out with while
+diff --git a/src/video_file.rs b/src/video_file.rs
+new file mode 100644
+index 0000000..58115b6
+--- /dev/null
++++ b/src/video_file.rs
+@@ -0,0 +1,143 @@
++// Added for Kumochi: one open file as a video's source (docs/development/shell-nsh.md).
++use std::{
++    fmt,
++    fs::File,
++    io::{self, Read, Seek, SeekFrom},
++    sync::{Arc, Mutex, PoisonError},
++};
++
++/// An MP4 the app already opened, for a video to play. The player reads it through this handle
++/// and is given no path, so it reaches this file and no other.
++///
++/// Only Rust makes one: a video's `src` stays a URL the app's capabilities decide on.
++#[derive(Clone)]
++pub struct VideoFile(Arc<Opened>);
++
++struct Opened {
++    file: Mutex<File>,
++    len: u64,
++}
++
++impl VideoFile {
++    /// `file` as a video, or `None` when it doesn't start as an MP4 does, with an `ftyp` box. A
++    /// platform picks its reader by what a file holds, and some it could pick (a playlist's) fetch
++    /// what the file names. Reads the file, so never on the UI thread.
++    ///
++    /// # Errors
++    /// When the file's length or first bytes can't be read.
++    pub fn mp4(file: File) -> io::Result<Option<Self>> {
++        let len = file.metadata()?.len();
++        let video = Self(Arc::new(Opened {
++            file: Mutex::new(file),
++            len,
++        }));
++        let mut head = [0; 8];
++        let read = video.read_at(&mut head, 0)?;
++        Ok((read == head.len() && head[4..] == *b"ftyp").then_some(video))
++    }
++
++    /// Its length in bytes when it was opened.
++    #[allow(clippy::len_without_is_empty)]
++    pub fn len(&self) -> u64 {
++        self.0.len
++    }
++
++    /// Fills `buf` from `offset` on and says how much it read: less than `buf` holds only at the
++    /// file's end. Any thread may read.
++    ///
++    /// # Errors
++    /// When the file can't be read there.
++    pub fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
++        // Every read seeks first, so one that panicked left nothing behind.
++        let mut file = self.0.file.lock().unwrap_or_else(PoisonError::into_inner);
++        file.seek(SeekFrom::Start(offset))?;
++        let mut filled = 0;
++        while filled < buf.len() {
++            match file.read(&mut buf[filled..]) {
++                Ok(0) => break,
++                Ok(read) => filled += read,
++                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
++                Err(error) => return Err(error),
++            }
++        }
++        Ok(filled)
++    }
++}
++
++/// The same opening of a file, not the same content.
++impl PartialEq for VideoFile {
++    fn eq(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.0, &other.0)
++    }
++}
++
++/// Names no path: `File`'s own `Debug` prints one.
++impl fmt::Debug for VideoFile {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "VideoFile({} bytes)", self.0.len)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn opened(name: &str, bytes: &[u8]) -> (std::path::PathBuf, File) {
++        let path = std::env::temp_dir().join(format!("nsh-{name}-{}", std::process::id()));
++        std::fs::write(&path, bytes).unwrap();
++        let file = File::open(&path).unwrap();
++        (path, file)
++    }
++
++    #[test]
++    fn only_a_file_that_starts_as_an_mp4_is_a_video() {
++        for (name, bytes, is_video) in [
++            ("whole", &b"\0\0\0\x18ftypisom"[..], true),
++            ("shortest", b"\0\0\0\x08ftyp", true),
++            ("cut", b"\0\0\0\x08fty", false),
++            ("empty", b"", false),
++            ("late", b"\0\0\0\x08free\0\0\0\x08ftyp", false),
++            ("playlist", b"#EXTM3U\nhttp://127.0.0.1/a.ts", false),
++        ] {
++            let (path, file) = opened(name, bytes);
++            let video = VideoFile::mp4(file).unwrap();
++            std::fs::remove_file(path).ok();
++            assert_eq!(video.is_some(), is_video, "{name}");
++        }
++    }
++
++    #[test]
++    fn reads_stop_at_the_end_and_start_where_asked() {
++        let (path, file) = opened("reads", b"\0\0\0\x08ftyp0123456789");
++        let video = VideoFile::mp4(file).unwrap().unwrap();
++        let mut buf = [0; 4];
++        assert_eq!(video.len(), 18);
++        assert_eq!(video.read_at(&mut buf, 14).unwrap(), 4);
++        assert_eq!(&buf, b"6789");
++        assert_eq!(video.read_at(&mut buf, 8).unwrap(), 4);
++        assert_eq!(&buf, b"0123");
++        assert_eq!(video.read_at(&mut buf, 16).unwrap(), 2);
++        assert_eq!(video.read_at(&mut buf, 18).unwrap(), 0);
++        assert_eq!(video.read_at(&mut buf, u64::from(u32::MAX)).unwrap(), 0);
++        std::fs::remove_file(path).ok();
++    }
++
++    #[test]
++    fn its_debug_text_names_no_path() {
++        let (path, file) = opened("marker-clip", b"\0\0\0\x08ftyp");
++        let video = VideoFile::mp4(file).unwrap().unwrap();
++        std::fs::remove_file(path).ok();
++        let prop = crate::NativeProp::File(video);
++        assert_eq!(format!("{prop:?}"), "File(VideoFile(8 bytes))");
++    }
++
++    #[test]
++    fn two_openings_of_one_file_differ() {
++        let (path, file) = opened("twice", b"\0\0\0\x08ftyp");
++        let first = VideoFile::mp4(file).unwrap().unwrap();
++        let second = VideoFile::mp4(File::open(&path).unwrap()).unwrap().unwrap();
++        std::fs::remove_file(path).ok();
++        assert_eq!(first, first.clone());
++        assert_ne!(first, second);
++    }
++}

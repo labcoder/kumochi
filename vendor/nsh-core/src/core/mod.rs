@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; a video's open file (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -16529,13 +16529,22 @@ fn apply_native(control: &mut NativeProps, prop: NativeProp) {
         (NativeProps::WebView(p), P::Zoomable(v)) => p.zoomable = v,
         (NativeProps::WebView(p), P::UrlSchemes(v)) => p.url_schemes = v,
         (NativeProps::WebView(p), P::DeferDownloads(v)) => p.defer_downloads = v,
+        // One source: a URL replaces the open file, and the file the URL.
         (NativeProps::Video(p), P::Source(v)) => {
+            p.file = None;
             p.source = match v {
                 crate::WebSource::Uri(uri) => Some(uri),
                 _ => None,
             }
         }
-        (NativeProps::Video(p), P::Src(v)) => p.source = v,
+        (NativeProps::Video(p), P::Src(v)) => {
+            p.file = None;
+            p.source = v;
+        }
+        (NativeProps::Video(p), P::File(v)) => {
+            p.source = None;
+            p.file = Some(v);
+        }
         (NativeProps::Video(p), P::Poster(v)) => p.poster = v,
         (NativeProps::Video(p), P::Paused(v)) => p.paused = v,
         (NativeProps::Video(p), P::Muted(v)) => p.muted = v,

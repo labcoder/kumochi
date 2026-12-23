@@ -257,8 +257,8 @@ jobs:
       # file-request worker's answer when its thread can't start (#1479), the system's scheme
       # it keeps reporting under a forced look (OSC-924), animation cadence, text input with the
       # stamps its edits report (OSC-939), and the reuse of a see-through frame's backdrop
-      # placement list (OSC-1380).
-      - name: Test (the Windows backend's reader rows, file requests, color scheme, animation cadence, text input and backdrop reuse)
+      # placement list (OSC-1380), and a video's open file.
+      - name: Test (the Windows backend's reader rows, file requests, color scheme, animation cadence, text input, backdrop reuse and open video files)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         shell: bash
         run: |
@@ -279,7 +279,7 @@ jobs:
             text_input::tests::a_value_held_by_a_composition_is_dropped_once_the_commit_changed_the_text \
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \
             render::tests::backdrop_placements_reuse \
-            surface::tests::compositor_
+            surface::tests::compositor_ native::video::
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

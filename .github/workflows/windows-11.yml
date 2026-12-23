@@ -1,6 +1,6 @@
 name: Windows 11
 
-# CI's own runner is Windows Server. This runs one of its tests on Windows 11 too.
+# CI's own runner is Windows Server. This runs a few tests on Windows 11 too.
 on:
   pull_request:
     branches: [main]
@@ -12,6 +12,8 @@ on:
       - crates/brain/src/platform/windows/container/**
       - crates/brain/src/seal_worker.rs
       - crates/brain/src/svg_worker.rs
+      - vendor/nsh-platform-windows/src/native/video.rs
+      - vendor/nsh-platform-windows/src/native/video/**
 
 permissions:
   contents: read
@@ -64,3 +66,29 @@ jobs:
           want='capped children denied the read: 4 of 4 windowless, 4 of 4 in front'
           said=$(grep -Fxc "$want" "$RUNNER_TEMP/clipboard.log" || true)
           [[ "$said" == 1 ]] || { echo "::error::wanted once: $want"; exit 1; }
+  # Media Foundation comes with Windows 11 and not with the Server image.
+  video:
+    # The runner is free only while the repository is public.
+    if: ${{ !github.event.repository.private }}
+    name: test (an MP4 opens no other file or address)
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install && rustup target add $env:CARGO_BUILD_TARGET
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo fetch --locked
+          # The crate's unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
+          fonts=("${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/nsh-*/*/examples/gallery/fonts)
+          [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
+          mkdir -p examples/gallery
+          cp -R "${fonts[0]}" examples/gallery/
+          cargo test -p nsh-platform-windows --locked --lib -- --ignored --nocapture --test-threads 1 \
+            native::video::open_file 2>&1 | tee "$RUNNER_TEMP/video.log"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/video.log"
