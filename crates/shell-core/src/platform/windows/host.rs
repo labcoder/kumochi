@@ -1,5 +1,5 @@
 //! The perch's reads of other apps' windows: what's under the pointer, one window again, and a
-//! watch that reports the host moving or going away. All stay on the UI thread. None sends a
+//! watch that reports the host moving, coming forward or going away. All stay on the UI thread. None sends a
 //! message into another app's thread, so a hung app can't stall Kumochi, and none logs anything.
 
 use std::cell::RefCell;
@@ -23,11 +23,12 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_MINIMIZESTART, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE,
-    GetClassNameW, GetShellWindow, GetTitleBarInfo, GetTopWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    OBJID_WINDOW, SM_CXSIZE, SM_CXSMSIZE, TITLEBARINFO, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZESTART, GW_HWNDNEXT,
+    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetShellWindow, GetTitleBarInfo, GetTopWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, OBJID_WINDOW, SM_CXSIZE, SM_CXSMSIZE, TITLEBARINFO, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_OVERLAPPEDWINDOW,
 };
 
 use crate::platform::host::{
@@ -308,8 +309,12 @@ fn rect_of(rect: PhysicalRect) -> RECT {
 }
 
 /// The events a watch hooks, each with what it means for the host.
-const EVENTS: [(u32, HostChange); 5] = [
+const EVENTS: [(u32, HostChange); 6] = [
     (EVENT_OBJECT_LOCATIONCHANGE, HostChange::Moved),
+    // The host came forward, over a window of ours placed above it.
+    // shortcut: a host raised without becoming the foreground window isn't heard; hook the
+    // desktop's reorder if a perched Kumo is ever seen left under his window.
+    (EVENT_SYSTEM_FOREGROUND, HostChange::Moved),
     (EVENT_SYSTEM_MINIMIZESTART, HostChange::Gone),
     (EVENT_OBJECT_HIDE, HostChange::Gone),
     (EVENT_OBJECT_CLOAKED, HostChange::Gone),
@@ -336,7 +341,7 @@ thread_local! {
     static ROUTES: RefCell<[Option<Route>; WATCHES]> = const { RefCell::new([None, None]) };
 }
 
-/// Reports the host's move, resize, minimize, hide, cloak or destroy to `heard`, tagged `w`,
+/// Reports the host's move, resize, coming forward, minimize, hide, cloak or destroy to `heard`, tagged `w`,
 /// until dropped. Must be made and dropped on the UI thread, whose message loop delivers the
 /// out-of-context hooks.
 #[derive(Debug)]
