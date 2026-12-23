@@ -87,10 +87,16 @@ mod tests {
         time::Duration,
     };
 
+    use objc2::{Encode, Encoding, RefEncode};
     use objc2_core_foundation::CFRetained;
     use objc2_core_graphics::CGImage;
 
     use super::{super::CMTime, crafted::*, *};
+
+    // SAFETY: a pointer to what `CMTime` is encoded as.
+    unsafe impl RefEncode for CMTime {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&<Self as Encode>::ENCODING);
+    }
 
     /// A folder of this test's own.
     struct Folder(PathBuf);
@@ -141,7 +147,7 @@ mod tests {
             msg_send![
                 &pictures,
                 copyCGImageAtTime: CMTime::from_seconds(0.0),
-                actualTime: std::ptr::null_mut::<std::ffi::c_void>(),
+                actualTime: std::ptr::null_mut::<CMTime>(),
                 error: std::ptr::null_mut::<*mut AnyObject>()
             ]
         };
