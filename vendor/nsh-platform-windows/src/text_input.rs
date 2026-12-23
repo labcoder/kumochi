@@ -1263,7 +1263,7 @@ impl InputState {
     /// pitch) onto the text RichEdit already laid out: the host props are
     /// only the default format, and an existing run or paragraph keeps the
     /// one it was made with (#1760, #1764). Nothing enters the undo stack,
-    /// and the selection and the scroll go back as they were.
+    /// and the selection and scroll go back unless that would hide the caret.
     fn push_scale_to_text(&self, e: &Editor) {
         let (cf, pf) = {
             let p = e.props();
@@ -1282,6 +1282,11 @@ impl InputState {
         // Read before the format changes: the position is a pixel offset
         // that the new line height would move under.
         let (start, end) = e.selection();
+        let client = e.props().client;
+        let keep_caret_visible = self.multiline()
+            && self.focused.get()
+            && start == end
+            && (client.top..client.bottom).contains(&e.position(end).y);
         let mut scroll = windows::Win32::Foundation::POINT::default();
         e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
         e.without_undo(|| {
@@ -1297,6 +1302,9 @@ impl InputState {
                     let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
                     debug_assert!(restored, "the selection could not be put back");
                     e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+                    if keep_caret_visible {
+                        e.send(windows::Win32::UI::Controls::EM_SCROLLCARET, 0, 0);
+                    }
                 }
             } else {
                 e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
@@ -4073,6 +4081,13 @@ mod tests {
         resize(&view, (460.0, 120.0));
         visible();
         assert_eq!(input.text(), words);
+        scroll_to(&view, Points(0.0));
+        assert!(editor(&input).position(end).y >= input.client().bottom);
+        cfg.style.font_size = Points(14.0);
+        cfg.style.line_height = Points(20.0);
+        config(&surface, &view, &cfg);
+        assert_eq!(scrolled(&input), 0);
+        assert_eq!(input.selection(), (end, end));
         destroyed(&surface);
     }
 

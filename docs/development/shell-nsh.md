@@ -4682,6 +4682,8 @@ On Windows, changing text size need not change display scale. RichEdit keeps exp
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
 to the draft after any composition ends. A one-line draft then fits again when text shrinks.
+After reflow, RichEdit brings a previously visible insertion point back into view. If the user
+had scrolled away from it, the field keeps the old scroll offset instead.
 The Windows `a_draft_` tests type into a focused field and check existing text after a theme
 switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
 
