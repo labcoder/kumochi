@@ -227,6 +227,7 @@ fn assert_replacement_before_a_frame() {
                     kind: PageEventKind::AssistantText,
                     text: text.into(),
                     cut: false,
+                    written: false,
                 }],
             },
         });

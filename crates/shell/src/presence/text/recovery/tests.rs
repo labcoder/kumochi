@@ -1536,6 +1536,7 @@ fn actual_history_older_sends_the_exact_cursor_and_keeps_the_draft(cx: &mut Test
                     kind: PageEventKind::AssistantText,
                     text: format!("message {id}"),
                     cut: false,
+                    written: false,
                 })
                 .collect(),
             next: Some(EventId(1)),
@@ -1626,6 +1627,7 @@ fn older_button_reveals_each_page_of_drawing_dense_history(cx: &mut TestAppConte
                     String::new()
                 },
                 cut: false,
+                written: false,
             })
             .collect(),
         next: before.map(EventId),
@@ -1720,6 +1722,7 @@ fn older_button_continues_pages_that_only_extend_a_drawing_row(cx: &mut TestAppC
                 },
                 text: String::new(),
                 cut: false,
+                written: false,
             })
             .collect(),
         next: before.map(EventId),
@@ -1786,6 +1789,7 @@ fn older_failure_stays_cancelled_after_list_or_repair_success(cx: &mut TestAppCo
                 kind: PageEventKind::AssistantText,
                 text: "fixture message".into(),
                 cut: false,
+                written: false,
             })
             .collect(),
         next: before.map(EventId),
@@ -1951,6 +1955,7 @@ fn older_button_skips_assistant_segments_hidden_by_the_provisional_preview(
                     kind: PageEventKind::NoVisual { scene: SceneId(3) },
                     text: String::new(),
                     cut: false,
+                    written: false,
                 })
                 .collect(),
             next: Some(EventId(4)),
@@ -1999,6 +2004,7 @@ fn older_button_skips_assistant_segments_hidden_by_the_provisional_preview(
                     kind: PageEventKind::AssistantText,
                     text: "stored segment".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: Some(EventId(2)),
             },
@@ -2033,6 +2039,7 @@ fn older_button_skips_assistant_segments_hidden_by_the_provisional_preview(
                     kind: PageEventKind::User,
                     text: "oldest user turn".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },

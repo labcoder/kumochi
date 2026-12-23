@@ -2018,6 +2018,7 @@ fn a_repeat_whose_wait_lost_its_pair_does_not_swallow_the_next_repeat() {
                 kind: PageEventKind::FailedUser,
                 text: "my words".into(),
                 cut: false,
+                written: false,
             }],
         },
     };

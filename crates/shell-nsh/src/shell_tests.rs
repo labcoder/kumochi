@@ -1987,6 +1987,7 @@ fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
                 kind: PageEventKind::User,
                 text: "first".into(),
                 cut: false,
+                written: false,
             }],
         },
     });

@@ -934,9 +934,11 @@ struct Start {
     audience: Audience,
 }
 
-/// What a new turn's user event holds: words just typed, or a stored message's words again.
+/// What a new turn's user event holds: words the person just typed or spoke, words Kumochi composed
+/// for them, or a stored message's words again.
 enum Words {
     Typed(Content),
+    Composed(Content),
     Repeat(
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
@@ -2138,13 +2140,13 @@ impl Coordinator {
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
-        (text, audience): (Content, Audience),
+        (words, audience): (Words, Audience),
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.start_turn(
             kumochi_protocol::message::RunOrigin::Typed { turn },
             thread,
-            Words::Typed(text),
+            words,
             Start {
                 audience,
                 ..Start::default()
@@ -2164,7 +2166,7 @@ impl Coordinator {
             return (thread, None, None);
         }
         self.last_thread = ThreadId(self.last_thread.0 + 1);
-        let Words::Typed(text) = words else {
+        let (Words::Typed(text) | Words::Composed(text)) = words else {
             return (self.last_thread, None, None);
         };
         let app = self
@@ -2229,13 +2231,15 @@ impl Coordinator {
                     && self.pictured(screen.route, screen.model.as_ref())
             })
         };
+        let written = matches!(words, Words::Typed(_));
         let begin = match words {
-            Words::Typed(text) => StoreOp::BeginTurn {
+            Words::Typed(text) | Words::Composed(text) => StoreOp::BeginTurn {
                 thread,
                 title,
                 app,
                 run,
                 text,
+                written,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
                 local_default: DefaultIntent::Unknown,
                 audience,

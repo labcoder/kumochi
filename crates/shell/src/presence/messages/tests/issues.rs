@@ -61,6 +61,7 @@ fn a_batched_prepend_and_card_shrink_clamp_the_retained_event_anchor(cx: &mut Te
             kind: PageEventKind::Issue { draft: DraftId(9) },
             text: "title".into(),
             cut: false,
+            written: false,
         });
         state.apply_for_tests(DataToShell::Page {
             request: 2,
@@ -254,6 +255,7 @@ fn actual_card_batches_notify_both_histories_and_grant_credit_once(cx: &mut Test
                     kind: PageEventKind::Issue { draft: DraftId(9) },
                     text: "title".into(),
                     cut: false,
+                    written: false,
                 }],
             },
         };
@@ -459,6 +461,7 @@ fn saved_issue_rows_hydrate_remeasure_and_keep_unknown_or_unavailable_truthful(
                 kind: PageEventKind::Issue { draft: DraftId(9) },
                 text: "old title".into(),
                 cut: true,
+                written: false,
             }],
         });
         assert_eq!(

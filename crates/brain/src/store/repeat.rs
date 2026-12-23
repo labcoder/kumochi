@@ -73,7 +73,7 @@ pub(super) fn how(column: &str) -> Option<RepeatHow> {
 }
 
 impl Store {
-    /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
+    /// Stores the turn that repeats `event` with `event`'s words and mark and no screen, in one
     /// transaction, for whom `claim` names. `event` must be the live thread's newest user turn and
     /// its run failed, or ended unsent, in a way that [`offered`] `how`, and one its new
     /// route may read: words said to a model on this computer go nowhere else, and ones sent on to
@@ -100,7 +100,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some((text, readable)) = repeatable(&tx, thread, event, how, claim)? else {
+        let Some(((text, written), readable)) = repeatable(&tx, thread, event, how, claim)? else {
             return Ok(Begun::Unrepeatable);
         };
         if let Some(local) = claim.local() {
@@ -122,7 +122,8 @@ impl Store {
             Claim::SentOn(_) if readable == Readable::Yes => Claim::Cloud,
             claim => claim,
         };
-        insert_turn(&tx, (thread, run, replaced), claim, &text, None, now_ms())?;
+        let words = (text.as_str(), written);
+        insert_turn(&tx, (thread, run, replaced), claim, words, None, now_ms())?;
         tx.execute(
             "UPDATE runs SET repeats = ?2, repeat = ?3 WHERE id = ?1",
             params![run, event, column(how)],
@@ -132,14 +133,15 @@ impl Store {
     }
 }
 
-/// `event`'s words when it may be repeated as `how`, and whether a turn for `claim` may have them.
+/// `event`'s words when it may be repeated as `how`, whether the person wrote them, and whether a
+/// turn for `claim` may have them.
 fn repeatable(
     conn: &Connection,
     thread: i64,
     event: i64,
     how: RepeatHow,
     claim: Claim<'_>,
-) -> Result<Option<(String, Readable)>, StoreError> {
+) -> Result<Option<((String, bool), Readable)>, StoreError> {
     let tag = (claim.local()).and_then(|local| super::threads::local_tag(local.tag));
     let row = conn
         .query_row(
@@ -149,7 +151,7 @@ fn repeatable(
                 ", r.cloud = 1 OR (?3 IS NOT NULL AND (r.local_tag IS ?3 OR r.sent_on IS NOT NULL)),
                 r.sent_on IS NOT NULL OR (?3 IS NULL AND ",
                 fell_back!(),
-                ")
+                "), r.written
              FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              JOIN runs r ON r.id = e.run AND r.thread = e.thread
@@ -170,7 +172,7 @@ fn repeatable(
                     (false, false) => Readable::No,
                 };
                 Ok((failed && offered(failure) == Some(how))
-                    .then_some((row.get::<_, String>(0)?, readable)))
+                    .then_some(((row.get(0)?, row.get(7)?), readable)))
             },
         )
         .optional()?;

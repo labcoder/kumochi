@@ -789,6 +789,7 @@ fn chat(kind: PageEventKind) -> ViewState {
             kind,
             text: "What changed?".into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {

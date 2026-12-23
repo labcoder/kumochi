@@ -56,6 +56,7 @@ fn event(id: u64, bytes: usize) -> PageEvent {
         kind: PageEventKind::User,
         text: "x".repeat(bytes),
         cut: false,
+        written: false,
     }
 }
 
@@ -802,6 +803,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 asking,
                 for_local: false,
                 asked_below: false,
+                written: false,
             }),
         )
     };
@@ -1835,6 +1837,7 @@ fn drawing_handoff_does_not_guess_from_a_cut_utf8_tail() {
         &shown,
         vec![PageEvent {
             cut: true,
+            written: false,
             ..drawing_text(run, 5, "café")
         }],
         Some(5),
@@ -1978,6 +1981,7 @@ fn drawing_handoff_keeps_the_proven_prefix_before_a_later_cut() {
         id,
         vec![PageEvent {
             cut: true,
+            written: false,
             ..drawing_text(run, 4, "βeta")
         }],
         Some(4),

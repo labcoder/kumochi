@@ -672,6 +672,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
             kind: PageEventKind::User,
             text: "private text".to_owned(),
             cut: true,
+            written: false,
         }],
         next: Some(EventId(4)),
     };
