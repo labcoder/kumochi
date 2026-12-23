@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, ErrorKey,
+    ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, FallbackReason,
     KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRejection, KeyRemovalFailure,
     KeyStageFailure, KeyStageId, KeyStagePlan, KeyView, RunId,
 };
@@ -181,8 +181,9 @@ pub(super) struct Connections {
     unsent: bool,
     /// The tag of the authority a refusal just retired, for the coordinator to hear first.
     refused: Option<RefusedKey>,
-    /// The revision of the saved key a post found refused, whose view only says `Unconfirmed`.
-    turned_down: Option<u64>,
+    /// Why the newest key work left no models, when that's known. `Unconfirmed` alone doesn't say:
+    /// it's also a key that changed or was never sent.
+    unlisted: Option<FallbackReason>,
     read: Option<JoinHandle<()>>,
     loading: bool,
     /// A Remove is admitted but hasn't committed (design §5): every key op retries it.
@@ -218,7 +219,7 @@ impl Default for Connections {
             fresh: false,
             unsent: false,
             refused: None,
-            turned_down: None,
+            unlisted: None,
             read: None,
             loading: false,
             removing: None,
@@ -292,27 +293,46 @@ impl Connections {
         Some(Input::Engines(ConnectionKind::AnthropicKey, availability))
     }
 
-    /// Why a saved key's models aren't listed, once Anthropic turned the key down or couldn't be
-    /// reached; `None` while it's listed or being checked, and with no key.
-    fn unread(&self) -> Option<ErrorKey> {
-        if self.verified.is_some() {
-            return None;
-        }
-        match self.view.anthropic {
-            KeyView::Unconfirmed
-                if self.turned_down.is_some()
-                    && self.turned_down == self.view.anthropic_revision =>
-            {
-                Some(ErrorKey::AnthropicKeyRejected)
+    /// Why no model of a saved key is listed, when that's known.
+    fn unread(&self) -> Option<FallbackReason> {
+        self.unlisted.filter(|_| self.verified.is_none())
+    }
+
+    /// What the saved key's catalog read says of it.
+    fn checked(&mut self, result: Result<Vec<CatalogModel>, CheckError>) {
+        match result {
+            Ok(models) => {
+                if self.verify() {
+                    self.models = models;
+                    self.fresh = true;
+                    self.view.anthropic = KeyView::Ready;
+                } else {
+                    self.view.anthropic = KeyView::Unconfirmed;
+                }
             }
-            KeyView::Unconfirmed => Some(ErrorKey::AnthropicUnreachable),
-            KeyView::Rejected(KeyRejection::Credit) => Some(ErrorKey::AnthropicCredit),
-            KeyView::Rejected(KeyRejection::RateLimited) => Some(ErrorKey::AnthropicRateLimited),
-            KeyView::Rejected(_) => Some(ErrorKey::AnthropicKeyRejected),
-            KeyView::Missing
-            | KeyView::Checking
-            | KeyView::Ready
-            | KeyView::UnsupportedPlatform => None,
+            Err(CheckError::Rejected(reason)) => {
+                if self.transport.is_some() {
+                    self.refuse(None);
+                    self.key = None;
+                }
+                self.view.anthropic = KeyView::Rejected(reason);
+                self.unlisted = Some(match reason {
+                    KeyRejection::Refused => FallbackReason::KeyRefused,
+                    KeyRejection::Credit => FallbackReason::OutOfCredit,
+                    KeyRejection::RateLimited => FallbackReason::Outage,
+                    KeyRejection::Format
+                    | KeyRejection::SubscriptionToken
+                    | KeyRejection::AdminKey
+                    | KeyRejection::WorkspaceRequired => FallbackReason::SignedOut,
+                });
+            }
+            Err(CheckError::Unconfirmed) => {
+                if self.transport.is_some() {
+                    self.key = None;
+                }
+                self.view.anthropic = KeyView::Unconfirmed;
+                self.unlisted = Some(FallbackReason::Unavailable);
+            }
         }
     }
 
@@ -440,6 +460,7 @@ impl Connections {
             .checked_add(1)
             .expect("key generation cannot exhaust u64 in one process");
         self.key = None;
+        self.unlisted = None;
         self.adopting = None;
         self.recovering = None;
         if self.verified.is_none() {
@@ -764,8 +785,13 @@ impl Accounts {
             Ok(None) => self.connections.view.anthropic = KeyView::Missing,
             Err(KeyError::Rejected(reason)) => {
                 self.connections.view.anthropic = KeyView::Rejected(reason);
+                self.connections.unlisted = Some(FallbackReason::SignedOut);
             }
-            Err(KeyError::Vault(_) | KeyError::Changed) => {
+            Err(KeyError::Vault(_)) => {
+                self.connections.view.anthropic = KeyView::Unconfirmed;
+                self.connections.unlisted = Some(FallbackReason::SignedOut);
+            }
+            Err(KeyError::Changed) => {
                 self.connections.view.anthropic = KeyView::Unconfirmed;
             }
         }
@@ -862,30 +888,7 @@ impl Accounts {
                 }
                 self.connections.cancel();
                 self.connections.fresh = false;
-                match result {
-                    Ok(models) => {
-                        if self.connections.verify() {
-                            self.connections.models = models;
-                            self.connections.fresh = true;
-                            self.connections.view.anthropic = KeyView::Ready;
-                        } else {
-                            self.connections.view.anthropic = KeyView::Unconfirmed;
-                        }
-                    }
-                    Err(CheckError::Rejected(reason)) => {
-                        if self.connections.transport.is_some() {
-                            self.connections.refuse(None);
-                            self.connections.key = None;
-                        }
-                        self.connections.view.anthropic = KeyView::Rejected(reason);
-                    }
-                    Err(CheckError::Unconfirmed) => {
-                        if self.connections.transport.is_some() {
-                            self.connections.key = None;
-                        }
-                        self.connections.view.anthropic = KeyView::Unconfirmed;
-                    }
-                }
+                self.connections.checked(result);
                 self.connections.unsent = true;
                 None
             }
@@ -901,7 +904,6 @@ impl Accounts {
                 };
                 // A Check waiting on its load had cleared the revision; the saved key is unchanged.
                 self.connections.view.anthropic_revision = Some(revision);
-                self.connections.turned_down = Some(revision);
                 let abandoned = self.connections.check_request.take().map(|(_, request)| {
                     ControlToShell::AnthropicKeyReconciled {
                         request,
@@ -911,6 +913,7 @@ impl Accounts {
                 self.connections.refuse(attempt);
                 // A Check already waiting on its load or its catalog read can't bring the key back.
                 self.connections.advance();
+                self.connections.unlisted = Some(FallbackReason::KeyRefused);
                 self.connections.loading = false;
                 self.connections.view.anthropic = KeyView::Unconfirmed;
                 self.connections.unsent = true;

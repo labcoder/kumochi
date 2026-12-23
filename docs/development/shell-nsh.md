@@ -400,7 +400,7 @@ from the root's mount, while the link is still starting.
   Control+Command+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
   refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
   Plain Esc stays the pointer's own lease (`EscapeSource::Own`). The tap is also the shortcut
-  router's listener (`macos/shortcut.rs`), so the default chord counts only on the router's
+  router's listener (`macos/shortcut.rs`), so a chord counts only on the router's
   lease, taken at a proven neutral, as on Windows.
 - **Every other role** answers dormant (below).
 
@@ -758,6 +758,12 @@ the panel and pop-out and reads the confirmed [working quit warning](settings.md
 Changing it never quits the app or cancels a question already waiting for capture retirement.
 A fresh Quit uses the latest confirmed setting.
 
+The working-task quit question holds what `ui::question` does (`question::content`) in a window of
+its own. It opens at 380 by 272 points times the text size. On Windows, NativeShell keeps an opening
+window inside its display's work area; it doesn't on macOS, where the text size is always 100%.
+Where there is too little room, or the text grows while it is open, its body scrolls and its title
+and buttons stay in view.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -884,8 +890,8 @@ opaque window and keeps its usual text colours.
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
 tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise, in the platform's key
-names (Control + Command on a Mac; see the composer below). It shows the default
-chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
+names (Control + Command on a Mac; see the composer below). It shows the live
+chord, a saved custom one or the default (`Binding::named`), and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
 model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
@@ -2007,8 +2013,9 @@ one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an An
 refused or out of credit) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
 box's own picker, as the plan card's does, in Kumo's chat and in a task.
-A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message a
-newer one replaced before it was sent (`Replaced`) and no recorded cause add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
+A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
+stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
+add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
 have shown; its delivery line says Not sent. Not sent and Not delivered go, with their cause, once
 a later turn may have carried the message ([store.md](store.md)). The cause never offers a resend. A message whose screenshot left
 the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
@@ -2075,7 +2082,20 @@ state and its press both read the current Connections projection, so a press bef
 bypass the wait. This doesn't disable Pick another model, on the card or on a message, which is
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
-Each move is admitted on the list's visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
+Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
+It scrolls above the pinned message box when there's room for its action and the box's minimum
+height. Below that, the card and the same mounted editor scroll in one viewport. The space below
+the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the viewport to the box. The footer also reveals an already focused editor when the dock
+admits it or the shared scroll range changes, including when the recovery card returns after the
+editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
+the same box. The header and virtual history stay outside that viewport, and the editor's top
+focus-ring clearance is inside the shared scroll clip. A local-draft reminder takes priority over
+automatically revealing the editor: its start comes into view on arrival and when the footers
+switch between shared and separate scrolling. The editor can sit partly out of view while that
+warning is up. In a shared footer the reminder is a reading stop, with arrow keys to scroll through
+wrapped copy. Send and a fresh Enter on the same editor still answer it, but held Enter does not.
+The Latest slot still keeps its height while its control comes and goes.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -2089,8 +2109,38 @@ brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voic
 segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
 finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
 session's frontier and the run's one deadline, and asks to be woken at it. A run with no
-`ReplySpeech` streams as before. Not yet: while Kumochi speaks a reply, a screen reader still hears its paced
-reveals, so it can hear the reply twice (OSC-1410).
+`ReplySpeech` streams as before. The regular Windows and macOS NativeShell builds pace queued
+spoken replies when Talk back and playback are available; they do not need step-by-step drawing
+narration. While speech paces a reply, the live row starts with just its speaker's name instead
+of adding each audible reveal. The stored parts before work rows use the same rule. A segment
+that completes with no audio presented had no sound, so the voice
+will never say it: its own delivered text joins the name then, and stays there when later
+segments play or an ordinary gap passes. A segment with any presented audio adds nothing, and a
+bits-only frontier update still refreshes the name even when the revealed text does not move.
+Each stored part observes its own shown text, cut and clipped unspoken ranges together. Later
+speech that leaves those inputs alone neither reparses the part nor rebuilds its name.
+The name is the drawn text, not the Markdown source: a stored rich part maps its unspoken ranges
+against the rendered answer's plain text. It keeps the mapped offsets (including misses) beside
+that text until the source changes or pacing opens. Ranges that share an edge reuse it. The
+written reading wins; only a range it cannot map needs the streaming reading that closes open
+syntax. The prefix readers reuse settled Markdown blocks and omit the finished-diagram wrapper,
+which writes the same plain text as its code block. A range whose mapping is ambiguous (an
+image's alt text, a table) is left out rather than read as source.
+
+The first name read still fills the cache synchronously. On optimized Linux cloud probes with
+the full plain text already cached, `RichPart::name` first mapped all 31 silent lines of a
+32,760-byte reply in 58.85 ms (median), down from 879 ms on the old path. The first read of all
+three lines of a 4 KiB reply took 3.17 ms. These one-time costs exceed the original 8 ms and
+2 ms goals and are accepted as such. Adding the last line to already-mapped ranges took
+2.49 ms and 1.41 ms respectively; rereading the same ranges took 14.6 µs and 4.7 µs. These
+are stored-name timings, not native UI Automation or live announcement timings.
+
+For a silent drawing line added without a segment, the brain names the exact byte range with
+`ReplyUnsegmented`. Shell-core merges it
+with the skipped-segment ranges once it is visible, then clips to the retained part and rounds
+both edges inward to UTF-8 boundaries. No hint means no guessed range, and a hint cannot advance
+reveal. Once the run ends or pacing opens (a mute, a stop or a fail-open), the name follows
+the whole text again.
 
 A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 [chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose
@@ -2222,7 +2272,15 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
-level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on the `code` chip with four points of room each side, a lavender tint.
+level. Code blocks and tables may use the whole width and only then scroll sideways.
+Code in a line sits on the lavender `code` chip with four points of room on each side.
+In both the formatted prefix and the finished answer, that room stays with the chip.
+`nsh-core` finds the Unicode line breaks without the padding, keeping real inline views.
+Only an outer edge at one of those breaks may wrap: after a space, a slash or a hyphen,
+for example, or next to Chinese text, but not before a full stop. DirectWrite gives the
+placeholders break conditions. CoreText uses unpaired punctuation or a nonbreaking
+hyphen only in its layout string, so a spacer cannot pair with a real bracket. The delegate
+supplies the width. Neither changes the text readers select or copy.
 On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
 blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
@@ -2271,9 +2329,9 @@ flowchart LR
 - **Larger** shows beside Show code under a picture a larger box would draw larger, going by the size
   the SVG gives itself. It draws that one diagram in a box twice as wide and tall, still never over
   the SVG's own size, and becomes Smaller. A picture wider than the card then scrolls sideways in its
-  plate. Until the larger one lands the usual one stays. If it can't be drawn the diagram goes back
-  to its usual size and stays a picture, and nothing else is given up on. The choice lasts as long
-  as the conversation.
+  plate, and Tab stops at it so the Left and Right keys can move it. Until the larger one lands the
+  usual one stays. If it can't be drawn the diagram goes back to its usual size and stays a picture,
+  and nothing else is given up on. The choice lasts as long as the conversation.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title
@@ -2289,6 +2347,9 @@ flowchart LR
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
   of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
+- **Chat with the real worker** is checked on Windows by two ignored tests, which CI runs after
+  building `kumochid` (`pictures_worker_tests.rs`). An answer's SVG and chart become pictures, and
+  inside a job that restricts the desktop, where Windows refuses the worker's start, both stay code.
 - **Leaving the conversation** drops the pictures and cancels the drawing out. So do a cleared chat,
   a lost connection and an erase, which `Model::forget` marks and tells even a hidden view. That
   view takes the old rows down at once, without waiting for a frame. What a cancelled drawing still
@@ -2384,11 +2445,11 @@ growing to six, then scrolling inside), then a 28-point row that ends in the tal
 box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
 run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
-aren't heard (`shortcut::keys_heard`: the `Report` has no `Keys` backend, or the keys were refused
+aren't heard (`shortcut::heard_chord`: the `Report` has no `Keys` backend, or the keys were refused
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
 unmounts them. Otherwise the keycaps come from
-shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
-screen reader hears "Hold Ctrl + Alt to speak". Every chord's keycaps and the editor's sided names
+shell-core's `Strings::keycaps` for `shortcut::heard_chord`, the live chord the peek names too, and
+a screen reader hears "Hold Ctrl + Alt to speak". A newly saved shortcut changes them in place. Every chord's keycaps and the editor's sided names
 (`Strings::shortcut_name`) come from shell-core's `platform::KEY_NAMES`, one table per keyboard:
 a PC's Ctrl, Alt and Win, or a Mac's Control, Option and Command, each with its keycap and its
 sided name, both in locales/en. So on a Mac the same line reads "Hold Control + Command to speak". The words are input
@@ -2639,7 +2700,8 @@ sequenceDiagram
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a line read before its catalog arrives keeps the id until its row is drawn again.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
-  centred caption before the turn it's about: `chat-turns-left-out`.
+  centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
+  the first turn sent without the chat's oldest ones: `chat-older-left-out`.
 - **The line of a turn that fell back.** A stored `FellBack` event ([runs.md](runs.md#falling-back))
   is a centred caption between the turn and its answer, live or stored: why the cloud model couldn't
   take it, then "Qwen3 8B on this computer took this one." shell-core's `fell_back_line` writes it.
@@ -3220,7 +3282,7 @@ sequenceDiagram
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
-Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
+Disconnect requires a Cancel-first confirmation, asked through `ui::question`. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
 Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
 asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
@@ -3298,7 +3360,7 @@ or a press, held in memory with a `Debug` that prints lengths; they are never lo
 ### Keyboard and accessibility
 
 Choosing Open Kumochi in the tray menu opens Chat. Only while the dock's keys are heard
-(`shortcut::keys_heard`) does the peek also advertise double-tapping the shortcut, independently
+(`shortcut::heard_chord`) does the peek also advertise double-tapping the shortcut, independently
 of its first-line hint; otherwise its hint names the menu.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
 pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
@@ -3337,6 +3399,7 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
+- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
@@ -3601,7 +3664,9 @@ thread:
   its keys gave it once, at the first loss: Windows' gives plain Esc back, the Mac's drops its tap.
   The talk shortcut's state comes from the shared shortcut router, `Router<L: Listen>` in
   `src/listener.rs`, which also routes an editor's presses and focuses the armed keys on it;
-  `platform/windows/shortcut.rs` lends it the editor's window and the Raw Input focused scope.
+  `platform/windows/shortcut.rs` lends it the editor's window, the Raw Input focused scope and the
+  saved custom chord's ([input.md](input.md#a-saved-custom-chord)), whose events come to
+  `Hold::hear`; its holds take no talk Esc.
   Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
   `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
   Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
@@ -4302,6 +4367,25 @@ Chat history, Tasks and the model picker list keep their existing culling or vir
 Upstream `58f2f641` still culls these
 views before building the native Tab order; the opt-out is recorded in the `nsh-core` patch.
 
+A control's keyboard ring comes from `ui::control::focus_ring`: 2 points wide, 2 points off the
+control, so the surface shows between them and the ring reads whatever the control's fill. The
+message box draws its own, around the whole box. `nsh-core` draws a ring over its control instead
+when an ancestor would clip it, and there a fill of the ring's own colour hides it. It used to
+measure a control below the fold against the panel around the scroll view as if nothing scrolled,
+so a filled control there lost its ring. With the patch, a panel that holds the scroll view's whole
+viewport cuts no ring in it; one that cuts the viewport still measures as before. The content's own
+edges still clip for good, so a scrolling form leaves `RING_REACH` around its controls. Mounted
+tests focus the controls in Settings, its questions, Welcome, the drawing dismissal choices and
+Tasks' two text fields, and fail on a ring that isn't outside. While a contrast theme is on, the
+Windows patch draws an outline in the theme's window text or window colour, whichever is at least as
+dark as the app's own dark ring or as light as its light one. The app's surfaces keep their look
+under the theme, so a weaker colour could vanish on them: with neither, the ring keeps its own.
+
+A question (`ui::question`) takes its room from its own dialog, which the platform sizes to the
+window it opens in: the dock or the pop-out. `window()` is only ever the dock's outer size. The
+card is never wider than that room and leaves 16 points above and below it; past that its body
+scrolls, so the title and both buttons stay in view.
+
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
 formatter; the waiting task still receives the original paths or error. Unsupported requests
@@ -4686,6 +4770,11 @@ On Windows, changing text size need not change display scale. RichEdit keeps exp
 on existing runs and paragraphs even when its defaults change. The field compares the resolved
 font size, letter spacing and line pitch as well as display scale, and reapplies changed metrics
 to the draft after any composition ends. A one-line draft then fits again when text shrinks.
+After reflow, the field restores the scroll offset. If the insertion point was in view, the
+field scrolls just enough to reveal its line. This uses the character's position because
+RichEdit can ignore a request to reveal the caret while Windows Settings has focus.
+The Windows `a_draft_` tests type into a focused field and check existing text after a theme
+switch, the typing position in a scrolled draft and the final metrics after a simulated composition.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
 for the message box's writes, and `Input::on_stamped_change` and `Input::on_stamped_submit`
@@ -4846,7 +4935,12 @@ instead of shrinking to its text; code can use the full width. CoreText takes th
 preparation path for the open block.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
-Completion and privacy retirement bypass that timer.
+Completion and privacy retirement bypass that timer. A paced reveal does not add audible words to
+the name. Silent words stay in the name across later audible segments and ordinary gaps; an
+opened run names the whole text. The live row exposes the reply on one grouped Text (Windows
+UIA Name, macOS `AXValue`); its append copy is hidden from accessibility. A stored part exposes
+its name on the Group (Windows UIA Name, macOS `AXLabel`). Windows batches name property changes.
+Real screen-reader behavior isn't verified by the tests.
 
 The writing row has one selectable area across its texts. The Windows single-text append
 identity `nsh:append:` includes the conversation lifetime, thread, run, part and start. Rewriting the body,
@@ -4878,9 +4972,9 @@ the host doesn't write settings or register keys. Leaving the section or its win
 editing attempt. Save and Restore read the route when pressed and stay mounted across a route
 change: a remounted, focused Save would leave the section and retire the attempt its own check
 needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
-On wired hosts custom shortcuts are available for local practice, not global recognition.
-The editor's live description warns before saving a non-default candidate that saving turns
-off the default, and points to Restore default. Welcome distinguishes practice from a real hold
+On wired hosts a saved custom shortcut is live in every app at once, and the default does nothing.
+The editor's live description says so before a non-default candidate is saved, and points to
+Restore default. Welcome distinguishes practice from a real hold
 and points to Settings → Privacy to turn screen sharing off.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the

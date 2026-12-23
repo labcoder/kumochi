@@ -2,7 +2,7 @@ mod axis;
 
 use super::{
     PrepareError,
-    primitives::{Build, invariant},
+    primitives::{Build, covers, invariant, rect_corners},
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -69,6 +69,9 @@ pub(super) struct Basis {
     pie: Option<[f64; 2]>,
 }
 impl Basis {
+    pub(super) fn is_pie(&self) -> bool {
+        self.plot.kind == ChartKind::Pie
+    }
     fn bytes(&self) -> usize {
         super::heap::ARC_HEADER + size_of::<Self>() + self.baselines.len() * size_of::<[f64; 2]>()
     }
@@ -351,11 +354,15 @@ fn install(
     let opacity = crate::state::object::visual(&source)
         .and_then(|v| v.opacity)
         .map_or(1.0, crate::Finite::get);
+    // A label that reaches past the chart's frame grows the bounds past it.
+    let grounded = matches!(drawing.output.first(), Some(Prim::Rect { rect, .. })
+        if covers(&rect_corners(*rect), drawing.bounds));
     let mut placed = Placed::new(
         Item {
             handle,
             parent,
             bounds: drawing.bounds,
+            grounded,
             primitives: drawing.output.into(),
             transform: Affine::default(),
             opacity,

@@ -1,13 +1,15 @@
 //! A mounted conversation row. Only the text and the message cursor change in place.
 
+use std::cell::{OnceCell, RefCell};
 use std::f32::consts::TAU;
+use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
     DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
     ShortcutChord, ThreadId,
 };
-use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -27,11 +29,12 @@ use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, IssueRow, List};
-use crate::platform::shortcut::keys_heard;
+use crate::platform::shortcut::heard_chord;
 use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, tooltip};
 use crate::ui::theme::{Size, Tone, length};
+use crate::words::with_catalog;
 use std::rc::Rc;
 
 #[path = "writing.rs"]
@@ -95,6 +98,9 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Notice(Notice::TurnsLeftOut, _), _) => {
             centered(caption(strings.get(Text::ChatTurnsLeftOut)))
         }
+        (RowKey::Notice(Notice::OlderLeftOut, _), _) => {
+            centered(caption(strings.get(Text::ChatOlderLeftOut)))
+        }
         (RowKey::Notice(Notice::ModelChanged | Notice::FellBack, _), _) => {
             let body = words(c, key);
             centered(caption(move || body.with(|(line, _)| line.clone())))
@@ -120,7 +126,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
         ))
-        .child(greeting_caption(&strings)),
+        .child(greeting_caption()),
         (RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Event(_), _) => {
             unreachable!("message keys are paired with message rows")
         }
@@ -128,11 +134,10 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
     }
 }
 
-/// The greeting's hint: the talk keys while they're heard, else typing.
-fn greeting_caption(strings: &Strings) -> impl IntoElement + use<> {
-    let [howto, typing] = [Some(shortcut::HEARD), None]
-        .map(|chord| SharedString::from(greeting_hint(strings, chord)));
-    caption(move || if keys_heard() { &howto } else { &typing }.clone())
+/// The greeting's hint: the live talk keys while they're heard, else typing.
+fn greeting_caption() -> impl IntoElement {
+    let chord = computed(heard_chord);
+    caption(move || SharedString::from(with_catalog(|words| greeting_hint(words, chord.get()))))
 }
 
 fn greeting_hint(strings: &Strings, chord: Option<ShortcutChord>) -> String {
@@ -158,27 +163,24 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         _ => None,
     }
     .map(|key| strings.with_names(key, assistant));
-    let writing = match (key, row, c.life.get()) {
-        (
-            RowKey::Answer(run) | RowKey::AnswerAfter(run, _),
-            Row::Kumo(Answer::Writing),
-            Some(life),
-        ) => Some(LiveText {
-            c,
-            life,
-            run,
-            part: part(key),
+    let speech = LiveText::for_row(c, key);
+    let writing = speech.filter(|_| row == Row::Kumo(Answer::Writing));
+    let part = speech.filter(|_| writing.is_none()).map(LiveText::stored);
+    let body = writing.is_none().then(|| match part {
+        Some(part) => computed(move || {
+            part.with(|p| p.as_ref().map_or_default(|p| (p.source.clone(), p.cut)))
         }),
-        _ => None,
-    };
-    let body = writing.is_none().then(|| words(c, key));
+        None => words(c, key),
+    });
     let current = computed(move || list.cursor.get() == Some(key));
-    let source = body.filter(|_| !mine);
-    let rich = source.map(answer::document);
+    let rich = body.filter(|_| !mine).map(answer::document);
     let focus = signal(0_u64);
     let pictures = signal(std::collections::BTreeMap::new());
-    let spoken = rich.map(|document| (document, pictures));
-    let name = names(&strings, speaker, writing, spoken, body, focus, current);
+    let named = writing
+        .map(Named::Writing)
+        .or_else(|| rich.map(|document| Named::Rich(document, pictures, part)))
+        .or_else(|| body.map(Named::Body));
+    let name = names(&strings, speaker, named, focus, current);
     let target = element_ref();
     effect(move || {
         if current.get() {
@@ -242,37 +244,140 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     view().group_named(MESSAGE).child(content)
 }
 
-/// The message's name: a settled answer by its drawn words and its pictures' names, a live one by
-/// its shown text on the accessibility clock.
+/// What a message's name reads.
+#[derive(Clone, Copy)]
+enum Named {
+    /// The live row still being written, named by its shown text on the accessibility clock.
+    Writing(LiveText),
+    Rich(
+        Memo<Document>,
+        answer::Names,
+        Option<Memo<Option<RichPart>>>,
+    ),
+    /// A plain body: the person's message, or a row with no rich text.
+    Body(Memo<(SharedString, bool)>),
+}
+
+#[derive(Clone, Default)]
+struct RichPart {
+    source: SharedString,
+    cut: bool,
+    unspoken: Option<Rc<[Range<usize>]>>,
+    name_cache: Rc<RichName>,
+}
+
+#[derive(Default)]
+struct RichName {
+    full: OnceCell<String>,
+    ranges: RefCell<answer::PlainRanges>,
+}
+
+impl PartialEq for RichPart {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source && self.cut == other.cut && self.unspoken == other.unspoken
+    }
+}
+
+impl RichPart {
+    fn update(&mut self, shown: &Shown, part: usize) {
+        let (source, cut) = shown.part(part);
+        if self.source != source {
+            self.source = Arc::<str>::from(source).into();
+            self.name_cache = Rc::default();
+        }
+        self.cut = cut;
+        if !shown.pacing.paced() {
+            if self.unspoken.take().is_some() {
+                self.name_cache.ranges.take();
+            }
+        } else if !self
+            .unspoken
+            .as_deref()
+            .is_some_and(|prior| prior.iter().cloned().eq(shown.unspoken(part)))
+        {
+            self.unspoken = Some(shown.unspoken(part).collect());
+        }
+    }
+
+    fn name(
+        &self,
+        document: Memo<Document>,
+        pictures: answer::Names,
+        strings: &Strings,
+        speaker: &str,
+    ) -> String {
+        let full = || {
+            self.name_cache
+                .full
+                .get_or_init(|| document.with(Document::plain_text))
+        };
+        match self.unspoken.as_deref() {
+            None if pictures.with(std::collections::BTreeMap::is_empty) => {
+                strings.chat_message(speaker, full())
+            }
+            None => document.with(|d| strings.chat_message(speaker, &answer::spoken(d, pictures))),
+            Some([]) => strings.chat_message(speaker, ""),
+            Some(ranges) => {
+                let full = full();
+                let words = self
+                    .name_cache
+                    .ranges
+                    .borrow_mut()
+                    .text(&self.source, ranges, full);
+                strings.chat_message(speaker, &words)
+            }
+        }
+    }
+}
+
 fn names(
     strings: &Rc<Strings>,
     speaker: String,
-    writing: Option<LiveText>,
-    rich: Option<(Memo<Document>, answer::Names)>,
-    body: Option<Memo<(SharedString, bool)>>,
+    named: Option<Named>,
     focus: Signal<u64>,
     current: Memo<bool>,
 ) -> impl Fn() -> String + 'static {
     let strings = Rc::clone(strings);
-    move || {
-        if let Some(live) = writing {
+    move || match named {
+        Some(Named::Writing(live)) => {
             live.c.life.get();
             live.c.spoken.get();
             focus.get();
             current.get();
             live.read(|shown| {
                 shown.map_or_else(String::new, |s| {
-                    strings.chat_message(&speaker, s.part(live.part).0)
+                    strings.chat_message(&speaker, &live_words(s, live.part))
                 })
             })
-        } else if let Some((document, pictures)) = rich {
+        }
+        Some(Named::Rich(document, pictures, None)) => {
             document.with(|d| strings.chat_message(&speaker, &answer::spoken(d, pictures)))
-        } else {
-            body.map_or_else(String::new, |body| {
-                body.with(|(s, _)| strings.chat_message(&speaker, s))
+        }
+        Some(Named::Rich(document, pictures, Some(part))) => part.with(|p| {
+            p.as_ref().map_or_else(String::new, |p| {
+                p.name(document, pictures, &strings, &speaker)
             })
+        }),
+        Some(Named::Body(body)) => body.with(|(s, _)| strings.chat_message(&speaker, s)),
+        None => String::new(),
+    }
+}
+
+/// The words a live row names. While speech paces the reply the voice carries it, so the name
+/// holds at the speaker instead of following each reveal; only the text of segments that
+/// completed with no audio is named, and opening the run names the whole text.
+fn live_words(shown: &Shown, part: usize) -> String {
+    let (text, _) = shown.part(part);
+    if !shown.pacing.paced() {
+        return text.to_owned();
+    }
+    let mut words = String::new();
+    for range in shown.unspoken(part) {
+        if let Some(piece) = text.get(range) {
+            words.push_str(piece);
         }
     }
+    words
 }
 
 /// The ground behind a message's words: the cursor's ring, and for the person's own message the
@@ -420,7 +525,7 @@ fn delivery_line(
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
 /// one does. Pick another model opens the box's own picker; the others lead to Settings ›
 /// Connections, where each sign-in and key is mended. A refusal has none: its reason went out on
-/// the live run state, and "Not sent" says the rest, as it does for a replaced message.
+/// the live run state, and "Not sent" says the rest, as it does for a stopped or replaced one.
 fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
     Some(match cause {
         HistoryFailureCause::ChatGptSignIn => (
@@ -445,7 +550,9 @@ fn cause(cause: HistoryFailureCause) -> Option<(Text, Option<Text>)> {
             Some(Text::AccountSignInAgain),
         ),
         HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
-        HistoryFailureCause::Refused | HistoryFailureCause::Replaced => return None,
+        HistoryFailureCause::Refused
+        | HistoryFailureCause::Replaced
+        | HistoryFailureCause::Stopped => return None,
     })
 }
 
@@ -866,6 +973,35 @@ pub(super) fn part(key: RowKey) -> usize {
 }
 
 impl LiveText {
+    fn for_row(c: Conversation, key: RowKey) -> Option<Self> {
+        let life = c.life.get()?;
+        let (RowKey::Answer(run) | RowKey::AnswerAfter(run, _)) = key else {
+            return None;
+        };
+        Some(Self {
+            c,
+            life,
+            run,
+            part: part(key),
+        })
+    }
+
+    fn stored(self) -> Memo<Option<RichPart>> {
+        let last = RefCell::<Option<RichPart>>::default();
+        computed(move || {
+            self.c.live.get();
+            self.read(|shown| {
+                let mut last = last.borrow_mut();
+                if let Some(shown) = shown {
+                    last.get_or_insert_default().update(shown, self.part);
+                } else {
+                    *last = None;
+                }
+                last.clone()
+            })
+        })
+    }
+
     fn read<T>(self, read: impl FnOnce(Option<&Shown>) -> T) -> T {
         self.c
             .chat
@@ -918,8 +1054,77 @@ fn rule() -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::shortcut::names::TALK;
+    use crate::platform::shortcut::names::{CTRL, TALK};
     use crate::words::catalog;
+    use kumochi_shell_core::speaker::SEGMENT_WORDS;
+
+    #[test]
+    fn a_spoken_reveal_changes_the_body_but_not_the_live_name() {
+        use crate::platform::shell::chat::Chat;
+        use kumochi_protocol::message::{DataToShell, Phase, SegmentId};
+        use kumochi_shell_core::speaker::Frontier;
+        use nsh_core::element::{Runtime, create_root};
+        use std::time::Instant;
+
+        let chat = Chat::default();
+        let thread = ThreadId(1);
+        let run = RunId(7);
+        chat.fixture_update(|threads, runs| {
+            runs.settings(thread);
+            threads.connected();
+            threads.show_for(Some(thread));
+            runs.apply_state(run, thread, Phase::Answering, None);
+            for message in [
+                DataToShell::ReplySpeech { run, spoken: true },
+                DataToShell::AssistantText {
+                    run,
+                    delta: "One. Two.".into(),
+                },
+                DataToShell::ReplySegment {
+                    run,
+                    segment: SegmentId(0),
+                    text_end: 5,
+                },
+            ] {
+                runs.apply_data(message, 1);
+            }
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: Some(SegmentId(0)),
+                    heard: true,
+                    ..Default::default()
+                },
+                Instant::now(),
+            );
+        });
+        chat.fixture_input(&Input::Enter);
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (root, (live, focus, current)) = create_root(|| {
+            let c = Conversation::new(chat.clone());
+            let live = LiveText {
+                c,
+                life: c.life.get().expect("the conversation is open"),
+                run,
+                part: 0,
+            };
+            (live, signal(0), computed(|| false))
+        });
+        let strings = catalog();
+        let name = names(
+            &strings,
+            "Kumo".into(),
+            Some(Named::Writing(live)),
+            focus,
+            current,
+        );
+        live.read(|shown| assert_eq!(shown.unwrap().part(0).0, "One. "));
+        assert_eq!(name(), "Kumo: ");
+        chat.fixture_update(|_, runs| runs.speech_stopped(run));
+        assert_eq!(name(), "Kumo: One. Two.");
+        root.dispose();
+    }
 
     #[test]
     fn the_greeting_offers_the_talk_shortcut_only_when_keys_are_wired() {
@@ -937,8 +1142,9 @@ mod tests {
         );
     }
 
-    /// A greeting already shown stops naming the talk keys once they're lost, on a host that
-    /// had them. Mutations: read the build's report; read the keys' state once.
+    /// A greeting already shown follows a newly saved shortcut, and stops naming the talk keys once
+    /// they're lost, on a host that had them. Mutations: read the build's report; read the keys'
+    /// state once; name the default whatever is saved.
     #[test]
     fn a_shown_greeting_drops_the_talk_keys_once_the_keys_are_lost() {
         use nsh_core::element::{Component, NoEvent, Root, Scope};
@@ -953,7 +1159,7 @@ mod tests {
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
                 crate::platform::shortcut::arm_keys();
                 crate::platform::shortcut::lose_keys_later();
-                greeting_caption(&catalog())
+                greeting_caption()
             }
         }
 
@@ -974,9 +1180,259 @@ mod tests {
             said(&mut core).as_deref(),
             Some(format!("Type below, or hold {TALK} to speak").as_str())
         );
+        crate::platform::shortcut::save_chord_now(ShortcutChord::new(1, Some(6)).unwrap());
+        core.run_component_tasks();
+        assert_eq!(
+            said(&mut core).as_deref(),
+            Some(format!("Type below, or hold {CTRL} + F6 to speak").as_str())
+        );
         crate::platform::shortcut::lose_keys_now();
         core.run_component_tasks();
         assert_eq!(said(&mut core).as_deref(), Some("Type a message below."));
+    }
+
+    #[test]
+    fn rich_name_cache_keys_on_its_inputs() {
+        use nsh_core::element::{Runtime, create_root};
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (root, (part, name)) = create_root(|| {
+            let part = signal(RichPart::default());
+            let body = computed(move || part.with(|p| (p.source.clone(), p.cut)));
+            let document = answer::document(body);
+            let strings = catalog();
+            let pictures = signal(std::collections::BTreeMap::new());
+            (
+                part,
+                computed(move || part.with(|p| p.name(document, pictures, &strings, "Kumo"))),
+            )
+        });
+        let mut shown = Shown::replied(10);
+        shown.text = "**First.**".into();
+        let mut next = RichPart::default();
+        next.update(&shown, 0);
+        part.set(next.clone());
+        assert_eq!(name.get(), "Kumo: First.");
+        next.unspoken = Some(Rc::from([]));
+        part.set(next.clone());
+        assert_eq!(name.get(), "Kumo: ");
+        assert_eq!(
+            next.name_cache.full.get().map(String::as_str),
+            Some("First.")
+        );
+        next.unspoken = Some(std::iter::once(0..10).collect());
+        part.set(next.clone());
+        assert_eq!(name.get(), "Kumo: First.");
+        shown.text = "**Other.**".into();
+        next.update(&shown, 0);
+        part.set(next);
+        assert_eq!(name.get(), "Kumo: Other.");
+        root.dispose();
+    }
+
+    #[test]
+    fn a_changed_stored_source_drops_its_name_boundaries() {
+        use std::time::Instant;
+
+        use kumochi_protocol::message::SegmentId;
+        use kumochi_shell_core::runs::pacing::Pacing;
+        use kumochi_shell_core::speaker::Frontier;
+        use nsh_core::element::{Runtime, create_root};
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (root, (part, name)) = create_root(|| {
+            let part = signal(RichPart::default());
+            let body = computed(move || part.with(|p| (p.source.clone(), p.cut)));
+            let document = answer::document(body);
+            let strings = catalog();
+            let pictures = signal(std::collections::BTreeMap::new());
+            let name =
+                computed(move || part.with(|p| p.name(document, pictures, &strings, "Kumo")));
+            (part, name)
+        });
+        let mut shown = Shown::replied(13);
+        let now = Instant::now();
+        let mut unspoken = [0; SEGMENT_WORDS];
+        unspoken[0] = 1;
+        shown.pacing = Pacing::default();
+        shown.pacing.spoken();
+        shown.pacing.text(13, now);
+        shown.pacing.segment(SegmentId(0), 7, now);
+        shown.pacing.segment(SegmentId(1), 13, now);
+        shown.pacing.frontier(
+            Frontier {
+                run: RunId(7),
+                started: Some(SegmentId(1)),
+                finished: Some(SegmentId(0)),
+                silent: false,
+                heard: false,
+                unspoken,
+            },
+            now,
+        );
+        let mut next = RichPart::default();
+        for (text, expected) in [
+            ("**Hi.** Rest.", "Kumo: Hi."),
+            ("Morning Text.", "Kumo: Morning"),
+        ] {
+            shown.text = text.to_owned();
+            next.update(&shown, 0);
+            part.set(next.clone());
+            assert_eq!(name.get(), expected);
+            assert_eq!(next.name_cache.ranges.borrow().parses(), (1, 0));
+        }
+        shown.pacing.ended();
+        next.update(&shown, 0);
+        assert_eq!(next.name_cache.ranges.borrow().parses(), (0, 0));
+        part.set(next);
+        assert_eq!(name.get(), "Kumo: Morning Text.");
+        root.dispose();
+    }
+
+    /// A stored part's name depends on its own source and unspoken ranges. Later segments being
+    /// announced and revealed changes the run's `name_state` and `revealed`, but not those inputs,
+    /// so the part must not be parsed again. Mutation: key the cache by the global pacing state.
+    #[test]
+    fn a_stored_part_reuses_its_name_when_later_speech_arrives() {
+        use std::time::Instant;
+
+        use kumochi_protocol::message::SegmentId;
+        use kumochi_shell_core::runs::pacing::Pacing;
+        use kumochi_shell_core::speaker::Frontier;
+
+        let now = Instant::now();
+        let level = |started: Option<u32>, finished: Option<u32>, unspoken: &[u32]| {
+            let mut bits = [0; SEGMENT_WORDS];
+            for &id in unspoken {
+                let id = usize::try_from(id).expect("test segment id");
+                bits[id / 64] |= 1_u64 << (id % 64);
+            }
+            Frontier {
+                run: RunId(7),
+                started: started.map(SegmentId),
+                finished: finished.map(SegmentId),
+                silent: false,
+                heard: false,
+                unspoken: bits,
+            }
+        };
+        let mut shown = Shown::replied(6);
+        shown.text = "First. Second.".to_owned();
+        shown.pacing = Pacing::default();
+        shown.pacing.spoken();
+        shown.pacing.text(14, now);
+        shown.pacing.segment(SegmentId(0), 6, now);
+        shown.pacing.segment(SegmentId(1), 14, now);
+        shown.pacing.frontier(level(Some(0), Some(0), &[0]), now);
+        assert_eq!(shown.part(0).0, "First.");
+        assert_eq!(
+            shown.unspoken(0).collect::<Vec<_>>(),
+            std::iter::once(0_usize..6).collect::<Vec<_>>()
+        );
+        let global_before = (shown.pacing.name_state(), shown.pacing.revealed());
+
+        let mut part = RichPart::default();
+        part.update(&shown, 0);
+        assert_eq!(part.source, "First.");
+        assert!(
+            part.unspoken
+                .as_deref()
+                .is_some_and(|r| r.iter().cloned().eq(std::iter::once(0..6)))
+        );
+        let before = part.clone();
+
+        shown.pacing.frontier(level(Some(1), Some(1), &[0]), now);
+        let global_after = (shown.pacing.name_state(), shown.pacing.revealed());
+        assert_ne!(
+            global_before, global_after,
+            "later speech moved the run state"
+        );
+        assert_eq!(shown.part(0).0, "First.");
+        assert_eq!(
+            shown.unspoken(0).collect::<Vec<_>>(),
+            std::iter::once(0_usize..6).collect::<Vec<_>>()
+        );
+        #[cfg(windows)]
+        let made = crate::platform::counting::made();
+        part.update(&shown, 0);
+        #[cfg(windows)]
+        assert_eq!(
+            crate::platform::counting::made() - made,
+            0,
+            "later speech does not copy the stored name"
+        );
+        assert!(
+            part == before,
+            "later speech does not invalidate the stored part"
+        );
+    }
+
+    #[test]
+    fn a_paced_reply_is_named_by_its_speaker_until_speech_opens_it() {
+        use std::time::Instant;
+
+        use kumochi_protocol::message::SegmentId;
+        use kumochi_shell_core::runs::pacing::Pacing;
+        use kumochi_shell_core::speaker::Frontier;
+
+        let now = Instant::now();
+        let level = |started: Option<u32>, finished: Option<u32>, unspoken: &[u32]| {
+            let mut bits = [0; kumochi_shell_core::speaker::SEGMENT_WORDS];
+            for &id in unspoken {
+                let id = usize::try_from(id).expect("test segment id");
+                bits[id / 64] |= 1_u64 << (id % 64);
+            }
+            Frontier {
+                run: RunId(7),
+                started: started.map(SegmentId),
+                finished: finished.map(SegmentId),
+                silent: false,
+                heard: false,
+                unspoken: bits,
+            }
+        };
+        let mut shown = Shown::replied(9);
+        shown.text = "One. Two.".to_owned();
+        shown.pacing = Pacing::default();
+        shown.pacing.spoken();
+        shown.pacing.text(9, now);
+        shown.pacing.segment(SegmentId(0), 5, now);
+        shown.pacing.segment(SegmentId(1), 9, now);
+        shown.pacing.frontier(level(Some(0), None, &[]), now);
+        assert_eq!(shown.part(0).0, "One. ");
+        assert_eq!(live_words(&shown, 0), "");
+        shown.pacing.frontier(level(Some(0), Some(0), &[]), now);
+        assert_eq!(live_words(&shown, 0), "", "an ordinary gap stays silent");
+        shown.pacing.frontier(level(Some(0), Some(1), &[1]), now);
+        assert_eq!(
+            live_words(&shown, 0),
+            "Two.",
+            "only the segment with no audio gives its text back"
+        );
+        shown.pacing.ended();
+        assert_eq!(live_words(&shown, 0), "One. Two.");
+
+        let mut coalesced = Shown::replied(9);
+        coalesced.text = "One. Two.".to_owned();
+        coalesced.pacing = Pacing::default();
+        coalesced.pacing.spoken();
+        coalesced.pacing.text(9, now);
+        coalesced.pacing.segment(SegmentId(0), 5, now);
+        coalesced.pacing.segment(SegmentId(1), 9, now);
+        coalesced
+            .pacing
+            .frontier(level(Some(1), Some(1), &[0]), now);
+        assert_eq!(
+            live_words(&coalesced, 0),
+            "One. ",
+            "a silent segment stays named when later speech is already presented"
+        );
+
+        let mut plain = Shown::replied(9);
+        plain.text = "One. Two.".to_owned();
+        assert_eq!(live_words(&plain, 0), "One. Two.");
     }
 
     #[test]

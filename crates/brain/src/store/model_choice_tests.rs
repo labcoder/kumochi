@@ -292,6 +292,38 @@ fn the_defaults_note_lands_in_kumos_chat_only() {
     assert_eq!(lines(&store, task), []);
 }
 
+/// The line that older turns no longer fit is said once in a chat until its model changes, and
+/// never in one that's gone. A run whose turn came before the change says nothing after it: the
+/// line would name the new model's memory.
+#[test]
+fn older_turns_left_out_are_said_once_until_the_model_changes() {
+    let scratch = Scratch::new("model-choice-older-note");
+    let mut store = opened(&scratch);
+    let (one, other) = (task(&mut store), task(&mut store));
+    let (before, only, after) = (RunId(1), RunId(2), RunId(3));
+    let mut said = |thread, run| store.note_older_left_out(thread, run).expect("noted");
+    assert_eq!(
+        [said(one, before), said(one, before), said(other, only)],
+        [true, false, true]
+    );
+    store
+        .set_model(one, Some(&choice("next", Effort::Low)))
+        .expect("saved");
+    assert!(!store.note_older_left_out(one, before).expect("noted"));
+    store.begin_turn(one, None, after, "words").expect("turn");
+    let mut said = |thread, run| store.note_older_left_out(thread, run).expect("noted");
+    assert_eq!(
+        [
+            said(one, before),
+            said(one, after),
+            said(one, after),
+            said(other, only)
+        ],
+        [false, true, false, false]
+    );
+    assert!(!said(ThreadId(99), after));
+}
+
 /// Every body a build writes fits the read's bound; one past it, or one no build writes, fails
 /// its page rather than reading as a cleared choice.
 #[test]

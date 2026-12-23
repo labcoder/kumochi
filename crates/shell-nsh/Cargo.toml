@@ -83,6 +83,8 @@ kumochi-render = { path = "../render", features = ["test-support"] }
 nsh-core = { workspace = true, features = ["shader"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+# The job a drawing worker can't start in.
+kumochi-process.workspace = true
 # The test hooks and display capture the vendored platform crate's own hosting tests use; never
 # in a shipped build (shell-nsh.md).
 nsh-platform-windows = { workspace = true, features = ["test-support"] }

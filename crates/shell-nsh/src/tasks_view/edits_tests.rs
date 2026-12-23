@@ -289,6 +289,8 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
         }]
     );
     let name = field(&items, "Rename");
+    let fault = crate::platform::panel::ring_fault(&mut core, name);
+    assert_eq!(fault, None, "its focus ring");
     assert_eq!(focused(&opened), [name], "the field takes the focus");
     let typed = EventPayload::Text {
         text: "Trip".into(),

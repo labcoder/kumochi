@@ -166,6 +166,7 @@ pub(super) fn highlight(
         bounds,
         anchors: [target.origin, target.size],
         primitives,
+        grounded: false,
     })
 }
 
@@ -389,6 +390,7 @@ pub(super) fn callout(
             transform: Affine::default(),
             opacity: callout.opacity.map_or(1.0, crate::Finite::get),
             halo: false,
+            grounded: true,
         },
         Arc::clone(op),
         cached,

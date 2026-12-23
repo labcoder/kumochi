@@ -1605,20 +1605,47 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
     }
 }
 
-/// A key whose models were never listed, because Anthropic couldn't be reached or refused it when
-/// Kumochi started, posts nothing, and the message is answered here for that reason. Mutation:
-/// never say why a list wasn't read.
+/// A key whose models were never listed when Kumochi started posts nothing, and the message is
+/// answered here. The line names a reason only when it's known: a reply nobody could use isn't
+/// Anthropic being unreachable, and a key this computer can't read or use wasn't turned down.
+/// Mutations: never say why a list wasn't read; call an unusable reply unreachable; call every
+/// rejected key refused; say nothing of an unreadable one.
 #[tokio::test]
 async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
-    let refused =
-        b"HTTP/1.1 401 Refused\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+    let reply = |status: &str, body: &str| {
+        let head = "Content-Type: application/json\r\nContent-Length:";
+        format!("HTTP/1.1 {status}\r\n{head} {}\r\n\r\n{body}", body.len()).into_bytes()
+    };
+    let workspace = r#"{"type":"error","error":{"type":"invalid_request_error","message":"send anthropic-workspace-id"}}"#;
+    let cut_list = r#"{"data":[],"has_more":true}"#;
     for (name, listing, why) in [
-        ("offline", None, "fell_back Unreachable"),
-        ("refused", Some(refused.to_vec()), "fell_back KeyRefused"),
+        ("offline", None, "fell_back Unavailable"),
+        (
+            "refused",
+            Some(reply("401 Refused", "{}")),
+            "fell_back KeyRefused",
+        ),
+        (
+            "cut-list",
+            Some(reply("200 OK", cut_list)),
+            "fell_back Unavailable",
+        ),
+        (
+            "workspace",
+            Some(reply("400 Bad Request", workspace)),
+            "fell_back SignedOut",
+        ),
+        ("unreadable", None, "fell_back SignedOut"),
     ] {
         let scratch = Scratch::new(&format!("local-words-unlisted-{name}"));
         drop(before_sending_on(&scratch));
         let store = seed_key(&scratch);
+        let unreadable = name == "unreadable";
+        if unreadable {
+            let mut names = store.names().into_iter();
+            let key = names.find(|name| name.contains("/gen/anthropic/"));
+            store.0.lock().expect("fake").denied_read = Some(key.expect("the saved key"));
+        }
         let peer = Scripted(Arc::new(Mutex::new(Script {
             responses: listing.into_iter().collect(),
             ..Script::default()
@@ -1648,7 +1675,7 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
         assert_eq!(read.expect("server").len(), 1, "{name}");
         assert_eq!(
             peer.0.lock().expect("peer").starts,
-            1,
+            usize::from(!unreadable),
             "{name}: the list only"
         );
         let chat = ["user", why, "assistant_text"];

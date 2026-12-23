@@ -10,8 +10,8 @@ use kumochi_protocol::Secret;
 use kumochi_protocol::constants::SESSION_LOCK;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, AudioSession, ConnectionKind, ControlToBrain,
-    ControlToShell, DataToShell, Effort, ErrorKey, ModelChoice, ModelInfo, ModelSlug, Narration,
-    OutputGeneration, PartState, Phase, PlanState, SettingsOp, UserError,
+    ControlToShell, DataToShell, Effort, ErrorKey, FallbackReason, ModelChoice, ModelInfo,
+    ModelSlug, Narration, OutputGeneration, PartState, Phase, PlanState, SettingsOp, UserError,
 };
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -2325,7 +2325,7 @@ async fn a_failed_catalog_read_says_why_until_another_starts() {
     let mut accounts = seeded(&scratch, &store, http, LATER);
     assert_eq!(accounts.unread(), None);
     read_ended(&mut accounts).await;
-    assert_eq!(accounts.unread(), Some(ErrorKey::AccountOffline));
+    assert_eq!(accounts.unread(), Some(FallbackReason::Unavailable));
     accounts.handle(Input::Op(AccountOp::Retry));
     assert_eq!(accounts.unread(), None);
     read_ended(&mut accounts).await;
@@ -2383,7 +2383,7 @@ async fn a_message_with_no_chatgpt_models_listed_is_answered_here() {
     assert_eq!(starts.load(Ordering::Relaxed), 0);
     assert_eq!(
         said_from(&scratch, RunId(1)),
-        ["user", "fell_back Unreachable", "assistant_text"]
+        ["user", "fell_back Unavailable", "assistant_text"]
     );
 }
 

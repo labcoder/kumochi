@@ -313,6 +313,13 @@ pub enum Input {
     },
     /// A round's context was built, or failed to be.
     ContextBuilt(ContextBuilt),
+    /// The answer to [`Effect::SizeLocal`].
+    LocalSized {
+        /// The build that waits for it.
+        key: BuildKey,
+        /// The size, none from a server that doesn't say, or why the server didn't answer.
+        size: Result<Option<u32>, UserError>,
+    },
     /// The transport is about to send this build's or job's body and waits for `Grant` or
     /// `Rebuild`.
     SendReady {
@@ -370,9 +377,15 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// Kumo's conversation `thread` holds a new note of the default model.
-    DefaultModelNoted {
-        /// Kumo's conversation.
+    /// `thread` holds a new line: the default model's in Kumo's conversation, or that older turns
+    /// were left out.
+    LineNoted {
+        /// The conversation it landed in.
+        thread: ThreadId,
+    },
+    /// A committed turn tied this task to its local model, so its choice can't change again.
+    TaskTied {
+        /// The task.
         thread: ThreadId,
     },
     /// The shell asked for a thread's committed model choice.
@@ -726,6 +739,14 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
+    /// Ask a local server for its model's context size, which its list doesn't give; it reports
+    /// `LocalSized`. `CancelEngine` ends it.
+    SizeLocal {
+        /// The build that waits for it.
+        key: BuildKey,
+        /// The server its run arrived under.
+        local: LocalArrival,
+    },
     /// Start the engine's round with an admitted build.
     StartEngine {
         /// What the engine answers.
@@ -1033,6 +1054,8 @@ struct TurnProgress {
     speech_hints: speech::Hints,
     mood: reply_mood::Opening,
     wrote_reply: bool,
+    /// The engine answered the user's turn, with text or without.
+    answered: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
@@ -1224,7 +1247,7 @@ pub struct Coordinator {
     local_arrival: Option<LocalArrival>,
     /// Why each kind's models were never listed, when that's known: a turn refused for a model that
     /// isn't listed may then fall back, as one for a model that's gone never does.
-    unread: crate::connections::facts::PerKind<Option<kumochi_protocol::message::ErrorKey>>,
+    unread: crate::connections::facts::PerKind<Option<kumochi_protocol::message::FallbackReason>>,
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn, as it last said.
     chatgpt_fenced: bool,
     /// Which routes may carry a picture.
@@ -1588,6 +1611,7 @@ impl Coordinator {
             }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
+            Input::LocalSized { key, size } => self.local_sized(key, size, &mut effects)?,
             Input::SendReady { key, hold } => {
                 self.request_send(key, hold, None, &mut effects);
             }
@@ -1618,7 +1642,7 @@ impl Coordinator {
                 thread,
                 result,
             } => self.model_set(session, request, thread, result, &mut effects),
-            Input::DefaultModelNoted { thread } => {
+            Input::LineNoted { thread } | Input::TaskTied { thread } => {
                 effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
             }
             Input::ReadModel { request, thread } => self.read_model(request, thread, &mut effects),
@@ -1658,6 +1682,7 @@ impl Coordinator {
             Input::FellBack { run, stored: true } => self.fell_back(run, &mut effects)?,
             Input::FellBack { run, stored: false } => self.not_moved(run, &mut effects)?,
             Input::ShellLost => {
+                self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
@@ -2528,6 +2553,7 @@ impl Coordinator {
         let loss = match outcome {
             RunEnd::Interrupted(
                 Interruption::Stop
+                | Interruption::StoppedUnsent
                 | Interruption::Replaced
                 | Interruption::ReplacedUnsent
                 | Interruption::Deleted,

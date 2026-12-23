@@ -357,7 +357,8 @@ impl Drawing {
     }
 
     /// Writes a laid-out step, uncounted if its layout is more than the scenes may retain.
-    fn write_prepared(&mut self, mut step: Box<StepWait>, write: Write, out: &mut Output) {
+    fn write_prepared(&mut self, mut step: Box<StepWait>, mut write: Write, out: &mut Output) {
+        self.preserve_redraw(&mut step, &mut write);
         let victims: &[SceneId] = match &step.scene {
             Pend::New { victims, .. } => victims,
             Pend::Held { .. } => &[],

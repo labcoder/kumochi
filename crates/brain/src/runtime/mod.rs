@@ -62,7 +62,7 @@ use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{Availability, Ready};
 use crate::coordinator::{
     BuildContext, BuildKey, Coordinator, Effect, ImageFrame, Input, JobKey, JobKind, LeaseId,
-    MainChatStored, SendKey, StoreOp, Synthesized,
+    MainChatStored, ScreenGrantRefusal, SendKey, StoreOp, Synthesized,
 };
 use crate::engines::responses::AccessAsk;
 use crate::engines::{self, Answer, Asks, Cancel, Engine, SendGate, SendLease};
@@ -1027,7 +1027,6 @@ impl Brain {
                 Input::ScreenGrantStored {
                     lease,
                     result: result.and_then(|()| {
-                        use crate::coordinator::ScreenGrantRefusal;
                         if !before_deadline || !engines::waiting(&self.asks, lease.key) {
                             Err(ScreenGrantRefusal::Expired)
                         } else if stale_claude_launch {
@@ -2310,6 +2309,9 @@ impl Brain {
                     let cancel = engines::start(engine, request, self.engine_tx.clone(), gate);
                     self.round = Some((run, cancel));
                 }
+                Effect::SizeLocal { key, local } => {
+                    self.round = Some((key.run, self.size_local(key, &local)));
+                }
                 Effect::StartJob { job, kind, request } => self.start_job(job, kind, request),
                 Effect::CancelJob(job) => drop(self.job.take_if(|(held, _)| *held == job)),
                 Effect::Grant(lease) => {
@@ -3112,6 +3114,7 @@ impl<'a, 't> Link<'a, 't> {
             | DataToShell::Work { run, .. }
             | DataToShell::ReplySpeech { run, .. }
             | DataToShell::ReplySegment { run, .. }
+            | DataToShell::ReplyUnsegmented { run, .. }
             | DataToShell::ReplyMood { run, .. }
             | DataToShell::StepCommit { run, .. }
             | DataToShell::RunEnd { run }

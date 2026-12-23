@@ -395,6 +395,7 @@ fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
                     | PageEventKind::ModelChanged { .. }
                     | PageEventKind::TaskStopped { .. }
                     | PageEventKind::TurnsLeftOut
+                    | PageEventKind::OlderLeftOut
                     | PageEventKind::FellBack { .. }
             )
         })
@@ -549,6 +550,7 @@ fn row(
         | PageEventKind::ModelChanged { .. }
         | PageEventKind::TaskStopped { .. }
         | PageEventKind::TurnsLeftOut
+        | PageEventKind::OlderLeftOut
         | PageEventKind::FellBack { .. } => None,
     };
     let text = match *kind {

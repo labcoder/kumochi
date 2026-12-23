@@ -26,7 +26,7 @@ use kumochi_shell_core::chat_notice::Source;
 pub(crate) use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
+use kumochi_shell_core::input::shortcut::binding::Listener;
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, Refusal as LinkRefusal, Session, batch, policy,
@@ -172,12 +172,16 @@ mod panel_placement;
 pub(crate) use hold::{Join, Listen, MicEvent};
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
+#[path = "shell/perch.rs"]
+mod perch;
 #[path = "shell/pointer.rs"]
 pub(crate) mod pointer;
 #[path = "shell/privacy.rs"]
 mod privacy;
 #[path = "shell/pull.rs"]
 pub(crate) mod pull;
+#[path = "shell/seat.rs"]
+pub(crate) mod seat;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
@@ -229,6 +233,8 @@ pub(crate) enum NativeEvent {
     GrabKumo(std::sync::Weak<u64>, pull::Origin, [i32; 2]),
     /// A step of the pull that stamp admitted.
     Pull(u64, pointer::PullInput),
+    /// The window that pull would drop him on, for the label to name; none over nothing.
+    KumoOffer(u64, Option<perch::Offer>),
     PeekClicked,
     Fullscreen(Primary),
     /// The process of the window now in front and when that was seen: once at the start, then as
@@ -362,6 +368,7 @@ impl fmt::Debug for NativeEvent {
             Self::Pointer(_) => "Pointer",
             Self::GrabKumo(..) => "GrabKumo",
             Self::Pull(..) => "Pull",
+            Self::KumoOffer(..) => "KumoOffer",
             Self::PeekClicked => "PeekClicked",
             Self::Fullscreen(_) => "Fullscreen",
             Self::Front(..) => "Front",
@@ -1580,6 +1587,10 @@ impl Shell {
                 .upgrade()
                 .and_then(|press| self.grab_kumo(*press, origin, at, now)),
             NativeEvent::Pull(stamp, input) => self.pulled(stamp, input, now),
+            NativeEvent::KumoOffer(stamp, offer) => {
+                self.pulls.offered(stamp, offer);
+                None
+            }
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
                 None
@@ -2082,10 +2093,7 @@ impl Shell {
     fn shortcut_current(&self, lease: ShortcutLease) -> bool {
         lease.current()
             && self.session.as_ref().is_some_and(Session::open)
-            && self
-                .prefs
-                .shortcut
-                .current(lease.serial, ShortcutTarget::Default)
+            && self.prefs.shortcut.live(lease.serial)
     }
 
     fn shortcut_heard(&mut self, event: ShortcutEvent) {
@@ -2119,9 +2127,7 @@ impl Shell {
     fn publish_shortcut(&mut self) {
         if self.inert() || self.quit {
             self.prefs.shortcut.disconnected();
-        } else if !self.keys.heard()
-            && self.prefs.shortcut.route().target == ShortcutTarget::Default
-        {
+        } else if !self.keys.heard() && self.prefs.shortcut.route().target.live() {
             let serial = self.prefs.shortcut.route().serial;
             self.prefs
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
@@ -2327,7 +2333,8 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        if self.page != Page::Hidden || self.tray.blocks_capture() {
+        // The same goes for Kumo's own window.
+        if self.page != Page::Hidden || self.tray.blocks_capture() || self.pulls.away() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()

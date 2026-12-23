@@ -8,8 +8,8 @@ use kumochi_shell_core::presenter::Stage;
 
 use super::{cache, empty_rect, fixture, label};
 use crate::{
-    BuildInput, Color, Cursor, Failure, FrameBuf, GeometryId, Label, LabelHalo, Mesh, RenderCache,
-    Shape, Sheet, Stager,
+    BuildInput, Color, Cursor, Failure, FrameBuf, GeometryId, Label, LabelHalo, Mesh, Placed,
+    RenderCache, Shape, Sheet, Stager,
     limits::{BATCH_TEXT_BYTES, MAX_LABELS},
     record,
     stage::{colour_glyphs, fixed, label_words, ring, unfixed},
@@ -174,6 +174,152 @@ fn the_inverse_ring_is_only_for_a_built_in_pair_that_passes_on_both_grounds() {
             (0x9a_9a_9c, dark),
             (0x5d_66_66, dark)
         ]
+    );
+}
+
+/// Mutation: any of the item's fills taken as behind its words, where a title, an arrow label, an
+/// emphasised row's cell or a word in an L's cutout or over a notch takes an ink picked for a fill
+/// that isn't. Or concave outlines left out, where a word whole on one loses its ink.
+#[test]
+fn only_words_on_their_item_s_own_solid_fill_keep_an_ink_apart_from_a_colour_track() {
+    let put = r#"{"step":{"id":"s","put":[
+        {"diagram":{"id":"g","title":"title"}},
+        {"node":{"id":"a","in":"g","label":"box","sub":"sub"}},
+        {"node":{"id":"b","in":"g","shape":"diamond","label":"diamond"}},
+        {"edge":{"id":"e","in":"g","from":"a","to":"b","label":"arrow"}},
+        {"shape":{"id":"f","kind":"rect","box":[0,0,80,40],"fill":"blue","label":"filled"}},
+        {"shape":{"id":"o","kind":"rect","box":[0,50,80,40],"label":"outline"}},
+        {"shape":{"id":"u","kind":"rect","box":[10.2,0,80,80],"width":0,"fill":"blue","label":"wall to wall"}},
+        {"shape":{"id":"k","kind":"circle","box":[90,0,60,60],"fill":"blue","label":"round"}},
+        {"shape":{"id":"l","kind":"polygon","fill":"blue","label":"cutout",
+            "points":[[0,0],[240,0],[240,40],[40,40],[40,240],[0,240]]}},
+        {"shape":{"id":"n","kind":"polygon","fill":"blue","label":"clear",
+            "points":[[0,0],[240,0],[240,240],[140,240],[140,130],[100,130],[100,240],[0,240]]}},
+        {"shape":{"id":"p","kind":"polygon","fill":"blue","label":"partly",
+            "points":[[0,0],[240,0],[240,240],[140,240],[140,122],[100,122],[100,240],[0,240]]}},
+        {"text":{"id":"t","at":[200,20],"text":"text"}},
+        {"callout":{"id":"c","target":[300,20],"text":"callout"}},
+        {"table":{"id":"w","cols":["column"]}},
+        {"row":{"id":"r","in":"w","cells":["row"],"emphasis":true}}]}}"#;
+    for (theme, inks) in [
+        (Theme::default(), [0xf3_f1_f8, 0x1d_1b_26]),
+        (Theme::light(), [0x1b_1a_2b, 0xfa_f9_ff]),
+    ] {
+        let view = fixture::overlay(theme, &[put]);
+        let staged = Stager::new().stage(&view);
+        let cache = super::render(&*staged);
+        let mut input = BuildInput::new();
+        assert_eq!(input.add(cache, Cursor::START), Ok(None));
+        let part = input.part(cache.id()).expect("part");
+        let mut filled = Vec::new();
+        let mut others = Vec::new();
+        for shape in part
+            .objects
+            .iter()
+            .flat_map(|object| input.shapes(object).expect("shapes"))
+        {
+            let Shape::Text { text, halo, .. } = *shape else {
+                continue;
+            };
+            let text = str::from_utf8(input.text(text).expect("label bytes")).expect("UTF-8");
+            let placed = Placed {
+                prim: 0,
+                cell: [0; 4],
+                label: Label { halo, ..ink() },
+            };
+            let words = label_words(&placed, part.halo);
+            if words[6] & 2 == 0 {
+                others.push(text);
+            } else {
+                assert_eq!(words[8..], inks, "{text}: the palette's two inks");
+                filled.push(text);
+            }
+        }
+        filled.sort_unstable();
+        others.sort_unstable();
+        assert_eq!(
+            filled,
+            [
+                "box",
+                "callout",
+                "clear",
+                "column",
+                "diamond",
+                "filled",
+                "round",
+                "sub",
+                "wall to wall"
+            ]
+        );
+        assert_eq!(
+            others,
+            [
+                "arrow", "cutout", "outline", "partly", "row", "text", "title"
+            ]
+        );
+    }
+}
+
+/// Mutation: a chart's frame left out, where a colour track hides the words on it; or taken without
+/// looking, where a word past its edge takes an ink picked for a fill that isn't behind it.
+#[test]
+fn a_chart_s_words_keep_an_ink_apart_from_a_colour_track_on_its_frame() {
+    let words = |kind: &str, bounds: &str, title: &str, series: &[&str]| {
+        let mut put = vec![format!(
+            r#"{{"chart":{{"id":"c","box":{bounds},"kind":"{kind}","title":"{title}",
+                "categories":["a","b","c"],"x":{{"label":"across"}},"y":{{"label":"up"}}}}}}"#
+        )];
+        put.extend((0..).zip(series).map(|(n, data)| {
+            format!(r#"{{"series":{{"id":"s{n}","in":"c","name":"name {n}","data":{data}}}}}"#)
+        }));
+        let step = format!(r#"{{"step":{{"id":"s","put":[{}]}}}}"#, put.join(","));
+        let staged = Stager::new().stage(&fixture::overlay(Theme::default(), &[&step]));
+        let cache = super::render(&*staged);
+        let mut input = BuildInput::new();
+        assert_eq!(input.add(cache, Cursor::START), Ok(None));
+        let part = input.part(cache.id()).expect("part");
+        let mut words = Vec::new();
+        for object in part.objects {
+            for shape in input.shapes(object).expect("shapes") {
+                if let Shape::Text { text, halo, .. } = *shape {
+                    let text = input.text(text).expect("label bytes").to_vec();
+                    words.push((
+                        String::from_utf8(text).expect("UTF-8"),
+                        halo == LabelHalo::Filled,
+                    ));
+                }
+            }
+        }
+        words
+    };
+    let bounds = "[10.2,0.3,400,260]";
+    let bars = words("bar", bounds, "bars", &["[1,2,1]", "[2,1,2]"]);
+    for name in [
+        "bars", "name 0", "name 1", "up", "0", "2", "a", "c", "across",
+    ] {
+        assert!(bars.contains(&(name.to_owned(), true)), "{name}: {bars:?}");
+    }
+    assert!(bars.iter().all(|(_, filled)| *filled), "{bars:?}");
+    assert_eq!(
+        words("pie", bounds, "pie", &["[60,30,10]"]),
+        [
+            ("pie", true),
+            ("a 60%", false),
+            ("b 30%", false),
+            ("c 10%", false)
+        ]
+        .map(|(name, filled)| (name.to_owned(), filled)),
+        "a colour track never paints the slices"
+    );
+    let small = words(
+        "bar",
+        "[0,0,60,30]",
+        "a title that wraps past the frame",
+        &["[1]"],
+    );
+    assert!(
+        !small.is_empty() && small.iter().all(|(_, filled)| !filled),
+        "{small:?}"
     );
 }
 
@@ -649,7 +795,7 @@ fn text_is_haloed(prims: Vec<Prim>, item: Item) -> bool {
     part.objects
         .iter()
         .flat_map(|object| input.shapes(object).expect("shapes"))
-        .any(|shape| matches!(shape, Shape::Text { halo, .. } if *halo != LabelHalo::Off))
+        .any(|shape| matches!(shape, Shape::Text { halo, .. } if halo.rings()))
 }
 
 #[test]

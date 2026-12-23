@@ -313,9 +313,17 @@ pub struct LocalArrival {
     /// The turn's screen was taken for this server's model, which takes pictures, so a turn for
     /// it may keep it.
     pub(crate) screen: bool,
+    /// Its model's context size; none until a run asks for one its list didn't give.
+    pub(crate) window: Option<crate::context::window::Window>,
 }
 
 impl LocalArrival {
+    /// Whether `other` is the same server: its tag, endpoint and model all. What a later check read
+    /// of its context or pictures doesn't make it another one.
+    pub(crate) fn same_server(&self, other: &Self) -> bool {
+        self.tag == other.tag && self.endpoint == other.endpoint && self.model == other.model
+    }
+
     /// The choice that names it, as a default that stands in for none saved does.
     pub(super) fn choice(&self) -> kumochi_protocol::message::ModelChoice {
         kumochi_protocol::message::ModelChoice {
@@ -552,9 +560,17 @@ pub enum StoreOp {
         /// The model and effort, or `None` to inherit.
         choice: Option<ModelChoice>,
     },
-    /// Note the user's committed default model in Kumo's conversation; `DefaultModelNoted`
+    /// Note the user's committed default model in Kumo's conversation; `LineNoted`
     /// answers once it's stored.
     NoteDefaultModel(ModelChoice),
+    /// Say in this thread that older turns don't fit the context of the local model `run` answers
+    /// on, once until the thread's model changes; `LineNoted` answers once it's stored.
+    NoteOlderLeftOut {
+        /// The run's thread.
+        thread: ThreadId,
+        /// The run whose request left them out.
+        run: RunId,
+    },
     /// Read a thread's committed model choice on the page reader; `ModelRead` answers.
     ReadModel(super::ModelRead),
     /// A tool call's write and its ledger row, in one transaction; answered by `CallCommitted`.
@@ -680,6 +696,7 @@ impl StoreOp {
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
             | Self::NoteDefaultModel(_)
+            | Self::NoteOlderLeftOut { .. }
             | Self::ReadModel(_)
             | Self::Heard { .. }
             | Self::GrantScreen { .. }
@@ -822,7 +839,8 @@ impl StoreOp {
             | Self::CantSeeScreen { .. }
             | Self::SentScreen { .. }
             | Self::ReachedCloud { .. }
-            | Self::NoteDefaultModel(_) => return None,
+            | Self::NoteDefaultModel(_)
+            | Self::NoteOlderLeftOut { .. } => return None,
         })
     }
 }

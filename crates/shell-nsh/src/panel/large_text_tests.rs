@@ -15,22 +15,28 @@ use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::TaskbarChoice;
 use kumochi_shell_core::strings::Text;
+use nsh_core::desktop::DesktopCommand;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
 use nsh_core::{
-    AccessibilityRole, Bounds, Core, EventKind, MountItem, NodeId, Points, Size, ViewKind,
+    AccessibilityRole, Bounds, Command, Core, EdgeInsets, EventKind, MountItem, NodeId, Points,
+    Size, ViewKind,
 };
 
-use super::tests::{activate_tab, path_from_root, tab_node};
+use super::tests::{activate_tab, path_from_root, ring_fault, tab_node};
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::erase::Screen;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+use crate::platform::quit_question::QuitQuestion;
 use crate::platform::settings_view::{
     AboutDisplay, GeneralDisplay, LoginDisplay, NameDisplay, Preference, PrivacyDisplay,
     TaskbarDisplay, VoiceDisplay,
 };
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, PickerShown};
 use crate::platform::shell::connections::{Inline, Projection};
+use crate::platform::shell::tray::{Ask, Ticket};
+use crate::ui::control::RING_REACH;
+use crate::ui::motion::ComposerFrame;
 use crate::words::catalog;
 
 const SECTIONS: [(Section, &str); 8] = [
@@ -48,6 +54,8 @@ thread_local! {
     /// The section shown, and whether it takes its other form: the key's own entry, the model
     /// picker open, no voice models.
     static SHOWN: Cell<(Section, bool)> = const { Cell::new((Section::General, false)) };
+    /// Whether the next Settings mounted has a stored key, whose row offers Disconnect.
+    static KEYED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The panel open on one Settings section with every row that section can show.
@@ -79,7 +87,18 @@ impl Component for FullSettings {
         header.navigate(None, panel.view, |n| {
             n.settings(Some(SettingsTarget::Section(section)))
         });
-        bodies
+        // The panel's own clip, as `Panel::content` puts it around them.
+        crate::platform::typing_view::composer_layer(
+            || {
+                let Size { width, height } = nsh_core::element::window();
+                Some(ComposerFrame {
+                    glass: [0.0, 0.0, width.0, height.0, 22.0],
+                    panel: [0.0, 0.0, width.0, height.0, 22.0],
+                    opacity: 1.0,
+                })
+            },
+            bodies,
+        )
     }
 }
 
@@ -97,7 +116,11 @@ fn settings() -> Settings {
     let settings = Settings::new(crate::platform::shortcut_section);
     settings.appearance.drawable.set(Backdrop::Blurred);
     settings.connections.set(Projection {
-        rows: signed_out(),
+        rows: rows(if KEYED.take() {
+            KeyView::Ready
+        } else {
+            KeyView::Missing
+        }),
         inline: other.then_some(Inline {
             verified: false,
             busy: false,
@@ -190,8 +213,8 @@ fn open_picker() -> PickerShown {
     }
 }
 
-/// Every provider's row before anyone signs in, each with its button.
-fn signed_out() -> [kumochi_shell_core::connections::Row; 4] {
+/// Every provider's row before anyone signs in, each with its button, and the key's in `key`.
+fn rows(key: KeyView) -> [kumochi_shell_core::connections::Row; 4] {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(1));
@@ -207,7 +230,7 @@ fn signed_out() -> [kumochi_shell_core::connections::Row; 4] {
         LinkEvent::Connections {
             generation: 1,
             view: ConnectionsView {
-                anthropic: KeyView::Missing,
+                anthropic: key,
                 anthropic_revision: Some(1),
                 claude_code: ClaudeCodeView::NotFound,
             },
@@ -237,7 +260,14 @@ impl Page {
     )]
     fn mount(shown: (Section, bool), width: f32, scale: f32, rtl: bool) -> Self {
         SHOWN.set(shown);
-        let extent = size(px(width), px(600.0));
+        Self::of::<FullSettings>(size(px(width), px(600.0)), scale, rtl)
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
+    fn of<C: Component<Props = ()>>(extent: Size<Points>, scale: f32, rtl: bool) -> Self {
         let mut core = Core::new(TextEngine::default(), extent);
         core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
         core.set_font_scale(scale);
@@ -248,16 +278,22 @@ impl Page {
             os: nsh_core::platform::Os::Windows,
             ..Environment::default()
         });
-        core.mount_root(&Root::new::<FullSettings>(|| ()));
-        let mut items = core.commit().expect("mounted Settings").items;
-        for _ in 0..3 {
-            core.run_component_tasks();
-            items.extend(core.commit().map_or_default(|batch| batch.items));
-        }
-        Self {
+        core.mount_root(&Root::new::<C>(|| ()));
+        let items = core.commit().expect("mounted").items;
+        let mut page = Self {
             core,
             items,
             extent,
+        };
+        page.settle();
+        page
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.core.run_component_tasks();
+            self.items
+                .extend(self.core.commit().map_or_default(|batch| batch.items));
         }
     }
 
@@ -353,6 +389,71 @@ impl Page {
             .collect()
     }
 
+    /// Whether the keyboard can reach `id`, by Tab or by an arrow key in its group.
+    fn takes_focus(&self, id: NodeId) -> bool {
+        self.items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id: of, props } if *of == id => Some(
+                    matches!(
+                        props.accessibility.role,
+                        AccessibilityRole::Radio | AccessibilityRole::Tab
+                    ) || props.focus_stop(self.core.listens(id, EventKind::Press)),
+                ),
+                MountItem::Input { id: of, .. } if *of == id => Some(true),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    /// Whether the panel's own edge cuts `id`, which no scroll brings back. The narrowest panel's
+    /// header and a list longer than the panel do this at larger text.
+    fn cut_by_the_panel(&self, id: NodeId, at: Bounds<Points>) -> bool {
+        let extent = Bounds::new(nsh_core::Point::default(), self.extent);
+        let scrolls = self.items.iter().any(|item| {
+            matches!(item, MountItem::Create { id: scroll, kind: ViewKind::Scroll }
+                if path_from_root(&self.items, id).contains(scroll))
+        });
+        !scrolls && !within(at, extent)
+    }
+
+    /// What is wrong with the focus ring of `id`: hidden, or past a side of the window.
+    fn ring_fault(&mut self, id: NodeId) -> Option<String> {
+        let at = self.bounds(id)?;
+        let reach = px(RING_REACH);
+        ring_fault(&mut self.core, id).or_else(|| {
+            (at.left() < reach || at.right() + reach > self.extent.width)
+                .then(|| "past the window's side".to_owned())
+        })
+    }
+
+    /// Every control Tab or an arrow key can reach whose focus ring isn't whole and outside it.
+    fn hidden_rings(&mut self) -> Vec<String> {
+        let words = self.texts();
+        // The picker's search keeps the focus: Tab and the arrows tint its rows instead.
+        let rows = self.picker().split_off(1.min(self.picker().len()));
+        self.controls()
+            .into_iter()
+            .filter(|&(id, at)| self.takes_focus(id) && !self.cut_by_the_panel(id, at))
+            .filter(|&(id, _)| {
+                !path_from_root(&self.items, id)
+                    .iter()
+                    .any(|around| rows.contains(around))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|(id, at)| {
+                let fault = self.ring_fault(id)?;
+                let label = words
+                    .iter()
+                    .find(|(text, ..)| path_from_root(&self.items, *text).contains(&id))
+                    .map(|(.., words)| words.as_str());
+                Some(format!("{label:?} at {at:?}: {fault}"))
+            })
+            .collect()
+    }
+
     /// The open model picker, and its two lists, which scroll.
     fn picker(&self) -> Vec<NodeId> {
         let search = catalog().get(Text::ModelSearch);
@@ -434,11 +535,7 @@ impl Page {
             .find(|(id, _)| path.contains(id))
             .expect("the button");
         activate_tab(&mut self.core, button);
-        for _ in 0..3 {
-            self.core.run_component_tasks();
-            self.items
-                .extend(self.core.commit().map_or_default(|batch| batch.items));
-        }
+        self.settle();
     }
 
     /// The card of the open question titled `title`, and its body, which scrolls.
@@ -611,6 +708,103 @@ fn no_question_settings_asks_is_cut_at_any_text_size() {
     );
 }
 
+/// The dock's height on a display 1280 by 720 pixels at 200%, whose work area is 640 by 312 points.
+const SHORT_DOCK: f32 = 264.0;
+
+#[test]
+fn the_disconnect_question_keeps_its_title_and_buttons_in_a_short_dock() {
+    let title = "Disconnect this connection?";
+    let mut found = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        for rtl in [false, true] {
+            SHOWN.set((Section::Connections, false));
+            KEYED.set(true);
+            let dock = size(px(520.0), px(SHORT_DOCK));
+            let mut page = Page::of::<FullSettings>(dock, scale, rtl);
+            page.press("Disconnect");
+            for region in page.question(title) {
+                found.extend(
+                    page.faults_in(region)
+                        .into_iter()
+                        .map(|fault| format!("at {scale}×, rtl={rtl}: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// A root that asks before quitting, with every line the question can show.
+struct AsksToQuit;
+
+impl Component for AsksToQuit {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, _) = async_channel::unbounded();
+        let question = QuitQuestion::new(Owner::current(), natives);
+        question.ask(Ask::Question(Ticket::new(3)));
+        question.ask(Ask::SaveFailed(Ticket::new(3)));
+        view()
+    }
+}
+
+#[test]
+fn the_quit_question_grows_with_its_text_and_keeps_its_buttons_on_a_short_display() {
+    let mut found = Vec::new();
+    for scale in [1.0, 1.5, 2.25] {
+        // The work area less a title bar, which grows with the text too.
+        for (room, whole) in [([2560.0, 1392.0], true), ([640.0, 312.0], false)] {
+            for rtl in [false, true] {
+                let room = size(px(room[0]), px(room[1] - 32.0 * scale));
+                let mut page = Page::of::<AsksToQuit>(room, scale, rtl);
+                let (window, asked) = page
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Command {
+                            id,
+                            command: Command::Desktop(command),
+                        } => match &**command {
+                            DesktopCommand::OpenWindow(open) => {
+                                Some((*id, open.options.default_size.expect("a size")))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .expect("the question's window");
+                // The system keeps an opening window inside its display.
+                page.extent = size(asked.width.min(room.width), asked.height.min(room.height));
+                page.core
+                    .set_root_size(window, page.extent, EdgeInsets::default());
+                page.settle();
+                let [card, body] = page.question(&catalog().with_app(Text::QuitQuestion));
+                let mut faults = page.faults_in(card);
+                faults.extend(page.faults_in(body));
+                let viewport = page.bounds(body).expect("the body shows");
+                assert!(
+                    viewport.size.height >= px(20.0 * scale),
+                    "a line of it shows"
+                );
+                if whole {
+                    faults.extend(page.texts().into_iter().filter_map(|(id, at, words)| {
+                        (path_from_root(&page.items, id).contains(&body) && !within(at, viewport))
+                            .then(|| format!("{words:?} needs a scroll"))
+                    }));
+                }
+                found.extend(
+                    faults
+                        .into_iter()
+                        .map(|fault| format!("in {room:?} at {scale}×, rtl={rtl}: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 /// In the narrowest panel the longest titles still break.
 #[test]
 fn a_section_title_keeps_to_one_line_beside_the_list() {
@@ -654,4 +848,47 @@ fn the_section_list_keeps_each_name_on_one_line() {
             }
         }
     }
+}
+
+#[test]
+fn every_settings_control_shows_its_focus_ring_outside_it() {
+    let mut found = Vec::new();
+    for width in WIDTHS {
+        for scale in [1.0, 2.25] {
+            for (section, name) in SECTIONS {
+                for other in [false, true] {
+                    let mut page = Page::mount((section, other), width, scale, false);
+                    found.extend(
+                        page.hidden_rings()
+                            .into_iter()
+                            .map(|fault| format!("{name} in {width} at {scale}×: {fault}")),
+                    );
+                }
+            }
+            for (open, title) in [
+                ("Clear…", "Clear Kumo’s chat?"),
+                ("Delete…", "Delete everything in this profile?"),
+            ] {
+                let mut page = Page::mount((Section::Privacy, false), width, scale, false);
+                page.press(open);
+                let [_, body] = page.question(title);
+                if page.takes_focus(body)
+                    && let Some(fault) = page.ring_fault(body)
+                {
+                    found.push(format!("{title} in {width} at {scale}×: its text: {fault}"));
+                }
+                found.extend(
+                    page.hidden_rings()
+                        .into_iter()
+                        .map(|fault| format!("{open} in {width} at {scale}×: {fault}")),
+                );
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "{} faults:\n{}",
+        found.len(),
+        found.join("\n")
+    );
 }

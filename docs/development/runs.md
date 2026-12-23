@@ -62,7 +62,8 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
-(LocalNotAnswering, LocalModelGone, LocalMoved, LocalUnfinished, LocalRefused or LocalUnreadable),
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalMoved, LocalUnfinished, LocalRefused or
+LocalUnreadable),
 returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
@@ -71,8 +72,8 @@ refusal still gets the key, so New returns without the stopped text or a notice.
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering and
-LocalModelGone prove that server never had the turn; the other four answer both a turn refused
+the composer at the same selection and no newer turn or edit has replaced it. Only LocalNotAnswering,
+LocalModelGone and LocalTooLong prove that server never had the turn; the other four answer both a turn refused
 before it was sent and one the server had read, so a claimed turn's words come back from them as
 delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
 ends LocalUnfinished. A Tasks card
@@ -582,8 +583,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   before it may have sent the previous summary, and a bearer may have been fetched. A specific
   cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
   keeps the failure it was given. A run that a newer turn replaces before that grant ends
-  `ReplacedUnsent`, and one replaced after it ends `Replaced`; what a page makes of the first is in
-  [store.md](store.md). The
+  `ReplacedUnsent`, and one replaced after it ends `Replaced`; Esc and Stop end one `StoppedUnsent`
+  or `Stop` the same way. What a page makes of the unsent ones is in [store.md](store.md). The
   existing terminal outcome carries these facts to the store with the run's last events, without
   changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while
@@ -681,6 +682,11 @@ sequenceDiagram
 - **The cloud gets the message at most once.** The run never returns to its cloud model. If the
   local model fails too, the run ends with that error, and a repeat to a cloud model needs the
   person's own press for it by name.
+- **The line says only what's known.** `Unreachable` means no connection to the provider could be
+  opened. The errors that read as offline also cover replies nobody could use, so a failed model
+  list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
+  cause is certain. A saved key that can't be read or used is `SignedOut`. One that changed, or whose
+  check never ran, gives no reason, so its message doesn't move.
 - **The saved choice isn't touched.** The next message tries the chosen model first. The brain
   keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
   limit.
