@@ -100,23 +100,11 @@ async fn save_draft(
     assert_eq!(brain.handle(ack).unwrap(), draft_acked(call));
     expect_reply(answer, (SAVED, false)).await;
     assert_eq!(brain.filing.review_counts(), (0, 0));
-    let action = Store::open(&file.db())
+    Store::open(&file.db())
         .unwrap()
         .action(DraftId(id))
         .unwrap()
-        .unwrap();
-    let noted = timeout(PATIENCE, brain.inputs.recv())
-        .await
         .unwrap()
-        .unwrap();
-    assert_eq!(
-        noted,
-        Input::LineNoted {
-            thread: action.thread,
-        }
-    );
-    brain.handle(noted).unwrap();
-    action
 }
 
 fn committed_default(brain: &mut Brain, account: u64, repo: &str) {
@@ -506,7 +494,7 @@ async fn mcp_draft_ack_is_durable_but_only_reviewed_consent_can_file() {
         &ack,
         Input::CallCommitted {
             outcome: Committed::Done,
-            then: Some(Then::IssueDrafted),
+            then: Some(Then::IssueDrafted(_)),
             ..
         }
     ));

@@ -870,7 +870,7 @@ fn serve_op(
                     tracing::warn!("a tool call wasn't stored");
                     Committed::Failed
                 });
-            let drafted = outcome == Committed::Done
+            let refresh = outcome == Committed::Done
                 && matches!(call.write, crate::dispatch::LocalWrite::DraftIssue { .. });
             answer(
                 acks,
@@ -880,16 +880,8 @@ fn serve_op(
                     then: call.then,
                 },
             );
-            if drafted {
-                answer(
-                    acks,
-                    Input::LineNoted {
-                        thread: call.thread,
-                    },
-                );
-            }
             purger.op_arrived(store);
-            drafted
+            refresh
         }
         StoreOp::SetModel {
             session,
