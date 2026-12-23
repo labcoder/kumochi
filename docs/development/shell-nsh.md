@@ -5100,14 +5100,36 @@ row; it never consults a newer engine layout. Both backends find that row with t
 `scroll::check_reader_rows` holds the cases each backend's `reader_rows_pass_the_shared_cases`
 runs on its own views; CI runs the Windows backend's (OSC-1715), and on a Mac
 `cargo test -p nsh-platform-macos --lib reader_rows` runs the Mac backend's. The engine rejects an obsolete visit before
-changing the viewport. A stale mapping carries only direction; a partial mount cannot
-authorize paging. The handler may measure the offset only when the engine installed it and
+changing the viewport. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. If the current list's offset was installed but row geometry
-was unavailable, Chat carries the reader's direction into a fresh viewport measurement.
-Only that measurement can confirm an edge and ask for an older or newer page. A stale
-mapping or viewport size cannot supply edge intent. Page Up and Home likewise check the
-measured older edge; further motion at a native clamp need not produce another sample.
+was unavailable, or the sample's mapping or viewport size is stale, Chat measures the
+viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
+
+Chat's list never decides to load history. It tells the shell two things, and
+`Wants::look` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
+place a page is asked for:
+
+- `Input::Heading`: the reader moved toward an edge. Every reader sample, each key that
+  scrolls the list and each wheel notch sends one, the notch included because at a native
+  clamp it moves nothing and so produces no sample.
+- `Input::Scrolled`: a look at the settled list, with the reader's place and which edges are
+  in view. A reader sample with current geometry is a look. `List::look` takes one, moving
+  nothing, on the frame after the mapping, the viewport or what can load changes, and on the
+  frame after a notch that no sample followed. A look is dropped if the visit, mapping,
+  viewport or reader moved while it was measured. Older messages is a look from the start of
+  the list, where the button is drawn.
+
+An edge is in view from half a point short of its clamp, for a sample and for a measured look
+alike: the engine moves a list no nearer than that, so a notch from there moves nothing.
+
+So a page that arrives is looked at, but asks for nothing: only the reader's next move does.
+
+A look that arrives while another read is in flight can't ask. If that read then changes
+nothing the list shows, no new look follows it, and the page comes with the reader's next notch.
+
+The list hears every notch over it, including one the composer's own scroll still owns. At a
+clamp under the pointer that notch loads one page, and the reader's place is kept.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.
