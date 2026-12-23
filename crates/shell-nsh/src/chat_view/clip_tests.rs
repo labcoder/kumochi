@@ -7,7 +7,9 @@ use kumochi_protocol::message::{
     ClearChatOutcome, EraseState, EventId, PageEvent, PageEventKind, ThreadId,
 };
 use kumochi_shell_core::link::LinkEvent;
-use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue};
+use nsh_core::desktop::WindowState;
+use nsh_core::element::Environment;
+use nsh_core::{AccessibilityRole, EventKind, EventPayload, PayloadValue, Points, Size};
 
 use super::super::pictures::tests::{MAIN, Mounted, hear};
 use super::*;
@@ -245,6 +247,31 @@ fn a_video_stops_when_its_host_hides_even_before_its_file_opens() {
     m.settle();
     m.tell(|_, active| active.set(true));
     assert!(m.videos.is_empty());
+}
+
+/// The Mac's Hide leaves the host active. Mutations: don't look at the window; ask for the focus.
+#[test]
+fn a_video_stops_when_its_window_hides_though_its_host_stays() {
+    let report = |m: &mut Mounted, visible, focused| {
+        let mut state = WindowState::default();
+        (state.visible, state.focused) = (visible, focused);
+        m.core.set_environment(Environment {
+            window: Size::new(Points(480.0), Points(300.0)),
+            window_state: Some(state),
+            ..Environment::default()
+        });
+        m.settle();
+    };
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    report(&mut m, true, true);
+    play(&mut m, &asked);
+    report(&mut m, true, false);
+    assert_eq!(paused(&m), [false], "without the focus it plays on");
+    report(&mut m, false, false);
+    assert!(m.videos.is_empty());
+    report(&mut m, true, true);
+    assert!(m.videos.is_empty(), "it waits for a new press");
+    play(&mut m, &asked);
 }
 
 #[test]

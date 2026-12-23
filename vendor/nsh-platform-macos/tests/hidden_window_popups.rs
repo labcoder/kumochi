@@ -1,5 +1,5 @@
 // Added for Kumochi: a window off the screen shows no overlay panel, and its panel holding the
-// focus takes the keyboard when the window does (docs/development/shell-nsh.md).
+// focus takes the keyboard when the window does; a covered window reports the app hiding (docs/development/shell-nsh.md).
 //! Which windows show their overlays beyond them. An anchored overlay goes
 //! in a panel of its own, a child window of the window it belongs to
 //! (`popup.rs`). AppKit takes a window's child windows off the screen and
@@ -11,8 +11,8 @@
 //! the main thread, so this test runs without libtest's harness, on the
 //! process's own, and it puts a window on the screen. Its arguments pick
 //! the cases to run (`hidden`, `minimized`, `hides`, `minimizes`,
-//! `app_hidden`, `typing_hidden`, `typing_minimized`); none runs all but
-//! the typing cases.
+//! `app_hidden`, `covered_hidden`, `typing_hidden`, `typing_minimized`);
+//! none runs all but the typing cases.
 //!
 //! The typing cases: a field focused in the menu of a window off the screen
 //! takes typing once the window shows and becomes key, with no click, while
@@ -39,14 +39,20 @@ mod macos {
     };
 
     use nsh_base::input;
-    use nsh_core::{element::Root, prelude::*};
+    use nsh_core::{
+        element::{
+            Root,
+            desktop::{current_window, window as own_window},
+        },
+        prelude::*,
+    };
     use nsh_platform_macos::{
         AppOptions, AppView,
         objc2::{MainThreadMarker, MainThreadOnly, Message, rc::Retained},
         objc2_app_kit::{
             NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType,
             NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView,
-            NSWindow, NSWindowStyleMask,
+            NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
         },
         objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSSize, NSString},
     };
@@ -89,6 +95,29 @@ mod macos {
                     .bg(rgb(0x3366cc)),
             ),
         )
+    }
+
+    /// Whether the window of the app's own shows, as its state says it.
+    static SHOWS: Mutex<Option<bool>> = Mutex::new(None);
+
+    fn shows() -> Option<bool> {
+        *SHOWS.lock().expect("the window's state")
+    }
+
+    /// A page that opens a window of the app's own.
+    #[component]
+    fn Opener() -> impl IntoElement {
+        own_window()
+            .title("own")
+            .default_size(size(px(200.0), px(120.0)))
+            .content(|| {
+                let window = current_window();
+                effect(move || {
+                    *SHOWS.lock().expect("the window's state") =
+                        window.state().map(|state| state.visible);
+                });
+                view()
+            })
     }
 
     /// Runs the main run loop until `done` holds, for at most 5 s.
@@ -386,6 +415,39 @@ mod macos {
         println!("hidden_window_popups: app_hidden: ok");
     }
 
+    /// The app hides while a window of its own is covered and not key: no
+    /// notification of the window's says so, and its state still does.
+    fn covered_hidden(mtm: MainThreadMarker) {
+        let app = NSApplication::sharedApplication(mtm);
+        let (host, view) = window(mtm);
+        view.load(Root::of::<Opener>().into());
+        dispatching(&app, "the window to show", || shows() == Some(true));
+        let own = app
+            .windows()
+            .iter()
+            .find(|w| w.title().to_string() == "own")
+            .expect("the window");
+        let (cover, _) = window(mtm);
+        cover.setFrame_display(own.frame(), true);
+        cover.orderFrontRegardless();
+        dispatching(&app, "the window to be covered", || {
+            !own.occlusionState().contains(NSWindowOcclusionState::Visible)
+        });
+        assert_eq!(shows(), Some(true), "a covered window shows");
+        app.hide(None);
+        dispatching(&app, "the window's state to say it hid", || {
+            app.isHidden() && shows() == Some(false)
+        });
+        app.unhide(None);
+        dispatching(&app, "the window's state to say it shows", || {
+            !app.isHidden() && shows() == Some(true)
+        });
+        view.stop();
+        cover.close();
+        host.close();
+        println!("hidden_window_popups: covered_hidden: ok");
+    }
+
     pub(super) fn run() {
         let mtm = MainThreadMarker::new().expect("the main thread");
         let _app = NSApplication::sharedApplication(mtm);
@@ -424,6 +486,9 @@ mod macos {
         }
         if runs("app_hidden") {
             app_hidden(mtm);
+        }
+        if runs("covered_hidden") {
+            covered_hidden(mtm);
         }
     }
 }

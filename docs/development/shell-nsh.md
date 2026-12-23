@@ -4356,7 +4356,8 @@ flowchart LR
   the drive is looked at, since looking at a mapped drive could sign in to its server; only a local
   disk volume passes. The open file must then still be where its path says. On the Mac each folder's
   volume must be local and its listing here, and the open itself refuses a link anywhere on the path
-  (`O_NOFOLLOW_ANY`, from macOS 11).
+  (`O_NOFOLLOW_ANY`, from macOS 11). The Mac doesn't keep the folders open, so one swapped for a link
+  between the look and the open could be looked into, but nothing in it is opened.
 - **One player.** `shell-core::clip::Player` has room for one play. Starting another ends it, and a
   file or an event that comes late for an ended play is dropped. The view mounts the video only while
   its play lasts, so ending the play closes the file. Until then
@@ -4733,7 +4734,8 @@ the test, not traced further).
 
 `tests/hidden_window_popups.rs` holds the cases: a menu mounted in a window never shown, one
 mounted in a minimized window, a window that hides or minimizes with its menu open, a menu
-mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), and a
+mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), a window
+of the app's own that reports the app's Hide while another covers it (`states_changed`), and a
 field focused in a menu mounted in a hidden or minimized window while another window is key. That
 other window keeps the keyboard until the field's window shows and becomes key, and then a key
 the app hands out reaches the field with no click. It needs a real window, so it runs on the

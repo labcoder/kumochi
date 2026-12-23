@@ -17,7 +17,7 @@ use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use kumochi_shell_core::runs::{Models, Target};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open};
-use nsh_core::element::desktop::{WindowRef, current_window};
+use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
     Styled, View, cleanup, computed, effect, element_ref, on_key, pick_path_for, provide_context,
@@ -449,22 +449,6 @@ impl ChatMount {
         }
     }
 
-    /// Whether the conversation shows in this window. The Mac hides an app's windows without
-    /// minimizing them or giving up their hosts. A window under others, or without the focus, shows.
-    fn showing(&self, header: Header) -> Memo<bool> {
-        let window = current_window();
-        let (visit, converses) = (self.visit, self.converses);
-        let (fresh, caught_up) = (self.fresh, self.caught_up);
-        computed(move || {
-            header.admitted.get()
-                && window.state().is_none_or(|state| state.visible)
-                && converses.get()
-                && !fresh.get()
-                && caught_up.get()
-                && visit.with(Option::is_some)
-        })
-    }
-
     fn content(
         self,
         header: Header,
@@ -473,14 +457,22 @@ impl ChatMount {
         connections: impl Fn() + 'static,
         shares_footer: impl Fn() -> bool + Copy + 'static,
     ) -> (impl IntoElement, impl IntoElement) {
-        let active = self.showing(header);
-        let active = move || active.get();
         let Self {
             conversation,
             visit,
             natives,
+            converses,
+            fresh,
+            caught_up,
             ..
         } = self;
+        let active = move || {
+            header.admitted.get()
+                && converses.get()
+                && !fresh.get()
+                && caught_up.get()
+                && visit.with(Option::is_some)
+        };
         let (history, recovery) = chat_view::content(
             conversation,
             field,

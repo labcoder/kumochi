@@ -16,6 +16,9 @@ use crate::platform::clip::{real_folders, why};
 const DATALESS: u32 = 0x4000_0000;
 
 /// Opens `path` for reading.
+///
+/// shortcut: the folders are looked at by path, so one swapped for a link meanwhile could be looked
+/// into, though the open refuses it. Hold each open, as Windows does, if a look alone could do harm.
 pub(crate) fn open(path: &Path) -> Result<File, Unread> {
     real_folders(path, |folder, listed| {
         here(listed)?;

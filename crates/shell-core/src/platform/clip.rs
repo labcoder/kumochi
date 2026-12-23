@@ -31,8 +31,8 @@ pub(crate) const ROOT: Root = if cfg!(windows) {
 };
 
 /// Checks each folder on the way to `file`, from the root down, so none is looked into before the
-/// one that holds it passed `also`, which is told what it was listed as. A linked folder is refused, a junction too. A synced folder's
-/// own mark isn't a link.
+/// one that holds it passed `also`, which is told what it was listed as. A linked folder is refused, a
+/// junction too. A synced folder's own mark isn't a link.
 #[cfg_attr(
     not(any(test, windows, target_os = "macos")),
     expect(dead_code, reason = "no clip opens on this system")

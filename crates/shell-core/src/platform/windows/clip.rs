@@ -31,13 +31,13 @@ pub(crate) fn open(path: &Path) -> Result<File, Unread> {
     if !stands_for(plain.get(..2).ok_or(Unread::Failed)?)?.starts_with(LOCAL) {
         return Err(Unread::NotHere);
     }
-    let _held = hold_folders(path)?;
-    in_place(path, plain)
+    hold_folders(path, || in_place(path, plain))
 }
 
-/// Checks each folder on the way to `file` and keeps it open, so no one can rename or remove it to
-/// put a link in its place before the file is open.
-fn hold_folders(file: &Path) -> Result<Vec<File>, Unread> {
+/// Checks each folder on the way to `file` and keeps it open while `then` runs, so no one can rename
+/// or remove it to put a link in its place. An empty one could still be made a link where it is:
+/// [`in_place`] refuses what is found through that.
+fn hold_folders<T>(file: &Path, then: impl FnOnce() -> Result<T, Unread>) -> Result<T, Unread> {
     let mut held = Vec::new();
     real_folders(file, |folder, _| {
         let failed = |error: io::Error| unread(picked::unread(&error));
@@ -55,7 +55,7 @@ fn hold_folders(file: &Path) -> Result<Vec<File>, Unread> {
         held.push(open);
         Ok(())
     })?;
-    Ok(held)
+    then()
 }
 
 /// Opens `path`, and refuses a file that isn't where `plain` says.

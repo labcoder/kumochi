@@ -86,13 +86,14 @@ fn a_checked_folder_cannot_be_swapped_for_a_junction() {
         std::fs::create_dir_all(place.join("b")).expect("made");
         std::fs::write(place.join("b").join("a.mp4"), b"abc").expect("written");
     }
-    let held = hold_folders(&path).expect("checked");
-    // The file isn't open yet, so only the folders' own handles can refuse these.
-    for held in [&folder, &folder.join("b")] {
-        assert!(std::fs::rename(held, &moved).is_err(), "it stays in place");
-    }
-    assert_eq!(in_place(&path, plain(&path)).map(drop), Ok(()));
-    drop(held);
+    let opened = hold_folders(&path, || {
+        // The file isn't open yet, so only the folders' own handles can refuse these.
+        for held in [&folder, &folder.join("b")] {
+            assert!(std::fs::rename(held, &moved).is_err(), "it stays in place");
+        }
+        in_place(&path, plain(&path))
+    });
+    assert_eq!(opened.map(drop), Ok(()));
     std::fs::rename(&folder, &moved).expect("no longer held");
     std::fs::create_dir(&folder).expect("made");
     kumochi_storage::set_junction(&folder, Path::new(plain(&other))).expect("a junction");

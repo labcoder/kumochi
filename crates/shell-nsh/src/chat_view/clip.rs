@@ -10,9 +10,10 @@ use kumochi_shell_core::clip::{Clip, ClipPath, NoPlay, Player, Turn};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::{SliderValue, slider, theme};
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, ElementRef, IntoElement, Owner, ParentElement, Signal,
-    Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup, computed, dynamic,
+    Stored, Styled, VideoInfo, VideoProgress, View, blocking, cleanup, computed, dynamic, effect,
     element_ref, px, relative, signal, spawn, stored, timer, untracked, use_context, video_file,
     view, watch_scroll, when,
 };
@@ -157,7 +158,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
     });
     let runs = computed(move || refused.get().is_none() && matches!(state(), Some((_, false))));
     let controls = signal(None::<Controls>);
-    stop_off_screen(frame, clips, key);
+    stop_out_of_sight(frame, clips, key);
 
     let (play, pause) = (
         strings.get(Text::ChatVideoPlay),
@@ -329,10 +330,17 @@ fn clock(seconds: f64) -> String {
     }
 }
 
-/// Ends the play in `frame` once its card is out of sight: scrolled fully off its list, or unmounted,
-/// as every row is when its host hides.
-fn stop_off_screen(frame: ElementRef, clips: Clips, row: RowKey) {
+/// Ends the play in `frame` once its card is out of sight: scrolled fully off its list, unmounted, as
+/// every row is when its host hides, or in a window that hides while its host stays, as the Mac's do
+/// with the app. A window under others, or without the focus, still shows.
+fn stop_out_of_sight(frame: ElementRef, clips: Clips, row: RowKey) {
     cleanup(move || clips.stop(row));
+    let window = current_window();
+    effect(move || {
+        if window.state().is_some_and(|state| !state.visible) {
+            clips.stop(row);
+        }
+    });
     let Some(screen) = use_context::<Screen>() else {
         return;
     };
