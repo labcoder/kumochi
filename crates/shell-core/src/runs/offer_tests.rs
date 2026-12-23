@@ -194,8 +194,8 @@ fn a_typed_only_offer_is_for_its_own_model_and_never_for_a_hold() {
 }
 
 /// With the switch off, a typed message hears its own model's reason while a hold hears the
-/// switch, and a switch that isn't known to be off is the reason for both. Mutations: tell a typed
-/// message the switch for a model's reason; keep one model's reason for another target.
+/// switch, and a switch that isn't known to be off is the reason for both. Mutations: refuse such
+/// an answer; read it as the switch for a typed message on another target.
 #[test]
 fn a_typed_message_hears_why_its_own_model_cant_take_the_screen() {
     let now = Instant::now();
