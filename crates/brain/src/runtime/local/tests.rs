@@ -190,37 +190,6 @@ async fn a_server_that_is_not_running_is_unavailable_as_not_answering() {
     brain.close().await;
 }
 
-/// The picker shows a model's id, but only the file's name of one that is a path, so no folder shows;
-/// an Ollama name keeps its registry and namespace.
-#[test]
-fn a_model_shows_as_its_id_or_its_files_name() {
-    let long = "é".repeat(200);
-    for (model, shown) in [
-        ("local-model", "local-model"),
-        ("openbmb/minicpm5-2b:q4_K_M", "openbmb/minicpm5-2b:q4_K_M"),
-        (r"C:\Users\Zoë\models\Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
-        ("D:/models/Qwen3.5-4B.gguf", "Qwen3.5-4B.gguf"),
-        ("/home/zoe/models/a b.gguf", "a b.gguf"),
-        ("~/models/a.gguf", "a.gguf"),
-        ("/models/dir/", "dir"),
-        ("./models/zoe/m.gguf", "m.gguf"),
-        ("../zoe/m", "m"),
-        (r".\zoe\m.gguf", "m.gguf"),
-        (r"C:zoe\m.gguf", "m.gguf"),
-        ("C:zoe/m", "m"),
-        (r"zoe\m", "m"),
-        ("models/zoe/m.GGUF", "m.GGUF"),
-        ("hf.co/zoe/m-GGUF:Q4_K_M", "hf.co/zoe/m-GGUF:Q4_K_M"),
-        ("zoe/m", "zoe/m"),
-        ("q:4b", "q:4b"),
-        ("///", "///"),
-        (" spaced ", "spaced"),
-        (&long, &long[..160]),
-    ] {
-        assert_eq!(super::shown(&id(model)).as_str(), shown, "{model:?}");
-    }
-}
-
 /// `local-model` at `endpoint`, listed as taking pictures.
 fn seeing(endpoint: LoopbackEndpoint) -> Availability {
     let Availability::Ready(ready) = ready(endpoint) else {
@@ -1071,7 +1040,7 @@ fn a_longer_name_that_shows_as_a_suggested_model_is_not_one() {
 
     let file = "LFM3-VL-2B-Q4_K_M.gguf";
     let padded = format!("/models/{file}{}-other-Q8.gguf", " ".repeat(400));
-    assert_eq!(super::shown(&id(&padded)).as_str(), file);
+    assert_eq!(id(&padded).shown().as_str(), file);
     assert_eq!(suggested(&id(&padded)), None);
     let exact = format!("/models/{file}");
     assert_eq!(suggested(&id(&exact)), Some(LocalTier::Light));
@@ -1081,7 +1050,7 @@ fn a_longer_name_that_shows_as_a_suggested_model_is_not_one() {
 fn row(model: &str) -> kumochi_protocol::message::LocalModelRow {
     kumochi_protocol::message::LocalModelRow {
         model: id(model),
-        name: super::shown(&id(model)),
+        name: id(model).shown(),
         text_only: false,
         remote: false,
         tier: super::suggested(&id(model)),

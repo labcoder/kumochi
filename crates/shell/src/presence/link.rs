@@ -256,6 +256,8 @@ impl Presence {
                 | LinkEvent::ScreenOfferAnswered { .. }
                 | LinkEvent::HistoryCleanupPending { .. }
                 | LinkEvent::LinkPreview { .. }
+                | LinkEvent::LocalServer { .. }
+                | LinkEvent::LocalModels { .. }
                 | LinkEvent::VoicePreview { .. }
                 | LinkEvent::VoicePreviewReady { .. } => {}
                 LinkEvent::TurnRefused {

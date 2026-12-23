@@ -15,11 +15,13 @@ use crate::input::shortcut::binding::{Binding, Listener, Write as ShortcutWrite}
 use crate::strings::{Strings, Text};
 
 mod dock;
+mod local;
 mod model;
 mod options;
 mod saves;
 mod voice;
 mod voice_section;
+pub use local::{LocalPress, LocalRow, LocalSection, LocalStatus};
 pub use options::DockPositionPicker;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 
@@ -161,6 +163,10 @@ enum Slot {
     OnboardingStep,
     /// The help box, which has a draft of its own rather than a name [`Field`].
     Help,
+    /// The model server on this computer, saved or removed.
+    LocalServer,
+    /// A check of that server or a read of its list, which saves nothing.
+    LocalRead,
 }
 
 impl Slot {
@@ -182,7 +188,8 @@ impl Slot {
             | (Self::Model, Self::Model)
             | (Self::Onboarding, Self::Onboarding)
             | (Self::OnboardingStep, Self::OnboardingStep)
-            | (Self::Help, Self::Help) => true,
+            | (Self::Help, Self::Help)
+            | (Self::LocalServer, Self::LocalServer) => true,
             _ => false,
         }
     }
@@ -205,7 +212,9 @@ impl Slot {
             | Self::Model
             | Self::Onboarding
             | Self::OnboardingStep
-            | Self::Help => None,
+            | Self::Help
+            | Self::LocalServer
+            | Self::LocalRead => None,
         }
     }
 }
@@ -273,6 +282,7 @@ pub struct Settings {
     image_models: Vec<(ConnectionKind, Vec<ModelSlug>)>,
     /// The newest default model sent and not yet answered.
     model_queued: Option<ModelChoice>,
+    local: local::Local,
 }
 
 impl fmt::Debug for Settings {
@@ -808,7 +818,9 @@ impl Settings {
                 | Slot::Model
                 | Slot::Onboarding
                 | Slot::OnboardingStep
-                | Slot::Help => None,
+                | Slot::Help
+                | Slot::LocalServer
+                | Slot::LocalRead => None,
             });
         queued.or(self.view.as_ref().map(|view| view.max_frame_rate))
     }
@@ -1083,6 +1095,12 @@ impl Settings {
         {
             return None;
         }
+        if self.pending.front().map(|pending| pending.slot) == Some(Slot::LocalRead)
+            && (settings_error(error.key()) || error.key() == ErrorKey::LocalOff)
+        {
+            self.local_unread(error);
+            return None;
+        }
         let failed = self
             .pending
             .front_mut()
@@ -1160,6 +1178,7 @@ impl Settings {
         self.models.clear();
         self.image_models.clear();
         self.model_queued = None;
+        self.local_disconnected();
         self.assistant.saving = false;
         self.user.saving = false;
         self.help.saving = false;
