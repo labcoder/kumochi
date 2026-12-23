@@ -10046,10 +10046,10 @@ index c944733..8c7f97a 100644
          false
 diff --git a/src/video_file.rs b/src/video_file.rs
 new file mode 100644
-index 0000000..be9d5f2
+index 0000000..de0a975
 --- /dev/null
 +++ b/src/video_file.rs
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,198 @@
 +// Added for Kumochi: one open file as a video's source (docs/development/shell-nsh.md).
 +#[cfg(unix)]
 +use std::os::unix::fs::FileExt;
@@ -10121,6 +10121,14 @@ index 0000000..be9d5f2
 +            }
 +        }
 +        Ok(filled)
++    }
++}
++
++/// For a system that reads an open file by its number.
++#[cfg(unix)]
++impl std::os::fd::AsFd for VideoFile {
++    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
++        self.0.file.as_fd()
 +    }
 +}
 +
