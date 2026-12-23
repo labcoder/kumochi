@@ -929,7 +929,7 @@ impl Brain {
             account
                 .send(Event::Connection(ConnectionEvent::Refused {
                     tag,
-                    attempt: (origin == RejectionOrigin::AfterUpload).then_some(key),
+                    attempt: (origin != RejectionOrigin::Unproven).then_some(key),
                 }))
                 .ok();
         }));

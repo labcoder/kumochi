@@ -227,9 +227,12 @@ mod tests {
                 change: HostChange::Gone,
             }
         ));
-        let error = crate::platform::PresenceError::HostWatch;
-        assert_eq!(error.to_string(), "can't watch the host window");
-        assert_no_sentinel(&format!("{error} {error:?}"));
+        #[cfg(windows)]
+        {
+            let error = crate::platform::PresenceError::HostWatch;
+            assert_eq!(error.to_string(), "can't watch the host window");
+            assert_no_sentinel(&format!("{error} {error:?}"));
+        }
     }
 
     #[test]

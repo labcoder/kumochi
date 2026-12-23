@@ -1,7 +1,8 @@
 //! What the perch reads about another app's top-level window, as plain data, and the reads
-//! themselves: the window under a point, one window again, and a watch on it. The system's side
-//! is in `platform/windows/host.rs` and `platform/macos/host.rs`; the caption rules that use the
-//! facts live in `presence/perch/`. Every call is the UI thread's.
+//! themselves: the window under a point, one window again, a watch on it, and the order that
+//! puts a window of ours directly above it. The system's side is in `host.rs` and `above.rs`
+//! under `platform/windows/` and `platform/macos/`; the caption rules that use the facts live in
+//! `presence/perch/`. Every call is the UI thread's.
 
 use std::fmt;
 
@@ -63,7 +64,8 @@ pub struct WatchGen(pub(crate) u64);
 /// What a watched host did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostChange {
-    /// It moved or resized, or what a fresh [`read`] of it says may have changed another way.
+    /// It moved, resized or came forward, or what a fresh [`read`] of it says may have changed
+    /// another way. A window of ours placed above it may be under it now: [`place_above`] again.
     Moved,
     /// It was destroyed, hidden, minimized or cloaked.
     Gone,
@@ -99,6 +101,12 @@ pub struct Facts {
 }
 
 /// The window under the pointer, as read. Its `Debug` never prints the title.
+///
+/// On Windows every rectangle is in physical screen pixels. On the Mac they are in the Mac
+/// dock's units, desktop points times the primary display's scale on every display, and both
+/// DPIs are 96 times that scale: the units [`host_at`] takes its point in. On a display of
+/// another scale those aren't its pixels, so Mac facts are never compared with
+/// `Desktop::physical`, the pointer read from it, or the screen worker's pixels.
 #[derive(Clone, Copy)]
 pub struct HostFacts {
     pub id: HostId,
@@ -136,10 +144,15 @@ pub enum Reading {
 #[error("can't watch the host window")]
 pub struct WatchError;
 
+/// Our window couldn't be put directly above the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("can't place the window above the host window")]
+pub struct AboveError;
+
 #[cfg(target_os = "macos")]
-use super::macos::host as native;
+use super::macos::{above, host as native};
 #[cfg(windows)]
-use super::windows::host as native;
+use super::windows::{above, host as native};
 #[cfg(any(windows, target_os = "macos"))]
 pub use native::HostWatch;
 
@@ -148,7 +161,8 @@ pub use native::HostWatch;
 #[derive(Debug)]
 pub struct HostWatch(std::convert::Infallible);
 
-/// The topmost window of another app under `point`, in physical screen pixels; none over the
+/// The topmost window of another app under `point`, which is in the units [`HostFacts`] are
+/// given in: physical screen pixels on Windows, the Mac dock's units on the Mac. None over the
 /// desktop, the system's own bars, or a window whose facts can't be read.
 #[must_use]
 pub fn host_at(point: [i32; 2]) -> Option<HostFacts> {
@@ -190,6 +204,27 @@ pub fn watch_host(
         let _: (HostId, WatchGen) = (id, w);
         drop(heard);
         Err(WatchError)
+    }
+}
+
+/// Puts our own window `own` (its handle on Windows, its window number on the Mac) directly
+/// above host `id` in the stacking order, so whatever covers the host covers it too. It never
+/// activates or focuses a window, and does nothing when ours is already there; on the Mac
+/// that is while ours is in front of the host, whatever the system keeps between the two. Our
+/// window must be an ordinary one, not floating above the others. The system doesn't keep it
+/// there when the host comes forward: the watch tells a [`HostChange::Moved`] then, and this is
+/// called again.
+///
+/// # Errors
+/// [`AboveError`] when our window or the host isn't found, and then ours stays where it was;
+/// and when the order can't be confirmed after ordering, when ours may have moved.
+pub fn place_above(own: usize, id: HostId) -> Result<(), AboveError> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return above::place_above(own, id);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _: (usize, HostId) = (own, id);
+        Err(AboveError)
     }
 }
 
@@ -241,7 +276,9 @@ pub mod fixture;
 #[cfg(test)]
 mod tests {
     use super::fixture::{assert_no_sentinel, sentinel};
-    use super::{Facts, HostFacts, HostId, LABEL_UNITS, Label, PhysicalRect, Reading, WatchError};
+    use super::{
+        AboveError, Facts, HostFacts, HostId, LABEL_UNITS, Label, PhysicalRect, Reading, WatchError,
+    };
 
     #[test]
     fn a_label_keeps_at_most_its_units_and_never_half_a_pair() {
@@ -296,5 +333,9 @@ mod tests {
         assert_eq!(text, format!("{other:?} {:?}", other.label));
         assert_no_sentinel(&format!("{:?}", Reading::Seen(facts)));
         assert_eq!(WatchError.to_string(), "can't watch the host window");
+        assert_eq!(
+            AboveError.to_string(),
+            "can't place the window above the host window"
+        );
     }
 }
