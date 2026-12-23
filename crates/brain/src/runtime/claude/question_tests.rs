@@ -2675,8 +2675,9 @@ async fn stop_beats_the_recheck_reply_but_does_not_hide_confirmed_account_status
             revealed: Vec::new(),
         })
         .unwrap();
+    // The test granted the send itself, so the coordinator knows of none.
     assert!(stopped.iter().any(|effect| matches!(
-        effect, Effect::Store(StoreOp::EndRun { run: id, end: RunEnd::Interrupted(Interruption::Stop), .. }) if *id == run
+        effect, Effect::Store(StoreOp::EndRun { run: id, end: RunEnd::Interrupted(Interruption::StoppedUnsent), .. }) if *id == run
     )));
     brain.apply(stopped, None).unwrap();
     brain.claude_done(Wake::Lane(done), None).unwrap();
