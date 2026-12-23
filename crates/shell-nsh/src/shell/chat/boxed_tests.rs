@@ -182,6 +182,7 @@ fn written(told: &[BoxTold]) -> Vec<&str> {
 }
 
 /// Says whether the brain kept run 5's turn; one it didn't keep then fails.
+#[expect(clippy::fn_params_excessive_bools, reason = "the wire's own flag")]
 fn settled(chat: &mut Opened, kept: bool) {
     let _ = chat.shell.apply(LinkEvent::TurnKept {
         generation: 1,
@@ -266,7 +267,7 @@ fn a_replaced_messages_words_wait_behind_restore_unless_the_brain_kept_it() {
         assert_eq!(held, kept != Some(true), "{kept:?}");
         let told = chat.boxed(BoxInput::Restore {
             source: field,
-            field: "".into(),
+            field: String::new(),
         });
         let expected: &[&str] = if held { &["first"] } else { &[] };
         assert_eq!(written(&told), expected, "{kept:?}");

@@ -76,6 +76,7 @@ impl fmt::Debug for Claim {
             .field("kind", &self.kind)
             .field("field", &self.field)
             .field("run", &self.run)
+            .field("stopped", &self.stopped)
             .field("local", &self.sent.local)
             .field("len", &self.sent.words.len())
             .finish()

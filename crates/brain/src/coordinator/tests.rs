@@ -1387,6 +1387,11 @@ fn a_stopped_runs_refusal_still_carries_its_reason() {
 #[test]
 fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     let (b, c) = (RunId(11), RunId(12));
+    let typed = |text: &str| Input::Turn {
+        turn: 1,
+        thread: Some(T),
+        text: text.into(),
+    };
     let turn = |run: RunId, text: &str, replaced: Option<RunId>| {
         Effect::Store(StoreOp::BeginTurn {
             thread: T,
@@ -1409,12 +1414,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     ))
     .expect("current");
     assert_eq!(
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "b".into(),
-        })
-        .expect("turn"),
+        core.handle(typed("b")).expect("turn"),
         vec![
             Effect::CancelEngine { run: R },
             Effect::Revoke { run: R },
@@ -1442,12 +1442,7 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     );
     assert_eq!(core.handle(Input::TurnStored { run: b }), Err(Stale));
     assert_eq!(
-        core.handle(Input::Turn {
-            turn: 1,
-            thread: Some(T),
-            text: "c".into(),
-        })
-        .expect("turn"),
+        core.handle(typed("c")).expect("turn"),
         vec![
             state(c, T, Phase::Thinking),
             Effect::ArmDeadline {
