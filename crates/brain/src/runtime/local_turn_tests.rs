@@ -331,8 +331,7 @@ fn count(scratch: &Scratch, sql: &str) -> i64 {
     store.query_row(sql, [], |row| row.get(0)).expect("counted")
 }
 
-/// The fields of the full drawing tool, and of the compact one.
-const FULL: [&str; 1] = ["records"];
+/// The fields of the compact drawing tool, the only one a local model is offered.
 const COMPACT: [&str; 3] = ["alt", "links", "shapes"];
 
 fn names(fields: &[&str]) -> BTreeSet<String> {
@@ -360,15 +359,11 @@ fn drawing(turn: &str) -> (Option<u64>, BTreeSet<String>, bool) {
 }
 
 /// A model that isn't loaded is loaded before the first turn, by a request that holds nothing of it,
-/// so even that turn's request and answer fit its real context: a large one is offered full drawing and
-/// takes a long first message, a small one is offered compact drawing. Once it's loaded nothing loads
-/// it again.
+/// so even that turn's request and answer fit its real context: a large one takes a long first message.
+/// Either is offered compact drawing. Once it's loaded nothing loads it again.
 #[tokio::test]
 async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
-    for (loaded, length, answer, fields) in [
-        (32_768, 30_000, 4_096, &FULL[..]),
-        (4_096, 1_000, 1_024, &COMPACT[..]),
-    ] {
+    for (loaded, length, answer) in [(32_768, 30_000, 4_096), (4_096, 1_000, 1_024)] {
         let scratch = Scratch::new(&format!("local-turn-sized-{loaded}"));
         let (mut brain, asked) = on_ollama(&scratch, loaded).await;
         answered(&mut brain, &scratch, 1, &"x".repeat(length)).await;
@@ -401,7 +396,7 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         );
         for turn in turns(&asked) {
             assert!(turn.contains(r#""model":"m:local""#), "{turn}");
-            assert_eq!(drawing(&turn), (Some(answer), names(fields), false));
+            assert_eq!(drawing(&turn), (Some(answer), names(&COMPACT), false));
         }
         brain.close().await;
     }
@@ -423,9 +418,10 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
 }
 
 /// A server that reports no context size, even with the model loaded, is offered compact drawing. Each
-/// turn asks first, so once it reports a large enough context, the next turn offers full drawing.
+/// turn asks first, so once it reports a larger context, the next turn's answer may be longer. Drawing
+/// stays compact.
 #[tokio::test]
-async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
+async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_then_on() {
     let scratch = Scratch::new("local-turn-sized");
     let (mut brain, asked) = on_ollama(&scratch, 0).await;
     answered(&mut brain, &scratch, 1, "first").await;
@@ -452,7 +448,7 @@ async fn a_server_that_reports_its_size_once_loaded_may_draw_from_then_on() {
         sent.iter().map(|turn| drawing(turn)).collect::<Vec<_>>(),
         [
             (Some(1_024), names(&COMPACT), false),
-            (Some(4_096), names(&FULL), false)
+            (Some(4_096), names(&COMPACT), false)
         ]
     );
     brain.close().await;

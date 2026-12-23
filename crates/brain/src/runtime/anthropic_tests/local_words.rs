@@ -1479,13 +1479,12 @@ enum Out {
 #[expect(clippy::too_many_lines, reason = "one session per way out")]
 async fn a_message_the_cloud_never_took_is_answered_here() {
     const HERE: &str = "from loopback.";
-    for (out, posts, here, context, fields, chat) in [
+    for (out, posts, here, context, chat) in [
         (
             Out::Refused(529),
             2,
             1,
             4_096,
-            &["alt", "links", "shapes"][..],
             &[
                 "user",
                 "fell_back Outage",
@@ -1500,7 +1499,6 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             1,
             1,
             32_768,
-            &["records"],
             &[
                 "user",
                 "fell_back Unreachable",
@@ -1515,7 +1513,6 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             1,
             2,
             4_096,
-            &["alt", "links", "shapes"],
             &[
                 "user",
                 "fell_back KeyRefused",
@@ -1615,7 +1612,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             .expect("draw properties");
         assert_eq!(
             properties.keys().map(String::as_str).collect::<Vec<_>>(),
-            fields,
+            ["alt", "links", "shapes"],
             "{out:?} with {context} tokens"
         );
         assert_eq!(

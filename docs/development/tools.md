@@ -188,8 +188,8 @@ Screen mark coordinates never feed either fingerprint. Explicit ids and the scen
 duplicate and reuse checks still apply; a later change needs a new step id or no written id.
 Only the resulting ordinary v1 record is written, not a new record type.
 
-The local route, gated by `LOCAL_CHAT`, prefers the full `records` tool when it fits. In a smaller
-context it can offer compact create and add as `draw` instead. Only a complete compact call from
+The local route, gated by `LOCAL_CHAT`, offers compact create and add as `draw`, whatever the
+model's context size, and never the full `records` tool. Only a complete compact call from
 a finished round runs. The adapter expands
 one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
 same checked records. Labels match exactly; numbered stages become ordinary steps. Empty lists
