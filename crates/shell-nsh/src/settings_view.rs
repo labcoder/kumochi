@@ -27,7 +27,7 @@ use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
-use crate::ui::setting::{self, title};
+use crate::ui::setting::{self, large_text, title};
 use crate::ui::tab::section_tab;
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
@@ -251,6 +251,7 @@ pub(super) fn content(
         ))
         .child(
             scroll()
+                .keep_content_mounted()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
@@ -365,13 +366,13 @@ fn section_tabs(
     select: impl Fn(Section) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    SECTIONS.into_iter().zip(refs).fold(
+    let sections = SECTIONS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(Axis::Vertical))
             .accessibility_label(Some(strings.get(Text::Settings).into()))
             .flex_col()
             .flex_shrink_0()
-            .w(width)
+            .w_full()
             .p(px(4.0))
             .gap(px(4.0)),
         |list, ((target, label), control)| {
@@ -382,7 +383,14 @@ fn section_tabs(
                     .on_press(move || select(target)),
             )
         },
-    )
+    );
+    scroll()
+        .keep_content_mounted()
+        // Wider than `width` where larger text needs it: a name never breaks inside a word.
+        .min_w(width)
+        .min_h(px(0.0))
+        .flex_shrink_0()
+        .child(sections)
 }
 
 pub(super) fn welcome_connections(
@@ -578,6 +586,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
+                .style_when(large_text, Styled::flex_wrap)
                 .gap(px(12.0))
                 .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();

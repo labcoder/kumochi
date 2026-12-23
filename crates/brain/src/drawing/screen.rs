@@ -7,7 +7,7 @@ use kumochi_scene::screen::{ScreenSeen, admit, drop_authored_style, stamp, witho
 use kumochi_scene::{Begin, DrawRecord, Record, Tokenizer, parse_draw_input};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
-use crate::context::{Geometry, NoCanvas, PictureRecipient};
+use crate::context::{ConnectionTag, Geometry, NoCanvas, PictureRecipient};
 use crate::engines::{DRAW, Opaque};
 
 /// Whether `draw` may mark the user's screen.
@@ -38,10 +38,9 @@ impl Drawing {
         if canvas.is_err() || ledger.canvas != Some(Err(NoCanvas::Changed)) {
             ledger.canvas = Some(canvas);
             if canvas.is_ok()
-                && ledger.author == super::Author::Public
                 && let Some(recipient) = recipient
             {
-                ledger.author = super::Author::Private(recipient.clone());
+                ledger.keep_for(recipient);
             }
         }
     }
@@ -53,9 +52,16 @@ impl Drawing {
         if run > self.closed
             && let Some(recipient) = recipient
         {
+            self.ledger(run).keep_for(recipient);
+        }
+    }
+
+    /// `run` is answered by the local server `tag` names, so what it draws is that server's alone.
+    pub(crate) fn local_author(&mut self, run: RunId, tag: ConnectionTag) {
+        if run > self.closed {
             let ledger = self.ledger(run);
             if ledger.author == super::Author::Public {
-                ledger.author = super::Author::Private(recipient.clone());
+                ledger.author = super::Author::Local(tag);
             }
         }
     }
@@ -83,12 +89,12 @@ impl Drawing {
     }
 
     /// Downgrades every private scene, in-flight private step write, and active protected run
-    /// ledger to `Author::Unknown`, keeping overlays visible locally and preserving `protected`
+    /// ledger to an authorship no model reads, keeping overlays visible locally and preserving `protected`
     /// storage markers while preventing any of them from reaching a model again.
     pub(crate) fn revoke_private(&mut self) {
         for held in &mut self.scenes {
             if !held.gone && matches!(held.author, super::Author::Private(_)) {
-                held.author = super::Author::Unknown;
+                held.author = held.author.revoked();
             }
         }
         if let Some(Pending {
@@ -97,11 +103,11 @@ impl Drawing {
         }) = &mut self.pending
             && matches!(write.author, super::Author::Private(_))
         {
-            write.author = super::Author::Unknown;
+            write.author = write.author.revoked();
         }
         for ledger in &mut self.runs {
             if matches!(ledger.author, super::Author::Private(_)) {
-                ledger.author = super::Author::Unknown;
+                ledger.author = ledger.author.revoked();
             }
         }
     }

@@ -9,7 +9,7 @@ use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, s
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::{
     Position,
-    peek::{Action, Press, Visibility},
+    peek::{Action, Hit, Press, Visibility},
 };
 use kumochi_shell_core::presence::surface::SurfaceId;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -22,7 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::super::keys::{DragEscape, EscapeLease, escape_lease};
 use super::{KeysUi, Preview, binding};
-use crate::platform::shell::pointer::{Dragged, Left, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, Left, PeekPointer, PullInput};
+use crate::platform::shell::pull::Origin;
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
@@ -68,8 +69,9 @@ pub(super) struct Pointer {
     // Its hover is apart from the leave tracking: a promoted press needs the tracking, but
     // doesn't hold the peek open.
     rules: PeekPointer,
+    ui: Option<Rc<KeysUi>>,
     keys: Rc<Keys>,
-    /// The keys' one plain Esc, which a drag holds while it lasts.
+    /// The keys' one plain Esc, which the bar's drag or Kumo's pull holds while it lasts.
     escape: Rc<EscapeLease>,
     lease: RefCell<Option<Hold>>,
     /// The keys' kept Esc was noted: once, though their proxy may outlive the note.
@@ -77,8 +79,8 @@ pub(super) struct Pointer {
 }
 
 impl Pointer {
-    pub(super) fn new(surface: SurfaceId, keys: Option<&KeysUi>) -> Self {
-        let (keys, escape) = keys.map_or_else(
+    pub(super) fn new(surface: SurfaceId, ui: Option<Rc<KeysUi>>) -> Self {
+        let (keys, escape) = ui.as_ref().map_or_else(
             || {
                 let keys = Rc::new(Keys::new(|| false, None));
                 let escape = escape_lease(&keys, |_| {});
@@ -88,6 +90,7 @@ impl Pointer {
         );
         Self {
             surface,
+            ui,
             keys,
             escape,
             geometry: Cell::default(),
@@ -106,6 +109,12 @@ impl Pointer {
         }
         if geometry.is_none() {
             self.cancel();
+        }
+        let kept = previous
+            .zip(geometry)
+            .is_some_and(|(old, new)| old.keeps_pull(new));
+        if !kept {
+            self.cancel_pull();
         }
         if previous != geometry {
             self.rules.drop_press();
@@ -213,7 +222,41 @@ impl Pointer {
         self.rules.settle(stamp)
     }
 
+    /// Ends Kumo's pull, or a press that still waits for its grant: whether there was one.
+    pub(super) fn cancel_pull(&self) -> bool {
+        let Some(ended) = self.rules.pulled(Event::SourceClosed) else {
+            return false;
+        };
+        self.end_pull(ended);
+        true
+    }
+
+    /// Tells how the pull ended and gives the pointer and Esc back. A release can drop him, so it
+    /// is told only once both are back with the dock as it was, and as lost otherwise; every other
+    /// ending is told first. A leave held back while the pull had capture is told now.
+    fn end_pull(&self, ended: NativeEvent) {
+        self.rules.drop_press();
+        if let NativeEvent::Pull(stamp, PullInput::Up(_)) = ended {
+            let g = self.geometry.get();
+            let clean = self.release() && self.geometry.get() == g;
+            binding::tell(if clean {
+                ended
+            } else {
+                NativeEvent::Pull(stamp, PullInput::Lost)
+            });
+        } else {
+            binding::tell(ended);
+            self.release();
+        }
+        if !self.tracked.inside() {
+            self.hover(false);
+        }
+    }
+
     pub(super) fn cancel(&self) -> bool {
+        if self.cancel_pull() {
+            return false;
+        }
         let moved = self.rules.cancel();
         self.release();
         moved
@@ -244,24 +287,64 @@ impl Pointer {
             return;
         }
         let stamp = input(Input::stamp);
-        let Some(timer) = timer_id(stamp) else { return };
-        if !self.rules.press_bar(point, g.area, g.scale, stamp) {
+        if timer_id(stamp).is_none() {
             return;
         }
-        let Some(escape) = native::escape(hwnd, &self.escape) else {
-            self.rules.cancel_drag();
+        if press.hit == Hit::Kumo {
+            if let Some(ask) = self.rules.ask_kumo(stamp, Origin::Dock, point)
+                && !binding::try_tell(ask)
+            {
+                self.rules.pulled(Event::SourceClosed);
+            }
+        } else if self.rules.press_bar(point, g.area, g.scale, stamp) {
+            self.capture(hwnd, stamp);
+        }
+    }
+
+    /// The pump admitted the press `stamp` on Kumo: takes the pointer and plain Esc for it if it
+    /// still waits and nothing queued ends it, else aborts it. A stale grant does nothing.
+    pub(super) fn grant_pull(&self, hwnd: HWND, stamp: u64) {
+        if !self.rules.asked(stamp) {
             return;
-        };
-        let armed = native::start_timer(hwnd, timer);
-        let current = self.rules.held_stamp() == Some(stamp);
-        if !armed || !current {
-            if current {
+        }
+        let down = native::admitted(&self.keys)
+            && native::can_capture(hwnd)
+            && native::primary_down(HWND::default()) == Some(true);
+        // Each read may dispatch a sent message that ended the press.
+        if down
+            && self.rules.asked(stamp)
+            && self.capture(hwnd, stamp)
+            && let Some(caught_up) = self.rules.hold_kumo(stamp)
+        {
+            binding::tell(caught_up);
+        } else if self.rules.asked(stamp) {
+            self.cancel_pull();
+        }
+    }
+
+    /// Takes the pointer, plain Esc and the watch on the button for the press `stamp`, the bar's
+    /// held one or Kumo's waiting one: whether it has them all.
+    fn capture(&self, hwnd: HWND, stamp: u64) -> bool {
+        let current = || self.rules.held_stamp() == Some(stamp) || self.rules.asked(stamp);
+        let refuse = || {
+            if self.rules.held_stamp() == Some(stamp) {
                 self.rules.cancel_drag();
             }
+            false
+        };
+        let Some(timer) = timer_id(stamp) else {
+            return refuse();
+        };
+        let Some(escape) = native::escape(hwnd, &self.escape) else {
+            return refuse();
+        };
+        let armed = native::start_timer(hwnd, timer);
+        if !armed || !current() {
+            refuse();
             if !self.disarm(hwnd, armed.then_some(timer), escape) {
                 self.refuse_live_proxy(hwnd);
             }
-            return;
+            return false;
         }
         self.lease.replace(Some(Hold {
             hwnd,
@@ -269,13 +352,15 @@ impl Pointer {
             timer,
         }));
         native::take(hwnd);
-        if self.rules.held_stamp() != Some(stamp) {
-            return;
+        if !current() {
+            return false;
         }
         if native::owner() != hwnd {
-            self.rules.cancel_drag();
+            refuse();
             self.release();
+            return false;
         }
+        true
     }
 
     fn tick(
@@ -331,6 +416,17 @@ impl Pointer {
             },
             _ => Event::Preempt,
         };
+        match self.rules.pulled(event) {
+            Some(moved @ NativeEvent::Pull(_, PullInput::Move(_))) => {
+                binding::tell(moved);
+                return;
+            }
+            Some(ended) => {
+                self.end_pull(ended);
+                return;
+            }
+            None => {}
+        }
         let (effect, release) = match self.rules.dragged(event, target, Some(g)) {
             Dragged::Still => return,
             Dragged::Previewed => {
@@ -361,6 +457,9 @@ impl Pointer {
         if timer_id(stamp) != Some(id) {
             return false;
         }
+        if self.rules.pulling() && self.ui.as_ref().is_some_and(|ui| ui.stopping()) {
+            return self.cancel_pull();
+        }
         self.tick(
             stamp,
             || native::primary_down(hwnd),
@@ -381,27 +480,50 @@ impl Pointer {
     ) -> Option<LRESULT> {
         let stamp = self.rules.held_stamp();
         let held = stamp.is_some();
-        if self.keys.plain_escape(msg, wparam) && (held || !self.escape.press_counts()) {
+        let escape = self.keys.plain_escape(msg, wparam);
+        let released = msg == WM_MOUSEMOVE && wparam.0 & MK_LBUTTON == 0;
+        if !held
+            && self.rules.pulling()
+            && (escape
+                || released
+                || matches!(
+                    msg,
+                    WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSELEAVE | WM_CAPTURECHANGED
+                ))
+        {
+            self.cancel_pull();
+        }
+        if escape && (held || !self.escape.press_counts()) {
             // A press queued behind the drag's give-back was the drag's, which has ended.
             // shortcut: read when handled, not when queued, so a hold taken between the drag's
             // give-back and its queued press lets that press count; add a per-press generation
             // if that is ever seen.
-            if held {
+            if let Some(escaped) = self.rules.pulled(Event::Escape) {
+                if let Some(ui) = &self.ui {
+                    ui.pull_escape(hwnd);
+                }
+                self.end_pull(escaped);
+            } else if held {
                 self.interrupt();
             }
             return Some(LRESULT(0));
         }
         match msg {
-            WM_TIMER if self.timer(hwnd, wparam.0) => return Some(LRESULT(0)),
+            WM_TIMER if self.timer(hwnd, wparam.0) => Some(LRESULT(0)),
             WM_MOUSELEAVE => {
                 self.rules.drop_press();
                 if self.tracked.on_pointer(hwnd, msg) == Some(false) {
-                    self.hover(false);
-                    if held && native::owner() != hwnd {
+                    let captured = held && native::owner() == hwnd;
+                    // Kumo's pull keeps the peek open wherever the pointer goes, and tells the
+                    // leave as it ends.
+                    if !(captured && self.rules.pulling()) {
+                        self.hover(false);
+                    }
+                    if held && !captured {
                         self.interrupt();
                     }
                 }
-                return Some(LRESULT(0));
+                Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
                 self.rules.drop_press();
@@ -409,20 +531,36 @@ impl Pointer {
                     seq: input(Input::stamp),
                     released: None,
                 };
-                if matches!(self.rules.dragged(loss, None, None), Dragged::Lost) {
+                if let Some(lost) = self.rules.pulled(loss) {
+                    self.end_pull(lost);
+                } else if matches!(self.rules.dragged(loss, None, None), Dragged::Lost) {
                     self.lost();
                 }
-                return None;
+                None
             }
             WM_CANCELMODE | WM_NCDESTROY | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_MBUTTONUP
             | WM_WTSSESSION_CHANGE | DESKTOP_SWITCHED | WM_SETTINGCHANGE | WM_RBUTTONUP
             | WM_XBUTTONUP => {
                 self.interrupt();
-                return None;
+                None
             }
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {}
-            _ => return None,
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                self.mouse(hwnd, msg, wparam, lparam, stamp)
+            }
+            _ => None,
         }
+    }
+
+    /// A left-button or move message, while `stamp` is the press that holds the pointer.
+    fn mouse(
+        &self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        stamp: Option<u64>,
+    ) -> Option<LRESULT> {
+        let held = stamp.is_some();
         let g = self.geometry.get()?;
         if self.rules.awaiting_replay().is_some() {
             return Some(LRESULT(0));
@@ -440,9 +578,21 @@ impl Pointer {
             self.leave();
             return Some(LRESULT(0));
         };
+        if msg == WM_MOUSEMOVE && !promoted && !held {
+            // A waiting press keeps where the pointer went, to tell once it is granted.
+            self.rules.pulled(Event::Move {
+                at: point,
+                pressed: Some(Button::Left),
+            });
+        }
         let action = ACTION.with_borrow(|offer| offer.upgrade().as_deref().copied());
-        let target = g
-            .shapes
+        // Touch and pen tap what Kumo stands on; only a mouse pulls him.
+        let shapes = if promoted {
+            g.shapes.with_kumo_body(None)
+        } else {
+            g.input_shapes()
+        };
+        let target = shapes
             .hit_with_action(point, g.visibility?, g.scale, action)
             .map(|hit| Press {
                 hit,
@@ -452,14 +602,27 @@ impl Pointer {
             self.rules.retain_tap(target, point, g);
         }
         if held {
-            let current =
-                msg != WM_LBUTTONUP || (native::mouse_message() && native::can_release(hwnd));
+            let mouse = msg != WM_LBUTTONUP || native::mouse_message();
+            let owned = || native::owner() == hwnd && !promoted;
+            let pulled = self.rules.pulling() && msg != WM_LBUTTONDOWN && mouse && owned();
+            let inside = pulled
+                && target.is_some()
+                && (self.tracked.inside()
+                    || self.tracked.on_pointer(hwnd, WM_MOUSEMOVE) == Some(true));
+            let current = mouse && (msg != WM_LBUTTONUP || native::can_release(hwnd));
             if self.rules.held_stamp() != stamp || self.geometry.get() != Some(g) {
                 return Some(LRESULT(0));
             }
-            if native::owner() == hwnd && !promoted && current {
+            if owned() && current {
+                if inside {
+                    self.hover(true);
+                } else if pulled {
+                    self.tracked.reset();
+                }
                 self.dragging(msg, wparam, point, target, g);
-            } else {
+            } else if !(pulled && owned()) {
+                // A pull's release behind a queued Esc or change is left to that message, so Esc
+                // still cancels it; the watch on the button ends it if nothing comes.
                 self.interrupt();
             }
             return Some(LRESULT(0));
@@ -477,8 +640,8 @@ impl Pointer {
             binding::tell(event);
         } else if msg == WM_LBUTTONDOWN
             && tracked
-            && g.shapes.bar_or_corridor(point)
             && let Some(press) = target
+            && (press.hit == Hit::Kumo || g.shapes.bar_or_corridor(point))
         {
             self.begin(hwnd, point, g, press);
         }
@@ -587,6 +750,17 @@ mod native {
             && input_desktop()
     }
 
+    pub(super) fn can_capture(hwnd: HWND) -> bool {
+        can_release(hwnd)
+            && [
+                super::WM_LBUTTONUP,
+                super::WM_LBUTTONDOWN,
+                super::WM_MOUSELEAVE,
+            ]
+            .into_iter()
+            .all(|msg| peek(hwnd, msg).is_none())
+    }
+
     pub(super) fn owner() -> HWND {
         // SAFETY: a plain query for the calling thread's own capture.
         unsafe { GetCapture() }
@@ -644,6 +818,9 @@ pub(super) mod native {
     pub(super) fn can_release(_: HWND) -> bool {
         !CANCEL_QUEUED.get()
     }
+    pub(super) fn can_capture(hwnd: HWND) -> bool {
+        can_release(hwnd)
+    }
     pub(super) fn owner() -> HWND {
         OWNER.get()
     }
@@ -672,6 +849,83 @@ mod tests {
     use super::*;
     use crate::platform::shell::pointer::QUEUED_CHECKS;
     use crate::platform::windows::keys::tests::plain_id;
+    use crate::ui::kumo::pull_body;
+
+    fn uncaptured(pointer: &Pointer) {
+        assert_eq!(native::owner(), HWND::default());
+        assert_eq!(plain_id(&pointer.keys), None);
+        assert_eq!(native::TIMER.get(), None);
+    }
+
+    fn requested(
+        told: &async_channel::Receiver<NativeEvent>,
+        at: [i32; 2],
+    ) -> (u64, std::sync::Weak<u64>) {
+        let Ok(NativeEvent::GrabKumo(press, Origin::Dock, point)) = told.try_recv() else {
+            panic!("the proxy asks the body first");
+        };
+        assert_eq!(point, at);
+        let stamp = *press.upgrade().expect("still down");
+        (stamp, press)
+    }
+
+    fn open_proxy() -> (super::super::DockUi, DockGeometry) {
+        let mut g = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 800, 600],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("fits");
+        // The switch is off, so the fixture gives Kumo his body itself.
+        g.shapes = g.shapes.with_kumo_body(pull_body(g));
+        let mut dock = super::super::DockUi::new(DOCK_SURFACE, [404, 188]).expect("hidden proxy");
+        dock.upload(g).expect("hit mask");
+        dock.pointer.set(Some(g));
+        (dock, g)
+    }
+
+    fn send_to(dock: &super::super::DockUi, g: DockGeometry) -> impl Fn(u32, usize, [i32; 2]) + '_ {
+        let hwnd = dock.proxy.hwnd();
+        move |message, wparam, [x, y]: [i32; 2]| {
+            let x = isize::try_from(x - g.proxy[0]).expect("small fixture");
+            let y = isize::try_from(y - g.proxy[1]).expect("small fixture");
+            dock.pointer
+                .message(hwnd, message, WPARAM(wparam), LPARAM(x | (y << 16)));
+        }
+    }
+
+    /// The pump's grant of the press `stamp`, which tells where the pointer last was.
+    fn granted(
+        dock: &super::super::DockUi,
+        told: &async_channel::Receiver<NativeEvent>,
+        stamp: u64,
+        at: [i32; 2],
+    ) {
+        dock.pointer.grant_pull(dock.proxy.hwnd(), stamp);
+        assert_eq!(native::owner(), dock.proxy.hwnd());
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Move(p))) if id == stamp && p == at)
+        );
+    }
+
+    fn captured(
+        dock: &super::super::DockUi,
+        g: DockGeometry,
+    ) -> (u64, async_channel::Receiver<NativeEvent>) {
+        let send = send_to(dock, g);
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        send(WM_MOUSEMOVE, 0, [400, 40]);
+        assert!(matches!(
+            told.try_recv(),
+            Ok(NativeEvent::Pointer(PeekEvent::HoverEntered))
+        ));
+        send(WM_LBUTTONDOWN, MK_LBUTTON, [400, 40]);
+        let (stamp, _) = requested(&told, [400, 40]);
+        granted(dock, &told, stamp, [400, 40]);
+        (stamp, told)
+    }
 
     #[test]
     fn a_dock_s_kept_escape_is_noted_once() {
@@ -1015,5 +1269,493 @@ mod tests {
         pointer.set(None);
         pointer.set(Some(g));
         assert!(button(WM_LBUTTONUP, card, false).is_none());
+    }
+
+    #[test]
+    fn a_pull_escape_fences_the_released_voice_tail_once_before_the_pump_drains() {
+        use crate::platform::shell::HoldKey;
+        use crate::platform::windows::keys::{self, tests as chord};
+        use kumochi_protocol::message::GestureId;
+        use kumochi_shell_core::voice::gates::CutView;
+        use std::time::Instant;
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+        let _turn = super::super::tests::turn();
+        let _ratchet = crate::platform::shortcut::tests::Ratchet::at(0, 0);
+        let link = chord::ready();
+        let (notices, told) = async_channel::unbounded();
+        keys::watch(link.clone(), notices.clone(), CutView::default());
+        binding::watch(notices);
+        let (dock, g) = open_proxy();
+        let keys = dock.keys.as_deref().expect("wired");
+        let due = chord::hold(keys, Instant::now());
+        link.track_input(GestureId(1));
+        link.watch_revoke(GestureId(1), link.link_generation());
+        chord::release(keys, due);
+        drop(chord::heard(&told));
+        assert!(link.input_is(GestureId(1)));
+
+        let hwnd = dock.proxy.hwnd();
+        let send = send_to(&dock, g);
+        let at = [400, 40];
+        send(WM_MOUSEMOVE, 0, at);
+        assert!(matches!(
+            told.try_recv(),
+            Ok(NativeEvent::Pointer(PeekEvent::HoverEntered))
+        ));
+        send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+        let (stamp, _) = requested(&told, at);
+        granted(&dock, &told, stamp, at);
+        let esc = plain_id(&dock.pointer.keys).expect("pull holds Esc");
+        let press = || {
+            // SAFETY: an integer-only hotkey message to this thread's hidden proxy.
+            unsafe { SendMessageW(hwnd, WM_HOTKEY, Some(WPARAM(esc)), None) };
+        };
+        press();
+        uncaptured(&dock.pointer);
+        assert!(link.was_revoked(GestureId(1)));
+        assert!(
+            !link.input_is(GestureId(1)),
+            "the input fence cannot wait for the pump"
+        );
+        link.track_input(GestureId(2));
+        press();
+        assert!(
+            link.input_is(GestureId(2)),
+            "a queued old Esc cannot take the next input"
+        );
+        let mut ended = Vec::new();
+        let mut escaped = Vec::new();
+        while let Ok(event) = told.try_recv() {
+            match event {
+                NativeEvent::Hold {
+                    key:
+                        HoldKey::End {
+                            gesture,
+                            cancelled,
+                            pointer: None,
+                            ..
+                        },
+                    ..
+                } => {
+                    ended.push((gesture, cancelled));
+                }
+                NativeEvent::Pull(id, PullInput::Escaped) => escaped.push(id),
+                other => panic!("unexpected extra action: {other:?}"),
+            }
+        }
+        assert_eq!(ended, [(GestureId(1), true)]);
+        assert_eq!(escaped, [stamp]);
+    }
+
+    #[test]
+    fn a_pull_escape_retires_a_queued_double_tap_before_it_can_open_chat() {
+        check_pull_escape(None);
+    }
+
+    #[test]
+    fn a_pull_escape_allows_a_fresh_shortcut_after_a_nonmodifier_releases_while_suspended() {
+        use kumochi_shell_core::input::{Key, PhysicalKey};
+
+        check_pull_escape(Some(Key::Other(PhysicalKey::new(0x1E).expect("A"))));
+    }
+
+    fn check_pull_escape(other: Option<kumochi_shell_core::input::Key>) {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        use kumochi_shell_core::input::shortcut::binding::Listener;
+        use kumochi_shell_core::input::{Edge, Event as KeyEvent};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_USER};
+
+        use crate::platform::shell::{KeyEffect, tests::shortcut_pump};
+        use crate::platform::shortcut::{CLOSED_THROUGH, Event as ShortcutEvent, tests::Ratchet};
+        use crate::platform::windows::{keys::tests as chord, shortcut};
+
+        let _turn = super::super::tests::turn();
+        let now = Instant::now();
+        let link = chord::ready();
+        let _ratchet = Ratchet::at(0, 0);
+        let (route, mut opens_chat) = shortcut_pump(link.clone(), now);
+        assert!(crate::platform::shortcut::advance(route.serial));
+        CLOSED_THROUGH.store(0, Ordering::SeqCst);
+        let (notices, checks) = async_channel::unbounded();
+        shortcut::wire(notices);
+        shortcut::install(route);
+        let keys_told = chord::wired(link);
+        let (dock, g) = open_proxy();
+        let ui = dock.keys.as_deref().expect("wired");
+        let hwnd = dock.proxy.hwnd();
+        let neutral = || {
+            shortcut::NEXT_NEUTRAL.set(true);
+            assert!(!ui.on_message(hwnd, WM_USER, WPARAM(0), LPARAM(0)));
+            assert!(matches!(
+                checks.try_recv(),
+                Ok(NativeEvent::Shortcut(ShortcutEvent::Checked(serial, Listener::Ready)))
+                    if serial == route.serial
+            ));
+        };
+        let double_tap = |at| {
+            chord::tap(ui, at);
+            chord::tap(ui, at + Duration::from_millis(100));
+            let event = std::iter::from_fn(|| keys_told.try_recv().ok())
+                .find(|event| matches!(event, NativeEvent::Keys { .. }))
+                .expect("a queued double tap");
+            let NativeEvent::Keys {
+                stamp: 1,
+                effect: KeyEffect::CheckedOpen(lease),
+            } = event
+            else {
+                panic!("the double tap carries a live shortcut lease");
+            };
+            assert!(lease.current());
+            (event, lease)
+        };
+
+        neutral();
+        let (stamp, pull_told) = captured(&dock, g);
+        let esc = plain_id(&ui.keys).expect("pull holds Esc");
+        let before = now
+            .checked_sub(Duration::from_millis(200))
+            .expect("room for both taps before Esc");
+        let (pending, old) = double_tap(before);
+        if let Some(key) = other {
+            ui.deliver(
+                KeyEvent::Key {
+                    key,
+                    edge: Edge::Down,
+                },
+                now,
+            );
+        }
+        // SAFETY: an integer-only hotkey message to this thread's hidden proxy.
+        unsafe { SendMessageW(hwnd, WM_HOTKEY, Some(WPARAM(esc)), None) };
+        assert!(matches!(
+            pull_told.try_recv(),
+            Ok(NativeEvent::Pull(id, PullInput::Escaped)) if id == stamp
+        ));
+        assert!(!opens_chat(pending), "the queued press must not open Chat");
+        assert!(!old.current());
+
+        if let Some(key) = other {
+            assert!(matches!(shortcut::legacy(), shortcut::Legacy::Suspended));
+            ui.deliver(
+                KeyEvent::Key {
+                    key,
+                    edge: Edge::Up,
+                },
+                Instant::now(),
+            );
+        }
+        neutral();
+        assert!(!old.current(), "fresh neutral cannot revive the old lease");
+        drop(chord::heard(&keys_told));
+        let (fresh, lease) = double_tap(Instant::now());
+        assert_ne!(old, lease);
+        assert!(opens_chat(fresh), "a newly leased shortcut can open Chat");
+    }
+
+    fn lost_once(told: &async_channel::Receiver<NativeEvent>, stamp: u64) {
+        let mut events = std::iter::from_fn(|| told.try_recv().ok())
+            .filter(|event| !matches!(event, NativeEvent::Pointer(_)));
+        assert!(
+            matches!(events.next(), Some(NativeEvent::Pull(id, PullInput::Lost)) if id == stamp)
+        );
+        assert!(events.next().is_none(), "no second end or click");
+    }
+
+    /// Mutations: tell the release before the give-back; tell it whatever the give-back found.
+    fn assert_refused_release_is_lost(
+        refuse: &'static std::thread::LocalKey<Cell<bool>>,
+        notes: usize,
+    ) {
+        let _turn = super::super::tests::turn();
+        let (dock, g) = open_proxy();
+        let (stamp, told) = captured(&dock, g);
+        refuse.set(true);
+        send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+        native::OWNER.set(HWND::default());
+        uncaptured(&dock.pointer);
+        for _ in 0..notes {
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::Noted(note)) if note == UNTRUSTED));
+        }
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::Destroyed(id)) if id == DOCK_SURFACE));
+        send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+        lost_once(&told, stamp);
+    }
+
+    #[test]
+    fn a_release_whose_capture_isn_t_given_back_is_lost() {
+        assert_refused_release_is_lost(&native::REFUSE_RELEASE, 0);
+    }
+
+    #[test]
+    fn a_release_whose_escape_isn_t_given_back_is_lost() {
+        assert_refused_release_is_lost(&native::REFUSE_ESCAPE_RELEASE, 1);
+    }
+
+    #[test]
+    fn a_panel_admitted_over_an_open_peek_ends_the_captured_pull() {
+        let _turn = super::super::tests::turn();
+        let (mut dock, g) = open_proxy();
+        let (stamp, told) = captured(&dock, g);
+        dock.confirm(DockGeometry {
+            panel: Some(7),
+            ..g
+        });
+        uncaptured(&dock.pointer);
+        send_to(&dock, g)(WM_LBUTTONUP, 0, [400, 40]);
+        lost_once(&told, stamp);
+    }
+
+    #[test]
+    fn a_pull_cannot_keep_capture_and_escape_through_a_stalled_quit() {
+        use crate::platform::windows::keys::tests as chord;
+
+        let _turn = super::super::tests::turn();
+        let link = chord::ready();
+        let _keys = chord::wired(link.clone());
+        let (dock, g) = open_proxy();
+        let (stamp, told) = captured(&dock, g);
+        let timer = native::TIMER.get().expect("watchdog armed");
+        assert!(link.begin_quit());
+        send_to(&dock, g)(WM_TIMER, timer, [400, 40]);
+        uncaptured(&dock.pointer);
+        lost_once(&told, stamp);
+    }
+
+    #[test]
+    fn a_pull_released_inside_without_a_prior_move_owns_hover_until_leave() {
+        let _turn = super::super::tests::turn();
+        let (dock, g) = open_proxy();
+        let send = send_to(&dock, g);
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let at = [400, 40];
+        send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+        let (stamp, _) = requested(&told, at);
+        granted(&dock, &told, stamp, at);
+        send(WM_LBUTTONUP, 0, at);
+        uncaptured(&dock.pointer);
+        let hover = || {
+            std::iter::from_fn(|| told.try_recv().ok())
+                .filter_map(|event| match event {
+                    NativeEvent::Pointer(event) => Some(event),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hover(), [PeekEvent::HoverEntered]);
+        send(WM_MOUSELEAVE, 0, at);
+        assert_eq!(hover(), [PeekEvent::HoverLeft]);
+    }
+
+    #[test]
+    fn a_promoted_corridor_tap_over_kumo_still_opens_chat_without_a_pull() {
+        use windows::Win32::UI::WindowsAndMessaging::SetMessageExtraInfo;
+
+        let _turn = super::super::tests::turn();
+        let (dock, g) = open_proxy();
+        let send = send_to(&dock, g);
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        for tag in [0xff51_5780_usize, 0xff51_5700] {
+            for (message, buttons) in [(WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0)] {
+                // SAFETY: the promotion tag is local to this test's thread.
+                let prior = unsafe { SetMessageExtraInfo(LPARAM(tag.cast_signed())) };
+                send(message, buttons, [400, 40]);
+                // SAFETY: restore the same thread's prior tag before checking the result.
+                unsafe { SetMessageExtraInfo(prior) };
+                uncaptured(&dock.pointer);
+            }
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+            assert!(told.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pull_reentering_the_peek_before_or_on_release_keeps_hover_until_the_next_leave() {
+        let _turn = super::super::tests::turn();
+        let (dock, g) = open_proxy();
+        let pointer = &dock.pointer;
+        let send = send_to(&dock, g);
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let at = [400, 40];
+        let outside = [470, 62];
+        for moved in [true, false] {
+            send(WM_MOUSEMOVE, 0, at);
+            assert!(matches!(
+                told.try_recv(),
+                Ok(NativeEvent::Pointer(PeekEvent::HoverEntered))
+            ));
+            send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+            let (stamp, _) = requested(&told, at);
+            granted(&dock, &told, stamp, at);
+            send(WM_MOUSEMOVE, MK_LBUTTON, outside);
+            assert!(
+                matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Move(p))) if id == stamp && p == outside)
+            );
+            send(WM_MOUSELEAVE, 0, outside);
+            assert!(!pointer.tracked.inside());
+            if moved {
+                send(WM_MOUSEMOVE, MK_LBUTTON, at);
+                assert!(
+                    matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Move(p))) if id == stamp && p == at)
+                );
+                assert!(pointer.tracked.inside());
+            }
+            send(WM_LBUTTONUP, 0, at);
+            assert!(
+                matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Up(p))) if id == stamp && p == at)
+            );
+            uncaptured(pointer);
+            assert!(told.is_empty(), "no false leave on release");
+            send(WM_MOUSELEAVE, 0, outside);
+            assert!(matches!(
+                told.try_recv(),
+                Ok(NativeEvent::Pointer(PeekEvent::HoverLeft))
+            ));
+            send(WM_MOUSELEAVE, 0, outside);
+            assert!(told.is_empty(), "only one leave");
+        }
+    }
+
+    #[test]
+    fn a_kumo_press_routes_moves_and_only_one_end_through_the_proxy() {
+        use async_channel::TryRecvError::Empty;
+
+        let _turn = super::super::tests::turn();
+        let (dock, g) = open_proxy();
+        let pointer = &dock.pointer;
+        let hwnd = dock.proxy.hwnd();
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let send = send_to(&dock, g);
+        let at = [400, 40];
+        let expect = |stamp, expected| {
+            assert!(
+                matches!(told.try_recv(), Ok(NativeEvent::Pull(id, input)) if id == stamp && input == expected)
+            );
+        };
+        let hover = |expected| {
+            assert!(
+                matches!(told.try_recv(), Ok(NativeEvent::Pointer(event)) if event == expected)
+            );
+        };
+        let quiet = || assert_eq!(told.try_recv().err(), Some(Empty));
+        for (outcome, rest) in [
+            (PullInput::Escaped, false),
+            (PullInput::Lost, false),
+            (PullInput::Lost, true),
+            (PullInput::Up([470, 62]), false),
+        ] {
+            pointer.set(Some(g));
+            send(WM_MOUSEMOVE, 0, at);
+            hover(PeekEvent::HoverEntered);
+            send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+            let (stamp, _) = requested(&told, at);
+            uncaptured(pointer);
+            send(WM_MOUSEMOVE, MK_LBUTTON, [404, 41]);
+            send(WM_MOUSEMOVE, MK_LBUTTON, [412, 42]);
+            quiet();
+            pointer.grant_pull(hwnd, stamp);
+            assert_eq!(native::owner(), hwnd);
+            expect(stamp, PullInput::Move([412, 42]));
+            send(WM_MOUSEMOVE, MK_LBUTTON, [470, 62]);
+            expect(stamp, PullInput::Move([470, 62]));
+            send(WM_MOUSELEAVE, 0, at);
+            quiet();
+
+            let esc = plain_id(&pointer.keys).expect("pull holds Esc");
+            match outcome {
+                PullInput::Escaped => {
+                    native::CANCEL_QUEUED.set(true);
+                    send(WM_LBUTTONUP, 0, [470, 62]);
+                    native::CANCEL_QUEUED.set(false);
+                    assert_eq!(pointer.rules.held_stamp(), Some(stamp));
+                    quiet();
+                    send(WM_HOTKEY, esc, at);
+                }
+                PullInput::Lost if rest => pointer.set(Some(DockGeometry {
+                    visibility: Some(Visibility::Rest),
+                    ..g
+                })),
+                PullInput::Lost => send(WM_DPICHANGED, 0, at),
+                PullInput::Up(point) => send(WM_LBUTTONUP, 0, point),
+                _ => unreachable!("only terminal test inputs"),
+            }
+            expect(stamp, outcome);
+            hover(PeekEvent::HoverLeft);
+            uncaptured(pointer);
+            send(WM_LBUTTONUP, 0, [470, 62]);
+            quiet();
+        }
+
+        send(WM_MOUSEMOVE, 0, at);
+        hover(PeekEvent::HoverEntered);
+        send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+        let (refused, _) = requested(&told, at);
+        send(WM_MOUSEMOVE, MK_LBUTTON, [412, 42]);
+        native::CANCEL_QUEUED.set(true);
+        pointer.grant_pull(hwnd, refused);
+        native::CANCEL_QUEUED.set(false);
+        send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+        expect(refused, PullInput::Aborted);
+        let (stamp, press) = requested(&told, at);
+        pointer.grant_pull(hwnd, refused);
+        send(WM_LBUTTONUP, 0, at);
+        expect(stamp, PullInput::Aborted);
+        assert!(press.upgrade().is_none());
+        pointer.grant_pull(hwnd, stamp);
+        quiet();
+        uncaptured(pointer);
+    }
+
+    #[test]
+    fn a_new_opening_at_the_same_bounds_retires_a_captured_pull_and_an_unchanged_one_keeps_it() {
+        use async_channel::TryRecvError::Empty;
+        use std::num::NonZeroU64;
+
+        let _turn = super::super::tests::turn();
+        let (dock, g) = open_proxy();
+        let pointer = &dock.pointer;
+        let hwnd = dock.proxy.hwnd();
+        let send = send_to(&dock, g);
+        let at = [400, 40];
+        pointer.set(Some(DockGeometry {
+            peek_opening: NonZeroU64::new(1),
+            ..g
+        }));
+        let reopened = DockGeometry {
+            peek_opening: NonZeroU64::new(2),
+            ..g
+        };
+
+        let (stamp, told) = captured(&dock, g);
+        // The same bounds, confirmed again as a new opening: the old site, capture and Esc go.
+        pointer.set(Some(reopened));
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Lost)) if id == stamp),
+            "one stamped ending"
+        );
+        assert_eq!(told.try_recv().err(), Some(Empty), "nothing else is told");
+        uncaptured(pointer);
+        assert_eq!(pointer.rules.held_stamp(), None);
+
+        send(WM_LBUTTONUP, 0, at);
+        send(WM_LBUTTONDOWN, MK_LBUTTON, at);
+        let (kept, _) = requested(&told, at);
+        granted(&dock, &told, kept, at);
+        // A refresh of the same opening keeps the pull.
+        pointer.set(Some(reopened));
+        assert_eq!(native::owner(), hwnd);
+        assert_eq!(pointer.rules.held_stamp(), Some(kept));
+        assert_eq!(told.try_recv().err(), Some(Empty));
+        send(WM_LBUTTONUP, 0, at);
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::Pull(id, PullInput::Up(_))) if id == kept)
+        );
+        uncaptured(pointer);
     }
 }

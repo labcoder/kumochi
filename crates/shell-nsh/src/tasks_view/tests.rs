@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use kumochi_protocol::message::{TaskCounts, ThreadId};
 use kumochi_shell_core::custody::{
-    Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
+    Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, Shown, Source,
 };
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::presence::wanted::Landing;
@@ -559,6 +559,7 @@ fn card_facts() -> Facts<'static> {
         turn: 1,
         working: None,
         needs_you: &[ThreadId(2)],
+        to: Reader::Unknown { local: false },
     }
 }
 
@@ -766,6 +767,48 @@ impl Component for Replying {
         state.toggle(ThreadId(2));
         content(state, || false, send)
     }
+}
+
+#[test]
+fn a_mounted_reply_reports_only_the_committed_phrase() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Replying>(|| ()));
+    let field = reply_field(&core.commit().unwrap().items);
+    let stamp = core.input_stamp(field);
+    let mark =
+        |composing| EventPayload::Map(vec![("composing", nsh_core::PayloadValue::Bool(composing))]);
+    core.component_event(field, EventKind::CompositionChange, &mark(true));
+    let typed = |count, text: &str| EventPayload::Text {
+        text: text.into(),
+        count,
+        stamp,
+    };
+    core.component_event(field, EventKind::ChangeText, &typed(1, "に"));
+    core.component_event(field, EventKind::SubmitEditing, &typed(1, "に"));
+    assert_eq!(REPLIED.take(), []);
+    core.component_event(field, EventKind::ChangeText, &typed(2, "日本"));
+    core.component_event(field, EventKind::CompositionChange, &mark(false));
+    core.component_event(field, EventKind::SubmitEditing, &typed(2, "日本"));
+    let replies = REPLIED.take();
+    let [
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                source,
+                words,
+                seen,
+            },
+        ),
+    ] = replies.as_slice()
+    else {
+        panic!("one reply")
+    };
+    assert_eq!(*seen, Seen::default());
+    assert_eq!((source.edits, words.as_str()), (1, "日本"));
 }
 
 #[test]
@@ -1802,7 +1845,24 @@ mod detail {
             // Wakes the view's loop, which reads the box's words where signals run.
             (self.posts.try_send(Next::Note("the test reads the box"))).expect("mounted view");
             core.run_component_tasks();
-            core.commit().map_or_else(Vec::new, |batch| batch.items)
+            let items = core.commit().map_or_else(Vec::new, |batch| batch.items);
+            for item in &items {
+                if let MountItem::InputValue {
+                    id,
+                    stamp,
+                    stage: Some(stage),
+                    ..
+                } = item
+                    && stage.claim()
+                {
+                    let shown = nsh_core::InputWrite {
+                        stamp: *stamp,
+                        shown: true,
+                    };
+                    assert!(core.component_event(*id, EventKind::InputWrite, &shown.payload()));
+                }
+            }
+            items
         }
 
         fn turns(&self) -> Vec<DataToBrain> {

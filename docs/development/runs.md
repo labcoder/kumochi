@@ -11,6 +11,10 @@ It retains a UTF-8 prefix up to the history page's text budget, marks further te
 and discards the private preview on pair or profile retirement. The compact presence
 preview still shows its bounded tail. Neither mode holds a second copy of the run history.
 
+`Runs::output_fenced` is the same test for accepting more preview text, offering Stop and
+ending a writing row locally. Stopping a named run advances the fence before sending Stop.
+Its two late endings release bookkeeping; they cannot reopen that run's output.
+
 ## Clearing Kumo’s chat
 
 The confirmation belongs to Settings → Privacy. After confirmation,
@@ -560,8 +564,15 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **History keeps evidence about the original turn.** The run remembers its first user-turn
   grant, separate from inline compaction. A closed connection failure and accepted answer
   text prove a partial answer. Without text, a pre-seed sign-out or failed bearer admission
-  can prove the user-turn request never went out; a final HTTP rejection after its first upload proves it
-  wasn't accepted. An early response without a completed upload, a stream error without text,
+  can prove the user-turn request never went out, and so does a cloud host that couldn't be reached
+  before a write; a `Whole` HTTP refusal of its first upload
+  ([responses.md](responses.md), "What a refusal proves"), whatever its status, proves it
+  wasn't accepted. `history_failure::delivery` works this out apart from the cause, and a failure
+  with no cause to save, such as an unreachable host, is still saved as the generic one. History
+  asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
+  accepted even when its body was cut or unreadable, because its status says the message needs a
+  fix first. An early
+  response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
   attempt makes no delivery claim. A usage limit is the account's state whatever became of the
   request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
@@ -571,8 +582,8 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   before it may have sent the previous summary, and a bearer may have been fetched. A specific
   cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
   keeps the failure it was given. A run that a newer turn replaces before that grant ends
-  `ReplacedUnsent`, and one replaced after it ends `Replaced`; what a page makes of the first is in
-  [store.md](store.md). The
+  `ReplacedUnsent`, and one replaced after it ends `Replaced`; Esc and Stop end one `StoppedUnsent`
+  or `Stop` the same way. What a page makes of the unsent ones is in [store.md](store.md). The
   existing terminal outcome carries these facts to the store with the run's last events, without
   changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while

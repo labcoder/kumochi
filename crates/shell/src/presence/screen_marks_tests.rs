@@ -317,7 +317,7 @@ fn the_watch_starts_before_the_release_is_written_and_an_unwritten_release_drops
         [Told::Sent(screen_hold(1))],
         "recognition starts nothing"
     );
-    let held = TalkHeld([crate::input::PhysicalKey::new(0x1D), None]);
+    let held = TalkHeld([crate::input::PhysicalKey::new(0x1D), None, None, None]);
     release_holding(&watching.ready.owner, 1, Some(DOWN), held, cx);
     assert_eq!(
         told(&watching),

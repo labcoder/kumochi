@@ -106,42 +106,60 @@ fn route_choice_keeps_the_same_slug_on_each_connection_after_reopen() {
 
 /// A thread saved on the local server keeps that route: no build serves it yet, so no later model
 /// write can move a turn typed under it to another route.
+/// A task set to a model on this computer may still change while nothing was said to it. From its
+/// first local turn it stays, whatever is written; Kumo's chat may always change.
 #[test]
-fn a_local_route_is_kept_against_every_later_model_write() {
+fn a_task_keeps_its_local_model_from_its_first_local_turn() {
     use kumochi_protocol::message::ConnectionKind;
 
     let scratch = Scratch::new("route-choice-local-kept");
     let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
     let thread = task(&mut store, "route");
-    let local = ModelChoice {
-        connection: ConnectionKind::LocalChat,
+    let on = |connection| ModelChoice {
+        connection,
         ..choice("same-slug", Effort::High)
     };
-    let saved = ChoiceRead::Found {
-        choice: SavedChoice::Chosen(local.clone()),
-        revision: ChoiceRev(1),
-    };
-    assert_eq!(store.set_model(thread, Some(&local)).expect("save"), saved);
-    let other = |connection| ModelChoice {
-        connection,
-        ..choice("other-slug", Effort::Low)
-    };
-    for write in [
-        Some(other(ConnectionKind::ChatGpt)),
-        Some(other(ConnectionKind::ClaudeCode)),
-        Some(other(ConnectionKind::AnthropicKey)),
-        Some(other(ConnectionKind::LocalChat)),
+    let writes = [
+        Some(on(ConnectionKind::ChatGpt)),
+        Some(on(ConnectionKind::ClaudeCode)),
+        Some(on(ConnectionKind::AnthropicKey)),
         None,
-    ] {
-        assert_eq!(
-            store.set_model(thread, write.as_ref()).expect("save"),
-            ChoiceRead::Failed,
-            "{write:?}"
-        );
+        Some(on(ConnectionKind::LocalChat)),
+    ];
+    let write_all = |store: &mut Store, thread, kept: bool| {
+        for write in &writes {
+            let result = store.set_model(thread, write.as_ref()).expect("save");
+            assert_eq!(result == ChoiceRead::Failed, kept, "{thread:?} {write:?}");
+        }
+    };
+    let read = |store: &Store, thread| {
+        let snapshot = Snapshot::begin(&store.conn).expect("snapshot");
+        match snapshot.model_choice(thread).expect("read") {
+            ChoiceRead::Found { choice, .. } => choice,
+            other => panic!("a live thread: {other:?}"),
+        }
+    };
+    let local = on(ConnectionKind::LocalChat);
+    write_all(&mut store, thread, false);
+    assert_eq!(read(&store, thread), SavedChoice::Chosen(local.clone()));
+    for thread in [thread, main] {
+        let run = store.high_water().expect("ids").1.0 + 1;
+        store
+            .begin_turn(thread, None, kumochi_protocol::message::RunId(run), "said")
+            .expect("turn");
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET cloud = 0, local_tag = x'0000000000000007' WHERE id = ?1",
+                [run.cast_signed()],
+            )
+            .expect("a local turn");
     }
-    let read = Snapshot::begin(&store.conn).expect("snapshot");
-    assert_eq!(read.model_choice(thread).expect("by id"), saved);
-    assert_eq!(read.choice(thread).expect("context choice"), Some(local));
+    write_all(&mut store, thread, true);
+    write_all(&mut store, main, false);
+    assert_eq!(read(&store, thread), SavedChoice::Kept(local.clone()));
+    assert_eq!(read(&store, main), SavedChoice::Chosen(local));
     assert_eq!(
         store.saved_route(thread).expect("route"),
         Some(ConnectionKind::LocalChat)

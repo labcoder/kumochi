@@ -1,6 +1,7 @@
 use super::*;
 use crate::context::Geometry;
-use kumochi_scene::record::Surface;
+use kumochi_scene::Op;
+use kumochi_scene::record::{NodeShape, Surface};
 
 fn named(name: &str, surface: Surface) -> String {
     serde_json::json!({"begin":{"scene":name,"surface":surface,"others":"keep","alt":"test"}})
@@ -226,5 +227,29 @@ fn pending_names_join_only_the_same_surfaces_first_write() {
         assert_eq!(store.scenes[0].log.len(), 2);
         assert_eq!(store.scenes[1].header.begin.surface, other);
         assert_eq!(store.scenes[1].log.len(), 1);
+    }
+}
+
+#[test]
+fn a_recorded_call_naming_a_shape_the_format_lacks_is_drawn_with_a_plain_box() {
+    for recorded in [
+        include_str!("../../../fixtures/responses/draw_water_cycle_cloud_1.json"),
+        include_str!("../../../fixtures/responses/draw_water_cycle_cloud_2.json"),
+    ] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        let out = store.run(&mut drawing, call(1, "c", recorded.into()));
+        assert!(out.calls[0].complete());
+        let shape = |name: &str| {
+            store.scenes[0].log.iter().find_map(|event| match event {
+                SceneEvent::Step { step, .. } => step.put.iter().find_map(|op| match op {
+                    Op::Node(node) if node.id.as_str() == name => Some(node.shape),
+                    _ => None,
+                }),
+                SceneEvent::Stop(_) => None,
+            })
+        };
+        assert_eq!(shape("cloud"), Some(NodeShape::Box));
+        assert_eq!(shape("ocean"), Some(NodeShape::Cylinder));
     }
 }

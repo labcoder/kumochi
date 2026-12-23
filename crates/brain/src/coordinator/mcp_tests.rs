@@ -13,7 +13,7 @@ use super::{R, T, fresh};
 use crate::bridge::listener::McpOrigin;
 use crate::bridge::{CallKey, LaunchId};
 use crate::context::{Built, ConnectionTag, Origin, RunSnapshot, ToolSchema};
-use crate::coordinator::{BuildKey, ContextBuilt, Coordinator, Effect, Input, StoreOp};
+use crate::coordinator::{BuildKey, ContextBuilt, Coordinator, Effect, Input, SendKey, StoreOp};
 use crate::dispatch::{Caller, Committed, Dispatch, Route, ToolError, ToolOutput};
 use crate::engines::claude_code::audit::AuditGate;
 use crate::engines::claude_code::launch::{Bind, Offer};
@@ -183,6 +183,16 @@ fn bound(core: &mut Coordinator, build: BuildKey, launch: LaunchId) -> bool {
         Offer::for_tests(Origin::Task(T), tools),
         passed(),
     )
+}
+
+/// The seed's grant, which Claude Code asks for before anything it calls can arrive.
+fn sent(core: &mut Coordinator, build: BuildKey) {
+    let key = SendKey::Build(build);
+    let effects = core.handle(Input::SendReady { key, hold: None });
+    assert!(
+        (effects.expect("current").iter())
+            .any(|effect| matches!(effect, Effect::Grant(lease) if lease.key == key))
+    );
 }
 
 fn ended() -> Dispatch {
@@ -710,6 +720,7 @@ fn stopping_after_mcp_result_commit_but_before_ack_keeps_no_unanswered_row() {
         let mut store = store(&scratch);
         let (mut core, build) = offering(probing());
         assert!(bound(&mut core, build, L1));
+        sent(&mut core, build);
         let (dispatch, effects) = mcp_frames(&mut core, (build, L1, 1), ToolName::Probe, PROBE);
         assert_eq!(dispatch, Dispatch::Committing);
         let call = effects
@@ -801,6 +812,7 @@ fn reopening_keeps_an_mcp_answer_without_a_result_write_once() {
     let mut store = store(&scratch);
     let (mut core, build) = offering(drawing());
     assert!(bound(&mut core, build, L1));
+    sent(&mut core, build);
     let bad = args(Some(json!({"id":"s3","unexpected":true})));
     let at = (build, L1, 1);
     let (dispatch, effects) = mcp_frames(&mut core, at, ToolName::Draw, &bad);
@@ -1455,6 +1467,7 @@ fn accepting_a_repeat_fails_the_gate_of_the_launch_it_replaces() {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     assert!(

@@ -293,6 +293,8 @@ pub enum HistoryFailureCause {
     AnthropicRetention,
     /// A newer turn replaced the turn before any request could carry it. Appended.
     Replaced,
+    /// The user stopped the turn before any request could carry it. Appended.
+    Stopped,
 }
 
 /// What is known about a saved failure's delivery.
@@ -387,6 +389,15 @@ pub enum PageEventKind {
         thread: ThreadId,
         /// Its run that the turn replaced.
         run: RunId,
+    },
+    /// The turn after it doesn't carry the ones just before it, which were for a model on this
+    /// computer. Appended.
+    TurnsLeftOut,
+    /// A failed user turn written for a model on this computer, which the user sent on to a cloud
+    /// model that never got it. Sent again to a cloud model, it needs their yes again. Appended.
+    FailedLocal {
+        /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
+        failure: Option<HistoryFailure>,
     },
 }
 
@@ -589,6 +600,16 @@ mod tests {
                 },
                 &[9, 8, 0, 0],
             ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Stopped,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 9, 0, 0],
+            ),
         ];
         let events = kinds
             .into_iter()
@@ -735,6 +756,26 @@ mod tests {
     }
 
     #[test]
+    fn a_left_out_line_appends_its_tag() {
+        let line = PageEventKind::TurnsLeftOut;
+        assert_eq!(postcard::to_allocvec(&line).expect("line"), [15]);
+        assert_eq!(postcard::from_bytes::<PageEventKind>(&[15]), Ok(line));
+    }
+
+    #[test]
+    fn a_failed_turn_for_the_local_model_appends_its_tag() {
+        let refused = HistoryFailure {
+            cause: HistoryFailureCause::Refused,
+            delivery: DeliveryProof::NotSent,
+        };
+        for (failure, bytes) in [(None, &[16, 0][..]), (Some(refused), &[16, 1, 6, 0])] {
+            let kind = PageEventKind::FailedLocal { failure };
+            assert_eq!(postcard::to_allocvec(&kind).expect("kind"), bytes);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(bytes), Ok(kind));
+        }
+    }
+
+    #[test]
     fn a_stopped_tasks_note_appends_its_tag_and_round_trips_in_a_page() {
         use crate::frame::{self, Pipe};
 
@@ -770,7 +811,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[15][..], &[15, 0xac, 0x02, 7]] {
+        for bytes in [&[17][..], &[17, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)

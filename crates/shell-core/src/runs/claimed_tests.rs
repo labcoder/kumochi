@@ -7,8 +7,10 @@ use kumochi_protocol::message::{
 };
 
 use super::{Claimed, Refused, Runs};
+use crate::custody::Audience;
 
 const MAIN: ThreadId = ThreadId(1);
+const CLOUD: Audience = Audience::Any;
 
 fn connected() -> Runs {
     let mut runs = Runs::default();
@@ -20,9 +22,13 @@ fn connected() -> Runs {
 }
 
 fn claimed(runs: &mut Runs, text: &str) -> u32 {
-    runs.submit_claimed(text, AudioSession::QueuedRequired, Claimed::Plain, |_| {
-        Ok(())
-    })
+    runs.submit_claimed(
+        text,
+        AudioSession::QueuedRequired,
+        Claimed::Plain,
+        &CLOUD,
+        |_| Ok(()),
+    )
     .expect("sent")
 }
 
@@ -56,7 +62,7 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
         let audio = AudioSession::QueuedRequired;
         if claim {
             assert_eq!(
-                runs.submit_claimed("stop it", audio, Claimed::Replacing(offer), send),
+                runs.submit_claimed("stop it", audio, Claimed::Replacing(offer), &CLOUD, send),
                 Ok(1)
             );
         } else {
@@ -79,6 +85,109 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
             (!claim).then(|| "stop it".to_owned()),
             "claimed: {claim}"
         );
+    }
+}
+
+/// Words for the model on this computer go as its own, naming the cloud model the person sent them
+/// on to, and a confirmed replacement still names the task it stops. Mutations: send them as any
+/// turn's; or leave the named model out.
+#[test]
+fn words_for_the_model_on_this_computer_say_so() {
+    let luna = kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").expect("a slug"),
+    };
+    for (replaces, sent_on) in [
+        (false, None),
+        (true, None),
+        (false, Some(luna.clone())),
+        (true, Some(luna)),
+    ] {
+        let audience = sent_on.clone().map_or(Audience::Local, Audience::SentOn);
+        let mut runs = connected();
+        let working = WorkingTask {
+            thread: ThreadId(8),
+            run: RunId(2),
+        };
+        let mut claim = Claimed::Plain;
+        if replaces {
+            runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+            assert!(runs.select_thread(Some(ThreadId(3))));
+            let offer = runs.offer_task_replacement("mine").expect("admitted");
+            claim = Claimed::Replacing(offer.expect("a task works"));
+        }
+        let mut frame = None;
+        let sent = runs.submit_claimed(
+            "mine",
+            AudioSession::QueuedRequired,
+            claim,
+            &audience,
+            |sent| {
+                frame = Some(sent);
+                Ok(())
+            },
+        );
+        assert_eq!(sent, Ok(1));
+        assert_eq!(
+            frame,
+            Some(DataToBrain::LocalText {
+                turn: 1,
+                thread: Some(if replaces { ThreadId(3) } else { MAIN }),
+                working: replaces.then_some(working),
+                sent_on,
+                text: "mine".into(),
+            })
+        );
+    }
+}
+
+/// A repeat goes with the cloud model the person sent its words on to, and with no other name: a
+/// plain one leaves the brain to refuse words that are the local model's. Mutation: send a repeat
+/// as it is, whoever its words may go to.
+#[test]
+fn a_repeat_names_the_cloud_model_its_words_were_sent_on_to() {
+    let luna = kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").expect("a slug"),
+    };
+    let (event, how) = (
+        kumochi_protocol::message::EventId(4),
+        kumochi_protocol::message::RepeatHow::TryAgain,
+    );
+    let (turn, thread, working) = (1, MAIN, None);
+    let plain = DataToBrain::Repeat {
+        turn,
+        thread,
+        event,
+        how,
+        working,
+    };
+    let named = DataToBrain::RepeatSentOn {
+        turn,
+        thread,
+        event,
+        how,
+        working,
+        sent_on: luna.clone(),
+    };
+    for (audience, expected) in [
+        (Audience::Any, plain.clone()),
+        (Audience::Local, plain),
+        (Audience::SentOn(luna), named),
+    ] {
+        let mut runs = connected();
+        assert!(runs.ask_repeat(event, how));
+        let mut frame = None;
+        let claim = Claimed::Repeat {
+            offered: Some(how),
+            confirmed: None,
+        };
+        let audio = AudioSession::QueuedRequired;
+        let sent = runs.submit_claimed("", audio, claim, &audience, |sent| {
+            frame = Some(sent);
+            Ok(())
+        });
+        assert_eq!((sent, frame), (Ok(1), Some(expected)));
     }
 }
 
@@ -116,9 +225,13 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
     let typed = Some(RunOrigin::Typed { turn: 1 });
     runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
     assert_eq!(
-        runs.submit_claimed("new", AudioSession::QueuedRequired, Claimed::Plain, |_| {
-            Err(crate::link::SendDenied::Offline)
-        }),
+        runs.submit_claimed(
+            "new",
+            AudioSession::QueuedRequired,
+            Claimed::Plain,
+            &CLOUD,
+            |_| { Err(crate::link::SendDenied::Offline) }
+        ),
         Err(Refused::Offline)
     );
     assert_eq!(
@@ -145,7 +258,11 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
 fn custody_hears_each_end_that_returns_words_as_its_own_and_any_other_as_the_runs() {
     use crate::custody::{End, Heard};
 
-    let unkept = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
+    let unkept = [
+        ErrorKey::ConfigUnreadable,
+        ErrorKey::LocalOff,
+        ErrorKey::LocalUnsent,
+    ];
     let unsent = [
         ErrorKey::SessionEnded,
         ErrorKey::AccountRefused,

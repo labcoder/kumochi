@@ -1,7 +1,8 @@
 //! V1 drawing effects share the coordinator's run fences, store FIFO and clear debt.
 
 use kumochi_protocol::message::{
-    DataToShell, Narration, RunId, SceneId, SegmentId, SegmentStart, StepRef, ThreadId,
+    ConnectionKind, DataToShell, Narration, RunId, SceneId, SegmentId, SegmentStart, StepRef,
+    ThreadId,
 };
 use kumochi_scene::display::TextMetricsV1;
 use kumochi_scene::record::Start;
@@ -117,10 +118,13 @@ impl Coordinator {
                 error,
             },
         };
-        let recipient = self
-            .current
-            .live()
-            .and_then(|run| run.picture_recipient.clone());
+        let live = self.current.live();
+        let recipient = live.and_then(|run| run.picture_recipient.clone());
+        if let Some(route) = live.and_then(|run| run.route)
+            && route.kind == ConnectionKind::LocalChat
+        {
+            self.drawing.local_author(key.run, route.tag);
+        }
         self.drawing.author(key.run, recipient.as_ref());
         if let Some(canvas) = self.canvas() {
             self.drawing.canvas(key.run, canvas, recipient.as_ref());
@@ -523,7 +527,9 @@ impl Coordinator {
             if let Some(reply) = &mut run.reply {
                 reply.unspoken_text(line.len());
             }
+            let start = run.progress.delivered_bytes;
             Self::carry_reply_text(run, &line, effects);
+            speech::unsegmented_hint(run, start, effects);
         }
         self.drawing_output(output, effects);
         drop(self.drawing_reply.take_if(|held| held.serial == serial));

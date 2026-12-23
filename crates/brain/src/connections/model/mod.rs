@@ -157,12 +157,19 @@ struct Attempt<Io, L: Lease> {
     stamp: Option<text_observation::Stamp>,
 }
 
+impl<Io, L: Lease> Attempt<Io, L> {
+    /// Whether a write of the request was attempted, so any of it may have gone out.
+    fn may_have_written(&self) -> bool {
+        self.conn.as_ref().is_some_and(|conn| conn.may_have_written)
+    }
+}
+
 impl<Io, L: Lease> Drop for Attempt<Io, L> {
     /// A lease still held here is told of a write once one was attempted on its connection, as
     /// any attempted write may have sent bytes; otherwise it settles unsent.
     fn drop(&mut self) {
-        if let Some(lease) = &mut self.lease
-            && self.conn.as_ref().is_some_and(|conn| conn.may_have_written)
+        if self.may_have_written()
+            && let Some(lease) = &mut self.lease
         {
             lease.wrote();
         }
@@ -272,7 +279,11 @@ async fn send<C: Connect, L: Lease>(
             Upload::Refused(head) => Err(Failure::Provider(refusal(conn, head, tuning).await?)),
         }
     });
-    upload.await.map_err(|_| Failure::Transport)??;
+    let sent = upload.await.unwrap_or(Err(Failure::Transport));
+    if sent == Err(Failure::Transport) && !attempt.may_have_written() {
+        return Err(Failure::Unreachable);
+    }
+    sent?;
     if let Some(mut lease) = attempt.lease.take() {
         lease.wrote();
     }
@@ -282,9 +293,7 @@ async fn send<C: Connect, L: Lease>(
         .expect("an upload that flushed holds its connection");
     let head = conn.head(tuning.idle).await?;
     if !(200..300).contains(&head.status) {
-        let mut error = refusal(conn, head, tuning).await?;
-        error.origin = error::RejectionOrigin::AfterUpload;
-        return Err(Failure::Provider(error));
+        return Err(Failure::Provider(refusal(conn, head, tuning).await?));
     }
     let mut events = Reader::default();
     let mut body = Body::new(head.framing);
@@ -384,7 +393,12 @@ where
             bytes.extend_from_slice(&conn.buf[..length]);
             conn.buf.drain(..length);
         }
-        Ok(ProviderError::answered(head.status, &bytes))
+        let mut refused = ProviderError::answered(head.status, &bytes);
+        refused.origin = conn.rejection();
+        if !ProviderError::is_whole(&bytes) {
+            refused.origin = refused.origin.cut();
+        }
+        Ok(refused)
     })
     .await
     .map_err(|_| Failure::Transport)?

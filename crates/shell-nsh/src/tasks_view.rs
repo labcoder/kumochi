@@ -16,7 +16,7 @@ use nsh_core::element::{
 };
 use nsh_core::{LiveRegion, StampedEdit, SubmitBehavior};
 
-use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
+use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
@@ -130,9 +130,10 @@ impl TasksState {
             BoxTold::Clear { write, .. } => Some(write.editor),
             _ => None,
         };
+        let reminds = matches!(told, BoxTold::Remind { .. });
         if let Some((text, thread)) = self.editors.told(told).zip(to) {
             self.notice.set(Some((thread, text)));
-        } else if cleared.is_some()
+        } else if (cleared.is_some() || reminds)
             && let Some(thread) = to
         {
             self.unsay(thread);
@@ -837,6 +838,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             && draft.with(|words| !words.trim().is_empty())
             && cards.with(|c| c.asking.is_none())
     };
+    let press = move || {
+        if sendable() {
+            editor.press(Seen::default());
+        }
+    };
     let opened = send;
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
@@ -859,26 +865,29 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                 .border_color(|| theme().primary)
                 .bg(|| theme().secondary)
                 .child(
-                    text_input()
+                    editor
+                        .bind(
+                            text_input(),
+                            move || {
+                                state.unsay(thread);
+                                if cards.with_untracked(|c| {
+                                    c.asking.as_ref().is_some_and(|q| q.thread == thread)
+                                }) {
+                                    editor.not_now(None);
+                                }
+                            },
+                            move || {
+                                if state.answering.get_untracked() == Some(thread) {
+                                    state.answering.set(None);
+                                }
+                            },
+                        )
                         .element_ref(&field)
                         .label(hint.clone())
                         .placeholder(hint)
-                        .stamped_value(editor.value())
                         // Read-only only while a key would reach no draft (`BoxEditor::hears`).
                         .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)
-                        .on_stamped_change(move |edit: &StampedEdit| {
-                            if !editor.edited_at(&edit.text, edit.stamp) {
-                                return;
-                            }
-                            state.unsay(thread);
-                            // The question asked about the words as they were, so an edit takes it back.
-                            if cards.with_untracked(|c| {
-                                c.asking.as_ref().is_some_and(|q| q.thread == thread)
-                            }) {
-                                editor.not_now(None);
-                            }
-                        })
                         .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
                                 editor.submitted(edit.stamp, Seen::default());
@@ -901,13 +910,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     compact(strings.get(Text::MessageSend), Kind::Primary, move || {
                         !sendable()
                     })
-                    .on_press(move || {
-                        if sendable() {
-                            editor.press(Seen::default());
-                        }
-                    }),
+                    .on_press(press),
                 ),
         )
+        .child(answers(editor, field, press))
+        .child(reminder(editor))
         .child(question(cards, thread, editor, field))
         .child(view().flex_row().child(action(
             open_label,
@@ -915,6 +922,21 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             || false,
             move || opened(TasksInput::Open(Open::Task(thread))),
         )))
+}
+
+/// The line under a reply whose words were for the model on this computer (`BoxEditor::reminded`).
+fn reminder(editor: BoxEditor) -> impl IntoElement {
+    when(
+        move || editor.reminded().is_some(),
+        move || {
+            caption(move || editor.reminded().unwrap_or_default())
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .text_color(|| {
+                    let t = theme();
+                    inked(t.destructive, t.foreground, 0.3)
+                })
+        },
+    )
 }
 
 /// The box's one-task question under `thread`'s reply, open while that reply would stop another

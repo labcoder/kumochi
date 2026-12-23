@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::frame_rate::Focus;
-use kumochi_shell_core::presence::geometry::peek::Action;
-use kumochi_shell_core::presence::kumo::{Facts, Mood, Wake};
+use kumochi_shell_core::presence::geometry::peek::{Action, KUMO_SILHOUETTE as SILHOUETTE};
+use kumochi_shell_core::presence::kumo::{Body, Facts, Mood, Motion, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::TransformKind;
@@ -18,15 +18,18 @@ use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
-    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, blocking, color,
-    computed, effect, font_scale, idiom, layout_rtl, next_frame, os, px, reduce_motion, shader,
-    shaders_available, signal, spawn, timer, timer_until, untracked, view, when,
+    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
+    cleanup, color, computed, effect, font_scale, idiom, layout_rtl, next_frame, os, px,
+    reduce_motion, shader, shaders_available, signal, spawn, timer, timer_until, untracked, view,
+    when,
 };
 use nsh_core::geometry::{deg, percentage};
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
+use super::away::{Picture, off_the_peek};
 use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
+use crate::platform::shell::pull::KumoPull;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
@@ -68,9 +71,11 @@ const WARM_FOR: Duration = Duration::from_secs(1);
 const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
-enum LateFrame {
+pub(super) enum LateFrame {
     KeepPlain,
     Underlay,
+    /// Another view shows him until then.
+    Elsewhere,
 }
 
 fn shader_source() -> String {
@@ -126,18 +131,9 @@ fn header_palette(
     [top, mid, floor, eye, shadow]
 }
 
-/// The body's base and three lobes as the shader joins them, each a centre and half size in body
-/// units, for the plain Kumo.
-const SILHOUETTE: [[f32; 4]; 4] = [
-    [0.01, 0.19, 0.56, 0.19],
-    [-0.542, 0.365, 0.365, 0.365],
-    [-0.021, 0.542, 0.542, 0.542],
-    [0.5625, 0.333, 0.354, 0.354],
-];
-
 /// Kumo on the open peek, mounted and gone with it, and the warm-up after each of the shortcut's
 /// `chords`, which counts its key-downs. `facts` are the same ones the bar reads; `heard` is the
-/// pending hold's level and `spoken` the link speaker's.
+/// pending hold's level and `spoken` the link speaker's. `pulls` says where he is off his perch.
 #[expect(
     clippy::too_many_arguments,
     reason = "the peek's Kumo reads each root-owned signal and level it shows"
@@ -152,6 +148,7 @@ pub(crate) fn on_peek(
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
     chords: Signal<u64>,
+    pulls: KumoPull,
 ) -> [AnyElement; 2] {
     let placement = computed(move || {
         let geometry = geometry.get()?;
@@ -222,13 +219,14 @@ pub(crate) fn on_peek(
             move || {
                 mounted(
                     facts,
-                    place,
+                    (place, geometry),
                     preset,
                     (program(), appearance),
                     reveal,
                     copy,
                     publish,
                     (heard, spoken.clone()),
+                    pulls.clone(),
                 )
             },
         )
@@ -243,13 +241,14 @@ pub(crate) fn on_peek(
 )]
 fn mounted(
     facts: Memo<Told>,
-    place: Memo<Option<Place>>,
+    (place, geometry): (Memo<Option<Place>>, Signal<Option<DockGeometry>>),
     preset: Option<Preset>,
     (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+    pulls: KumoPull,
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
@@ -269,8 +268,34 @@ fn mounted(
         }
         input
     };
-    let (words, mood) = staged(read, start, appearance, (heard, spoken));
+    let lifted = signal(None);
+    let (words, mood) = staged(
+        read,
+        start,
+        appearance,
+        (heard, spoken),
+        Some((pulls.clone(), lifted)),
+    );
+    let card = computed(move || place.get().map(|p| p.card));
+    let perch = computed(move || {
+        let place = place.get()?;
+        Some(match (lifted.get(), geometry.get()) {
+            (Some(body), Some(geometry)) => place.lifted(body, geometry),
+            _ => place,
+        })
+    });
     let drawn = computed(move || read().shader);
+    let picture = Picture {
+        program: program.clone(),
+        perch,
+        words,
+        drawn,
+    };
+    let away = off_the_peek(lifted, geometry, pulls, picture);
+    let place = computed(move || {
+        let place = perch.get()?;
+        Some(if away.get() { place.vacated() } else { place })
+    });
     let cloud = cloud(
         program,
         place,
@@ -283,7 +308,6 @@ fn mounted(
         Some(_) => PeekCopy::preset(mood.get()),
         None => copy.get(),
     });
-    let card = computed(move || place.get().map(|p| p.card));
     let cloud = view()
         .absolute()
         .pointer_events(nsh_core::PointerEvents::None)
@@ -305,11 +329,13 @@ fn mounted(
 
 /// A mount's stage: the presenter stepped as `read` changes and when the wake it asked for comes,
 /// following `heard` while it listens and `spoken` while it speaks; the words and mood it shows.
+/// With a `pull`, it also steps when that wakes it, and says where the body is off its perch.
 fn staged(
     read: impl Fn() -> Input + Copy + 'static,
     start: Instant,
     appearance: Signal<AppearanceSettings>,
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+    pull: Option<(KumoPull, Signal<Option<Body>>)>,
 ) -> (Signal<Words>, Signal<Mood>) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
@@ -335,10 +361,39 @@ fn staged(
         }
         next.wake
     };
+    let kicks = signal(0_u64);
+    if let Some((pulls, _)) = &pull {
+        let wake: Rc<dyn Fn()> = Rc::new(move || kicks.update(|count| *count += 1));
+        pulls.mount(&wake);
+        cleanup(move || drop(wake));
+    }
+    let step = move |stage: &RefCell<Stage>, input: Input, now: Instant| {
+        let Some((pulls, lifted)) = &pull else {
+            return show(stage.borrow_mut().step(input, now));
+        };
+        let motion = if input.shader {
+            input.motion
+        } else {
+            Motion::Reduced
+        };
+        let (body, frames) = pulls.sample(now, motion);
+        let next = {
+            let mut stage = stage.borrow_mut();
+            stage.presenter.set_carried(frames);
+            stage.step(input, now)
+        };
+        batch(|| {
+            if lifted.with_untracked(|shown| *shown != body) {
+                lifted.set(body);
+            }
+            show(next)
+        })
+    };
+    let step = Rc::new(step);
     effect(move || {
-        let (input, refresh) = (read(), refresh());
-        let mut wake = show(stage.borrow_mut().step(input, now()));
-        let stage = Rc::clone(&stage);
+        let (input, refresh, _) = (read(), refresh(), kicks.get());
+        let mut wake = step(&stage, input, now());
+        let (stage, step) = (Rc::clone(&stage), Rc::clone(&step));
         // This run's task ends at the effect's next run and when the mount goes, so at most one
         // wake is ever pending and a gone mount leaves none.
         spawn(async move {
@@ -353,7 +408,7 @@ fn staged(
                     }
                     Wake::None => return,
                 };
-                wake = show(stage.borrow_mut().step(input, now));
+                wake = step(&stage, input, now);
             }
         });
     });
@@ -361,7 +416,7 @@ fn staged(
 }
 
 /// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
-fn cloud(
+pub(super) fn cloud(
     program: Option<Shader>,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
@@ -423,6 +478,7 @@ fn cloud(
                             match late_frame {
                                 LateFrame::KeepPlain => plain_only.set(true),
                                 LateFrame::Underlay => late.set(true),
+                                LateFrame::Elsewhere => {}
                             }
                         });
                         when(move || late.get(), move || fallback().absolute())
@@ -743,7 +799,7 @@ fn live_art(
     let compiles = program.is_some();
     let refused = signal(false);
     let read = move || input(compiles && !refused.get() && shaders_available());
-    let (words, _) = staged(read, now(), appearance, voices);
+    let (words, _) = staged(read, now(), appearance, voices, None);
     let drawn = computed(move || read().shader);
     cloud(
         program,

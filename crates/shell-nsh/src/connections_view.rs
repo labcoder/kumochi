@@ -8,16 +8,16 @@ use nsh_base::{dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, IntoElement, ParentElement, Signal, Styled, cleanup,
-    computed, dynamic, effect, element_ref, font_scale, open_url, px, signal, spawn, view, when,
+    computed, dynamic, effect, element_ref, open_url, px, signal, spawn, view, when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
 use crate::ui::theme::Size;
 
 use super::Settings;
-use crate::ui::button::{Kind, action, action_button, compact, wrap_label};
+use crate::ui::button::{Kind, action, action_button, compact, growing};
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{action_strip, title};
+use crate::ui::setting::{action_strip, large_text, title};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
 use crate::words::catalog;
@@ -144,7 +144,7 @@ impl Mount {
                                 row.actions
                                     .retain(|action| action.kind() != ActionKind::Disconnect);
                             }
-                            provider_row(row, mode, press).into_element()
+                            provider_row(row, press).into_element()
                         })
                     }),
             )
@@ -218,11 +218,7 @@ impl Mount {
     }
 }
 
-fn provider_row(
-    row: Row,
-    mode: Mode,
-    press: impl Fn(Provider, Action) + Clone + 'static,
-) -> impl IntoElement {
+fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
     let strings = catalog();
     let provider = row.provider;
     view()
@@ -245,14 +241,10 @@ fn provider_row(
                 .children(row.saved.map(|saved| muted(strings.get(saved))))
                 .children(row.notice.map(|notice| muted(strings.get(notice)))),
         )
-        .child(actions(row, mode, press))
+        .child(actions(row, press))
 }
 
-fn actions(
-    row: Row,
-    mode: Mode,
-    press: impl Fn(Provider, Action) + Clone + 'static,
-) -> impl IntoElement {
+fn actions(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
     let strings = catalog();
     let provider = row.provider;
     action_strip().children(row.actions.into_iter().map(|item| {
@@ -266,16 +258,12 @@ fn actions(
             ActionKind::SignIn => (Kind::Primary, false),
         };
         let press = press.clone();
-        let (button, size) = if dense {
-            (compact(label, kind, || false), ButtonSize::Compact)
+        let button = if dense {
+            growing(compact(label, kind, || false), ButtonSize::Compact)
         } else {
-            (action_button(label, kind, || false), ButtonSize::Default)
+            action_button(label, kind, || false)
         };
         button
-            .style_when(
-                move || mode == Mode::Welcome && font_scale() > 1.0,
-                |style| wrap_label(style, size),
-            )
             .on_press(move || press(provider, item.clone()))
             .accessibility_label(name)
     }))
@@ -396,6 +384,7 @@ fn confirm(
                         .child(
                             view()
                                 .flex_row()
+                                .style_when(large_text, Styled::flex_wrap)
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(

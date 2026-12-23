@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_protocol::message::{
-    ChoiceRead, ControlToShell, DataToShell, MAX_PENDING_MODEL_READS, ModelChoice, ThreadId,
+    ChoiceRead, ConnectionKind, ControlToShell, DataToShell, MAX_PENDING_MODEL_READS, ModelChoice,
+    ModelSlug, ThreadId,
 };
 use tokio::time::Instant;
 
-use super::{Coordinator, Effect, StoreOp};
+use super::{Availability, Coordinator, Effect, StoreOp};
 use crate::recall::control::{Control, READ_TIME};
 
 /// One read on the page reader, ordered after every write accepted before it.
@@ -49,6 +50,9 @@ struct Slot {
 pub(super) struct ModelChoices {
     session: u64,
     slots: Vec<Slot>,
+    /// Choices for threads whose turn still waits for the store, oldest first: a turn is stored
+    /// under the choice it was sent under, so a later one is written after it.
+    behind_turns: Vec<StoreOp>,
     /// The deadline the runtime's timer is set to, cleared when it fires.
     armed: Option<Instant>,
 }
@@ -72,21 +76,23 @@ impl Coordinator {
         });
     }
 
+    /// Whether the server on this computer is ready and serves `model`.
+    pub(crate) fn local_serves(&self, model: &ModelSlug) -> bool {
+        matches!(self.availability_of(ConnectionKind::LocalChat), Availability::Ready(ready)
+            if ready.models.iter().any(|offered| offered.slug == *model))
+    }
+
     pub(super) fn set_model(
-        &self,
+        &mut self,
         request: u32,
         thread: ThreadId,
         choice: Option<ModelChoice>,
         effects: &mut Vec<Effect>,
     ) {
-        // No build serves a local server yet, so none is saved as a thread's route, and while a
-        // local default is saved, or one may be because the settings can't be read, no thread's
-        // route changes: one that inherits it stays local.
-        if self.local_default != crate::config::DefaultIntent::Other
-            || choice.as_ref().is_some_and(|choice| {
-                choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
-            })
-        {
+        // A local choice is saved only while its server is ready and serves it.
+        if choice.as_ref().is_some_and(|choice| {
+            choice.connection == ConnectionKind::LocalChat && !self.local_serves(&choice.model)
+        }) {
             effects.push(Effect::Control(ControlToShell::ThreadModelSet {
                 request,
                 thread,
@@ -94,12 +100,28 @@ impl Coordinator {
             }));
             return;
         }
-        effects.push(Effect::Store(StoreOp::SetModel {
+        let set = StoreOp::SetModel {
             session: self.model_choices.session,
             request,
             thread,
             choice,
-        }));
+        };
+        if self.turn_waits(thread) {
+            self.model_choices.behind_turns.push(set);
+        } else {
+            effects.push(Effect::Store(set));
+        }
+    }
+
+    /// Writes the choices whose thread's turn went to the store.
+    fn release_model_sets(&mut self, effects: &mut Vec<Effect>) {
+        for set in std::mem::take(&mut self.model_choices.behind_turns) {
+            if matches!(&set, StoreOp::SetModel { thread, .. } if self.turn_waits(*thread)) {
+                self.model_choices.behind_turns.push(set);
+            } else {
+                effects.push(Effect::Store(set));
+            }
+        }
     }
 
     pub(super) fn model_set(
@@ -154,10 +176,12 @@ impl Coordinator {
         });
     }
 
-    /// Fails reads past their deadline, then hands the reader every parked read whose thread has
-    /// no new row waiting to be queued, so the read is stamped after the write that creates it;
+    /// Writes the choices no turn holds back, fails reads past their deadline, then hands the
+    /// reader every parked read whose thread has no new row or choice waiting to be queued, so the
+    /// read is stamped after that write;
     /// arms the earliest deadline still owed an answer, parked or handed out.
     pub(super) fn release_model_reads(&mut self, effects: &mut Vec<Effect>) {
+        self.release_model_sets(effects);
         if self.model_choices.slots.is_empty() {
             return;
         }
@@ -175,6 +199,15 @@ impl Coordinator {
                     }) => Some(*thread),
                     _ => None,
                 })
+                .chain(
+                    self.model_choices
+                        .behind_turns
+                        .iter()
+                        .filter_map(|set| match set {
+                            StoreOp::SetModel { thread, .. } => Some(*thread),
+                            _ => None,
+                        }),
+                )
                 .collect();
             for slot in self
                 .model_choices

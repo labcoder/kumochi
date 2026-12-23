@@ -834,7 +834,7 @@ fn a_drawn_hold_waits_for_its_frozen_frame_and_releases_only_that_faded_ink() {
     assert!((resumed_at(before)..=resumed_at(after)).contains(&resumed));
 }
 
-fn hold_over_a_drawing() -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, Instant) {
+fn shown_drawing_with_screen_hold() -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
     use crate::drawing::tests::{Jobs, queued};
 
     let now = Instant::now();
@@ -869,10 +869,11 @@ fn hold_over_a_drawing() -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, I
     });
     assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if
         drawings.offer_dismissal(1).is_some()));
+    (shell, stage, heard)
+}
 
-    let down = Instant::now();
-    let up = down + Duration::from_millis(1);
-    let join = listening_at(&mut shell, G1, Some(ReleasePointer(ORIGIN)), down);
+fn sample_over_a_drawing(shell: &mut Shell, stage: &fixture::Stage, down: Instant) -> Join {
+    let join = listening_at(shell, G1, Some(ReleasePointer(ORIGIN)), down);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!("the shell draws");
     };
@@ -880,6 +881,14 @@ fn hold_over_a_drawing() -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, I
     shell.stage_at(stage.tick_at(down, Some(Duration::from_millis(8))), down);
     shell.drawn();
     shell.stage_at(stage.hold_answer(0, None).expect("moving hold frame"), down);
+    join
+}
+
+fn hold_over_a_drawing() -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, Instant) {
+    let (mut shell, stage, heard) = shown_drawing_with_screen_hold();
+    let down = Instant::now();
+    let up = down + Duration::from_millis(1);
+    let join = sample_over_a_drawing(&mut shell, &stage, down);
     assert!(matches!(&shell.scenes, Scenes::Drawn(drawings) if
         drawings.offer_dismissal(1).is_none()));
     release(&mut shell, ACROSS, up);
@@ -897,6 +906,20 @@ fn hold_over_a_drawing() -> (Shell, Receiver<ControlToBrain>, LeaseGeneration, I
     receipt(&mut shell, join, up);
     assert_eq!(counts(&told(&heard)), (0, 0), "still waiting for the watch");
     (shell, heard, lease, up)
+}
+
+#[test]
+fn a_sampling_hold_hides_dismiss_one() {
+    use super::super::drawing_tests::dismissal_updates;
+
+    let (mut shell, stage, _heard) = shown_drawing_with_screen_hold();
+    let now = Instant::now();
+    super::super::tests::open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    assert_eq!(dismissal_updates(&mut shell), [true]);
+    let _sampling = sample_over_a_drawing(&mut shell, &stage, now);
+    assert_eq!(dismissal_updates(&mut shell), [false]);
 }
 
 #[test]
@@ -2962,6 +2985,35 @@ fn a_press_of_esc_takes_the_marks() {
     assert_eq!(presenter(&shell).marks_shown(), None);
 }
 
+/// The Esc that ends a pull takes the marks once, with no view mounted; a stale one takes none.
+/// Mutations: tell a pull's Esc as a plain one; let a stale stamp through.
+#[test]
+fn the_esc_that_ends_a_pull_takes_the_marks_and_a_stale_one_does_not() {
+    use pointer::PullInput::Escaped;
+
+    let now = Instant::now();
+    let (mut shell, _heard, _) = marks_shown(now);
+    // The answer's capture is over, and its windows are back.
+    shell.capture = Capture::default();
+    shell.pulls = pull::KumoPull::enabled();
+    let g = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Open),
+    );
+    shell.pulls.placed(g, now);
+    let press = Arc::new(7);
+    shell.native(
+        NativeEvent::GrabKumo(Arc::downgrade(&press), pull::Origin::Dock, [400, 60]),
+        now,
+    );
+    shell.native(NativeEvent::Pull(6, Escaped), now);
+    assert_eq!(presenter(&shell).marks_shown(), Some(RunId(2)));
+    shell.native(NativeEvent::Pull(7, Escaped), now);
+    assert_eq!(presenter(&shell).marks_shown(), None);
+}
+
 /// The drawing's armed deadline.
 fn watchdog(shell: &Shell) -> Option<Instant> {
     let Scenes::Drawn(drawings) = &shell.scenes else {
@@ -4041,7 +4093,7 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
 /// and at the limit it cuts and waits. Mutation: check the plain frame.
 #[test]
 fn a_ticked_press_over_speech_reads_the_pictured_limit_before_it_cuts() {
-    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 66;
+    let limit = kumochi_protocol::frame::Pipe::Data.max_payload() - 132;
     for (len, cuts) in [(limit + 1, false), (limit, true)] {
         let now = Instant::now();
         let (mut typed, source) = ticked_box(now);

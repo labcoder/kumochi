@@ -73,7 +73,7 @@ use kumochi_protocol::constants;
 use kumochi_protocol::message::{
     Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 pub use drawing::DrawingRecovery;
 pub use held::UnsentScreen;
@@ -88,7 +88,7 @@ pub(crate) use scenes::cleared_body;
 pub use scenes::{SceneState, SceneTarget};
 pub use side::Side;
 pub use threads::TitleSource;
-pub(crate) use threads::{LocalBind, LocalClaim};
+pub(crate) use threads::{Claim, LocalBind, LocalClaim, Reader};
 
 /// Why the store failed.
 #[derive(thiserror::Error)]
@@ -329,6 +329,8 @@ pub enum RunEnd {
 pub enum Interruption {
     /// The user pressed Esc or Stop.
     Stop,
+    /// The user pressed Esc or Stop before any grant could carry the turn's words.
+    StoppedUnsent,
     /// A new turn began.
     Replaced,
     /// A new turn began before any grant could carry this one's words.
@@ -623,12 +625,33 @@ impl Store {
         screen: Option<HeldScreen>,
         replaced: Option<WorkingTask>,
     ) -> Result<(), StoreError> {
+        self.begin_routed_turn((thread, title), run, text, screen, replaced, Claim::Cloud)
+            .map(|_| ())
+    }
+
+    /// [`Store::begin_turn_replacing`] for whom `claim` names. A turn a local server can't take
+    /// writes nothing, the new thread included, and the answer says why; any other is always
+    /// [`LocalBind::Bound`].
+    ///
+    /// # Errors
+    /// As [`Store::begin_turn`].
+    pub(crate) fn begin_routed_turn(
+        &mut self,
+        (thread, title): (ThreadId, Option<&str>),
+        run: RunId,
+        text: &str,
+        screen: Option<HeldScreen>,
+        replaced: Option<WorkingTask>,
+        claim: Claim<'_>,
+    ) -> Result<LocalBind, StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
             sql_id(run.0, StoreError::NoRun)?,
         );
         let now = now_ms();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(title) = title {
             let inserted = tx.execute(
                 "INSERT INTO threads (id, title, created_ms, updated_ms)
@@ -640,9 +663,16 @@ impl Store {
                 return Err(StoreError::StaleId);
             }
         }
-        insert_turn(&tx, (thread, run, replaced), text, screen, now)?;
+        if let Some(local) = claim.local() {
+            let bind = threads::bind_local(&tx, thread, local)?;
+            if bind != LocalBind::Bound {
+                return Ok(bind);
+            }
+        }
+        note_left_out(&tx, thread, claim, now)?;
+        insert_turn(&tx, (thread, run, replaced), claim, text, screen, now)?;
         tx.commit()?;
-        Ok(())
+        Ok(LocalBind::Bound)
     }
 
     /// Appends a run's last `events` and ends it, in one transaction, so its outcome is never
@@ -676,6 +706,7 @@ impl Store {
                 "interrupted",
                 Some(match why {
                     Interruption::Stop => "stop",
+                    Interruption::StoppedUnsent => history_failure::STOPPED_UNSENT,
                     Interruption::Replaced => "replaced",
                     Interruption::ReplacedUnsent => history_failure::REPLACED_UNSENT,
                     Interruption::ShellLost => "shell_lost",
@@ -1016,11 +1047,33 @@ fn touch(conn: &Connection, thread: i64, now: i64) -> Result<bool, StoreError> {
     )? == 1)
 }
 
-/// A turn's run, with what a hold carried into it, and its user text, in a live thread, then
-/// Kumo's note when the run it replaced was a task's.
+/// A `turns_left_out` line when the requests of a turn stored as `claim` leave out the turn just
+/// before it.
+fn note_left_out(
+    conn: &Connection,
+    thread: i64,
+    claim: Claim<'_>,
+    now: i64,
+) -> Result<(), StoreError> {
+    let tag = claim
+        .local()
+        .and_then(|local| threads::local_tag(local.tag));
+    conn.execute(
+        "INSERT INTO events (thread, run, kind, created_ms)
+         SELECT thread, NULL, 'turns_left_out', ?3 FROM runs
+         WHERE id = (SELECT max(id) FROM runs WHERE thread = ?1)
+         AND cloud = 0 AND (?2 IS NULL OR (local_tag IS NOT ?2 AND sent_on IS NULL))",
+        params![thread, tag, now],
+    )?;
+    Ok(())
+}
+
+/// A turn's run, marked with who it's for and what a hold carried into it, and its user text, in
+/// a live thread, then Kumo's note when the run it replaced was a task's.
 fn insert_turn(
     conn: &Connection,
     (thread, run, replaced): (i64, i64, Option<WorkingTask>),
+    claim: Claim<'_>,
     text: &str,
     screen: Option<HeldScreen>,
     now: i64,
@@ -1028,11 +1081,17 @@ fn insert_turn(
     if !touch(conn, thread, now)? {
         return Err(StoreError::NoThread);
     }
+    let (cloud, local_tag, sent_on) = match claim {
+        Claim::Cloud => (true, None, None),
+        Claim::SentOn(to) => (false, None, Some(threads::sent_on(to.connection, &to.slug))),
+        Claim::Local(local) => (false, threads::local_tag(local.tag), None),
+    };
+    let screen = screen.map(held::begun);
     let inserted = conn.execute(
-        "INSERT INTO runs (id, thread, state, started_ms, screen)
-         SELECT ?1, ?2, 'active', ?3, ?4
+        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag, sent_on)
+         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7
          WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0)",
-        params![run, thread, now, screen.map(held::begun)],
+        params![run, thread, now, screen, cloud, local_tag, sent_on],
     )?;
     if inserted == 0 {
         return Err(StoreError::StaleId);

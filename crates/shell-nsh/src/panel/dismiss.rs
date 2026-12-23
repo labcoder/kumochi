@@ -17,7 +17,8 @@ use crate::drawing::{DismissChoice, DismissName as Name, DismissOffer};
 use crate::platform::DISMISS_ESCAPE;
 use crate::platform::shell::NativeEvent;
 use crate::platform::typing_view::{EndShows, HeaderEnd, header_height, header_side};
-use crate::ui::button::{Kind, compact, compact_icon, compact_named};
+use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_icon, compact_named};
+use crate::ui::focus::keep_focus;
 use crate::ui::kumo::HEADER_ROOM;
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -61,7 +62,8 @@ impl Panel {
         else {
             return;
         };
-        if self.dismissal.with_untracked(Option::is_some) {
+        if !self.dismiss_available.get_untracked() || self.dismissal.with_untracked(Option::is_some)
+        {
             return;
         }
         let serial = SERIAL.fetch_add(1, Relaxed);
@@ -129,7 +131,9 @@ impl Panel {
 
     fn close_and_refocus(self: &Rc<Self>) {
         self.close_dismissal();
-        if let (Some(opening), Some(button)) = (self.opening.get(), self.dismiss_button.get()) {
+        if let Some(opening) = self.opening.get()
+            && self.dismiss_button.get().is_some()
+        {
             let panel = Rc::downgrade(self);
             self.root.run(|| {
                 drop(request_animation_frame(move |_| {
@@ -139,7 +143,7 @@ impl Panel {
                             panel.opening.get() == Some(opening)
                                 && panel.dismissal.try_get() == Some(None)
                         })
-                        .and_then(|panel| panel.focus_after_picker(button))
+                        .and_then(|panel| panel.dismissal_focus())
                     {
                         focus.focus();
                     }
@@ -148,15 +152,19 @@ impl Panel {
         }
     }
 
-    /// The picker's `button`, or the selected tab where neither of its places shows: the panel can
-    /// change size, or leave the conversation, while the picker is open.
-    fn focus_after_picker(&self, button: ElementRef) -> Option<ElementRef> {
-        match self.header.get() {
-            Some(header) if button.node().is_none() || !header.converses(self.view.tasks()) => {
-                header.selected_tab()
-            }
-            _ => Some(button),
+    /// The current opener, or the selected tab when neither place shows it.
+    fn dismissal_focus(&self) -> Option<ElementRef> {
+        let header = self.header.get();
+        if self.dismiss_available.get_untracked()
+            && header.is_none_or(|header| header.converses(self.view.tasks()))
+            && let Some(button) = self
+                .dismiss_button
+                .get()
+                .filter(|button| button.node().is_some())
+        {
+            return Some(button);
         }
+        header.and_then(Header::selected_tab)
     }
 
     fn choose_dismissal(
@@ -197,6 +205,25 @@ impl Panel {
     ) -> [View; 2] {
         let trigger = element_ref();
         self.dismiss_button.set(Some(trigger));
+        let available = self.dismiss_available;
+        let panel = Rc::downgrade(self);
+        keep_focus(
+            trigger,
+            move || available.get(),
+            move || {
+                if let Some(focus) = panel
+                    .upgrade()
+                    .filter(|panel| {
+                        panel.window_life.get() == Some(life)
+                            && header.admitted.get_untracked()
+                            && panel.dismissal.try_get() == Some(None)
+                    })
+                    .and_then(|panel| panel.dismissal_focus())
+                {
+                    focus.focus();
+                }
+            },
+        );
         let off = move || !header.admitted.get();
         let (in_row, in_header) = (Rc::clone(self), Rc::clone(self));
         let tasks = self.view.tasks();
@@ -205,8 +232,12 @@ impl Panel {
             .flex_shrink_0()
             .justify_end()
             .px(header_side)
-            .child(when(
+            .style_when(
                 move || end.shows.get() == EndShows::Words,
+                |s| s.h(px(COMPACT_ICON)),
+            )
+            .child(when(
+                move || end.shows.get() == EndShows::Words && available.get(),
                 move || {
                     let arm = Rc::clone(&in_row);
                     compact(catalog().get(Text::DismissOne), Kind::Quiet, off)
@@ -225,6 +256,7 @@ impl Panel {
         let icon = view().style_with(words).child(when(
             move || {
                 matches!(end.shows.get(), EndShows::BothIcons | EndShows::DismissIcon)
+                    && available.get()
                     && header.converses(tasks)
             },
             move || {
@@ -290,6 +322,7 @@ impl Panel {
         });
         let (choose, cancel) = (Rc::clone(self), Rc::clone(self));
         let words = catalog();
+        let choices = scroll().keep_content_mounted().flex_1().min_h(px(0.0));
         view()
             .absolute()
             .inset_0()
@@ -325,7 +358,7 @@ impl Panel {
             .child(dynamic(move || {
                 view().children(notice().map(|notice| caption(catalog().get(notice))))
             }))
-            .child(scroll().flex_1().min_h(px(0.0)).child(dynamic(move || {
+            .child(choices.child(dynamic(move || {
                 let words = catalog();
                 shown.with(|p| match p.as_ref().map(|p| &p.state) {
                     Some(State::Ready(offer)) => view().flex_col().gap_1().children(
@@ -394,6 +427,8 @@ fn listed(offer: &DismissOffer, index: usize) -> ButtonElement {
     let choice = words.with_words(label, &(index + 1).to_string());
     let name = place.map_or_else(|| choice.clone(), |place| whole(&choice, &place));
     compact(name, Kind::Quiet, || false)
+        .flex_row()
+        .justify_start()
 }
 
 #[cfg(test)]
@@ -423,22 +458,26 @@ mod tests {
         catalog,
     };
     use crate::platform::shell::TypingEvent;
+    use crate::platform::{chat_view::Conversation, shell::chat, surface_view::ViewState};
 
     thread_local! {
         static REPORTS: Cell<Option<async_channel::Receiver<NativeEvent>>> = const { Cell::new(None) };
         static AGAIN: Cell<Option<async_channel::Sender<(u64, u64)>>> = const { Cell::new(None) };
+        static DRAWINGS: Cell<Option<async_channel::Sender<bool>>> = const { Cell::new(None) };
+        static CHAT: Cell<Option<chat::Chat>> = const { Cell::new(None) };
     }
 
     const POINTER: PhysicalPoint = PhysicalPoint([350, 42]);
-    struct MountedPicker<const FOUND: bool>;
+    struct MountedPicker<const FOUND: bool, const MARKS: usize = 0>;
 
-    impl<const FOUND: bool> Component for MountedPicker<FOUND> {
+    impl<const FOUND: bool, const MARKS: usize> Component for MountedPicker<FOUND, MARKS> {
         type Props = ();
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let (send, reports) = async_channel::unbounded();
             let panel = Panel::new(send, Owner::current());
+            panel.dismiss_available.set(true);
             panel.begin(1, Instant::now());
             panel.window_life.set(Some(1));
             let header = super::super::Header::mounted(
@@ -451,7 +490,8 @@ mod tests {
             let Ok(NativeEvent::ArmDismissal { serial, .. }) = reports.try_recv() else {
                 panic!("picker armed");
             };
-            panel.dismiss_offer(serial, Some(DismissOffer::for_panel_test()));
+            let offer = DismissOffer::for_panel_test().with_panel_test_marks(MARKS);
+            panel.dismiss_offer(serial, Some(offer));
             REPORTS.set(Some(reports));
             let (again, refused) = async_channel::unbounded();
             AGAIN.set(Some(again));
@@ -466,6 +506,42 @@ mod tests {
             let [row, _] = panel.dismiss_one(1, header, end);
             panel.with_dismissal(row, || FOUND.then_some(POINTER))
         }
+    }
+
+    #[test]
+    fn tab_reaches_offscreen_drawing_dismissal_choices() {
+        use nsh_core::{Points, Size};
+
+        let choices: Vec<_> = (2..=12)
+            .map(|n| format!("Dismiss screen mark {n} (Center)"))
+            .collect();
+        let expected: Vec<_> = ["Dismiss at pointer", "Cancel", "Dismiss drawing 1 (Center)"]
+            .into_iter()
+            .chain(choices.iter().map(String::as_str))
+            .collect();
+        let window = Size::new(Points(520.0), Points(320.0));
+        let mut core = Core::new(nsh_core::ApproxTextEngine, window);
+        core.set_content_culling(true);
+        core.set_font_scale(2.25);
+        core.set_environment(Environment {
+            window,
+            font_scale: 2.25,
+            ..Environment::default()
+        });
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_tree_order_tracking(true);
+        core.mount_root(&Root::new::<MountedPicker<true, 11>>(|| ()));
+        let mut items = Vec::new();
+        for _ in 0..8 {
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+        }
+        crate::platform::app::tests::assert_mounted_tabs(
+            &core,
+            &items,
+            &expected,
+            "drawing dismissal",
+        );
     }
 
     #[test]
@@ -613,32 +689,57 @@ mod tests {
     const LONG: &str =
         "How rain comes back from the sea, over the hills and down again, twice a year";
 
-    struct TitledPicker;
+    struct TitledPicker<const MIXED: bool = false>;
 
-    impl Component for TitledPicker {
+    impl<const MIXED: bool> Component for TitledPicker<MIXED> {
         type Props = ();
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let (send, reports) = async_channel::unbounded();
             let panel = Panel::new(send, Owner::current());
+            panel.dismiss_available.set(true);
             panel.begin(1, Instant::now());
             panel.window_life.set(Some(1));
             panel.arm_dismissal(1);
             let Ok(NativeEvent::ArmDismissal { serial, .. }) = reports.try_recv() else {
                 panic!("picker armed");
             };
-            panel.dismiss_offer(serial, Some(DismissOffer::titled_for_panel_test(LONG)));
+            let second = if MIXED { "Blue square" } else { LONG };
+            panel.dismiss_offer(
+                serial,
+                Some(DismissOffer::titled_for_panel_test(LONG, second)),
+            );
             REPORTS.set(Some(reports));
             panel.with_dismissal(view(), || None)
         }
     }
 
     /// The whole docked panel, its header taking input.
-    fn whole_panel() -> impl IntoElement {
+    fn whole_panel<const HAS_DRAWING: bool>() -> impl IntoElement {
         let (send, reports) = async_channel::unbounded();
         REPORTS.set(Some(reports));
-        let panel = Panel::new(send, Owner::current());
+        let conversation = CHAT.take().map(Conversation::new);
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            None,
+            conversation.map_or_else(ViewState::new, |chat| ViewState::with_chat(chat, None)),
+        );
+        panel.dismiss_available.set(HAS_DRAWING);
+        let (drawings, changed) = async_channel::unbounded();
+        DRAWINGS.set(Some(drawings));
+        let panel_updates = Rc::clone(&panel);
+        spawn(async move {
+            while let Ok(available) = changed.recv().await {
+                panel_updates.dismiss_available.set(available);
+                if let Some(conversation) = conversation {
+                    conversation.changed();
+                }
+            }
+        });
         panel.window_life.set(Some(1));
         let field = nsh_core::element::element_ref();
         panel.field.set(Some(field));
@@ -656,14 +757,14 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            whole_panel()
+            whole_panel::<true>()
         }
     }
 
     /// The whole panel in a window of its own, as the app opens it.
-    struct PanelWindow;
+    struct PanelWindow<const HAS_DRAWING: bool>;
 
-    impl Component for PanelWindow {
+    impl<const HAS_DRAWING: bool> Component for PanelWindow<HAS_DRAWING> {
         type Props = ();
         type Event = NoEvent;
 
@@ -672,7 +773,7 @@ mod tests {
                 window()
                     .id("typing")
                     .kind(WindowKind::Panel)
-                    .content(whole_panel),
+                    .content(whole_panel::<HAS_DRAWING>),
             );
             view()
         }
@@ -691,6 +792,14 @@ mod tests {
             reason = "the layout's direction, as the platform gives it"
         )]
         fn new(extent: [u16; 2], font_scale: f32, rtl: bool) -> Self {
+            Self::mount::<true>(extent, font_scale, rtl)
+        }
+
+        #[expect(
+            clippy::fn_params_excessive_bools,
+            reason = "the layout's direction, as the platform gives it"
+        )]
+        fn mount<const HAS_DRAWING: bool>(extent: [u16; 2], font_scale: f32, rtl: bool) -> Self {
             let app = nsh_core::Size::new(px(1000.0), px(800.0));
             let mut core = Core::new(crate::platform::TextEngine::default(), app);
             core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
@@ -703,7 +812,7 @@ mod tests {
                 ..Environment::default()
             });
             core.set_tree_order_tracking(true);
-            core.mount_root(&Root::new::<PanelWindow>(|| ()));
+            core.mount_root(&Root::new::<PanelWindow<HAS_DRAWING>>(|| ()));
             let items = core.commit().expect("the window opened").items;
             let window = items
                 .iter()
@@ -812,6 +921,269 @@ mod tests {
             let frame = frame_of(&self.items, node);
             [frame.left().0, frame.right().0]
         }
+    }
+
+    #[test]
+    fn a_panel_without_drawings_has_no_dismiss_one_button() {
+        let panel = Opened::mount::<false>([520, 600], 1.0, false);
+        assert_eq!(panel.buttons(&[&catalog().get(Text::DismissOne)]), []);
+    }
+
+    fn focused(items: &[MountItem]) -> Vec<NodeId> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::Focus,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answering_chat() -> (chat::Chat, kumochi_protocol::message::RunId) {
+        use kumochi_protocol::message::{
+            DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, Phase, RunId,
+            ThreadId,
+        };
+
+        let chat = chat::Chat::default();
+        let main = ThreadId(2);
+        let run = RunId(7);
+        chat.fixture_update(|threads, runs| {
+            runs.settings(main);
+            threads.connected();
+            threads.show_for(Some(main));
+        });
+        chat.fixture_input(&chat::Input::Enter);
+        chat.fixture_update(|threads, runs| {
+            let request = threads
+                .requests()
+                .into_iter()
+                .find_map(|message| match message {
+                    DataToBrain::PageRequest {
+                        request,
+                        page:
+                            PageOf::Events {
+                                thread,
+                                before: None,
+                            },
+                    } if thread == main => Some(request),
+                    _ => None,
+                })
+                .expect("the first Chat page was requested");
+            threads.receive(
+                DataToShell::Page {
+                    request,
+                    thread: main,
+                    events: vec![PageEvent {
+                        id: EventId(1),
+                        created_ms: 0,
+                        run: Some(run),
+                        kind: PageEventKind::User,
+                        text: "What do you see?".into(),
+                        cut: false,
+                    }],
+                    next: None,
+                },
+                1,
+            );
+            runs.apply_state(run, main, Phase::Answering, None);
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run,
+                    delta: "Still".into(),
+                },
+                1,
+            );
+        });
+        (chat, run)
+    }
+
+    #[test]
+    fn the_first_and_last_drawing_leave_the_editor_and_live_answer_in_place() {
+        let (chat, run) = answering_chat();
+        CHAT.set(Some(chat.clone()));
+        let mut panel = Opened::mount::<false>([520, 600], 1.0, false);
+        let changes = DRAWINGS.take().expect("the drawing's updates");
+        let one = catalog().get(Text::DismissOne);
+        let field = panel
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if config.multiline => Some(*id),
+                _ => None,
+            })
+            .expect("the panel's editor");
+        let frame = panel.core.measure(field).expect("the editor is laid out");
+        let answer_top = |panel: &Opened, words: &str| {
+            let answer = panel
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. }
+                        if text.text.strip_suffix('\u{fffc}') == Some(words) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .expect("the newest message");
+            panel
+                .core
+                .measure(answer)
+                .expect("the answer is laid out")
+                .page
+                .y
+        };
+        let top = answer_top(&panel, "Still");
+        panel
+            .core
+            .set_states(field, nsh_core::tailwind::state::FOCUSED);
+        panel.settle();
+        for (available, expected, delta, answer) in [
+            (true, 1, " drawing", "Still drawing"),
+            (false, 0, " here.", "Still drawing here."),
+        ] {
+            chat.fixture_update(|_, runs| {
+                runs.apply_data(
+                    kumochi_protocol::message::DataToShell::AssistantText {
+                        run,
+                        delta: delta.into(),
+                    },
+                    1,
+                );
+            });
+            changes.try_send(available).expect("mounted");
+            assert_eq!(focused(&panel.settle()), Vec::<NodeId>::new());
+            assert_eq!(panel.buttons(&[&one]).len(), expected);
+            let current = panel.core.measure(field).expect("the same editor");
+            assert_eq!((current.frame, current.page), (frame.frame, frame.page));
+            assert_eq!(answer_top(&panel, answer), top);
+        }
+    }
+
+    #[test]
+    fn the_last_drawing_hands_a_focused_dismiss_button_to_the_selected_tab() {
+        let words = catalog();
+        let one = words.get(Text::DismissOne);
+        for extent in [[520, 600], [403, 184]] {
+            let mut panel = Opened::new(extent, 1.0, false);
+            let changes = DRAWINGS.take().expect("the drawing's updates");
+            let [(_, button)] = panel.buttons(&[&one]).try_into().expect("the opener");
+            panel
+                .core
+                .set_states(button, nsh_core::tailwind::state::FOCUSED);
+            panel.settle();
+            changes.try_send(false).expect("mounted");
+            let focused = focused(&panel.settle());
+            assert_eq!(panel.buttons(&[&one]), []);
+            assert_eq!(
+                focused,
+                [tab_node(&panel.items, &words.get(Text::PanelChat))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_dismiss_button_rebuilt_before_the_next_frame_keeps_keyboard_focus() {
+        let one = catalog().get(Text::DismissOne);
+        for commit_between in [false, true] {
+            let mut panel = Opened::new([520, 600], 1.0, false);
+            let changes = DRAWINGS.take().expect("the drawing's updates");
+            let [(_, old)] = panel.buttons(&[&one]).try_into().expect("the opener");
+            panel
+                .core
+                .set_states(old, nsh_core::tailwind::state::FOCUSED);
+            panel.settle();
+
+            changes.try_send(false).expect("mounted");
+            if commit_between {
+                panel.core.run_component_tasks();
+                panel
+                    .items
+                    .extend(panel.core.commit().expect("the opener went").items);
+                assert_eq!(panel.buttons(&[&one]), []);
+            }
+
+            changes.try_send(true).expect("mounted");
+            let focused = focused(&panel.settle());
+            let [(_, new)] = panel.buttons(&[&one]).try_into().expect("the new opener");
+            assert_ne!(old, new);
+            assert_eq!(focused, [new], "commit between changes: {commit_between}");
+        }
+    }
+
+    #[test]
+    fn a_picker_cannot_open_when_no_drawing_is_available() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        panel.begin(1, Instant::now());
+        panel.window_life.set(Some(1));
+
+        panel.dismiss_available.set(true);
+        panel.dismiss_available.set(false);
+        panel.arm_dismissal(1);
+        assert!(reports.is_empty(), "a stale press must not ask the pump");
+        assert!(panel.dismissal.with_untracked(Option::is_none));
+
+        panel.dismiss_available.set(true);
+        panel.arm_dismissal(1);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::ArmDismissal { opening: 1, serial })
+                if panel.dismissal.with_untracked(|picker| picker.as_ref().map(|p| p.serial))
+                    == Some(serial)
+        ));
+        panel.close_dismissal();
+    }
+
+    #[test]
+    fn open_as_window_takes_the_only_icon_place_when_the_last_drawing_goes() {
+        let [one, host] = [Text::DismissOne, Text::OpenAsWindow].map(|text| catalog().get(text));
+        let mut panel = Opened::new([520, 184], 1.0, false);
+        let changes = DRAWINGS.take().expect("the drawing's updates");
+        let names = [one.as_str(), host.as_str()];
+        let (_, dismiss) = (260..=520)
+            .find_map(|width| {
+                panel.resize([width, 184]);
+                let [(name, id)] = panel.buttons(&names).try_into().ok()?;
+                (name == one).then_some((width, id))
+            })
+            .expect("one icon fits");
+        let place = panel.sides(dismiss);
+        changes.try_send(false).expect("mounted");
+        assert_eq!(focused(&panel.settle()), Vec::<NodeId>::new());
+        let [(name, window)] = panel
+            .buttons(&names)
+            .try_into()
+            .expect("one icon still fits");
+        assert_eq!(name, host);
+        assert_eq!(panel.sides(window), place);
+    }
+
+    #[test]
+    fn the_last_drawing_leaves_the_picker_open_until_cancel() {
+        let words = catalog();
+        let one = words.get(Text::DismissOne);
+        let mut panel = Opened::new([520, 600], 1.0, false);
+        let changes = DRAWINGS.take().expect("the drawing's updates");
+        let _reports = REPORTS.take().expect("mounted panel reports");
+        let [(_, opener)] = panel.buttons(&[&one]).try_into().expect("the opener");
+        panel.press(opener);
+        panel.settle();
+        let cancel = button(&panel.items, &words.get(Text::DismissCancel));
+        changes.try_send(false).expect("mounted");
+        assert_eq!(focused(&panel.settle()), Vec::<NodeId>::new());
+        panel.press(cancel);
+        assert_eq!(
+            focused(&panel.settle()),
+            [tab_node(&panel.items, &words.get(Text::PanelChat))]
+        );
     }
 
     /// The app's own window stays as it is while the panel's is swept. Mutations: read the app's
@@ -1046,6 +1418,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn long_and_short_picker_names_share_a_start_and_the_places_share_an_end() {
+        for rtl in [false, true] {
+            let items = super::super::tests::mount_scaled::<TitledPicker<true>>(1.0, rtl).1;
+            let frame = |words: &str| {
+                let id = items
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Text { id, text, .. } if text.text.contains(words) => Some(*id),
+                        _ => None,
+                    })
+                    .expect("the row text");
+                frame_of(&items, id)
+            };
+            let start = |words| {
+                let at = frame(words);
+                if rtl { at.right() } else { at.left() }
+            };
+            let end = |words| {
+                let at = frame(words);
+                if rtl { at.left() } else { at.right() }
+            };
+            assert_eq!(start(LONG), start("Blue square"), "rtl={rtl}");
+            assert_eq!(start(LONG), start("Dismiss drawing 3"), "rtl={rtl}");
+            assert_eq!(
+                end("(Bottom center, 1)"),
+                end("(Bottom center, 2)"),
+                "rtl={rtl}"
+            );
+        }
+    }
+
     fn press_pointer<const FOUND: bool>() {
         use super::super::tests::mount;
 
@@ -1094,6 +1498,7 @@ mod tests {
         let _entered = runtime.enter();
         let (send, reports) = async_channel::unbounded();
         let panel = Panel::new(send, Owner::detached());
+        panel.dismiss_available.set(true);
         let now = Instant::now();
 
         let arm = |opening| {

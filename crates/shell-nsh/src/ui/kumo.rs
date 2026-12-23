@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
-use kumochi_shell_core::presence::geometry::peek::RoundedRect;
+use kumochi_shell_core::presence::geometry::peek::{KUMO_UNITS as BODY, RoundedRect};
 use kumochi_shell_core::presence::kumo::{
-    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake, voice_level,
+    Body, DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake,
+    voice_level,
 };
 use kumochi_shell_core::voice::level::VoiceLevel;
 
@@ -19,6 +20,7 @@ use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::motion::{KumoTravel, between};
 use crate::ui::theme::{Backdrop, Look, Size};
 
+mod away;
 #[cfg(all(test, windows))]
 mod mounted_tests;
 #[cfg(test)]
@@ -28,10 +30,6 @@ pub(crate) mod view;
 /// Whether a Ready Kumo blinks at rest in the panel's header, where it's ambient. Off for now;
 /// the peek still blinks.
 const HEADER_BLINKS: bool = false;
-
-/// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over
-/// this is the points in one unit.
-const BODY: f32 = 1.82;
 
 /// The drawn body's width over the presenter's cloud's, 1.82 to about 1.6: an offset in the
 /// presenter's units times this is the same offset in the drawing's.
@@ -168,6 +166,70 @@ impl Place {
         let [near, mid, far] = self.puffs;
         [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
     }
+
+    /// The same picture with the body at `body` instead of on its perch: the box moves with it at
+    /// its own size, its shadow and light leave the perch, and the trail fades.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a place on the overlay fits layout points"
+    )]
+    fn lifted(self, body: Body, geometry: DockGeometry) -> Self {
+        if !self.drawn() {
+            return self;
+        }
+        let [left, top, width, height] = self.frame;
+        let [x, y, unit, perch] = self.k;
+        let scale = f64::from(geometry.scale);
+        let home = [left + x, top + y];
+        let [across, down] = [0, 1].map(|i| {
+            let at = (body.floor[i] - f64::from(geometry.envelope[i])) / scale;
+            at as f32 - home[i]
+        });
+        let away = across.hypot(down);
+        let held = (body.width / scale) as f32 / BODY;
+        let trail = (1.0 - away / TRAIL_FADE).max(0.0);
+        Self {
+            frame: [left + across, top + down, width, height],
+            k: [x, y, held, (perch * unit - away) / held],
+            puffs: self
+                .puffs
+                .map(|[x, y, unit, alpha]| [x - across, y - down, unit, alpha * trail]),
+            ..self
+        }
+    }
+
+    /// The same picture with his body out of sight, for where he isn't drawn: the trail stays.
+    fn vacated(self) -> Self {
+        let [_, y, unit, perch] = self.k;
+        Self {
+            k: [-1e5, y, unit, perch],
+            ..self
+        }
+    }
+}
+
+/// How far, in points, Kumo leaves his perch before the trail is gone.
+const TRAIL_FADE: f32 = 24.0;
+
+/// Kumo as he rests on the open peek, which is what a press can take; none where the peek isn't
+/// open or has no room for him.
+pub(crate) fn pull_body(geometry: DockGeometry) -> Option<Body> {
+    if !geometry.peek_open() {
+        return None;
+    }
+    let open = (1.0, 0.0);
+    let place = DockPlacement::new(geometry, None, false)?.at(KumoTravel {
+        glass: open,
+        body: open,
+    });
+    let scale = f64::from(geometry.scale);
+    place.drawn().then(|| Body {
+        floor: [0, 1].map(|i| {
+            f64::from(geometry.envelope[i]) + f64::from(place.frame[i] + place.k[i]) * scale
+        }),
+        width: f64::from(place.k[2] * BODY) * scale,
+    })
 }
 
 /// The fixed shader box and perches for one dock placement. The body and puffs move inside it,

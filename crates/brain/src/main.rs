@@ -40,6 +40,7 @@ enum Route {
     Voice,
     Seal,
     Svg,
+    ForgetContainers,
     Diagnostic(DevCheck),
 }
 
@@ -106,6 +107,13 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == constants::SVG_WORKER_ARG => {
             if args.next().is_none() {
                 Route::Svg
+            } else {
+                Route::BadArguments
+            }
+        }
+        Some(arg) if arg == constants::FORGET_CONTAINERS_ARG => {
+            if args.next().is_none() {
+                Route::ForgetContainers
             } else {
                 Route::BadArguments
             }
@@ -200,8 +208,10 @@ fn gated(args: &[OsString]) -> Option<Gated> {
     }
 }
 
-/// Runs a contained worker, whose exit is all it says of an error.
+/// Runs a contained worker, whose exit is all it says of an error, once it has asked Windows not to
+/// report its crash.
 fn serve_contained(serve: fn() -> io::Result<()>) -> ExitCode {
+    kumochi_brain::platform::quiet_failures();
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
@@ -268,6 +278,10 @@ fn main() -> ExitCode {
         }
         Route::Seal => serve_contained(kumochi_brain::seal_worker::serve),
         Route::Svg => serve_contained(kumochi_brain::svg_worker::serve),
+        Route::ForgetContainers => match kumochi_brain::forget_containers() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }
 }

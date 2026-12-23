@@ -44,6 +44,63 @@ fn painted_chip(item: &FrameItem) -> Rect {
         .expect("chip")
 }
 
+#[test]
+fn an_entering_arrow_paints_behind_the_group_title_without_moving_its_ports() {
+    let mut scene = new_scene("title_plate");
+    let empty = LayoutState::new(&scene);
+    let chart = prepared(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &empty,
+        json!({"id":"chart","put":[
+            {"diagram":{"id":"outer","dir":"down","box":[0,0,360,480]}},
+            {"diagram":{"id":"group","in":"outer","title":"While Kumo answers"}},
+            {"node":{"id":"before","in":"outer","label":"Write"}},
+            {"node":{"id":"after","in":"group","label":"Draw"}},
+            {"edge":{"id":"enters","in":"outer","from":"before","to":"after"}}
+        ]}),
+    );
+    let picture = frame(&chart.after);
+    let group = item(&chart.after, &picture, "group");
+    let edge = item(&chart.after, &picture, "enters");
+    let title = ink(group, "While Kumo answers");
+    let before = chart
+        .after
+        .bounds(&id("before"))
+        .expect("bounds")
+        .expect("node");
+    let after = chart
+        .after
+        .bounds(&id("after"))
+        .expect("bounds")
+        .expect("node");
+    let (points, _) = arrow(edge);
+    let start = edge.transform.point(points[0]);
+    let end = edge.transform.point(*points.last().expect("port"));
+    assert_eq!(start, Vec2::new(before.center().x, before.max().y));
+    assert_eq!(end, Vec2::new(after.center().x, after.origin.y));
+    assert_eq!(start.x, title.center().x);
+    assert_eq!(end.x, title.center().x);
+    assert!(start.y < title.origin.y && end.y > title.max().y);
+
+    let parts: Vec<_> = picture.paint_items().collect();
+    let line = parts
+        .iter()
+        .position(|(part, _, _)| part.handle == edge.handle)
+        .expect("edge paint");
+    let outline = parts
+        .iter()
+        .position(|(part, _, _)| part.handle == group.handle)
+        .expect("group frame");
+    let label = parts.iter().position(|(part, _, primitives)| {
+        part.handle == group.handle && matches!(primitives, [Prim::Rect { fill: Some(fill), border: None, .. }, Prim::Text { .. }] if *fill == kumochi_scene::theme::Theme::default().surface.into())
+    }).expect("group title and its surface plate share a late paint part");
+    assert!(outline < line && line < label);
+    let chip = painted_chip(group);
+    assert_eq!(chip.origin, title.origin - Vec2::new(4.0, 2.0));
+    assert_eq!(chip.size, title.size + Vec2::new(8.0, 4.0));
+}
+
 fn ink(item: &FrameItem, label: &str) -> Rect {
     let (origin, size) = item
         .primitives
@@ -818,6 +875,153 @@ fn three_parallel_links_alternate_lanes_in_both_flow_directions() {
             };
             assert_eq!(points[8], Vec2::new(x, y));
         }
+    }
+}
+
+#[test]
+fn parallel_arrows_keep_their_lanes_without_labels() {
+    for label in [None, Some("x")] {
+        let mut scene = new_scene("parallel_arrows");
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let first = prepared(
+            &mut scene,
+            &mut budget,
+            &before,
+            json!({"id":"arrows","put":[
+                {"diagram":{"id":"g","dir":"right","box":[0,0,360,300]}},
+                {"node":{"id":"a","in":"g","label":"A"}},
+                {"node":{"id":"b","in":"g","label":"B"}},
+                {"edge":{"id":"e1","in":"g","from":"a","to":"b"}},
+                {"edge":{"id":"e2","in":"g","from":"a","to":"b","label":label}},
+                {"edge":{"id":"e3","in":"g","from":"b","to":"a"}}
+            ]}),
+        );
+        let midpoints = |layout: &LayoutState, names: &[&str]| {
+            let painted = frame(layout);
+            let mut centers = Vec::<f32>::new();
+            for &name in names {
+                let edge = item(layout, &painted, name);
+                let (points, _) = arrow(edge);
+                let (start, end) = if name == "e3" {
+                    (216.0, 144.0)
+                } else {
+                    (144.0, 216.0)
+                };
+                assert_eq!(points[0], Vec2::new(start, 36.0));
+                assert_eq!(points[16], Vec2::new(end, 36.0));
+                let y = points[8].y;
+                if label.is_some() && name == "e2" {
+                    assert_eq!(painted_chip(edge).center(), edge.transform.point(points[8]));
+                }
+                for other in &centers {
+                    assert!(
+                        (y - other).abs() >= 6.0,
+                        "distinct stroke midpoints: {y}, {other}"
+                    );
+                }
+                centers.push(y);
+            }
+        };
+        midpoints(&first.after, &["e1", "e2", "e3"]);
+        let revealed = ["g", "a", "b", "e1", "e2"]
+            .map(|name| first.after.handle(&id(name)).expect("revealed item"));
+        scene
+            .stop(
+                &StopCut {
+                    activated: 1,
+                    revealed: Bounded::new(revealed.to_vec()).expect("bounded cut"),
+                },
+                &mut budget,
+            )
+            .expect("cut");
+        let cut = first.after.cut(&scene).expect("kept layout");
+        let next = prepared(
+            &mut scene,
+            &mut budget,
+            &cut,
+            json!({"id":"caption","put":[{"text":{"id":"t","text":"Done","at":[0,0]}}]}),
+        );
+        midpoints(&next.after, &["e1", "e2"]);
+    }
+}
+
+#[test]
+fn adding_a_plain_return_leaves_the_existing_arrow_in_its_lane() {
+    for return_id in ["upper", "lower"] {
+        let mut scene = new_scene("late_return");
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let first = prepared(
+            &mut scene,
+            &mut budget,
+            &before,
+            json!({"id":"first","put":[
+                {"diagram":{"id":"g","dir":"right","box":[0,0,360,300]}},
+                {"node":{"id":"a","in":"g","label":"A"}},
+                {"node":{"id":"b","in":"g","label":"B"}},
+                {"edge":{"id":"out","in":"g","from":"a","to":"b"}}
+            ]}),
+        );
+        let next = prepared(
+            &mut scene,
+            &mut budget,
+            &first.after,
+            json!({"id":"second","put":[
+                {"edge":{"id":return_id,"in":"g","from":"b","to":"a"}}
+            ]}),
+        );
+        let before = frame(&first.after);
+        let after = frame(&next.after);
+        let old = item(&first.after, &before, "out");
+        let out = item(&next.after, &after, "out");
+        let back = item(&next.after, &after, return_id);
+        let (a, _) = arrow(out);
+        let (b, _) = arrow(back);
+        assert_eq!(
+            out.primitives, old.primitives,
+            "earlier arrow stays put for {return_id}"
+        );
+        assert_eq!(a.first(), b.last());
+        assert_eq!(a.last(), b.first());
+        assert!((a[8].y - b[8].y).abs() >= 6.0);
+    }
+}
+
+#[test]
+fn unlabelled_skips_can_use_the_opposite_side_within_the_rank_gap() {
+    let mut scene = new_scene("opposite_skip");
+    let before = LayoutState::new(&scene);
+    let first = prepared(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"skips","put":[
+            {"diagram":{"id":"g","dir":"down"}},
+            {"node":{"id":"start","in":"g","label":"Check"}},
+            {"node":{"id":"a","in":"g","label":"Database"}},
+            {"node":{"id":"middle","in":"g","label":"Cache lookup"}},
+            {"node":{"id":"b","in":"g","label":"Review the plan"}},
+            {"edge":{"id":"e0","from":"start","to":"a","in":"g"}},
+            {"edge":{"id":"e1","from":"a","to":"middle","in":"g"}},
+            {"edge":{"id":"e2","from":"middle","to":"b","in":"g"}},
+            {"edge":{"id":"e3","from":"a","to":"b","in":"g"}},
+            {"edge":{"id":"e4","from":"b","to":"a","in":"g"}}
+        ]}),
+    );
+    let painted = frame(&first.after);
+    let (out, _) = arrow(item(&first.after, &painted, "e3"));
+    let (back, _) = arrow(item(&first.after, &painted, "e4"));
+    assert_eq!(out.first(), back.last());
+    assert_eq!(out.last(), back.first());
+    let center = out[0].x;
+    assert!((out[8].x - center) * (back[8].x - center) < 0.0);
+    for points in [out, back] {
+        let bow = (points[8].x - center).abs();
+        assert!(
+            (60.0..=72.0).contains(&bow),
+            "clear within one rank gap: {bow}"
+        );
     }
 }
 

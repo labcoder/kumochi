@@ -22,6 +22,7 @@ use nsh_core::geometry::{auto, relative};
 use nsh_core::{EventKind, EventPayload, PointerEvents};
 
 use super::control::focus_ring;
+use super::setting::large_text;
 use super::text::{caption, tooltip};
 
 /// A button that never submits anything but its own press.
@@ -51,13 +52,16 @@ pub(crate) fn action_with_focus(
         .__listen(EventKind::Blur, report(false))
 }
 
-/// A default-size button of `kind` reading `label`.
+/// A default-size button of `kind` reading `label`, which grows to hold it at larger text.
 pub(crate) fn action_button(
     label: impl IntoReactive<SharedString>,
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    sized(label, kind, Size::Default.metrics(), disabled)
+    growing(
+        sized(label, kind, Size::Default.metrics(), disabled),
+        Size::Default,
+    )
 }
 
 /// A compact button, for headers, rows and the message box.
@@ -83,6 +87,7 @@ pub(crate) fn compact_named(
     frame(kind, Size::Compact.metrics(), || false)
         .accessibility_label(said)
         .flex_row()
+        .justify_between()
         .gap_1()
         .child(
             button_label(name, kind, || false)
@@ -93,6 +98,13 @@ pub(crate) fn compact_named(
         .children(detail.map(|detail| button_label(detail, kind, || false).flex_shrink(0.0)))
 }
 
+/// Lets a button of `size` grow around its label at larger text, and wrap the label where the
+/// button would be wider than its place.
+pub(crate) fn growing(button: ButtonElement, size: Size) -> ButtonElement {
+    button.style_when(large_text, move |style| wrap_label(style, size))
+}
+
+/// The style of a button that grows around its label.
 pub(crate) fn wrap_label(style: StyleRefinement, size: Size) -> StyleRefinement {
     style
         .h(auto())

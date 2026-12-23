@@ -11,12 +11,14 @@ use crate::presence::typing::Admission;
 mod claims;
 #[cfg(test)]
 mod order_tests;
+mod reader;
 mod slot;
 mod spoken;
 #[cfg(test)]
 mod tests;
 
-use slot::{Claim, Slot};
+pub use reader::{Audience, Reader, Reminder};
+use slot::{Claim, Draft, Slot};
 pub use slot::{End, Why};
 use spoken::Hold;
 pub use spoken::{Enqueued, Follow, HoldRefused, Retirement};
@@ -105,7 +107,7 @@ pub enum Keep {
 }
 
 /// The facts a press reads but custody doesn't own, taken fresh at each decision.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Facts<'a> {
     pub pair: Option<u64>,
     pub admission: Admission,
@@ -114,6 +116,7 @@ pub struct Facts<'a> {
     pub turn: u32,
     pub working: Option<WorkingTask>,
     pub needs_you: &'a [ThreadId],
+    pub to: Reader,
 }
 
 #[must_use]
@@ -123,6 +126,9 @@ pub enum Pressed {
     Asked(Offer),
     Waiting,
     Kept(Keep),
+    /// The words were for the model on this computer, and this press would send them to a cloud
+    /// one: they stay, and the box says so. A press made under that line sends them.
+    Reminded(Reminder),
     /// The event came from an editor or generation that no longer holds the words.
     Stale,
 }
@@ -235,6 +241,8 @@ pub struct Sent {
 pub enum Answer {
     Applied(Source),
     Declined(Source),
+    /// The editor still writes this draft, but cannot splice in the late words.
+    Conflict(Source),
 }
 
 #[must_use]
@@ -414,6 +422,12 @@ impl Custody {
         self.slot(slot)?.held()
     }
 
+    /// Whether `slot`'s draft is a lost brain's spoken words, unsent and untouched as far as custody
+    /// has heard: a field reports its edits only as it presses, answers or leaves.
+    pub fn given_back(&self, slot: SlotKey) -> bool {
+        self.slot(slot).is_some_and(Slot::given_back)
+    }
+
     /// Whether `slot` holds nothing at all: no editor, draft, item, permit or sent turn.
     pub fn idle(&self, slot: SlotKey) -> bool {
         self.slot(slot).is_none_or(Slot::idle) && !self.claims.iter().any(|c| c.slot == slot)
@@ -571,7 +585,8 @@ impl Custody {
     /// a write that puts back what it replaced.
     #[must_use]
     pub fn answered(&mut self, id: WriteId, answer: Answer) -> Option<Write> {
-        let (Answer::Applied(source) | Answer::Declined(source)) = answer;
+        let (Answer::Applied(source) | Answer::Declined(source) | Answer::Conflict(source)) =
+            answer;
         let key = self
             .editors
             .iter()
@@ -600,6 +615,17 @@ impl Custody {
     }
 
     pub fn press(&mut self, source: Source, kind: Kind, facts: &Facts<'_>) -> Pressed {
+        self.press_under(source, None, kind, facts)
+    }
+
+    /// A press made while the box showed `line`.
+    pub fn press_under(
+        &mut self,
+        source: Source,
+        line: Option<Reminder>,
+        kind: Kind,
+        facts: &Facts<'_>,
+    ) -> Pressed {
         let mounted = self
             .editors
             .iter()
@@ -608,6 +634,11 @@ impl Custody {
         match mounted {
             Some(mounted) if self.addressed(mounted, facts) && self.live(source).is_some() => {
                 self.pending = None;
+                if let (Some(line), Reader::Cloud(to)) = (line, &facts.to)
+                    && let Some((slot, mint)) = self.minting(mounted.slot)
+                {
+                    slot.remind(to, Some(line), || mint.next());
+                }
                 self.decide(mounted.slot, Some(source), kind, facts, None)
             }
             _ => Pressed::Stale,
@@ -786,7 +817,13 @@ impl Custody {
             if source.is_some_and(|at| slot.holds_sent(at)) {
                 return Pressed::Kept(Keep::Sent);
             }
+            if let Some(pressed) = self.held_for_local(key, &facts.to) {
+                return pressed;
+            }
         }
+        let Some(slot) = self.slot(key) else {
+            return Pressed::Stale;
+        };
         if slot.reserved().is_some() || self.claims.iter().any(|c| c.slot == key && c.run.is_none())
         {
             return Pressed::Kept(Keep::Busy);
@@ -817,11 +854,13 @@ impl Custody {
             (Admission::Ignore, _) => Pressed::Kept(Keep::Offline),
             (Admission::Refused(_), _) => Pressed::Kept(Keep::Busy),
             (Admission::Wait, _) => {
+                self.pressed_for(key, kind, &facts.to);
                 self.pending = Some(intent);
                 Pressed::Waiting
             }
             (Admission::Proceed, Some(working)) if confirmed != Some(working) => {
                 intent.asking = Some((facts.turn, working));
+                self.pressed_for(key, kind, &facts.to);
                 self.pending = Some(intent);
                 Pressed::Asked(Offer {
                     id: intent.id,
@@ -829,8 +868,9 @@ impl Custody {
                 })
             }
             (Admission::Proceed, _) => {
+                self.pressed_for(key, kind, &facts.to);
                 if let Some(slot) = self.slot_mut(key) {
-                    slot.reserve(intent.id, pair, source, kind, field);
+                    slot.reserve(intent.id, pair, source, kind, field, &facts.to);
                 }
                 Pressed::Send(Permit {
                     id: intent.id,
@@ -861,6 +901,7 @@ impl Custody {
             return Sent::default();
         };
         let key = slot.key;
+        let local = slot.sends_local();
         let (clear, spent) = slot.spend(|| mint.write());
         let disposed = self
             .claims
@@ -876,7 +917,7 @@ impl Custody {
             kind: permit.kind,
             field: permit.field,
             run: None,
-            words,
+            sent: Draft { words, local },
         });
         Sent { clear, disposed }
     }

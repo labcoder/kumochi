@@ -9,7 +9,7 @@ use nsh_core::{
     Size as Bounds,
 };
 
-use super::super::{RowKey, names};
+use super::super::{Named, RowKey, names};
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::chat_view::Conversation;
@@ -146,9 +146,7 @@ impl Component for RowView {
         let name = names(
             &strings,
             "Kumo".into(),
-            Some(live),
-            None,
-            None,
+            Some(Named::Writing(live)),
             focus,
             current,
         );
@@ -254,6 +252,88 @@ fn words(batch: &MountBatch) -> impl Iterator<Item = (NodeId, &str)> {
         MountItem::Text { id, text, .. } => Some((*id, text.text.as_str())),
         _ => None,
     })
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn paragraph_lines(arm: Arm, markdown: &str, width: f32) -> Vec<String> {
+    use nsh_core::TextEngine as _;
+    let mut mounted = Mounted::new(arm);
+    mounted.core.set_font_scale(1.5);
+    mounted
+        .core
+        .set_viewport(Bounds::new(Points(width), Points(600.)));
+    let batch = mounted.frame(&format!("{markdown}\n\nNext."));
+    let (text, layout) = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { text, layout, .. } if text.text.contains("vapour") => {
+                Some((text, layout))
+            }
+            _ => None,
+        })
+        .expect("mounted first paragraph");
+    assert!(!text.text.contains('`'));
+    TextEngine::default()
+        .lines(layout)
+        .into_iter()
+        .map(|l| text.text_without_attachments(l.start..l.end))
+        .collect()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn punctuation_stays_with_the_last_letter_of_a_styled_word() {
+    for arm in [Arm::Live, Arm::Whole] {
+        for word in ["vapour", "**vapour**", "`vapour`"] {
+            for mark in ['.', ',', ')', ']'] {
+                let expected = format!("vapour{mark}");
+                let mut wrapped_at_space = false;
+                let paragraph = format!(
+                    "Water **warms** in the sea and rises as {word}{mark} It cools as it climbs."
+                );
+                for width in [178., 180., 407., 412., 418., 460., 480., 486., 492.] {
+                    let line = paragraph_lines(arm, &paragraph, width)
+                        .into_iter()
+                        .find(|line| line.contains("vapour"))
+                        .expect("the word fits on one line");
+                    assert!(line.contains(&expected), "{word}{mark} at {width}: {line}");
+                    wrapped_at_space |= line.starts_with(&expected);
+                }
+                assert!(
+                    wrapped_at_space,
+                    "a space still allows a break before {word}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn inline_padding_keeps_the_words_natural_breaks() {
+    for arm in [Arm::Live, Arm::Whole] {
+        for (left, right) in [
+            ("src/", "`vapour`"),
+            ("non-", "`vapour`"),
+            ("使用", "`vapour`"),
+            ("`vapour`", "函数"),
+            ("`vapour`、", "`water`"),
+        ] {
+            let paragraph = format!("Read **about** the {left}{right} example.");
+            let ending = left.replace('`', "");
+            let start = right.replace('`', "");
+            let wraps = |source: &str| {
+                (210_u16..=420).step_by(10).any(|width| {
+                    paragraph_lines(arm, source, f32::from(width))
+                        .windows(2)
+                        .any(|pair| pair[0].ends_with(&ending) && pair[1].starts_with(&start))
+                })
+            };
+            assert!(wraps(&paragraph.replace('`', "")), "plain {left}|{right}");
+            assert!(wraps(&paragraph), "padded {left}|{right}");
+        }
+    }
 }
 
 #[test]
@@ -399,20 +479,217 @@ fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
     let mut m = Mounted::new(Arm::Live);
     let first = m.frame("Start\n\n- café");
     let (id, _) = words(&first).find(|(_, s)| *s == "• café\u{fffc}").unwrap();
-    for (delta, expected) in [
-        ("\n-", "• café\n"),
-        (" two\n- 三", "• café\n• two\n• 三"),
-        ("\n**strong**", "• café\n• two\n• 三\n**strong**"),
-    ] {
-        let next = m.frame(delta);
-        assert_eq!(
-            words(&next).collect::<Vec<_>>(),
-            [(id, format!("{expected}\u{fffc}").as_str())]
-        );
-    }
+    let pending = m.frame("\n-");
+    assert_eq!(
+        words(&pending).collect::<Vec<_>>(),
+        [(id, "• café\n\u{fffc}")]
+    );
+    let changed = m.frame("x");
+    assert_eq!(
+        words(&changed).collect::<Vec<_>>(),
+        [(id, "• café\n-x\u{fffc}")]
+    );
+    let pending = m.frame("\n-");
+    assert_eq!(
+        words(&pending).collect::<Vec<_>>(),
+        [(id, "• café\n-x\n\u{fffc}")]
+    );
+    let second = m.frame(" two");
+    let (closed, _) = words(&second)
+        .find(|(_, s)| s.contains("café") && s.contains("-x"))
+        .unwrap();
+    let (two, _) = words(&second).find(|(_, s)| *s == "• two\u{fffc}").unwrap();
+    assert_ne!(closed, two);
+    m.select("two");
+    let held = m.frame("\n- 三");
+    assert_eq!(
+        words(&held).collect::<Vec<_>>(),
+        [(two, "• two\n• 三\u{fffc}")]
+    );
+    m.select("");
+    let released = m.core.commit().expect("released");
+    let (closed, _) = words(&released).find(|(_, s)| *s == "two").unwrap();
+    let (three, _) = words(&released)
+        .find(|(_, s)| *s == "• 三\u{fffc}")
+        .unwrap();
+    assert_ne!(closed, three);
+    let next = m.frame("\n**strong**");
+    assert_eq!(
+        words(&next).collect::<Vec<_>>(),
+        [(three, "• 三\n**strong**\u{fffc}")]
+    );
     let next = m.frame("\n\nNext");
     assert!(words(&next).any(|(_, s)| s.contains("strong") && !s.contains("**")));
     assert!(words(&next).any(|(_, s)| s == "Next\u{fffc}"));
+}
+
+#[test]
+fn a_loose_step_formats_only_after_its_sibling_starts() {
+    for indent in ["", "  "] {
+        let mut m = Mounted::new(Arm::Live);
+        let first = format!(
+            "{indent}9. **First**\n\n{indent}   - nested **child**\n\n{indent}   More **words**.\n\n{indent}   ```sh\n{indent}   cargo check\n\n{indent}   cargo test\n{indent}   ```"
+        );
+        let open = m.frame(&first);
+        assert!(words(&open).any(|(_, s)| s.contains("**First**") && s.ends_with('\u{fffc}')));
+        let pending = m.frame(&format!("\n\n{indent}1."));
+        assert!(!words(&pending).any(|(_, s)| s == "First"));
+        let next = m.frame(" **Second**");
+        let drawn = words(&next).map(|(_, s)| s).collect::<Vec<_>>();
+        for expected in ["9.", "First", "nested child", "More words."] {
+            assert!(drawn.contains(&expected), "{drawn:?}");
+        }
+        assert!(
+            drawn
+                .iter()
+                .any(|s| s.contains("cargo check\n\ncargo test"))
+        );
+        assert!(drawn.contains(&"10. **Second**\u{fffc}"));
+        let end = m.frame("\n\nFollowing");
+        assert!(words(&end).any(|(_, s)| s == "10."));
+        assert!(words(&end).any(|(_, s)| s == "Second"));
+        assert!(!words(&end).any(|(_, s)| s == "First"));
+    }
+}
+
+#[test]
+fn a_loose_list_keeps_its_count_across_batches_and_a_selection() {
+    let mut m = Mounted::new(Arm::Live);
+    m.frame("3. **First**");
+    m.select("First");
+    let held = m.frame("\n\n1. **Second**\n\n1. **Third**");
+    assert!(words(&held).any(|(_, s)| s.contains("**First**") && s.contains("**Third**")));
+    m.select("");
+    let released = m.core.commit().expect("released");
+    let drawn = words(&released).map(|(_, s)| s).collect::<Vec<_>>();
+    for expected in ["3.", "First", "4.", "Second", "5. **Third**\u{fffc}"] {
+        assert!(drawn.contains(&expected), "{drawn:?}");
+    }
+    let last = m.frame("\n\n1. Fourth\n\n1. Fifth\n\nFollowing");
+    let drawn = words(&last).map(|(_, s)| s).collect::<Vec<_>>();
+    for expected in [
+        "5.",
+        "Third",
+        "6.",
+        "Fourth",
+        "7.",
+        "Fifth",
+        "Following\u{fffc}",
+    ] {
+        assert!(drawn.contains(&expected), "{drawn:?}");
+    }
+}
+
+#[test]
+fn live_list_items_take_the_finished_vertical_space() {
+    for (first, rest) in [
+        ("- First\n- Second", "\n- Third"),
+        ("- First", "\n\n- Second\n\n- Third"),
+    ] {
+        let mut m = Mounted::new(Arm::Live);
+        m.frame(first);
+        let open = m.frame(rest);
+        assert!(words(&open).any(|(_, s)| s.ends_with("Third\u{fffc}")));
+        let list = m.core.measure(m.selection.unwrap()).unwrap();
+        let mut whole = Mounted::new(Arm::Whole);
+        let settled = whole.frame(&format!("{first}{rest}"));
+        let id = words(&settled).find(|(_, s)| *s == "Third").unwrap().0;
+        let done = whole.core.measure(id).unwrap();
+        assert_eq!(list.frame.size.height, done.page.y + done.frame.size.height);
+    }
+}
+
+#[test]
+fn loose_steps_keep_the_space_above_their_nested_lists() {
+    check_list_height(&[
+        "1. First\n   - child one\n   - child two",
+        "\n\n2. Second\n   - x",
+        "\n\n3. End",
+    ]);
+}
+
+#[test]
+fn only_a_blank_between_outer_blocks_spaces_later_steps_apart() {
+    for first in [
+        "- one\n  ```sh\n  a\n\n  b\n  ```",
+        "- one\n  - x\n\n  - y",
+        "- one\n\n  more",
+    ] {
+        check_list_height(&[first, "\n- two\n  - x", "\n- End"]);
+    }
+}
+
+#[test]
+fn wrapping_an_item_does_not_add_another_item_gap() {
+    for separator in ["\n", "\n\n"] {
+        for repeats in [11, 17] {
+            let words = "a word ".repeat(repeats);
+            let item = format!("- {words}end");
+            let next = format!("{separator}{item}");
+            check_list_height(&[
+                &item,
+                &next,
+                &next,
+                &next,
+                &format!("{separator}- {words}End"),
+            ]);
+        }
+    }
+}
+
+fn check_list_height(parts: &[&str]) {
+    let bottom = |m: &Mounted, batch: &MountBatch| {
+        let id = words(batch).find(|(_, s)| s.ends_with("End")).unwrap().0;
+        let end = m.core.measure(id).unwrap();
+        end.page.y + end.frame.size.height
+    };
+    let mut m = Mounted::new(Arm::Live);
+    for part in parts {
+        m.frame(part);
+    }
+    let open = m
+        .core
+        .measure(m.selection.unwrap())
+        .unwrap()
+        .frame
+        .size
+        .height;
+    let closed = m.frame("\n\nNext");
+    let mut whole = Mounted::new(Arm::Whole);
+    let settled = whole.frame(&parts.concat());
+    let expected = bottom(&whole, &settled);
+    assert_eq!(open, expected, "{parts:?}");
+    assert_eq!(bottom(&m, &closed), expected, "{parts:?}");
+}
+
+#[test]
+fn changing_the_marker_indent_does_not_restart_the_count() {
+    let mut m = Mounted::new(Arm::Live);
+    m.frame("1. First");
+    m.frame("\n\n  2. Second");
+    let next = m.frame("\n\n3. Third");
+    assert!(words(&next).any(|(_, s)| s == "3. Third\u{fffc}"));
+}
+
+#[test]
+fn copy_has_its_own_space_above_a_long_first_line() {
+    for scale in [1.0, 1.6] {
+        let mut m = Mounted::new(Arm::Whole);
+        m.core
+            .set_viewport(Bounds::new(Points(320.0), Points(480.0)));
+        m.core.set_font_scale(scale);
+        let batch = m.frame(&format!("```sh\ncargo test {}\n```", "long".repeat(30)));
+        let at = |start: &str| {
+            let id = words(&batch).find(|(_, s)| s.starts_with(start)).unwrap().0;
+            m.core.measure(id).unwrap()
+        };
+        let button = at("Copy");
+        let line = at("cargo test");
+        assert!(
+            button.page.y + button.frame.size.height <= line.page.y,
+            "{button:?} {line:?}"
+        );
+    }
 }
 
 #[test]
@@ -494,7 +771,7 @@ fn handoff_height(markdown: &str) {
 }
 
 #[test]
-#[ignore = "native CPU benchmark: cargo test -p kumochi-shell-nsh --locked --release writing_frame_cost -- --ignored --nocapture --test-threads=1"]
+#[ignore = "native CPU benchmark: cargo test -p kumochi-shell-nsh --locked --profile bundle writing_frame_cost -- --ignored --nocapture --test-threads=1 (macOS: replace --profile bundle with --release)"]
 fn writing_frame_cost() {
     for (label, unit, len) in [
         (
@@ -526,6 +803,26 @@ fn writing_frame_cost() {
             sample(&format!("{label} {name}"), arm, &text, len / 2);
         }
     }
+    let mut steps = String::from("1. **Check** the first step.");
+    let start = steps.len();
+    for step in 2..=12 {
+        steps.push_str("\n\n1. **Check** the next step with `cargo`.");
+        if step % 3 == 0 {
+            steps.push_str("\n\n    ```sh\n    cargo test\n    ```");
+        }
+    }
+    steps.push_str("\n\nDone.");
+    for (arm, label) in [
+        (Arm::Plain, "loose steps plain"),
+        (Arm::Live, "loose steps live"),
+    ] {
+        sample(label, arm, &steps, start);
+    }
+    let mut tight = String::from("- **Check** the first step.");
+    let start = tight.len();
+    tight.push_str(&"\n- **Check** the next step.".repeat(39));
+    tight.push_str("\n\nDone.");
+    sample("tight steps live", Arm::Live, &tight, start);
     for len in [200, 500, 1_000, 4_000] {
         let text = format!("**Already bold** {}", "x".repeat(len + 60));
         for (arm, name) in [

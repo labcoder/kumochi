@@ -12,7 +12,7 @@ use super::super::actions_tests::{
 use super::super::context::Snapshot;
 use super::super::tests::raw_bytes;
 use super::super::{
-    Cancel, EventKind, Generation, Interruption, NewEvent, RunEnd, Store, StoreError, Swap,
+    Cancel, EventKind, Generation, Interruption, NewEvent, Reader, RunEnd, Store, StoreError, Swap,
 };
 use crate::coordinator::{Cards, PageKey};
 use crate::drawing::{Reply, Target, Write};
@@ -53,7 +53,12 @@ fn clear_refuses_main_work_but_leaves_an_active_task_and_its_send_alone() {
     assert!(!store.purge_pending());
     let read = Snapshot::begin(&store.conn).unwrap();
     assert_eq!(read.generation(MAIN).unwrap(), Some(Generation(0)));
-    assert_eq!(read.conversation(MAIN, None, 1024).unwrap().len(), 1);
+    assert_eq!(
+        read.conversation(MAIN, Reader::Cloud, None, 1024)
+            .unwrap()
+            .len(),
+        1
+    );
     read.end().unwrap();
 
     let task_draft = reviewed(&mut store, task).draft;
@@ -125,7 +130,12 @@ fn a_clear_that_cannot_record_purge_owed_rolls_back_and_does_not_retire_cards() 
     let mut store = opened(&scratch);
     let read = Snapshot::begin(&store.conn).unwrap();
     assert_eq!(read.generation(MAIN).unwrap(), Some(Generation(0)));
-    assert_eq!(read.conversation(MAIN, None, 1024).unwrap().len(), 1);
+    assert_eq!(
+        read.conversation(MAIN, Reader::Cloud, None, 1024)
+            .unwrap()
+            .len(),
+        1
+    );
     read.end().unwrap();
     assert_eq!(
         store.action(main_draft).unwrap().unwrap().state(),
@@ -221,7 +231,12 @@ fn clear_survives_restart_and_purge_without_touching_task_rows() {
     assert_eq!(read.generation(TASK).unwrap(), Some(Generation(0)));
     assert_eq!(read.model_choice(MAIN).unwrap(), pin);
     assert_eq!(read.summary(MAIN).unwrap(), None);
-    assert_eq!(read.conversation(MAIN, None, 1024).unwrap().len(), 0);
+    assert_eq!(
+        read.conversation(MAIN, Reader::Cloud, None, 1024)
+            .unwrap()
+            .len(),
+        0
+    );
     let authors = store
         .conn
         .prepare("SELECT id, protected, heard_sample FROM runs ORDER BY id")

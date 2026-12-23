@@ -5,8 +5,9 @@
 use std::fmt;
 use std::mem;
 
-use kumochi_protocol::message::{Content, RunId, ThreadId};
+use kumochi_protocol::message::{Content, RunId, ScreenRecipient, ThreadId};
 
+use super::reader::{Audience, Reader, Reminded};
 use super::{Answer, EditorId, Field, Gen, Kind, SlotKey, Source, Write, WriteId};
 
 /// Why words came back.
@@ -45,7 +46,15 @@ pub(super) struct Claim {
     pub(super) kind: Kind,
     pub(super) field: Field,
     pub(super) run: Option<RunId>,
+    pub(super) sent: Draft,
+}
+
+/// Words on their way home, and whose they were.
+#[derive(Clone)]
+pub(super) struct Draft {
     pub(super) words: Content,
+    /// They were for the model on this computer.
+    pub(super) local: bool,
 }
 
 impl fmt::Debug for Claim {
@@ -59,7 +68,8 @@ impl fmt::Debug for Claim {
             .field("kind", &self.kind)
             .field("field", &self.field)
             .field("run", &self.run)
-            .field("len", &self.words.len())
+            .field("local", &self.sent.local)
+            .field("len", &self.sent.words.len())
             .finish()
     }
 }
@@ -68,6 +78,8 @@ impl fmt::Debug for Claim {
 pub(super) struct Unsent {
     pub(super) words: Content,
     pub(super) why: Why,
+    /// Some of them were for the model on this computer.
+    local: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +119,18 @@ struct Out {
     prior: Content,
     /// A carry's item as it went out: only those words are spent with it.
     carried: Content,
+    /// `words` hold some that were for the model on this computer, which the draft then holds too.
+    local: bool,
+}
+
+impl Out {
+    /// Its words, still whose they were.
+    fn home(self) -> Draft {
+        Draft {
+            words: self.words,
+            local: self.local,
+        }
+    }
 }
 
 /// A permit out for this slot: no other send may start until Link takes or refuses it.
@@ -120,9 +144,16 @@ struct Reserved {
     field: Field,
     /// The pressing field's words, when it left at exactly the pressed source, with the
     /// generation the leave left the slot at: they refill the field only while it stands.
-    left: Option<(Content, Gen)>,
+    left: Option<(Draft, Gen)>,
     /// What the field would send changed since the press, so its permit may not be spent.
     recalled: bool,
+    /// Its words are the local model's if they come home: it may read them, or they were its own.
+    local: bool,
+    /// Its words were for the model on this computer when it was pressed. They leave with the
+    /// permit, so nothing the field does later changes whose they are.
+    bound: bool,
+    /// The cloud model the person had sent those words on to.
+    agreed: Option<ScreenRecipient>,
 }
 
 #[derive(Clone)]
@@ -140,9 +171,17 @@ pub(super) struct Slot {
     reserved: Option<Reserved>,
     /// Sent words still in the field: the generation and edit count a declined clear left it at.
     sent_in_field: Option<(Gen, u32)>,
-    /// The last writer's leave, counting the late edits taken since, and the generation it left:
-    /// late words are taken only while the slot still stands there.
-    last_leave: Option<(Source, Gen)>,
+    /// The last writer's source, generation and local mark. An erase by the new writer
+    /// does not change whose words the old field still holds.
+    last_leave: Option<(Source, Gen, bool)>,
+    /// The generation a lost brain's spoken words became the draft at: an edited or replaced draft
+    /// stands at another one or counts edits.
+    given_back: Option<Gen>,
+    /// The draft, parked or in the field, holds words that were for the model on this computer.
+    /// Edits keep it so; an emptied field ends it.
+    pub(super) local: bool,
+    /// What the person was told of that, for the cloud model a press would send them to.
+    pub(super) reminded: Option<Reminded>,
 }
 
 impl fmt::Debug for Slot {
@@ -169,6 +208,7 @@ impl fmt::Debug for Slot {
             )
             .field("reserved", &self.reserved.as_ref().map(|r| r.id))
             .field("sent_in_field", &self.sent_in_field)
+            .field("local", &self.local)
             .finish_non_exhaustive()
     }
 }
@@ -187,6 +227,9 @@ impl Slot {
             reserved: None,
             sent_in_field: None,
             last_leave: None,
+            given_back: None,
+            local: false,
+            reminded: None,
         }
     }
 
@@ -207,6 +250,7 @@ impl Slot {
             words: words.clone(),
             prior: Content::default(),
             carried: Content::default(),
+            local: false,
         });
         Write {
             id,
@@ -249,6 +293,11 @@ impl Slot {
             .map(|item| item.why)
     }
 
+    /// The draft is a lost brain's spoken words, unsent and untouched as far as custody has heard.
+    pub(super) fn given_back(&self) -> bool {
+        self.given_back == Some(self.generation) && self.seen == 0
+    }
+
     /// No editor, draft, item or permit: nothing of the slot's would be lost if it stopped showing.
     pub(super) fn idle(&self) -> bool {
         // An editor waits only behind a writer, so no writer means none waits.
@@ -283,6 +332,9 @@ impl Slot {
             Answer::Applied(source) if source.basis == out.generation => {
                 self.adopt(out.generation);
                 self.seen = source.edits;
+                if out.local {
+                    self.mark_local();
+                }
                 match out.purpose {
                     Purpose::Carry => self.spent_carry(&out.carried),
                     Purpose::Withdrawn => {
@@ -309,21 +361,27 @@ impl Slot {
                             out.prior,
                         ));
                     }
-                    Purpose::Take
-                    | Purpose::Clear
-                    | Purpose::Resync
-                    | Purpose::Late
-                    | Purpose::Fill => {}
+                    Purpose::Fill => self.given_back = Some(self.generation),
+                    // What was sent left the field, so whose it was went with it.
+                    Purpose::Clear => self.unmark_local(),
+                    Purpose::Resync if out.words.is_empty() => self.unmark_local(),
+                    Purpose::Take | Purpose::Resync | Purpose::Late => {}
                 }
             }
-            Answer::Applied(source) | Answer::Declined(source) => {
+            Answer::Applied(source) | Answer::Declined(source) | Answer::Conflict(source) => {
                 // A takeover stays in flight until applied, so the editor's leave parks its words.
                 if matches!(out.purpose, Purpose::Take | Purpose::Overtaken) {
                     self.out = Some(out);
                     return None;
                 }
-                if out.purpose == Purpose::Fill {
-                    self.keep(Why::NotSent, out.words.clone());
+                if out.purpose == Purpose::Fill
+                    || matches!(answer, Answer::Conflict(_))
+                        && matches!(out.purpose, Purpose::Late | Purpose::Followed)
+                        && source.basis == self.generation
+                {
+                    let local = out.local;
+                    let words = out.words.clone();
+                    self.keep(Why::NotSent, Draft { words, local });
                 }
                 if source.basis == self.generation {
                     self.seen = self.seen.max(source.edits);
@@ -384,7 +442,7 @@ impl Slot {
                     && source.basis != out.generation
                     && !(source == out.cond && words.is_empty()) =>
             {
-                self.keep(Why::NotSent, out.words);
+                self.keep(Why::NotSent, out.home());
                 own = true;
                 words
             }
@@ -399,6 +457,12 @@ impl Slot {
                 }
                 if out.purpose == Purpose::Carry {
                     self.spent_carry(&out.carried);
+                }
+                if out.purpose == Purpose::Fill {
+                    self.given_back = Some(out.generation);
+                }
+                if out.local {
+                    self.mark_local();
                 }
                 self.generation = out.generation;
                 match out.purpose {
@@ -422,6 +486,7 @@ impl Slot {
                         if reserved.source == Some(source) && reserved.kind != Kind::Canned =>
                     {
                         left = Some(words);
+                        self.given_back = None;
                         sent = false;
                         Content::default()
                     }
@@ -437,23 +502,32 @@ impl Slot {
             self.generation = generation;
         }
         if let (Some(words), Some(reserved)) = (left, &mut self.reserved) {
-            reserved.left = Some((words, self.generation));
+            let local = reserved.bound;
+            reserved.left = Some((Draft { words, local }, self.generation));
         }
         self.seen = 0;
-        self.parked = words;
+        self.park(words);
         self.sent_in_field = (sent && !self.parked.is_empty()).then_some((self.generation, 0));
         // shortcut: after a leave that parked a write's words or handed its own to a permit, the
         // field's text isn't the draft, so its late keys are lost; merge them if that bites.
-        self.last_leave = own.then_some((source, self.generation));
+        self.last_leave = own.then_some((source, self.generation, self.local));
         let next = self.waiting.pop()?;
         let (id, _) = fresh();
         Some(self.take(next, id))
     }
 
+    /// `words` are the draft while no editor writes; nothing is no one's.
+    fn park(&mut self, words: Content) {
+        if words.is_empty() {
+            self.unmark_local();
+        }
+        self.parked = words;
+    }
+
     /// Whether `editor` was the last writer to leave.
     pub(super) fn left_by(&self, editor: EditorId) -> bool {
         self.last_leave
-            .is_some_and(|(left, _)| left.editor == editor)
+            .is_some_and(|(left, ..)| left.editor == editor)
     }
 
     /// The whole field of the writer that left, edited after its leave. Taken only after a leave
@@ -468,7 +542,7 @@ impl Slot {
         words: Content,
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
-        let (left, at) = self.last_leave?;
+        let (left, at, local) = self.last_leave?;
         let standing = match &self.out {
             Some(out) if matches!(out.purpose, Purpose::Late | Purpose::Followed) => out.generation,
             _ => self.generation,
@@ -476,12 +550,12 @@ impl Slot {
         if source.edits <= left.edits || at != standing {
             return None;
         }
-        self.last_leave = Some((source, at));
+        self.last_leave = Some((source, at, local));
         match (self.writer, self.out.as_mut()) {
             (None, None) => {
                 let (_, generation) = fresh();
                 self.late_at(generation);
-                self.parked = words;
+                self.park(words);
                 self.adopt(generation);
                 None
             }
@@ -521,7 +595,7 @@ impl Slot {
 
     /// Late words wait on `generation` now: taken there, they let the next late edit in too.
     fn late_at(&mut self, generation: Gen) {
-        if let Some((_, at)) = &mut self.last_leave {
+        if let Some((_, at, _)) = &mut self.last_leave {
             *at = generation;
         }
     }
@@ -534,6 +608,7 @@ impl Slot {
         source: Option<Source>,
         kind: Kind,
         field: Field,
+        to: &Reader,
     ) {
         self.reserved = Some(Reserved {
             id,
@@ -543,7 +618,32 @@ impl Slot {
             field,
             left: None,
             recalled: false,
+            local: to.may_be_local(),
+            bound: self.local && kind != Kind::Canned,
+            agreed: self.agreed(),
         });
+    }
+
+    /// Who may have the permit's words while `to` is the reader; `None` when they may not go.
+    /// Sent on to a cloud model, they're still the local one's if they come home.
+    pub(super) fn goes(&mut self, to: &Reader) -> Option<Audience> {
+        let Some(reserved) = &mut self.reserved else {
+            return Some(Audience::of(to));
+        };
+        let audience = match to {
+            Reader::Cloud(to) if reserved.bound => {
+                Audience::SentOn(reserved.agreed.clone().filter(|agreed| agreed == to)?)
+            }
+            Reader::Unknown { .. } if reserved.bound => return None,
+            _ => Audience::of(to),
+        };
+        reserved.local = reserved.bound || to.may_be_local();
+        Some(audience)
+    }
+
+    /// Whether what the permit sends is the local model's if it comes home.
+    pub(super) fn sends_local(&self) -> bool {
+        self.reserved.as_ref().is_some_and(|r| r.local)
     }
 
     pub(super) fn reserved(&self) -> Option<u64> {
@@ -594,6 +694,10 @@ impl Slot {
         let Some(source) = reserved.source.filter(|_| reserved.kind != Kind::Canned) else {
             return (None, self.generation);
         };
+        self.given_back = None;
+        self.unmark_local();
+        // Until the field is emptied it still holds what was sent.
+        self.local = reserved.local;
         let clearable = self.writer == Some(source.editor)
             && self.out.is_none()
             && source.basis == self.generation;
@@ -615,8 +719,8 @@ impl Slot {
 
     /// Link refused the permit's frame: the words stay, or come back if their field left.
     pub(super) fn release(&mut self, fresh: impl FnOnce() -> (WriteId, Gen)) -> Option<Write> {
-        let (words, spent) = self.reserved.take()?.left?;
-        self.home(spent, Why::NotSent, words, fresh)
+        let (draft, spent) = self.reserved.take()?.left?;
+        self.home(spent, Why::NotSent, draft, fresh)
     }
 
     fn offer(
@@ -639,6 +743,11 @@ impl Slot {
         let carried = (self.unsent.as_ref())
             .filter(|_| purpose == Purpose::Carry)
             .map_or_default(|item| item.words.clone());
+        let local = match purpose {
+            Purpose::Carry => self.unsent.as_ref().is_some_and(|i| i.local),
+            Purpose::Late => self.last_leave.is_some_and(|(_, _, local)| local),
+            _ => false,
+        };
         self.out = Some(Out {
             id,
             generation,
@@ -647,6 +756,7 @@ impl Slot {
             words,
             prior,
             carried,
+            local,
         });
         write
     }
@@ -661,7 +771,7 @@ impl Slot {
             let rest = rest.strip_prefix("\n\n").unwrap_or(rest);
             (!rest.is_empty()).then(|| Unsent {
                 words: rest.into(),
-                why: item.why,
+                ..item
             })
         });
     }
@@ -672,7 +782,7 @@ impl Slot {
         &mut self,
         spent: Gen,
         why: Why,
-        words: Content,
+        draft: Draft,
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
         let untouched = self.unsent.is_none()
@@ -681,11 +791,15 @@ impl Slot {
             && self.sent_in_field.is_none()
             && self.generation == spent;
         if !untouched {
-            self.keep(why, words);
+            self.keep(why, draft);
             return None;
         }
+        let Draft { words, local } = draft;
         let (id, generation) = fresh();
         let Some(editor) = self.writer else {
+            if local {
+                self.mark_local();
+            }
             self.parked = words;
             self.adopt(generation);
             return None;
@@ -698,6 +812,7 @@ impl Slot {
         self.unsent = Some(Unsent {
             words: words.clone(),
             why,
+            local,
         });
         Some(self.offer(
             id,
@@ -714,7 +829,7 @@ impl Slot {
     /// and when the fill isn't taken, they join the slot's unsent item.
     pub(super) fn spoken(
         &mut self,
-        words: Content,
+        draft: Draft,
         fresh: impl FnOnce() -> (WriteId, Gen),
     ) -> Option<Write> {
         let quiet = self.unsent.is_none()
@@ -729,36 +844,46 @@ impl Slot {
                     basis: self.generation,
                     edits: self.seen,
                 };
-                Some(self.offer(
+                let write = self.offer(
                     id,
                     generation,
                     cond,
                     Purpose::Fill,
-                    words,
+                    draft.words,
                     Content::default(),
-                ))
+                );
+                if let Some(out) = &mut self.out {
+                    out.local = draft.local;
+                }
+                Some(write)
             }
             None if quiet && self.writer.is_none() && self.parked.is_empty() => {
                 let (_, generation) = fresh();
-                self.parked = words;
+                if draft.local {
+                    self.mark_local();
+                }
+                self.parked = draft.words;
                 self.adopt(generation);
+                self.given_back = Some(generation);
                 None
             }
             None => {
-                self.keep(Why::NotSent, words);
+                self.keep(Why::NotSent, draft);
                 None
             }
         }
     }
 
-    /// `words` become the unsent item, after any it already holds.
-    fn keep(&mut self, why: Why, words: Content) {
+    /// `draft` becomes the unsent item, after any it already holds.
+    fn keep(&mut self, why: Why, draft: Draft) {
+        let Draft { words, local } = draft;
         self.unsent = Some(match self.unsent.take() {
             Some(item) => Unsent {
                 words: join(item.words, &words),
                 why: item.why,
+                local: item.local || local,
             },
-            None => Unsent { words, why },
+            None => Unsent { words, why, local },
         });
     }
 

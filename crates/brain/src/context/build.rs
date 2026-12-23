@@ -17,12 +17,14 @@ use crate::connections::facts::{self, Replay};
 use crate::dispatch::ToolOutput;
 use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
 use crate::engines::{CallId, Opaque};
+use crate::store::Reader;
 use crate::store::StoreError;
 use crate::store::context::Snapshot;
 
 const INSTRUCTIONS: &str = include_str!("../../prompts/instructions.md");
 const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
+const KUMO_LOCAL_ROLE: &str = include_str!("../../prompts/kumo-local.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
 const HELP: &str = include_str!("../../prompts/help.md");
 
@@ -55,6 +57,11 @@ pub(crate) fn build(
     Ok(built)
 }
 
+/// Whose request `id`'s is: its model may also read that run while its words wait to reach it.
+fn reader(run: &RunSnapshot, id: RunId) -> Reader<'_> {
+    (run.choice.as_ref()).map_or(Reader::Cloud, |model| Reader::Answering { run: id, model })
+}
+
 fn assemble(
     snapshot: &Snapshot<'_>,
     run: &RunSnapshot,
@@ -75,7 +82,7 @@ fn assemble(
     }
     let summary = supplied.summary;
     let after = summary.as_ref().map(|summary| summary.last);
-    let mut items: Vec<Item> = snapshot.conversation(turn.thread, after, bound)?;
+    let mut items = snapshot.conversation(turn.thread, reader(run, turn.run), after, bound)?;
     items.extend(
         supplied
             .items
@@ -99,7 +106,8 @@ fn assemble(
         turn.key_results,
         &mut sources,
     )?;
-    append_drawings(&mut current, &supplied.drawings, turn.picture);
+    let drawings = &supplied.drawings;
+    append_drawings(&mut current, drawings, turn.picture, drawings.off_screen());
     let unsummarized =
         fixed_bytes(&instructions, &tools) + current.iter().map(item_bytes).sum::<usize>();
     let mut total = unsummarized + summary.iter().map(item_bytes).sum::<usize>();
@@ -166,10 +174,12 @@ fn assemble(
     })
 }
 
+/// Says in the turn which `drawings` are on screen: those `picture` sees, or `unseen`.
 pub(super) fn append_drawings(
     input: &mut [InputItem],
     drawings: &crate::drawing::Digest,
     picture: Option<&PictureRecipient>,
+    unseen: &str,
 ) {
     if let Some(text) = input.iter_mut().find_map(|item| match item {
         InputItem::Message {
@@ -182,7 +192,7 @@ pub(super) fn append_drawings(
         text.push_str(
             picture
                 .and_then(|recipient| drawings.line_for(recipient))
-                .unwrap_or_else(|| drawings.off_screen()),
+                .unwrap_or(unseen),
         );
     }
 }
@@ -653,6 +663,15 @@ fn quote(
 /// The instructions for `run`: its names, help and role, read once when the run started.
 pub(super) fn instructions(run: &RunSnapshot) -> String {
     let role = match run.origin {
+        // A model on this computer is offered none of the tools for tasks.
+        Origin::Kumo
+            if run
+                .choice
+                .as_ref()
+                .is_some_and(|choice| choice.connection == ConnectionKind::LocalChat) =>
+        {
+            KUMO_LOCAL_ROLE
+        }
         Origin::Kumo => KUMO_ROLE,
         Origin::Task(_) => TASK_ROLE,
     };

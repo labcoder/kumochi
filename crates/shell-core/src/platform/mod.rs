@@ -25,6 +25,11 @@ mod keys_conformance_tests;
 mod mac_focused;
 #[cfg_attr(
     not(any(test, target_os = "macos")),
+    expect(dead_code, reason = "only the Mac's window list is read through it")
+)]
+mod mac_host;
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
     expect(dead_code, reason = "only the Mac's event tap decodes through it")
 )]
 mod mac_keys;
@@ -297,6 +302,9 @@ pub(crate) const DEFAULT_CHORD: kumochi_protocol::message::ShortcutChord = {
         Err(_) => panic!("the default chord is valid"),
     }
 };
+
+/// The last function key this platform's keyboards can send: a Mac's keycodes end at F20.
+pub(crate) const LAST_FUNCTION: u8 = if cfg!(target_os = "macos") { 20 } else { 24 };
 
 /// The name people know for the app's tray menu on this platform, every message's `$tray`.
 #[cfg(windows)]
