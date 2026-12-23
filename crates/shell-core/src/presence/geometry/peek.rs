@@ -518,7 +518,7 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 mod tests {
     use super::{
         Action, Click, DisplayTop, DockArea, DockEdge, Escape, Hit, Permille, Position, Press,
-        RoundedRect, RowSpans, Shapes, Visibility,
+        RoundedRect, RowSpans, Shapes, Visibility, body_bounds, body_span,
     };
     use crate::presence::kumo::Body;
     use kumochi_protocol::message::DockPosition;

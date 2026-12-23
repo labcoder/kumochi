@@ -1864,10 +1864,11 @@ mod tests {
             (WM_RBUTTONUP, MK_LBUTTON),
         ] {
             send(WM_LBUTTONDOWN, MK_LBUTTON, seat);
-            let Ok(NativeEvent::GrabKumo(press, Origin::App(sat), [5, 6])) = told.try_recv() else {
+            let Ok(NativeEvent::GrabKumo(press, Origin::App(asked), [5, 6])) = told.try_recv()
+            else {
                 panic!("the handle asks for the seat");
             };
-            assert_eq!(Some(sat), seat);
+            assert_eq!(Some(asked), seat);
             let stamp = *press.upgrade().expect("still down");
             send(WM_MOUSEMOVE, MK_LBUTTON, seat);
             assert!(told.try_recv().is_err(), "still waiting");
