@@ -1995,6 +1995,23 @@ fn key_offered() -> Coordinator {
 
 /// A run on `kind`'s route, tag 41, whose first round offers the provider-streamed draw.
 fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> Coordinator {
+    offered_with(kind, model, None)
+}
+
+fn offered_with(
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+) -> Coordinator {
+    offered_with_sources(kind, model, tools, &[T])
+}
+
+fn offered_with_sources(
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+    sources: &[ThreadId],
+) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -2032,22 +2049,27 @@ fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> C
             _ => None,
         })
         .expect("build");
-    let started = key_build(
-        &mut core,
-        key,
-        Some(RunSnapshot {
-            origin: Origin::Task(T),
-            assistant: AssistantName::new("Kumo").expect("name"),
-            user: None,
-            choice: Some(ModelChoice {
-                connection: kind,
-                model,
-                effort: Effort::Low,
-            }),
-            connection: ConnectionTag(41),
-            help_instructions: None,
+    let Input::ContextBuilt(mut built) = super::built(key, sources.to_vec()) else {
+        panic!("a build");
+    };
+    if let Some(tool) = tools {
+        built.result.as_mut().expect("built").request.tools = vec![tool];
+    }
+    built.snapshot = Some(RunSnapshot {
+        origin: Origin::Task(T),
+        assistant: AssistantName::new("Kumo").expect("name"),
+        user: None,
+        choice: Some(ModelChoice {
+            connection: kind,
+            model,
+            effort: Effort::Low,
         }),
-    );
+        connection: ConnectionTag(41),
+        help_instructions: None,
+    });
+    let started = core
+        .handle(Input::ContextBuilt(built))
+        .expect("current build");
     assert!(
         started
             .iter()
@@ -5519,6 +5541,330 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
         assert_eq!(key, (shown, vec![false], false, true));
         assert_eq!(local, key);
     }
+}
+
+#[test]
+fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() {
+    use crate::engines::Opaque;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let scratch = Scratch::new("provider-local-draw");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("a compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    let args = r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let opaque = Opaque::new(
+        serde_json::to_vec(&json!({
+            "id":"call_0", "type":"function",
+            "function":{"name":"draw","arguments":args}
+        }))
+        .expect("native call JSON"),
+    )
+    .expect("bounded native call");
+    start(&mut core, "call_0");
+    assert_eq!(delta(&mut core, "call_0", args), []);
+    assert_eq!(ready(&mut core, "call_0", args), []);
+    assert_eq!(
+        send(
+            &mut core,
+            TurnEvent::OutputItem {
+                index: 0,
+                item: opaque.clone()
+            }
+        ),
+        []
+    );
+    assert_eq!(
+        store
+            .drawing_scenes()
+            .expect("no partial scene")
+            .scenes
+            .len(),
+        0
+    );
+
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let mut effects = drain(&mut core, &mut store, finished);
+    assert_prefix(&store, &["small-4"]);
+    let scene = store.drawing_scenes().expect("local scene").scenes[0].scene;
+    effects.extend(
+        core.handle(Input::Drawing(crate::drawing::Input::StepReady {
+            run: R,
+            scene,
+            index: 0,
+        }))
+        .expect("first step prepared"),
+    );
+    let committed = result(&effects);
+    assert_eq!(
+        committed.output,
+        ToolOutput::Text("drawn: [small-4]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; This tool cannot remove existing boxes or arrows.".into())
+    );
+    let stored = commit_result(&mut core, &mut store, &scratch, &committed);
+    let round = stored
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+            _ => None,
+        })
+        .expect("native round with its result");
+    assert_eq!(round.connection.kind, ConnectionKind::LocalChat);
+    assert_eq!(round.items, [opaque]);
+    assert_eq!(round.calls, [(id("call_0"), committed.output)]);
+}
+
+#[test]
+fn a_compact_call_on_the_last_round_fails_before_writing_a_drawing() {
+    use crate::store::{Failure, RunEnd};
+
+    let scratch = Scratch::new("compact-draw-final-round");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    core.tuning.rounds = 1;
+    start(&mut core, "park");
+    ready(
+        &mut core,
+        "park",
+        r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+    );
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let effects = drain(&mut core, &mut store, finished);
+    assert_eq!(saved_scene_ids(&store), []);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Store(StoreOp::EndRun {
+            run: R,
+            end: RunEnd::Failed(Failure::Budget),
+            ..
+        })
+    )));
+}
+
+#[test]
+fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
+    use crate::drawing::{Input as DrawInput, Write};
+    use kumochi_protocol::message::{ConnectionKind, Deleted, SceneFailure};
+
+    let scratch = Scratch::new("withdraw-waiting-compact-call");
+    let mut store = store(&scratch);
+    let source = ThreadId(2);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("a compact offer");
+    let mut core = offered_with_sources(
+        ConnectionKind::LocalChat,
+        "local-model",
+        Some(tool.clone()),
+        &[T, source],
+    );
+    let old = super::super::engine_key(&core, R);
+    let earlier = core
+        .handle(Input::Drawing(DrawInput::Call {
+            thread: T,
+            run: R,
+            call: id("earlier"),
+            args: format!("{PREFIX}{END}").into_bytes(),
+        }))
+        .expect("an earlier drawing");
+    drain(&mut core, &mut store, earlier);
+    let [scene] = saved_scene_ids(&store)[..] else {
+        panic!("one saved drawing");
+    };
+    let cut = core
+        .handle(Input::Drawing(DrawInput::StepFailed {
+            run: R,
+            scene,
+            index: 0,
+            reason: SceneFailure::PaintWork,
+            cut: kumochi_scene::StopCut {
+                activated: 0,
+                revealed: kumochi_scene::text::Bounded::default(),
+            },
+        }))
+        .expect("pending cut");
+    assert!(matches!(pending(&cut), Some((_, Write::Cut { .. }))));
+
+    let args = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
+    start(&mut core, "reused");
+    ready(&mut core, "reused", args);
+    let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    assert!(pending(&effects).is_none() && core.drawing.has_queued_small(old));
+
+    let deleting = core
+        .handle(Input::Delete {
+            thread: source,
+            after_turns: 1,
+            resend: false,
+        })
+        .expect("withdraw the build's source");
+    assert!(deleting.contains(&Effect::CancelEngine { run: R }));
+    assert!(!core.drawing.pending_for(R));
+    let settled = write(&mut core, &mut store, &cut);
+    assert!(pending(&settled).is_none());
+    assert!(
+        !deleting
+            .iter()
+            .chain(&settled)
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::CommitCall(_))))
+    );
+    assert_eq!(saved_scene_ids(&store), []);
+    store
+        .clear_scenes(&[scene])
+        .expect("save the cleared scene");
+    core.handle(Input::ScenesCleared {
+        scenes: vec![scene],
+        ok: true,
+    })
+    .expect("acknowledge the saved clear");
+    let rebuilt = core
+        .handle(Input::Deleted {
+            thread: source,
+            outcome: Deleted::Hidden,
+            last_run: None,
+        })
+        .expect("replacement build");
+    let key = rebuilt
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+            _ => None,
+        })
+        .expect("new attempt");
+    assert_ne!(key, old);
+    let Input::ContextBuilt(mut built) = super::built(key, vec![T]) else {
+        panic!("a build");
+    };
+    built.result.as_mut().expect("built").request.tools = vec![tool];
+    core.handle(Input::ContextBuilt(built))
+        .expect("admit the new attempt");
+    start(&mut core, "reused");
+    ready(&mut core, "reused", args);
+    let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    assert!(
+        matches!(pending(&effects), Some((_, Write::Lookup { .. }))),
+        "reusing the withdrawn call id starts a new lookup: {effects:?}"
+    );
+}
+
+#[test]
+fn a_pictured_compact_round_keeps_only_compact_draw_arguments_in_history() {
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    core.screen_marks = crate::drawing::ScreenMarks::On;
+    core.current(R).unwrap().pictured = true;
+    let valid = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let unsafe_args = r#"{"alt":"Park","shapes":[{"kind":"circle","position":[834,211]}]}"#;
+    for (index, args) in [(0, valid), (1, unsafe_args)] {
+        let item = json!({
+            "id": format!("call_{index}"),
+            "type": "function",
+            "function": {"name": "draw", "arguments": args},
+        });
+        let item = crate::engines::Opaque::new(serde_json::to_vec(&item).unwrap()).unwrap();
+        assert_eq!(send(&mut core, TurnEvent::OutputItem { index, item }), []);
+    }
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let round = finished
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+            _ => None,
+        })
+        .expect("native items reached round storage");
+    let arguments: Vec<_> = round
+        .items
+        .iter()
+        .map(|item| {
+            let item: Value = serde_json::from_slice(item.bytes()).unwrap();
+            item["function"]["arguments"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(arguments, [valid, "{}"]);
+}
+
+#[test]
+fn a_busy_second_compact_call_is_told_the_first_drawing_worked() {
+    use crate::drawing::Input as DrawInput;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let scratch = Scratch::new("provider-two-compact-draws");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits(Origin::Task(T))
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    for (name, args) in [
+        (
+            "first",
+            r#"{"alt":"First","links":[{"from":"Park","to":"Zoo"}]}"#,
+        ),
+        (
+            "second",
+            r#"{"alt":"Second","links":[{"from":"Street","to":"Market"}]}"#,
+        ),
+    ] {
+        start(&mut core, name);
+        ready(&mut core, name, args);
+    }
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let mut effects = drain(&mut core, &mut store, finished);
+    let [scene] = saved_scene_ids(&store)[..] else {
+        panic!("only the first drawing committed");
+    };
+    effects.extend(
+        core.handle(Input::Drawing(DrawInput::StepReady {
+            run: R,
+            scene,
+            index: 0,
+        }))
+        .expect("prepared the first drawing"),
+    );
+    let mut round = None;
+    for effect in effects {
+        if let Effect::Store(StoreOp::CommitCall(call)) = effect {
+            let outcome = store.commit_call(&call).expect("durable result");
+            let acknowledged = core
+                .handle(Input::CallCommitted {
+                    key: call.key,
+                    outcome,
+                    then: None,
+                })
+                .expect("result acknowledgement");
+            round = acknowledged
+                .into_iter()
+                .find_map(|effect| match effect {
+                    Effect::Store(StoreOp::RoundItems(items)) => Some(items),
+                    _ => None,
+                })
+                .or(round);
+        }
+    }
+    let round = round.expect("paired native results");
+    let [
+        (first, ToolOutput::Text(drawn)),
+        (second, ToolOutput::Text(skipped)),
+    ] = round.calls.as_slice()
+    else {
+        panic!("one result per call");
+    };
+    assert_eq!((first, second), (&id("first"), &id("second")));
+    assert!(drawn.starts_with("drawn: [small-4]; complete"));
+    assert_eq!(
+        skipped,
+        "An earlier drawing call in this reply worked. This call did not draw anything."
+    );
 }
 
 #[test]

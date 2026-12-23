@@ -1034,7 +1034,7 @@ fn local_arrived(core: &mut Coordinator, tag: u64) {
         endpoint: endpoint(),
         model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
         screen: false,
-        window: Some(crate::context::window::Window::of(Some(32_768))),
+        served: Some(crate::coordinator::Served::plain("captured")),
     }));
 }
 
@@ -1163,7 +1163,7 @@ fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
             endpoint: endpoint(),
             model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
-            window: Some(crate::context::window::Window::of(Some(32_768))),
+            served: Some(crate::coordinator::Served::plain("captured")),
         };
         let case = format!("{switch} {listed} {pictured}");
         assert_eq!(local_arrival(&submitted), kept, "{case}");
@@ -1236,7 +1236,7 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
             endpoint: endpoint(),
             model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
-            window: Some(crate::context::window::Window::of(Some(32_768))),
+            served: Some(crate::coordinator::Served::plain("captured")),
         };
         assert_eq!(local_arrival(&effects), kept, "{kind:?} {tag}");
     }

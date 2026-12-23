@@ -699,7 +699,7 @@ fn note_local(core: &mut Coordinator, input: &Input) {
             )
             .unwrap(),
             screen: false,
-            window: Some(crate::context::window::Window::of(Some(32_768))),
+            served: Some(crate::coordinator::Served::plain("haiku")),
         }));
     }
 }
@@ -1763,7 +1763,7 @@ fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_context() {
     note_local(&mut core, &ready);
     core.handle(ready).expect("never stale");
     let unasked = crate::coordinator::LocalArrival {
-        window: None,
+        served: None,
         ..core.local_arrival().expect("arrived").clone()
     };
     core.set_local_arrival(Some(unasked.clone()));
@@ -1792,7 +1792,10 @@ fn a_local_run_builds_with_the_answer_to_its_own_question_about_the_context() {
     );
     let answer = |key, size| Input::LocalSized {
         key,
-        size: Ok(size),
+        served: Ok(crate::coordinator::Served {
+            window: Window::of(size),
+            ..crate::coordinator::Served::plain("m:local")
+        }),
     };
     let displaced = BuildKey {
         attempt: key.attempt + 1,

@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content; a video's open file (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -2178,6 +2178,9 @@ pub enum ScrollProp {
     /// The Rust viewport listens for committed reader movement.
     #[prop(internal, reset = ScrollProp::ReaderScope(None))]
     ReaderScope(Option<u64>),
+    /// Include movement revealing the focus in the viewport's reader samples.
+    #[prop(internal, reset = ScrollProp::ReaderFocus(false))]
+    ReaderFocus(bool),
     /// `snapToInterval`: stops at multiples of this length (0: off).
     #[prop(js = "snapToInterval", on = SCROLLING)]
     SnapInterval(Points),
@@ -4539,6 +4542,8 @@ pub enum NativeProp {
     /// What a web view or video loads, as Rust sets it (TS sets `src`,
     /// `html` and `baseUrl`).
     Source(WebSource),
+    /// The open file a video plays, in place of a URL (Rust only).
+    File(crate::VideoFile),
     /// `src` of a web view or video: the URL it loads.
     #[prop(js = "src", on = WEBVIEW | VIDEO, shared)]
     Src(Option<Arc<str>>),

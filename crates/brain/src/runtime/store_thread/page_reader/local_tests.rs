@@ -98,7 +98,7 @@ fn build(control: Control, connection: ConnectionKind) -> BuildContext {
             ),
             model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
             screen: false,
-            window: Some(crate::context::window::Window::of(Some(32_768))),
+            served: Some(crate::coordinator::Served::plain("local-model")),
         }));
     }
     BuildContext {

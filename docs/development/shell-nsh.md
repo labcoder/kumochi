@@ -764,6 +764,13 @@ window inside its display's work area; it doesn't on macOS, where the text size 
 Where there is too little room, or the text grows while it is open, its body scrolls and its title
 and buttons stay in view.
 
+The question opens `AboveDock`, as the dock and its panel do, so an open dock stays open behind it.
+On Windows a topmost window goes over the others as it comes forward, so `binding::quit_on_top` puts
+Kumochi's back behind a shown question, without activating any: the panel and the dock that owns it
+after the panel moves or is clicked, the dock and its proxy after a confirmed dock pass, Kumo's own
+window as it is raised, and the puffs' sheet as it is placed. A hidden question is left alone. On macOS nothing puts them back: a
+click on the panel can still cover the question.
+
 While a working-task quit question can still be canceled, General replaces Quit with
 **Cancel Quit**. The question initially takes the keyboard on Cancel. Once it has received
 focus, it doesn't take it back when the user moves to another window. General's action may
@@ -2164,7 +2171,10 @@ reader's open and closed rows are kept per key until the reading life ends. The 
 without reprojecting the list. A stored row reads its entries when it opens and again only when
 the page changes.
 
-A native reader movement names the committed visit, viewport and row mapping. A layout clamp
+A native reader movement names the committed visit, viewport and row mapping. Chat opts into
+`reader_focus`: when revealing a focused control moves the list, the same reader samples as a
+wheel move keep the passage in view. Focusing a visible control does nothing. Tasks leaves this
+off so a focus reveal cannot turn a page. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
@@ -2176,7 +2186,11 @@ extent under the scrollbar's thumb, nor the scope that owns its pending measurem
 Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
 handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
 keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
-the end when needed (OSC-1747).
+the end when needed (OSC-1747). A send accepted for this conversation takes it to Latest too:
+the pump returns history to its newest page, keeping a first read already underway. The list
+starts a new reader visit even if the rows haven't changed yet, so a prior focus movement can't
+detach it. Typed, pictured and repeated messages count when queued, speech when the released
+hold gets its run. Background turns and incoming text have no such effect.
 The anchor reconciles to the measured end even if a row is shorter than estimated or the bounded
 history drops an old row as a new one arrives. A native overscroll remains under the platform's control.
 
@@ -2351,8 +2365,14 @@ flowchart LR
   and leaving the conversation cancels it.
 - **`Pictures`** belongs to the conversation, so the panel and the window share it. It keys a picture
   by source, language, size and ink, keeps at most 8 and 32 MiB, counting the largest picture still
-  to come, and drops the one unseen longest, never the one a mounted card shows, the old size included. With no
-  room, a card waits as it is until another goes.
+  to come, the old size included. Pictures no mounted card shows go first, unseen longest first. The
+  list keeps cards mounted past both its edges, so next come the cards at least the list's own height
+  off screen, farthest first. A position is a turn old when it is used, and that margin keeps an
+  ordinary scroll from reaching such a card in between. A longer jump can, and its picture is then
+  drawn again. The card keeps its buttons and an empty plate of the picture's size, so nothing being
+  read moves and the focus stays. It is drawn again once seen. If it can't be, for want of
+  room too, that card alone reads its code, as if Show code were pressed. If nothing is that far
+  away, a card with no picture yet stays code until another goes.
 - **A refusal** (the check, the worker, its deadline or its start) is remembered by the hash
   of the source and its language, so scrolling never tries again. A drawing that found the worker's slot still taken is asked
   for again; after three in a row, what isn't drawn stays code while the conversation is open.
@@ -3418,7 +3438,8 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
+- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
+  [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
@@ -4206,7 +4227,8 @@ Read at the pin, in `nsh-platform-windows/src/app.rs` and what it calls:
 NativeShell's update, network, web view, media and JS features are off, and `deny.toml` bans
 them: its `[[bans.features]]` entries fail `cargo deny check` if `nsh-platform-windows`'s
 `net`, `updater`, `websocket`, `webview`, `dev`, `js` or `media`, `nsh-core`'s `updater`,
-`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. With
+`loader` or `websocket`, or `nsh-engine`'s `net`, `updater` or `js-core` is turned on. The
+Windows backend's `video` is on ([Videos](#videos)). With
 them off, this root asks for no connection: the engine gets no network, the updater serves only
 JS apps, `nsh_engine::updates::launch` is called only by NativeShell's packaged runners, and only
 the `updater` feature's code can leave work to run at exit.
@@ -4221,6 +4243,54 @@ three under `app_capabilities()` on Windows and macOS and expect no source, besi
 declares nothing and loads them. On the Mac that refusal is the only guard (the macOS backend has
 no features to turn the loading code off; see the pin below), so a change that grants a host turns
 that test red.
+
+## Videos
+
+Nothing in the shell shows a video yet. The backends can play one local MP4 inside this process,
+from a file the shell already opened: `video_file(VideoFile)`. A string source, path or URL, is
+still refused, because the root's capabilities grant no file or host.
+
+```mermaid
+flowchart LR
+    F["an open File"] --> V["VideoFile::mp4: starts with an ftyp box?"]
+    V --> E["video_file(..)"]
+    E --> W["Windows: a stream only the MP4 reader can read"] --> MF["Media Foundation's media engine"]
+    E --> M["Mac: a resource loader for a made-up address"] --> AV["AVFoundation's player"]
+```
+
+- **One file.** The player gets the open handle's bytes and no path, so there is no file or folder
+  to grant. `VideoFile`'s `Debug` prints the length only. The caller opens the file, checks that it
+  is the local file it meant, and drops its `VideoFile` when the play ends. A closed video lets go
+  of the file too, though its last frame may still show for a removal animation; a system thread
+  that is mid-read keeps it until that read ends.
+- **Its first length.** Each read names its own place in the file and stops at the length the file
+  had when it was opened. A file cut short while it plays ends early on Windows and fails on the Mac.
+- **Only the MP4 reader, on Windows.** `VideoFile::mp4` refuses a file that doesn't start with an
+  `ftyp` box that fits in it, but anything may follow that box. Media Foundation's engine offers a
+  file its MP4 reader refuses to every other reader on the machine, and nothing here checks what
+  those do with a file. So `video/open_file.rs` gives the engine an extension that asks for the reader
+  registered for MP4s and no other, and the stream gives its bytes only to that one. The engine still
+  loads its other readers for a file the MP4 reader refuses (`mfasfsrcsnk`, `mfds`, `mfmkvsrcsnk`,
+  `mfmpeg2srcsnk`, `mfnetsrc` and `mfsrcsnk` on Windows 11). Each is refused at its first read, and
+  can learn only the file's length.
+- **No other file or address.** An MP4 can say that its pictures are elsewhere. Microsoft documents
+  that its MP4 reader has no external tracks. `open_file_tests.rs` checks it on Windows 11: it plays
+  crafted files and watches both the address and the file they name, after controls that show each
+  would be seen, and that a clip with the same box beside its own pictures plays. On the Mac the
+  asset forbids every such reference, and isn't used unless AVFoundation confirms it. `cargo test
+  -p nsh-platform-macos --lib native::open_file` loads an open file that way without a window.
+- **The Windows feature.** The vendored backend's own `media` feature adds sounds and XAudio2 to
+  videos, so the copy splits out `video`, which turns on more of the `windows` crate and nothing
+  else. `media` stays banned.
+- **Windows N.** Those editions have no `mfplat.dll`, and a program that imports it doesn't start.
+  `video/mf.rs` loads it by name for the first video, so there only the video fails, with an error.
+
+**The risk.** The system's decoders run in the shell's process with the user's rights, and they are
+large native code reading a file someone else may have made. A bug in one could crash Kumochi or
+run code in it. What limits that: a person chose the file and pressed Play, the format is one, the
+decoders are the system's own and get its updates, and on Windows a third-party reader or decoder the
+user installed for these formats may be used as in any other player. Moving playback into a contained
+process would need its own window and sound path.
 
 ## The NativeShell pin
 
@@ -4246,7 +4316,7 @@ features off and `shader` on. It's a macOS dependency: the Mac backend runs its 
 Mac's tests lay out text with Core Text (`platform::TextEngine`, the platform's engine in headless
 tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
-`webview` or `media` features: its URL-loading, web view and media code is always compiled. A
+`webview`, `video` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
 network host, so keep them that way. It's carried under `vendor/` too (below). Its patch
 runs the backend's four SVG image tests only with the `svg` feature, as the Windows backend's are.
@@ -4491,7 +4561,7 @@ Kumochi's item, which has none, never heard it. The patch also gives Chat the ty
 backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
 offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
 rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
-trackpad and its glide, thumb, keys, selection autoscroll, release snaps) from commands, reveals,
+trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opted-in focus reveals) from commands,
 clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
