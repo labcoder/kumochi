@@ -1,4 +1,4 @@
-//! The capture exclusion's windows on the UI thread: the dock, proxy, panel and pop-out, each
+//! The capture exclusion's windows on the UI thread: the dock, proxy, panel, pop-out and Kumo, each
 //! read at every ask with its destruction witness, and the affinity each receipt read, kept here
 //! under the serial the engine holds. Every other slot has no window in this shell.
 
@@ -14,7 +14,13 @@ use super::dock::PROXY;
 use crate::platform::capture::{Held, Op, Reply};
 
 /// The slots with windows here, in the order `HELD` keeps their receipts.
-const SLOTS: [Slot; 4] = [Slot::Dock, Slot::Proxy, Slot::Text, Slot::Threads];
+const SLOTS: [Slot; 5] = [
+    Slot::Dock,
+    Slot::Proxy,
+    Slot::Text,
+    Slot::Threads,
+    Slot::Kumo,
+];
 
 thread_local! {
     /// Each window's receipt: its serial and the affinity it read.
@@ -30,6 +36,7 @@ fn window(slot: Slot) -> Option<(HWND, Rc<Cell<bool>>)> {
         Slot::Proxy => PROXY.with_borrow(Clone::clone),
         Slot::Text => binding::witnessed(Kind::Panel),
         Slot::Threads => binding::witnessed(Kind::Window),
+        Slot::Kumo => binding::witnessed(Kind::Kumo),
         Slot::Status | Slot::Settings | Slot::Drawing | Slot::Onboarding => None,
     }
 }
@@ -169,6 +176,35 @@ mod tests {
         assert_eq!(affinity(panel.0), 0);
         assert_eq!(answer(Slot::Threads, Op::Restore, Some(held)), Reply::Done);
         assert_eq!(affinity(window.0), 0);
+    }
+
+    /// Mutations: cover the window that took his place under the old one's receipt; let hiding or
+    /// showing him uncover it.
+    #[test]
+    fn kumo_s_window_stays_covered_as_his_host_hides_him_and_another_is_not_it() {
+        use super::super::binding::tests::kumo_under;
+        use super::super::binding::{hide_kumo, stand_kumo};
+
+        let (first, second) = (Window::top_level(), Window::top_level());
+        let marker = kumo_under(first.0);
+        let Reply::Read(Some(held)) = answer(Slot::Kumo, Op::Snapshot, None) else {
+            panic!("his window's receipt");
+        };
+        assert_eq!(answer(Slot::Kumo, Op::Exclude, Some(held)), Reply::Done);
+        hide_kumo();
+        assert_eq!(affinity(first.0), WDA_EXCLUDEFROMCAPTURE.0);
+        assert!(stand_kumo(None));
+        assert_eq!(affinity(first.0), WDA_EXCLUDEFROMCAPTURE.0);
+        assert_eq!(answer(Slot::Kumo, Op::Restore, Some(held)), Reply::Done);
+
+        let Reply::Read(Some(held)) = answer(Slot::Kumo, Op::Snapshot, None) else {
+            panic!("his window's receipt");
+        };
+        drop(marker);
+        assert_eq!(answer(Slot::Kumo, Op::Snapshot, None), Reply::Read(None));
+        let _marker = kumo_under(second.0);
+        assert_eq!(answer(Slot::Kumo, Op::Exclude, Some(held)), Reply::Gone);
+        assert_eq!(affinity(second.0), 0);
     }
 
     #[test]

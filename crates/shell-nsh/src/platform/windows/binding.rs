@@ -819,6 +819,10 @@ pub(super) mod tests {
         adopted_as(Kind::Window, parent)
     }
 
+    pub(in crate::platform::windows) fn kumo_under(parent: HWND) -> impl Drop {
+        adopted_as(Kind::Kumo, parent)
+    }
+
     /// The dock's marker, adopted under `parent` as the pin mounts it.
     pub(in crate::platform::windows) fn dock_under(parent: HWND) -> impl Drop {
         adopted(parent)
