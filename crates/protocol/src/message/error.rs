@@ -171,6 +171,9 @@ pub enum ErrorKey {
     /// The message alone is more than the context of the model on this computer holds, so nothing
     /// was sent. Appended.
     LocalTooLong,
+    /// The chosen model runs on Ollama's servers, not on this computer, so nothing was sent.
+    /// Appended.
+    LocalRemote,
 }
 
 macro_rules! catalog {
@@ -274,6 +277,7 @@ impl ErrorKey {
         AnthropicRetention,
         LocalUnsent,
         LocalTooLong,
+        LocalRemote,
     }
 }
 
