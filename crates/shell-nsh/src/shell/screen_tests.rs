@@ -3633,6 +3633,7 @@ fn a_link_changed_while_a_pictured_new_task_is_covered_keeps_its_screen() {
         } else {
             let (slot, _) = typed.shell.box_slot_for_tests().expect("a box");
             typed.ask(chat::compose::Input::Unlink(slot), now);
+            assert!(typed.told_box(now).is_empty(), "the box still waits");
         }
         let lease = typed.covered(now);
         watch_started(&mut typed.shell, lease, now);
