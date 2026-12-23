@@ -9,8 +9,8 @@ use kumochi_shell_core::settings::{Settings as Prefs, VoicePreference};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, ElementRef, IntoElement, ParentElement, Signal, Styled, dynamic, effect, px,
-    signal, view, when,
+    Accessible, ElementRef, IntoElement, ParentElement, Signal, Styled, computed, dynamic, effect,
+    px, signal, view, when,
 };
 
 use super::super::erase::{self, Screen, row};
@@ -141,7 +141,9 @@ pub(super) fn content(
     let strings = catalog();
     let press = Rc::new(press);
     let (clear, delete) = (Rc::new(clear), Rc::new(delete));
-    let assistant = move || screen.with(|screen| screen.assistant.clone());
+    // Only a new name draws the switch's row again, so its save's status and focus stay.
+    let assistant = computed(move || screen.with(|screen| screen.assistant.clone()));
+    let assistant = move || assistant.get();
     let gap = || px(length(Size::GapGroup, 20.0));
     // Each part that reads the screen redraws on its own, so the rows between them stay mounted.
     let showing = Rc::clone(&press);

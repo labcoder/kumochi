@@ -32,7 +32,7 @@ spoken without a restart if nothing was under way when it finished. If the tab s
 **Restart Kumochi to hear answers**, restart Kumochi before expecting spoken replies.
 
 In NativeShell, open **Settings → Voice** from either the tray or the panel. Each setting is a row:
-**Use voice** and **Speak answers aloud** are switches, and **Microphone** and **Free up memory
+**Use voice** and **Speak answers aloud** are switches, and **Microphone** and **Free memory
 when idle** are dropdowns, each with a line under it saying what it does. Under **Kumo's voice**,
 **Play** uses the installed voice when Talking back is ready and the speaker isn't busy. It doesn't
 download anything or add to your chat. Choose **Stop** or press Escape in Settings to end it.
