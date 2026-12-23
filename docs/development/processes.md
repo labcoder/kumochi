@@ -444,8 +444,9 @@ runs off the UI thread:
   that crashes, runs out of memory or breaks the exchange is `Lost`; one past its deadline is
   `TimedOut`, and one cancelled is `Cancelled`.
 - `--seal-worker` serves nothing unless its own token is an AppContainer with no capabilities,
-  and takes no other argument. It logs nothing. A scoped Gate brain takes it too, as the only
-  argument other than its one shell's.
+  and takes no other argument. It logs nothing. A scoped Gate brain takes it too. Its only
+  others are its one shell's, the drawing worker's and `--forget-containers`, which cleans up after the pair
+  ([gate-identity.md](gate-identity.md)).
 - Erase deletes the seal and drawing profiles with the voice one, each only once nothing uses it
   (`Container::delete`, above). A worker still running, in any session's shell, leaves the erase
   incomplete, and Try again finishes it. The composer that starts seals will still cancel its own
