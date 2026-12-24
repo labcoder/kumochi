@@ -2888,7 +2888,8 @@ mod tests {
         const DIALOG: NodeId = 30;
         let app = crate::app::AppView::new(None, Default::default()).unwrap();
         let surface = app.surface();
-        let hwnd = open_test_window(surface, WINDOW, None);
+        open_test_window(surface, WINDOW, None);
+        let main = app.hwnd();
         let apply = |items: Vec<MountItem>| {
             let mut m = surface.mounter.borrow_mut();
             for item in &items {
@@ -2961,26 +2962,33 @@ mod tests {
             ]);
         };
 
+        // Closes the dialog while the main window is the active one: the
+        // window with the keyboard before, then after.
+        let close_behind_main = || {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+            // SAFETY: the test app's own windows, on their thread.
+            let before = unsafe {
+                let _ = SetFocus(Some(app.hwnd()));
+                GetFocus()
+            };
+            close();
+            // SAFETY: a plain query of this thread's focus.
+            (before, unsafe { GetFocus() })
+        };
+
         let mut seen = Vec::new();
         assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
         seen.push(("the button", focused()));
         open();
         seen.push(("a dialog over the button", focused()));
-        // SAFETY: the test app's own windows, on their thread.
-        let keyboard = unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(app.hwnd()));
-            windows::Win32::UI::Input::KeyboardAndMouse::GetFocus()
-        };
-        close();
+        let after_button = close_behind_main();
         seen.push(("closed over the button", focused()));
-        // SAFETY: a plain query of this thread's focus.
-        let kept = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
 
         crate::text_input::focus(&view(FIELD));
         seen.push(("the field", focused()));
         open();
         seen.push(("a dialog over the field", focused()));
-        close();
+        let after_field = close_behind_main();
         seen.push(("closed over the field", focused()));
 
         assert!(crate::keyboard::focus_control(surface, &view(BUTTON)));
@@ -3018,8 +3026,8 @@ mod tests {
                 ("closed with both", (Some(BUTTON), Some(MAIN_FIELD))),
             ]
         );
-        assert_eq!(kept, keyboard, "the keyboard stays where it was");
-        assert_ne!(kept, hwnd);
+        assert_eq!(after_button, (main, main), "the button's window stays back");
+        assert_eq!(after_field, (main, main), "the field's window stays back");
     }
 
     /// The keys scroll the scroll view under the pointer in a window of the
