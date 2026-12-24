@@ -172,7 +172,9 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
             .player()
             .with(|p| p.at(key).map(|(turn, paused, _)| (turn, paused)))
     };
+    // The panel and the window share the player, and the one that is left keeps its rows.
     let playing = computed(move || {
+        list.active.get().then_some(())?;
         clips.player().with(|player| match player.at(key)? {
             (turn, _, Clip::Open(file)) => Some((turn, file.clone())),
             _ => None,

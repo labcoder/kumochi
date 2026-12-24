@@ -4571,6 +4571,8 @@ flowchart LR
   file or an event that comes late for an ended play is dropped. The view mounts the video only while
   its play lasts, so ending the play closes the file. Until then
   Windows won't let the file be deleted, renamed or saved over.
+- **In one host.** The panel and the window share the play, and the hidden one's list keeps its rows, so
+  only the host that shows mounts the video. With both, the sound came twice.
 - **What ends it.** The video's end, its card scrolled fully out of sight (looked at 150 ms after a
   scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
   isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the

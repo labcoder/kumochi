@@ -438,6 +438,31 @@ fn a_video_stops_when_its_host_hides_even_before_its_file_opens() {
     assert!(m.videos.is_empty());
 }
 
+/// The panel and the window each hold the conversation, and the one that is left keeps its rows.
+/// Mutation: mount the video in every host.
+#[test]
+fn a_video_has_no_player_in_the_host_that_does_not_show() {
+    let (mut m, asked) = chat(&[(PageEventKind::User, ONE)]);
+    let row = RowKey::Event(EventId(1));
+    for _ in 0..2 {
+        m.tell(|_, active| active.set(false));
+        m.tell(move |conversation, _| {
+            let clips = conversation.clips.get().expect("videos are on");
+            clips.play(row, ClipPath::in_message(ONE).expect("a video"));
+        });
+        let (_, answer) = asked.try_recv().expect("the other host asks for the file");
+        answer.try_send(Ok(mp4())).expect("it waits");
+        m.settle();
+        card_of(&m);
+        assert!(m.videos.is_empty(), "the other host plays it");
+        m.tell(move |conversation, active| {
+            conversation.clips.get().expect("videos are on").stop(row);
+            active.set(true);
+        });
+        play(&mut m, &asked);
+    }
+}
+
 /// The Mac's Hide leaves the host active. Mutations: don't look at the window; ask for the focus.
 #[test]
 fn a_video_stops_when_its_window_hides_though_its_host_stays() {
