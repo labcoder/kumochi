@@ -1063,6 +1063,7 @@ shortcut-saving = Saving shortcut…
 shortcut-not-saved = The shortcut wasn’t saved.
 shortcut-held = Hold detected.
 shortcut-double-tap = Double tap detected.
+shortcut-tap-to-type = Double-tap to type
 shortcut-left-ctrl = Left Ctrl
 shortcut-right-ctrl = Right Ctrl
 shortcut-left-alt = Left Alt

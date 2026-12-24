@@ -159,6 +159,10 @@ pub enum Surface {
 pub enum Line {
     Text(Text),
     Error(UserError),
+    /// Why Claude Code can't be used, in [`Strings::claude_status`]'s words.
+    ///
+    /// [`Strings::claude_status`]: crate::strings::Strings::claude_status
+    Claude(ClaudeCodeView),
 }
 
 /// A provider's status and the controls currently available.
@@ -419,7 +423,8 @@ impl Connections {
             let (heading, lines) = match provider {
                 Provider::ChatGptPlan => self.account_copy(status),
                 Provider::GitHub => self.github_copy(status),
-                Provider::ClaudePlan | Provider::ClaudeKey => (status.text(), Vec::new()),
+                Provider::ClaudePlan => (status.text(), self.claude_reason(status)),
+                Provider::ClaudeKey => (status.text(), Vec::new()),
             };
             Row {
                 provider,
@@ -433,6 +438,18 @@ impl Connections {
                 notice,
             }
         })
+    }
+
+    /// Why Claude Code isn't connected, while nothing is asked of it and it isn't only signed out.
+    fn claude_reason(&self, status: Status) -> Vec<Line> {
+        let reason = self.claude.view.filter(|view| {
+            matches!(status, Status::Empty | Status::Failed)
+                && !matches!(
+                    view,
+                    ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::CleanupPending
+                )
+        });
+        reason.map(Line::Claude).into_iter().collect()
     }
 
     /// The key row's paste, for readers outside Connections: a write in flight holds the erase.

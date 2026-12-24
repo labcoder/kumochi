@@ -825,6 +825,7 @@ texts! {
     ShortcutNotSaved => "shortcut-not-saved",
     ShortcutHeld => "shortcut-held",
     ShortcutDoubleTap => "shortcut-double-tap",
+    ShortcutTapToType => "shortcut-tap-to-type",
     ShortcutLeftCtrl => "shortcut-left-ctrl",
     ShortcutRightCtrl => "shortcut-right-ctrl",
     ShortcutLeftAlt => "shortcut-left-alt",
