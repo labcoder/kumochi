@@ -2069,7 +2069,9 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
 refused or out of credit) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
-box's own picker, as the plan card's does, in Kumo's chat and in a task.
+box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
+on this computer is said in its error's own words with no move, such as "The model server on this
+computer isn't answering. Start it, then try again.", since Try again is on the line above.
 A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not

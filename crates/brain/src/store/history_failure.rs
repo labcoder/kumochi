@@ -44,6 +44,12 @@ pub(super) fn encode(failure: HistoryFailure) -> String {
         HistoryFailureCause::AnthropicRetention => "anthropic_retention",
         HistoryFailureCause::Replaced => "replaced",
         HistoryFailureCause::Stopped => "stopped",
+        HistoryFailureCause::LocalNotAnswering => "local_not_answering",
+        HistoryFailureCause::LocalModelGone => "local_model_gone",
+        HistoryFailureCause::LocalTooLong => "local_too_long",
+        HistoryFailureCause::LocalRemote => "local_remote",
+        HistoryFailureCause::LocalOllamaOld => "local_ollama_old",
+        HistoryFailureCause::LocalMoved => "local_moved",
     };
     let delivery = match failure.delivery {
         DeliveryProof::NotSent => "not_sent",
@@ -71,6 +77,12 @@ pub(super) fn decode(reason: &[u8]) -> Option<HistoryFailure> {
             "anthropic_retention" => HistoryFailureCause::AnthropicRetention,
             "replaced" => HistoryFailureCause::Replaced,
             "stopped" => HistoryFailureCause::Stopped,
+            "local_not_answering" => HistoryFailureCause::LocalNotAnswering,
+            "local_model_gone" => HistoryFailureCause::LocalModelGone,
+            "local_too_long" => HistoryFailureCause::LocalTooLong,
+            "local_remote" => HistoryFailureCause::LocalRemote,
+            "local_ollama_old" => HistoryFailureCause::LocalOllamaOld,
+            "local_moved" => HistoryFailureCause::LocalMoved,
             _ => return None,
         },
         delivery: match delivery {
@@ -112,6 +124,15 @@ mod tests {
             ),
             (HistoryFailureCause::Replaced, "replaced"),
             (HistoryFailureCause::Stopped, "stopped"),
+            (
+                HistoryFailureCause::LocalNotAnswering,
+                "local_not_answering",
+            ),
+            (HistoryFailureCause::LocalModelGone, "local_model_gone"),
+            (HistoryFailureCause::LocalTooLong, "local_too_long"),
+            (HistoryFailureCause::LocalRemote, "local_remote"),
+            (HistoryFailureCause::LocalOllamaOld, "local_ollama_old"),
+            (HistoryFailureCause::LocalMoved, "local_moved"),
         ];
         let mut largest = 0;
         for (cause, code) in causes {
