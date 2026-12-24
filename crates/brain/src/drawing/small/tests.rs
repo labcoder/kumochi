@@ -352,14 +352,14 @@ fn shape_text_only_merges_with_one_matching_label_at_the_same_position() {
 }
 
 #[test]
-fn only_marks_of_one_size_on_one_spot_are_refused_and_never_moved() {
+fn only_marks_that_hide_one_another_are_refused_and_none_is_moved() {
     let drawn = |shapes: &str, same_spot| {
         let raw = format!(r#"{{"alt":"Marks","shapes":{shapes}}}"#);
         create_or_add(raw.as_bytes(), &id("sheet"), Ok(Vec::new()), same_spot)
     };
     for shapes in [
-        r#"[{"kind":"square"},{"kind":"circle","position":"center","size":"normal"}]"#,
-        r#"[{"kind":"circle","position":"left"},{"kind":"circle","position":"right"},{"kind":"rectangle","position":"left"}]"#,
+        r#"[{"kind":"square"},{"kind":"square","position":"center","size":"normal","text":"Hi"}]"#,
+        r#"[{"kind":"circle","position":"left"},{"kind":"square"},{"kind":"circle","position":"left"}]"#,
     ] {
         assert_eq!(
             drawn(shapes, SameSpot::Refused).unwrap_err(),
@@ -372,7 +372,11 @@ fn only_marks_of_one_size_on_one_spot_are_refused_and_never_moved() {
         );
     }
     let put = records(
-        drawn(r#"[{"kind":"square"},{"kind":"circle"}]"#, SameSpot::Drawn).expect("two marks"),
+        drawn(
+            r#"[{"kind":"square"},{"kind":"circle"}]"#,
+            SameSpot::Refused,
+        )
+        .expect("two marks"),
     );
     let [Op::Shape(square), Op::Shape(circle)] = &*put.1[0].put else {
         panic!("both marks");

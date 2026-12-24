@@ -24,7 +24,7 @@ pub enum SmallError {
     #[error("Shapes beside links are not drawn, and some have words no link names.")]
     LooseBox(Vec<Value>),
     #[error(
-        "Two marks of the same size are on one spot. Give each its own position, and call draw again. If they're meant to overlap, send them as they are."
+        "Two marks of the same kind and size are on one spot, so one hides the other. Give each its own position, such as left and right, or top and bottom, and call draw again."
     )]
     SameSpot,
     #[error("Drawing arguments are too large.")]
@@ -157,7 +157,7 @@ struct Shape {
     text: Option<Text>,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Circle,
@@ -435,7 +435,7 @@ pub(super) struct Diagram<'a> {
     pub(super) started_here: bool,
 }
 
-/// What becomes of marks that share a spot and a size.
+/// What becomes of marks that hide one another.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SameSpot {
     Refused,
@@ -618,11 +618,11 @@ fn leaning_canvas(shapes: &[Shape]) -> Option<[f32; 2]> {
     ])
 }
 
-/// Whether two marks, words aside, have one position and one size.
+/// Whether two marks, words aside, have one position, kind and size, so one hides the other.
 fn share_a_spot(shapes: &[Shape]) -> bool {
     let mut taken = BTreeSet::new();
     let mut marks = shapes.iter().filter(|shape| shape.kind != Kind::Text);
-    marks.any(|mark| !taken.insert((mark.position, mark.size)))
+    marks.any(|mark| !taken.insert((mark.position, mark.kind, mark.size)))
 }
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {

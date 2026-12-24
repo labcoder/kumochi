@@ -726,7 +726,7 @@ fn a_later_call_goes_on_with_the_stages_of_this_answers_drawing() {
 
 #[test]
 fn marks_on_one_spot_are_refused_until_the_model_has_read_so_once_an_answer() {
-    const SEAL: &str = r#"{"alt":"Seal","shapes":[{"kind":"square"},{"kind":"circle"}]}"#;
+    const SEAL: &str = r#"{"alt":"Seal","shapes":[{"kind":"circle"},{"kind":"circle"}]}"#;
     let mut drawing = Drawing::default();
     let mut store = Store::default();
     let mut call = |run, round, id| {
