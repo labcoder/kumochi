@@ -448,7 +448,8 @@ async fn a_turn_whose_model_is_still_loading_is_said_to_be_slow() {
         let turn = frame::encode(&turn, Pipe::Data).expect("encodes");
         shell.data_out.write_all(&turn).await.expect("sent");
         assert_eq!(shell.notice().await, (RunId(1), Phase::Thinking, None));
-        let load = loading.await.expect("the server is loading");
+        let load = timeout(PATIENCE, loading).await;
+        let load = load.expect("in time").expect("the server is loading");
         tokio::time::pause();
         let from = tokio::time::Instant::now();
         let slow = ControlToShell::LocalSlow { run: RunId(1) };

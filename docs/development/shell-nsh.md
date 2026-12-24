@@ -673,6 +673,9 @@ Settings is drawn as Paper lays it out, from five more:
   `settings_view::preview` draws the pictures: Dusk's and Day's skies stay the same in either
   look, and the backdrops show this look's `glass-thin`, `glass` and `background`. The skies, the blur behind
   and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
+  `ui::radio::row` is a choice on a line of its own, with notes that can change under it. The system
+  takes the focus from a disabled control, so one that is disabled while it has the focus only dims, and
+  takes no press, until the focus leaves.
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
