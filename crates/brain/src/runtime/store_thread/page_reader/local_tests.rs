@@ -89,9 +89,9 @@ fn build(control: Control, connection: ConnectionKind) -> BuildContext {
                 endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
                     "127.0.0.1:1",
                 ),
-                model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
+                model: kumochi_protocol::message::LocalModelId::new("gemma4:12b").expect("id"),
                 screen: false,
-                served: Some(crate::coordinator::Served::plain("local-model")),
+                served: Some(crate::coordinator::Served::plain("gemma4:12b")),
             }),
             Some(ConnectionTag(7)),
         );
