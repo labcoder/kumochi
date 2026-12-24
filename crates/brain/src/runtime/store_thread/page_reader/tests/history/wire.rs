@@ -256,6 +256,7 @@ fn next_request(store: &Store, run: RunId, kind: ConnectionKind) -> Built {
             drawings: crate::drawing::Digest::default(),
             picture_models: Vec::new(),
             key_results: Vec::new(),
+            refused_draws: 0,
         },
         ContextTuning::default(),
         || {},

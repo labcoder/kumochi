@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
+use kumochi_scene::layout::DEFAULT_CANVAS;
 use kumochi_scene::limits::{MAX_STEP_OPS, MAX_STEPS};
 use kumochi_scene::record::{Edge, Node, NodeShape, Others, Surface};
 use kumochi_scene::text::{Bounded, Text};
@@ -20,15 +21,19 @@ const MAX_ITEMS: usize = 32;
 pub enum SmallError {
     #[error("Invalid drawing fields.")]
     Invalid,
+    #[error("Shapes beside links are not drawn, and some have words no link names.")]
+    LooseBox(Vec<Value>),
     #[error(
-        "Shapes beside links are not drawn, and one has words no link names. Put every box in links, a standalone one as `from` alone, and call draw again."
+        "Two marks of the same kind and size are on one spot, so one hides the other. Give each its own position, such as left and right, or top and bottom, and call draw again."
     )]
-    LooseBox,
+    SameSpot,
     #[error("Drawing arguments are too large.")]
     TooLarge,
     #[error("Nothing to draw.")]
     Empty,
-    #[error("Number stages in order from 1.")]
+    #[error(
+        "Number stages in order from 1, and call draw again. A box that comes alone first is a link with `from` alone in stage 1."
+    )]
     Stage,
     #[error("A redraw needs one current diagram and a nonempty list of links.")]
     Target,
@@ -73,11 +78,16 @@ impl SmallError {
     }
 
     pub(super) fn tool_text(&self) -> String {
-        if let Self::AmbiguousTarget(names) = self {
-            let names = serde_json::to_string(names).expect("box names are JSON strings");
-            format!("These box names do not identify one diagram: {names}.")
-        } else {
-            self.to_string()
+        match self {
+            Self::AmbiguousTarget(names) => {
+                let names = serde_json::to_string(names).expect("box names are JSON strings");
+                format!("These box names do not identify one diagram: {names}.")
+            }
+            Self::LooseBox(boxes) => format!(
+                "Shapes beside links are not drawn, so a box would be lost. Add {} to links, leave out shapes, and call draw again.",
+                Value::from(boxes.as_slice())
+            ),
+            _ => self.to_string(),
         }
     }
 }
@@ -147,7 +157,7 @@ struct Shape {
     text: Option<Text>,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Circle,
@@ -182,18 +192,19 @@ enum Position {
 }
 
 impl Position {
-    fn at(self) -> [f32; 2] {
+    fn on(self, canvas: [f32; 2]) -> [f32; 2] {
+        let [x, y] = canvas.map(|side| side / 2.);
         match self {
-            Self::Center => [480., 300.],
-            Self::Left => [220., 300.],
-            Self::Right => [740., 300.],
-            Self::Top => [480., 140.],
-            Self::Bottom => [480., 460.],
+            Self::Center => [x, y],
+            Self::Left => [x - 260., y],
+            Self::Right => [x + 260., y],
+            Self::Top => [x, y - 160.],
+            Self::Bottom => [x, y + 160.],
         }
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 enum Size {
     Small,
@@ -410,7 +421,13 @@ pub(super) fn expand(
     new_name: &WireId,
     current: Option<&SceneState>,
 ) -> Result<Expansion, SmallError> {
-    expand_inner(raw, new_name, |_| Ok(current), Offer::Redraw)
+    expand_inner(
+        raw,
+        new_name,
+        |_| Ok(current),
+        Offer::Redraw,
+        SameSpot::Drawn,
+    )
 }
 
 pub(super) struct Diagram<'a> {
@@ -418,16 +435,25 @@ pub(super) struct Diagram<'a> {
     pub(super) started_here: bool,
 }
 
+/// What becomes of marks that hide one another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SameSpot {
+    Refused,
+    Drawn,
+}
+
 pub(super) fn create_or_add(
     raw: &[u8],
     new_name: &WireId,
     current: Result<Vec<Diagram<'_>>, SmallError>,
+    same_spot: SameSpot,
 ) -> Result<Expansion, SmallError> {
     expand_inner(
         raw,
         new_name,
         |links| diagram_for(&current?, links),
         Offer::CreateAdd,
+        same_spot,
     )
 }
 
@@ -464,6 +490,7 @@ fn expand_inner<'a>(
     new_name: &WireId,
     target: impl FnOnce(&[Link]) -> Result<Option<&'a SceneState>, SmallError>,
     offer: Offer,
+    same_spot: SameSpot,
 ) -> Result<Expansion, SmallError> {
     let Args {
         alt,
@@ -477,8 +504,12 @@ fn expand_inner<'a>(
     // Links win over shapes, so a shape that doesn't read never refuses them.
     let shapes = match (shapes, &links) {
         (Some(raw), Some(links)) if serde_json::from_str::<[IgnoredAny; 0]>(raw.get()).is_err() => {
-            if read_shapes(&raw).is_ok_and(|shapes| names_more(&shapes, links)) {
-                return Err(SmallError::LooseBox);
+            let lost = read_shapes(&raw).map_or_else(|_| Vec::new(), |shapes| lost(&shapes, links));
+            if links.len() + lost.len() > MAX_ITEMS {
+                return Err(SmallError::TooLarge);
+            }
+            if !lost.is_empty() {
+                return Err(SmallError::LooseBox(lost));
             }
             notes.push("Used links and skipped the shapes.");
             None
@@ -504,11 +535,19 @@ fn expand_inner<'a>(
                 link_target(new_name, chosen, &alt, redraw.then_some(&*links), &mut ids)?;
             (link_stages(graph, &links, first, &mut ids)?, begin, replace)
         }
-        (None, Some(shapes)) if !redraw => (
-            vec![shape_puts(&shapes, &mut ids, &mut notes)?],
-            begin(new_name, &alt, Others::Keep),
-            false,
-        ),
+        (None, Some(shapes)) if !redraw => {
+            if same_spot == SameSpot::Refused && share_a_spot(&shapes) {
+                return Err(SmallError::SameSpot);
+            }
+            let mut begin = begin(new_name, &alt, Others::Keep);
+            let canvas = leaning_canvas(&shapes);
+            if let Some(size) = canvas {
+                begin["size"] = json!(size);
+            }
+            let canvas = canvas.unwrap_or(DEFAULT_CANVAS);
+            let put = shape_puts(&shapes, canvas, &mut ids, &mut notes)?;
+            (vec![put], begin, false)
+        }
         (None, Some(_)) => return Err(SmallError::Target),
         (None, None) => return Err(SmallError::Empty),
     };
@@ -544,17 +583,49 @@ fn expand_inner<'a>(
     })
 }
 
-/// Whether a shape has words that no link names, so skipping it would lose them.
-fn names_more(shapes: &[Shape], links: &[Link]) -> bool {
-    let mut words = shapes.iter().filter_map(|shape| shape.text.as_ref());
-    words.any(|words| {
+/// A link for each of the shapes' words that no link names, since skipping the shapes would lose them.
+/// It's in the last link's stage, because one with no number is refused after a later stage.
+fn lost(shapes: &[Shape], links: &[Link]) -> Vec<Value> {
+    let stage = links.last().and_then(|link| link.stage);
+    let mut lost: Vec<Value> = Vec::new();
+    for words in shapes.iter().filter_map(|shape| shape.text.as_ref()) {
         let words = words.as_str().trim();
         let names = |name: &Text| name.as_str() == words;
-        !words.is_empty()
-            && !links
-                .iter()
-                .any(|link| names(&link.from) || link.to.as_ref().is_some_and(names))
-    })
+        let linked = |link: &Link| names(&link.from) || link.to.as_ref().is_some_and(names);
+        if words.is_empty() || links.iter().any(linked) {
+            continue;
+        }
+        let link = match stage {
+            Some(stage) => json!({"from":words,"stage":stage}),
+            None => json!({"from":words}),
+        };
+        if !lost.contains(&link) {
+            lost.push(link);
+        }
+    }
+    lost
+}
+
+/// The canvas for marks that lean to one side, which fitting them alone would center. Where they're all
+/// in the middle one way, it only holds the largest that way, so they're drawn as large as they can be.
+fn leaning_canvas(shapes: &[Shape]) -> Option<[f32; 2]> {
+    use Position::{Bottom, Left, Right, Top};
+    let [left, right, top, bottom] =
+        [Left, Right, Top, Bottom].map(|at| shapes.iter().any(|shape| shape.position == at));
+    let largest = shapes.iter().map(|shape| shape.size.units().0);
+    let held = largest.fold(0., f32::max) + 48.;
+    let [width, height] = DEFAULT_CANVAS;
+    (left != right || top != bottom).then_some([
+        if left || right { width } else { held },
+        if top || bottom { height } else { held },
+    ])
+}
+
+/// Whether two marks, words aside, have one position, kind and size, so one hides the other.
+fn share_a_spot(shapes: &[Shape]) -> bool {
+    let mut taken = BTreeSet::new();
+    let mut marks = shapes.iter().filter(|shape| shape.kind != Kind::Text);
+    marks.any(|mark| !taken.insert((mark.position, mark.kind, mark.size)))
 }
 
 fn begin(name: &WireId, alt: &Text, others: Others) -> Value {
@@ -707,6 +778,7 @@ fn link_stages<'a>(
 
 fn shape_puts(
     shapes: &[Shape],
+    canvas: [f32; 2],
     ids: &mut Ids<'_>,
     notes: &mut Vec<&'static str>,
 ) -> Result<Vec<Value>, SmallError> {
@@ -735,7 +807,7 @@ fn shape_puts(
             return Err(SmallError::TooLarge);
         }
         let id = ids.fresh();
-        let [x, y] = shape.position.at();
+        let [x, y] = shape.position.on(canvas);
         let (width, font) = shape.size.units();
         let (kind, mut body) = match shape.kind {
             Kind::Text => ("text", json!({"id":id,"at":[x,y],"text":text,"size":font})),
