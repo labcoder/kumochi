@@ -430,7 +430,7 @@ fn a_pull_off_his_seat_gives_it_back_or_ends_it_before_the_pull_is_told() {
 
 /// The pose that has him at rest waits for its frame. Mutations: serve it with whatever is asked
 /// meanwhile; let a press take him before a dock that opened meanwhile has ended the seat; hold back
-/// a dock with no pose waiting, or a moving pose.
+/// a dock or a window's notice with no pose waiting, or a moving pose.
 #[test]
 fn what_is_asked_while_his_still_pose_waits_for_its_frame_waits_behind_it() {
     let landed = || {
@@ -475,6 +475,11 @@ fn what_is_asked_while_his_still_pose_waits_for_its_frame_waits_behind_it() {
     seat.ask(Ask::Dock([true, false]));
     assert_eq!(windows.watches.get(), 0, "at once");
     assert!(!seat.lift(7, perched.revision));
+
+    let (windows, seat, watch, _) = landed();
+    windows.reading.set(None);
+    seat.heard(&windows.notices, watch, HostChange::Gone);
+    assert_eq!(windows.watches.get(), 0, "a window's end, at once too");
 }
 
 /// Mutations: let a press take him as he settles; leave the grip on him in the hand, hidden, on the
