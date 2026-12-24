@@ -703,9 +703,11 @@ UI thread. Missing documents aren't offered, so a loose build with no packaged d
 such list; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
-shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
-shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
-order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
+shell-core's `Field` drafts as Welcome's do, with no Esc of their own: the
+pump keeps the one field the person is in and the host it's on (`Shell::editing`), so an Esc there
+that would dismiss cancels that field's unsaved text, and the next follows the order (stop, clear,
+then dismiss). `LeftGeneral` ends that when General goes from view, and a draft that never saved
+waits there untouched by an Esc elsewhere; the help box, which saves on leaving it, holds its own draft
 in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
 `MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
 alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
