@@ -271,7 +271,7 @@ mod tests {
         let posed = |still| {
             let (told, served) = async_channel::unbounded();
             seat::pose(Pose {
-                sheet: Sheet::new(body, 1.0, 1.0),
+                sheet: Sheet::new(body, 1.0, 1.0, 1.0),
                 scale: 1.0,
                 body,
                 seat: Some(1),

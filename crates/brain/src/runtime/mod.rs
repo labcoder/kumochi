@@ -2458,12 +2458,16 @@ impl Brain {
                 language,
             } => {
                 if let Some(pump) = &mut self.pump {
+                    let opens = !pump.serves(run);
                     pump.set_output(self.coordinator.output_mode());
                     let voice = self.voice.as_ref();
                     let gpu = voice.and_then(voice::Voice::gpu_ready);
                     let supertonic = voice.and_then(voice::Voice::supertonic_ready);
                     pump.set_supertonic(supertonic.as_ref());
                     pump.speak(run, segment, rate, text.into_string(), language, gpu);
+                    if opens {
+                        self.reload_gpu_voice();
+                    }
                 } else {
                     let made = Synthesized::Failed { run: true };
                     let failed = self.inputs_tx.send(Input::Tts { run, segment, made });

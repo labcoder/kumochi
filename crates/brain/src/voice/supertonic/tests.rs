@@ -56,6 +56,7 @@ pub(crate) fn resident() -> (
         },
         loaded: Generation(0),
         admission: Mutex::default(),
+        card: None,
         commands: owner.downgrade(),
     });
     (voice, requests, owner, commands)
