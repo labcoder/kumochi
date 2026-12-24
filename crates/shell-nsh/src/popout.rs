@@ -493,19 +493,25 @@ impl Popout {
         self.shortcut.replace(Some(request.clone()));
         let native = request.clone();
         let asked = Arc::new(AtomicBool::new(false));
+        let due = time::now() + ANSWER;
         let this = Rc::clone(self);
         ask(
             move || {
                 let asked = asked.swap(true, Ordering::Relaxed);
+                let current = || time::now() < due && native.current();
                 #[cfg(test)]
-                if let Some(answer) = tests::RESTORE.get() {
+                if let Some(answer) = tests::RESTORE.get().filter(|_| current()) {
                     return answer(asked);
                 }
-                Os::popout_restore(asked, || native.current())
+                Os::popout_restore(asked, current)
             },
-            Some(time::now() + ANSWER),
+            Some(due),
             self.root,
-            move |receipt| this.finish_shortcut(&request, receipt.flatten()),
+            // An answer that is there as time runs out is heard before the timer is.
+            move |receipt| {
+                let receipt = receipt.flatten().filter(|_| time::now() < due);
+                this.finish_shortcut(&request, receipt);
+            },
         );
     }
 

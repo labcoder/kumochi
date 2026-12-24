@@ -364,8 +364,8 @@ fn a_repeat_landing_waits_only_until_its_proof_deadline() {
 }
 
 /// The shortcut on a minimized window. Mutations: show its tab, or say the window is shown, before the
-/// system confirms it; ask for the window again on a later look; wait past the limit; land the tab on
-/// a focus that comes after it.
+/// system confirms it; ask for the window again on a later look; wait past the limit, or read or land
+/// what comes as it ends; land the tab on a focus that comes after it.
 #[test]
 fn a_shortcut_lands_only_once_the_system_has_the_window_in_front() {
     use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
@@ -382,10 +382,14 @@ fn a_shortcut_lands_only_once_the_system_has_the_window_in_front() {
         }
         core.run_component_tasks();
     };
-    for (case, answer, lands) in [
-        ("in front later", Some(true), true),
-        ("refused later", Some(false), false),
-        ("never", None, false),
+    let last = ANSWER.checked_sub(Duration::from_millis(1)).expect("later");
+    // What the system says from the fourth look on, when that look comes and when its answer is heard.
+    for (case, answer, looked, heard, lands) in [
+        ("just in time", Some(true), last, last, true),
+        ("refused", Some(false), last, last, false),
+        ("never", None, ANSWER, ANSWER, false),
+        ("in front as time is up", Some(true), ANSWER, ANSWER, false),
+        ("heard as time is up", Some(true), last, ANSWER, false),
     ] {
         let clock = time::Clock::manual(SystemTime::UNIX_EPOCH);
         let _time = clock.enter();
@@ -422,11 +426,15 @@ fn a_shortcut_lands_only_once_the_system_has_the_window_in_front() {
         assert!(reports.is_empty(), "{case}: still minimized");
 
         FRONT.set(answer);
-        if answer.is_none() {
-            clock.advance_to(started + ANSWER);
+        clock.advance_to(started + looked);
+        for task in core.take_main_thread_tasks() {
+            task.run();
         }
+        clock.advance_to(started + heard);
+        core.run_component_tasks();
         look(&mut core);
-        look(&mut core);
+        let looks = if looked < ANSWER { 3 } else { 2 };
+        assert_eq!(ASKS.get(), [1, looks], "{case}: read only in time");
         let tab = if lands { Tab::Chat } else { Tab::Tasks };
         assert_eq!(window_landing(&mut core, &actions).0, tab, "{case}");
         if lands {
