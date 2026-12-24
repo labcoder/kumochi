@@ -608,6 +608,10 @@ fn the_label_shows_with_him_while_a_window_would_take_him() {
 /// doesn't fit; leave it short of the edge there; cut a name that fits.
 #[test]
 fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
+    thread_local! {
+        /// Where the work area ends, left and right of him.
+        static ENDS: Cell<[i32; 2]> = const { Cell::new([0; 2]) };
+    }
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     let _time = clock.enter();
     let pulls = KumoPull::enabled();
@@ -627,7 +631,6 @@ fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
     desktop.shown(sheet.size[0] as f32);
     desktop.draws = true;
     desktop.run(90);
-    let (body, ..) = POSED.get().expect("moved");
     // The name takes 189 points here, and its ground 13 more on each side.
     let half = 107.5;
     for (left, right, across) in [
@@ -638,14 +641,16 @@ fn the_label_is_centred_under_him_unless_the_display_ends_too_soon() {
         (80, 900, [-80.0, 2.0 * half - 80.0]),
         (80, 100, [-80.0, 100.0]),
     ] {
-        tell.try_send(move |pulls, _| {
-            let mut there = offer();
+        ENDS.set([left, right]);
+        tell.try_send(|pulls, _| {
+            let ([left, right], (body, ..)) = (ENDS.get(), POSED.get().expect("moved"));
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::as_conversions,
                 reason = "a place on the desktop"
             )]
             let foot = body.floor[0].round() as i32;
+            let mut there = offer();
             (there.area.left, there.area.right) = (foot - left, foot + right);
             pulls.offered(7, Some(there));
         })
