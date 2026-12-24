@@ -1,7 +1,7 @@
 //! Reader position, list measurement and keyboard navigation for one mounted conversation.
 
 use kumochi_shell_core::threads::{
-    HistoryEdge,
+    HistoryAnchor, HistoryEdge,
     chat::{Edges, Mapping, Reading, Row, RowKey, Tail},
 };
 use nsh_core::element::{
@@ -264,9 +264,7 @@ impl List {
                 size: event.row_size,
             };
             self.confirm_row(place);
-            if anchor.is_none() || keeps_local_inset(key) {
-                c.known_end.replace(Some(place));
-            }
+            self.keep_row(anchor, place);
         }
         self.send(Input::Scrolled(mapping, reading, at));
         if anchor.is_none() {
@@ -333,6 +331,29 @@ impl List {
             .replace(layout.map(|layout| (layout, place)));
     }
 
+    /// Keeps a measured row that isn't a message in place by the first message under it, which an
+    /// older page's rows can't replace or part from the reader. A message holds its own place, and
+    /// a row not measured at this width is never moved.
+    fn keep_row(self, anchor: Option<HistoryAnchor>, mut place: RowPlace) {
+        let (c, start, width) = (self.conversation, place.key, self.column_width());
+        if anchor.is_none() || keeps_local_inset(start) {
+            c.known_end.replace(Some(place));
+            return;
+        }
+        c.known_end.replace(c.page.with_untracked(|p| {
+            self.sizes.with(|sizes| {
+                for &(key, row) in p.rows.iter().skip_while(|(key, _)| *key != start) {
+                    let size = *sizes.get(&key).filter(|s| s.width == width)?;
+                    if matches!(row, Row::Mine(_) | Row::Kumo(_)) {
+                        return (key != start).then_some(RowPlace { key, size, ..place });
+                    }
+                    place.inset -= size.height;
+                }
+                None
+            })
+        }));
+    }
+
     fn advance_within_row(self, basis: Option<(RowLayout, RowPlace)>, movement: Points) {
         if let Some((layout, mut place)) = basis
             && Some(layout) == self.row_layout_stamp()
@@ -396,24 +417,23 @@ impl List {
             } else if at != Edges::default() {
                 self.send(Input::Scrolled(mapping, Reading::Paused, at));
             }
-            if let Some(pos) = pos
-                && let Some(key) = c
-                    .page
-                    .with_untracked(|p| p.rows.get(usize::try_from(pos.index).ok()?).map(|r| r.0))
-                && let Some(size) = self.sizes.with(|sizes| sizes.get(&key).copied())
-                && size.width == self.column_width()
-            {
-                let place = RowPlace {
-                    key,
-                    inset: pos.offset,
-                    size,
-                };
+            if let Some(place) = pos.and_then(|pos| self.measured_place(pos)) {
                 self.confirm_row(place);
-                if anchor.is_none() || keeps_local_inset(key) {
-                    c.known_end.replace(Some(place));
-                }
+                self.keep_row(anchor, place);
             }
         });
+    }
+
+    fn measured_place(self, at: ListScrollPosition) -> Option<RowPlace> {
+        let index = usize::try_from(at.index).ok()?;
+        let page = self.conversation.page;
+        let key = page.with_untracked(|p| p.rows.get(index).map(|r| r.0))?;
+        let size = self.sizes.with(|sizes| sizes.get(&key).copied())?;
+        (size.width == self.column_width()).then_some(RowPlace {
+            key,
+            inset: at.offset,
+            size,
+        })
     }
 
     fn keyboard_scroll(self, intent: ScrollIntent, command: impl FnOnce(ElementRef)) {
@@ -572,6 +592,9 @@ impl List {
             if anchor.is_some() {
                 self.track_viewport(Viewport::Measured);
                 c.reading.set(reading);
+                if let Some(place) = position.and_then(|at| self.measured_place(at)) {
+                    self.keep_row(anchor, place);
+                }
             } else {
                 self.keep_place();
             }
