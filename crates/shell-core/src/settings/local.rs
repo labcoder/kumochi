@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use kumochi_protocol::constants::LOCAL_PICTURES;
 use kumochi_protocol::local_tier::{LocalTier, Memory, fitting};
 use kumochi_protocol::message::{
     ErrorKey, LocalModelId, LocalModelList, LocalModelRow, LocalServer, LocalServerState,
@@ -96,6 +97,10 @@ impl fmt::Debug for LocalPress {
 
 /// What the section shows.
 #[derive(Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is its own fact, shown in its own place"
+)]
 pub struct LocalSection {
     /// The saved server; the address field shows while there's none.
     pub saved: Option<LocalServer>,
@@ -109,6 +114,8 @@ pub struct LocalSection {
     pub rows: Vec<LocalRow>,
     /// The server lists models that `rows` leaves out.
     pub more: bool,
+    /// This build can send the server pictures, so it asks for a yes to screenshots.
+    pub pictures: bool,
     /// The saved model reads text alone, so a yes to screenshots can be taken back but not given.
     pub text_only: bool,
 }
@@ -198,6 +205,7 @@ impl fmt::Debug for LocalSection {
             .field("suggested", &self.suggested.len())
             .field("rows", &self.rows.len())
             .field("more", &self.more)
+            .field("pictures", &self.pictures)
             .field("text_only", &self.text_only)
             .finish()
     }
@@ -369,6 +377,7 @@ impl Settings {
             suggested,
             rows,
             more: list.is_some_and(|list| list.more),
+            pictures: LOCAL_PICTURES,
             text_only: saved.is_some_and(|saved| local.text_only(saved)),
         }
     }
