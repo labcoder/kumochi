@@ -290,7 +290,7 @@ pub enum HistoryFailureCause {
     /// The session's model request budget ran out.
     LiveBudgetSpent,
     /// Kumochi refused the turn before any request could carry it: nothing connected, the
-    /// model or the screen unavailable. Its notice said why at the time.
+    /// model or the screen unavailable. A refusal with a cause of its own below keeps that one.
     Refused,
     /// Anthropic runs the chosen model only where data is kept for 30 days. Appended.
     AnthropicRetention,
@@ -298,6 +298,18 @@ pub enum HistoryFailureCause {
     Replaced,
     /// The user stopped the turn before any request could carry it. Appended.
     Stopped,
+    /// Nothing answered at the model server on this computer. Appended, as are the five after it.
+    LocalNotAnswering,
+    /// The model server on this computer no longer lists the model.
+    LocalModelGone,
+    /// The message alone is too long for the model on this computer.
+    LocalTooLong,
+    /// The model runs on Ollama's servers, not on this computer.
+    LocalRemote,
+    /// The Ollama on this computer is too old to answer.
+    LocalOllamaOld,
+    /// The local model the conversation started with isn't the one there now.
+    LocalMoved,
 }
 
 /// What is known about a saved failure's delivery.
@@ -659,6 +671,26 @@ mod tests {
                     screen: None,
                 },
                 &[9, 9, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::LocalNotAnswering,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 10, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::LocalMoved,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 15, 0, 0],
             ),
         ];
         let events = kinds

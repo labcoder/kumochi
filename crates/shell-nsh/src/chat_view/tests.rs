@@ -5640,6 +5640,41 @@ fn a_message_stopped_before_it_was_sent_reads_not_sent_and_tries_again() {
     assert_eq!(m.words(), expected);
 }
 
+/// A message the model on this computer never got says why in the error's own words, beside Try again,
+/// and keeps its own. Mutation: give one of these causes no line.
+#[test]
+fn a_message_the_local_model_never_got_says_why() {
+    use HistoryFailureCause as Cause;
+    use kumochi_protocol::message::ErrorKey;
+
+    for (cause, key) in [
+        (Cause::LocalNotAnswering, ErrorKey::LocalNotAnswering),
+        (Cause::LocalModelGone, ErrorKey::LocalModelGone),
+        (Cause::LocalTooLong, ErrorKey::LocalTooLong),
+        (Cause::LocalRemote, ErrorKey::LocalRemote),
+        (Cause::LocalOllamaOld, ErrorKey::LocalOllamaOld),
+        (Cause::LocalMoved, ErrorKey::LocalMoved),
+    ] {
+        let failed = PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotSent,
+            },
+            screen: None,
+        };
+        let says = crate::words::catalog().error(&key.into());
+        let m = stored(&[(failed, MINE)]);
+        let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE, &says];
+        expected.sort_unstable();
+        assert_eq!(m.words(), expected, "{cause:?}");
+        if cause == Cause::LocalNotAnswering {
+            let start_it =
+                "The model server on this computer isn’t answering. Start it, then try again.";
+            assert_eq!(says, start_it);
+        }
+    }
+}
+
 #[test]
 fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
     use kumochi_protocol::message::RepeatHow;
