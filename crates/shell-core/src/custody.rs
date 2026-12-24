@@ -432,6 +432,18 @@ impl Custody {
         self.slot(slot)?.held()
     }
 
+    /// Whether a write is on its way to `slot`'s field with words that came home.
+    pub fn carrying(&self, slot: SlotKey) -> bool {
+        self.slot(slot).is_some_and(Slot::carrying)
+    }
+
+    /// What brought `slot`'s draft back is no news: the person ended that send. The draft stays.
+    pub fn end_given_back(&mut self, slot: SlotKey) {
+        if let Some(slot) = self.slot_mut(slot) {
+            slot.given_back = None;
+        }
+    }
+
     /// What brought `slot`'s draft back, while it is those words, unsent and untouched as far as
     /// custody has heard: a field reports its edits only as it presses, answers or leaves.
     pub fn given_back(&self, slot: SlotKey) -> Option<Back> {

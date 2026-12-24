@@ -590,6 +590,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
     let (mut link, _sent) = LinkHandle::recording();
     let _controls = link.record_controls();
     let (mut shell, _) = placed(link, Instant::now());
+    shell.offer_typed_screen_for_tests(false);
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     open(&mut shell);
@@ -1070,6 +1071,7 @@ fn esc_closes_the_question_first_and_stops_only_on_the_next_press() {
 #[test]
 fn another_tasks_run_keeps_send_so_a_send_can_ask() {
     let mut chat = chat_open();
+    chat.shell.offer_typed_screen_for_tests(false);
     let _ = chat
         .shell
         .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
@@ -1343,6 +1345,7 @@ mod picker {
     use kumochi_shell_core::attach::{self, AttachId};
     use kumochi_shell_core::custody::{Reader, Reminder};
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
+    use kumochi_shell_core::presence::typing::ScreenCheck;
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
     use kumochi_shell_core::threads::chat::{Answer, Row};
 
@@ -2650,6 +2653,32 @@ next"
         opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
         let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage(_)));
         assert!(!opened.shell.owed.iter().any(window));
+    }
+
+    /// A message carries one picture, so the picture button's press opens no file window while the
+    /// screen is included, even one made before the button went off. Mutation: leave the screen out
+    /// of the press.
+    #[test]
+    fn a_message_that_includes_the_screen_opens_no_file_window() {
+        let mut opened = attaching();
+        drop(opened.step());
+        let opens = |opened: &mut Opened| {
+            let (slot, over) = (SlotKey::Kumo, None);
+            opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
+            let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage(_)));
+            opened.shell.owed.iter().any(window)
+        };
+        let check = ScreenCheck {
+            target: 1,
+            clears: 0,
+            pair: 1,
+            choice: 0,
+            notice: NoticeRevision::FIRST,
+        };
+        opened.shell.chat.check_screen_for_tests(Some(check));
+        assert!(!opens(&mut opened));
+        opened.shell.chat.check_screen_for_tests(None);
+        assert!(opens(&mut opened), "the same press without the screen");
     }
 
     /// An image waits while the brain can't say whether its model takes one, and is removed once it's

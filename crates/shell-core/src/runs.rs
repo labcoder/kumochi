@@ -1130,6 +1130,11 @@ impl Runs {
         pictured.then_some(ControlToBrain::CancelPictured { through: newest })
     }
 
+    /// Whether Esc or Stop cancelled `turn`, which nothing has answered yet.
+    pub fn cancelled(&self, turn: u32) -> bool {
+        (self.submitted.iter().take(self.cancelled)).any(|submitted| submitted.turn == turn)
+    }
+
     /// The moving run, unless Esc has stopped it.
     pub fn stoppable(&self) -> Option<RunId> {
         self.live

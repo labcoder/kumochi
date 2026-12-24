@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
-use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, Element, Interactive, IntoElement, ParentElement, SharedString, Styled, View,
     canvas, computed, dynamic, element_ref, px, view, when,
@@ -17,6 +16,7 @@ use crate::platform::attach_view::{Attaching, GLYPH, chip_pill, glyph_button};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
 use crate::platform::shell::chat::screen_send::{ScreenInput, ScreenShown};
+use crate::platform::typing_view::said_once;
 use crate::ui::focus::hand_on_focus;
 use crate::ui::glyph;
 use crate::ui::text::{body, note};
@@ -56,8 +56,9 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     )
 }
 
-/// What the picture's row says of the screen.
-pub(crate) fn screen_row(attaching: &Attaching) -> [impl IntoElement; 2] {
+/// What the picture's row says of the screen: the chip, and the line that the screen was removed. The
+/// line's text stays mounted, since a platform announces a text's change and never a new text.
+pub(crate) fn screen_row(attaching: &Attaching) -> (impl IntoElement, View) {
     let (composer, field) = (attaching.composer, attaching.field);
     let compose = Rc::clone(&attaching.compose);
     let holds = move || composer.with(included);
@@ -67,37 +68,37 @@ pub(crate) fn screen_row(attaching: &Attaching) -> [impl IntoElement; 2] {
     };
     hand_on_focus(chip, shown, field);
     let gone = move || composer.with(gone);
-    [
-        when(holds, move || {
-            let compose = Rc::clone(&compose);
-            screen_chip(
-                move || composer.with(said),
-                move || {
-                    compose(compose::Input::Screen(ScreenInput::Remove));
-                    field.focus();
-                },
-            )
-            .element_ref(&chip)
-        }),
-        when(
-            move || gone().is_some(),
+    let live = said_once(composer, move || gone().is_some(), || true);
+    let screen = when(holds, move || {
+        let compose = Rc::clone(&compose);
+        screen_chip(
+            move || composer.with(said),
             move || {
-                view()
-                    .mx(px(8.0))
-                    .mt(px(8.0))
-                    .p(px(8.0))
-                    .rounded(|| px(length(Size::RadiusSm, 6.0)))
-                    .bg(|| theme().secondary)
-                    .child(
-                        body(move || {
-                            gone().map_or_default(|why| SharedString::from(catalog().get(why)))
-                        })
-                        .accessibility_live_region(|| LiveRegion::Polite)
-                        .text_color(|| theme().secondary_foreground),
-                    )
+                compose(compose::Input::Screen(ScreenInput::Remove));
+                field.focus();
             },
-        ),
-    ]
+        )
+        .element_ref(&chip)
+    });
+    let removed = view()
+        .flex_shrink_0()
+        .mx(px(8.0))
+        .overflow_hidden()
+        .rounded(|| px(length(Size::RadiusSm, 6.0)))
+        .bg(|| theme().secondary)
+        .style_with(move |s| {
+            if gone().is_some() {
+                s.mt(px(8.0)).p(px(8.0))
+            } else {
+                s.h(px(0.0))
+            }
+        })
+        .child(
+            body(move || gone().map_or_default(|why| SharedString::from(catalog().get(why))))
+                .accessibility_live_region(move || live.get())
+                .text_color(|| theme().secondary_foreground),
+        );
+    (screen, removed)
 }
 
 /// Whether [`screen_row`] shows anything.
