@@ -5612,37 +5612,20 @@ fn a_message_stopped_before_it_was_sent_reads_not_sent_and_tries_again() {
     assert_eq!(m.words(), expected);
 }
 
-/// A message the model on this computer never got says what to do about it, beside Try again, and
-/// keeps its words. Mutation: give one of these causes no line.
+/// A message the model on this computer never got says why in the error's own words, beside Try again,
+/// and keeps its own. Mutation: give one of these causes no line.
 #[test]
 fn a_message_the_local_model_never_got_says_why() {
     use HistoryFailureCause as Cause;
+    use kumochi_protocol::message::ErrorKey;
 
-    for (cause, says) in [
-        (
-            Cause::LocalNotAnswering,
-            "The model server on this computer isn’t answering. Start it, then try again.",
-        ),
-        (
-            Cause::LocalModelGone,
-            "The model chosen for this task isn't on this computer's model server now. Start that model, or choose another.",
-        ),
-        (
-            Cause::LocalTooLong,
-            "That message is too long for the model on this computer. Shorten it, or start the model with a larger context.",
-        ),
-        (
-            Cause::LocalRemote,
-            "That model runs on Ollama's servers, not on this computer, so this wasn't sent.",
-        ),
-        (
-            Cause::LocalOllamaOld,
-            "Kumochi needs Ollama 0.18.0 or later. Update Ollama, then try again.",
-        ),
-        (
-            Cause::LocalMoved,
-            "The model on this computer that this conversation started with isn't available to me now. I can only continue it with that model.",
-        ),
+    for (cause, key) in [
+        (Cause::LocalNotAnswering, ErrorKey::LocalNotAnswering),
+        (Cause::LocalModelGone, ErrorKey::LocalModelGone),
+        (Cause::LocalTooLong, ErrorKey::LocalTooLong),
+        (Cause::LocalRemote, ErrorKey::LocalRemote),
+        (Cause::LocalOllamaOld, ErrorKey::LocalOllamaOld),
+        (Cause::LocalMoved, ErrorKey::LocalMoved),
     ] {
         let failed = PageEventKind::ConnectionFailed {
             failure: HistoryFailure {
@@ -5651,10 +5634,16 @@ fn a_message_the_local_model_never_got_says_why() {
             },
             screen: None,
         };
+        let says = crate::words::catalog().error(&key.into());
         let m = stored(&[(failed, MINE)]);
-        let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE, says];
+        let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE, &says];
         expected.sort_unstable();
         assert_eq!(m.words(), expected, "{cause:?}");
+        if cause == Cause::LocalNotAnswering {
+            let start_it =
+                "The model server on this computer isn’t answering. Start it, then try again.";
+            assert_eq!(says, start_it);
+        }
     }
 }
 

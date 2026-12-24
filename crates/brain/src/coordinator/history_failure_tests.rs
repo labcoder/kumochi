@@ -287,25 +287,32 @@ fn a_4xx_keeps_its_cause_without_a_whole_body_and_a_5xx_needs_one() {
 }
 
 /// A model server on this computer that can't be reached is saved as that, with nothing sent, but only
-/// for the first round: a later round's server had the turn. Mutations: save it as the generic
-/// failure; save it for every round.
+/// for the first round: a later round's server had the turn, and may have answered part of it.
+/// Mutations: save it as the generic failure; save it for every round.
 #[test]
 fn an_unreachable_local_server_is_saved_as_the_cause_for_the_first_round_only() {
+    let unreachable = EngineFailure::Local(LocalFailure::Unreachable);
     let mut core = started();
     grant(&mut core);
-    let (key, run) = (engine_key(&core, R), core.current.live().unwrap());
-    let unreached = Finish::Failed(EngineFailure::Local(LocalFailure::Unreachable));
-    let not_sent = HistoryFailure {
-        cause: HistoryFailureCause::LocalNotAnswering,
-        delivery: DeliveryProof::NotSent,
-    };
-    for (round, saved) in [(1, Failure::Connection(not_sent)), (2, Failure::Engine)] {
-        let key = BuildKey { round, ..key };
-        assert_eq!(from_finish(key, run, &unreached), saved, "round {round}");
-    }
-    let effects = finish(&mut core, EngineFailure::Local(LocalFailure::Unreachable));
-    let end = RunEnd::Failed(Failure::Connection(not_sent));
+    let end = saved(
+        HistoryFailureCause::LocalNotAnswering,
+        DeliveryProof::NotSent,
+    );
+    let effects = finish(&mut core, unreachable.clone());
     assert!(effects.contains(&end_run(None, None, end)), "{effects:?}");
+
+    let mut core = started();
+    grant(&mut core);
+    let key = BuildKey {
+        round: 2,
+        ..engine_key(&core, R)
+    };
+    for wrote_reply in [false, true] {
+        let run = core.current.live_mut().unwrap();
+        run.progress.wrote_reply = wrote_reply;
+        let failed = Finish::Failed(unreachable.clone());
+        assert_eq!(from_finish(key, run, &failed), Failure::Engine);
+    }
 }
 
 /// A turn refused before it could go keeps what is wrong with the model on this computer, and any
