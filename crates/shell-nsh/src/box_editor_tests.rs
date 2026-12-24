@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ScreenRecipient, ThreadId};
 use kumochi_shell_core::custody::{
     Answer, Custody, Facts, Field, Heard, Host, Kind, Pressed, Reader, Shown, SlotKey, Told, Why,
 };
@@ -1447,6 +1447,125 @@ fn leaving_settles_a_native_write_once_even_before_its_result_arrives() {
             (!shown).then_some(Why::NotSent)
         );
     }
+}
+
+/// A sent turn names its new task before or after the field shows the clear. Either way the task's
+/// box opens without the sent words, and with whatever was typed since the press; words typed into
+/// the sent ones keep the whole field. Mutation: decline a clear the field didn't show.
+#[test]
+fn a_new_tasks_box_opens_without_the_words_that_made_it() {
+    let edits = [
+        (None, ""),
+        (Some(("a picnic with cake", 8, 10)), "with cake"),
+        (Some(("my a picnic", 0, 3)), "my a picnic"),
+    ];
+    for shown_first in [true, false] {
+        for (typed, left) in edits {
+            let runtime = Runtime::default();
+            let _entered = runtime.enter();
+            let mut desk = Desk::new();
+            let (field, new) = new_task_sent(&mut desk, "a picnic");
+            if let Some((text, at, inserted)) = typed {
+                assert!(field.native_edit(&nsh_core::StampedEdit {
+                    text: text.into(),
+                    stamp: field.stamp(),
+                    splice: Some(InputSplice {
+                        start: at,
+                        end: at,
+                        inserted,
+                    }),
+                }));
+            }
+            if shown_first {
+                while let StampedValue {
+                    stamp,
+                    stage: Some(stage),
+                    ..
+                } = field.value()()
+                {
+                    let shown = stage.claim();
+                    field.delivered(nsh_core::InputWrite { stamp, shown });
+                }
+                desk.settle();
+                assert_eq!(field.draft.get_untracked(), left, "{typed:?}");
+            }
+            let task = named(&mut desk, new);
+            field.follow(Some((task, desk.custody.pane())));
+            desk.settle();
+            assert_eq!(field.phase.get_untracked(), Phase::Writes);
+            assert_eq!(
+                field.draft.get_untracked(),
+                left,
+                "{typed:?}, the clear shown first: {shown_first}"
+            );
+            assert_eq!(desk.custody.held(task), None);
+        }
+    }
+}
+
+/// A key the New field hears after its box left, before it showed the clear, isn't lost: its whole
+/// text reaches the task's box. Mutation: leave at a stamp the field never showed.
+#[test]
+fn a_key_after_an_unshown_clears_leave_reaches_the_new_task() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let (field, new) = new_task_sent(&mut desk, "a picnic");
+    let shown = field.stamp();
+    let task = named(&mut desk, new);
+    field.hold();
+    assert!(!field.native_edit(&nsh_core::StampedEdit {
+        text: "a picnic!".into(),
+        stamp: shown,
+        splice: None,
+    }));
+    desk.settle();
+    field.release();
+    field.follow(Some((task, desk.custody.pane())));
+    desk.settle();
+    assert_eq!(field.draft.get_untracked(), "a picnic!");
+}
+
+/// A New box that sent `words`, whose field was given the clear and hasn't shown it.
+fn new_task_sent(desk: &mut Desk, words: &str) -> (BoxEditor, SlotKey) {
+    let field = desk.mount();
+    let new = desk.custody.new_draft();
+    let _ = desk.custody.intent(Shown::Detail(new));
+    field.follow(Some((new, desk.custody.pane())));
+    desk.settle();
+    field.delivery.with(|d| d.bound = true);
+    assert!(field.edited(words));
+    field.press(Seen::default());
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    let write = desk.custody.sent(permit, 1, words.into()).clear.unwrap();
+    desk.editors.told(BoxTold::Clear {
+        write,
+        sent: words.into(),
+    });
+    assert!(field.value()().stage.is_some());
+    (field, new)
+}
+
+/// The brain names the task the turn from `new` made.
+fn named(desk: &mut Desk, new: SlotKey) -> SlotKey {
+    let task = SlotKey::Task(ThreadId(2));
+    let told = desk.custody.heard(Heard::Named {
+        pair: PAIR,
+        turn: 1,
+        run: RunId(2),
+        thread: ThreadId(2),
+    });
+    assert_eq!(
+        told,
+        [Told::Moved {
+            from: new,
+            to: task
+        }]
+    );
+    task
 }
 
 #[test]

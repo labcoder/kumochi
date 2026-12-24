@@ -206,11 +206,28 @@ impl BoxEditor {
             if attempt.value.stage.as_ref().is_some_and(InputStage::cancel) {
                 self.accept(attempt);
             } else {
-                self.reject(&attempt.request);
+                self.unshown(attempt.request);
             }
         }
         if let Some(request) = waiting {
+            self.unshown(request);
+        }
+    }
+
+    /// The field goes before it showed `request`. A clear's words went all the same, so it's decided
+    /// on the draft the box keeps; any other write goes back to custody with its words.
+    // shortcut: a key the field still hears brings its whole text, the sent words with it; take them
+    // off in `late` if that bites.
+    fn unshown(self, request: Request) {
+        if !matches!(request, Request::Clear(..)) {
             self.reject(&request);
+            return;
+        }
+        self.decide(request);
+        if let Some(decided) = self.delivery.with(|d| d.attempt.take()) {
+            // No new stamp: the field never showed this, and its keys are made on the old one.
+            self.draft.set(decided.value.text);
+            self.answer(decided.request.parts().0, decided.answer, None);
         }
     }
 
