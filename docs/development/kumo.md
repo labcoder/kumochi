@@ -246,8 +246,9 @@ sequenceDiagram
 - **One watch.** The last window's watch ends before the next one's begins, and a window that can't
   be watched isn't offered.
 - **Always readable.** The label hangs under him, or goes over his head where the work area ends
-  too soon below, and it is cut to that work area at the sides (`hung` in `ui/kumo/away.rs`). Its room
-  grows with the person's text size (`label_room`), read as his window opens. So a
+  too soon below. It is centred under him wherever all of it fits in that work area, is moved in from
+  a side only as far as it must, and is cut short if it's wider than the room there (`hung` and `row`
+  in `ui/kumo/away.rs`). Its room grows with the person's text size (`label_room`), read as his window opens. So a
   window whose label was drawn is one the person could read. A title bar that reaches onto another
   display takes him only on the part on the window's own (`seat_target`).
 - **Asked from inside.** A native call can deliver a watch's notice or a pointer message from
