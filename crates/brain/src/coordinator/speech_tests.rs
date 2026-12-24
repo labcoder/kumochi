@@ -1083,6 +1083,33 @@ fn withdrawing_the_output_stops_its_speech_and_leaves_later_runs_without_a_devic
 }
 
 #[test]
+fn removing_a_runs_voice_stops_its_speech_and_keeps_its_text() {
+    let mut core = spoken();
+    say(&mut core, "One. ");
+    let removed = |run| Input::VoiceRemoved { run };
+    assert_eq!(core.handle(removed(RunId(R.0 + 1))), Err(Stale));
+    assert_eq!(
+        core.handle(removed(R)),
+        Ok(vec![
+            Effect::RevokeSpeech { run: R },
+            Effect::Control(ControlToShell::SpeechRevoked { run: R }),
+            quiet_wait(),
+        ])
+    );
+    assert_eq!(
+        core.handle(removed(R)),
+        Ok(Vec::new()),
+        "a repeat is a no-op"
+    );
+    assert_eq!(say(&mut core, "Two. "), vec![text("Two. ")]);
+    assert_eq!(finish(&mut core), Vec::new(), "it waits for the shell");
+    assert_eq!(
+        core.handle(stopped(None)),
+        Ok(vec![end_run(Some("One. Two. "), None, RunEnd::Done)])
+    );
+}
+
+#[test]
 fn only_a_strictly_newer_generation_announces_after_a_withdrawal() {
     let mut core = super::fresh();
     let withdrawn = Input::AudioOutputUnavailable {

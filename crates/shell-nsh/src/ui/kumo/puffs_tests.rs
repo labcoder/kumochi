@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::kumo::Body;
+use kumochi_shell_core::presence::kumo::{Body, Facts};
 use nsh_core::access::{Access, Capabilities};
 use nsh_core::desktop::{DesktopCommand, WindowEvent, WindowPointerEvents, WindowState};
 use nsh_core::element::{Environment, Root, point, px, size};
@@ -17,7 +17,7 @@ use nsh_core::{
 };
 
 use super::super::away::tests::PLACED as HIS;
-use super::super::tests::{PULL, Peek, open as peek};
+use super::super::tests::{FACTS, PULL, Peek, open as peek};
 use super::*;
 use crate::platform::app::app_capabilities;
 use crate::platform::shell::pointer::PullInput;
@@ -72,6 +72,8 @@ struct Desktop {
     layers: HashMap<NodeId, Vec<f32>>,
     parents: HashMap<NodeId, NodeId>,
     frames: HashMap<NodeId, [f32; 4]>,
+    /// How many times a puff's layer that showed nothing was sent nothing again.
+    wasted: usize,
 }
 
 impl Desktop {
@@ -95,6 +97,7 @@ impl Desktop {
             layers: HashMap::new(),
             parents: HashMap::new(),
             frames: HashMap::new(),
+            wasted: 0,
         }
     }
 
@@ -142,7 +145,11 @@ impl Desktop {
                     layer: Some(layer),
                 } => {
                     let words = layer.uniforms.iter().map(|word| f32::from_bits(*word));
-                    self.layers.insert(id, words.collect());
+                    let words = words.collect::<Vec<_>>();
+                    let puff = words[34].to_bits() == 1.0_f32.to_bits();
+                    let nothing = puff && words[43] <= 0.0;
+                    let was = self.layers.insert(id, words);
+                    self.wasted += usize::from(nothing && was.is_some_and(|was| was[43] <= 0.0));
                     if let Some(payload) = self.core.shader_first_frame(id, layer.source_revision) {
                         self.core.component_event(id, EventKind::Ready, &payload);
                     }
@@ -303,6 +310,27 @@ fn puffs_follow_him_on_a_sheet_over_his_display() {
     assert_eq!(held.desktop.open("kumo-puffs"), 1, "still in the hand");
     assert!(!held.desktop.core.wants_frame(), "nothing left to step");
     assert!(PLACED.with_borrow(Vec::is_empty), "moved once");
+}
+
+/// A slow hand leaves a puff or two at a time, and he blinks meanwhile. Mutation: send the empty
+/// places each pose he takes.
+#[test]
+fn a_place_with_no_puff_in_it_is_left_alone() {
+    FACTS.set(Facts::READY);
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.sheet_shown();
+    held.desktop.wasted = 0;
+    let (mut most, mut open, mut shut) = (0, 0.0_f32, f32::MAX);
+    for x in 0..100 {
+        held.step(PullInput::Move([300 + 8 * x, 400]), 4);
+        most = most.max(held.desktop.puffs().len());
+        for words in held.desktop.layers.values() {
+            (open, shut) = (open.max(words[7]), shut.min(words[7]));
+        }
+    }
+    assert!((1..3).contains(&most), "{most} at once");
+    assert!(shut < open / 2.0, "he blinks: {shut} of {open}");
+    assert_eq!(held.desktop.wasted, 0);
 }
 
 /// Mutations: earn puffs on the way home; keep the sheet once he is let go and they are gone.

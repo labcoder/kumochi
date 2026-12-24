@@ -879,6 +879,8 @@ impl State {
                     },
                     HoldFailure::Busy => Text::TurnBusy,
                     HoldFailure::NoConnection => Text::HoldNoConnection,
+                    HoldFailure::LocalNotAnswering => Text::HoldLocalNotAnswering,
+                    HoldFailure::LocalUnavailable => Text::HoldLocalUnavailable,
                     _ => Text::HoldFailed,
                 },
             ),

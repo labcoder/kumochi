@@ -629,6 +629,11 @@ pub enum Input {
         /// The generation withdrawn.
         generation: OutputGeneration,
     },
+    /// The voice `run` speaks with is being removed: the run stops speaking, and its text goes on.
+    VoiceRemoved {
+        /// The run.
+        run: RunId,
+    },
     /// Whether spoken replies are loaded, and their language, changed; a run admitted while
     /// they're loaded, with an output device, speaks its whole answer in that language.
     SpokenReplies {
@@ -1900,6 +1905,7 @@ impl Coordinator {
             }
             input @ (Input::AudioOutput { .. }
             | Input::AudioOutputUnavailable { .. }
+            | Input::VoiceRemoved { .. }
             | Input::SpokenReplies { .. }
             | Input::Tts { .. }
             | Input::SpeechProgress { .. }
@@ -2017,7 +2023,7 @@ impl Coordinator {
             (*self.claude_code() == Availability::Finding).then_some(availability::Finding::Due);
         let mut arrived = self.arrived_now();
         // The store bound the thread to the tag the begin carried, so the run reads that one.
-        arrived.set_local(repeat.local.clone());
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -2045,7 +2051,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         let mut arrived = self.arrived_now();
-        arrived.set_local(repeat.local.clone());
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let mut run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -2447,7 +2453,7 @@ impl Coordinator {
     /// Whether a change of `thread`'s model, asked for when `newest` was the newest run, waits: for a
     /// turn held back from the store, or for one whose first build hasn't read its model yet, the one
     /// its turn was stored for. That one is waited for when the user sent it on to a cloud model by
-    /// name, or when a local server was ready as it arrived, since the change may then cross between
+    /// name, or when a local server was saved as it arrived, since the change may then cross between
     /// the two. Later builds keep what was read. A turn newer than the change never holds it back.
     fn turn_waits(&self, thread: ThreadId, newest: RunId) -> bool {
         (self.current.live()).is_some_and(|run| {

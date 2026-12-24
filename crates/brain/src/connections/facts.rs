@@ -5,6 +5,7 @@
 
 use std::ops::{Index, IndexMut};
 
+use kumochi_protocol::constants::LOCAL_PICTURES;
 use kumochi_protocol::message::ConnectionKind;
 
 const COUNT: usize = 4;
@@ -72,7 +73,7 @@ pub(crate) const fn of(kind: ConnectionKind) -> Facts {
             index: 3,
             stored: "local_chat",
             replay: Replay::Calls,
-            pictures: false,
+            pictures: LOCAL_PICTURES,
             repair_notes: false,
         },
     }

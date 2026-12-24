@@ -16,6 +16,8 @@ pub(super) struct Hold {
     pub(super) slot: SlotKey,
     pub(super) pair: u64,
     stage: Stage,
+    /// The brain stored its turn, so the task its run names is made.
+    stored: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +141,7 @@ impl Custody {
             slot,
             pair,
             stage: Stage::Staged,
+            stored: false,
         });
         Ok(replaced)
     }
@@ -246,8 +249,12 @@ impl Custody {
         told
     }
 
-    /// The brain stored a hold's turn.
+    /// The brain stored a hold's turn. Told on the data pipe, so it may come before the control pipe
+    /// names the run.
     pub fn stored(&mut self, gesture: GestureId, pair: u64) {
+        if let Some(hold) = self.hold.as_mut().filter(|hold| hold.is(gesture, pair)) {
+            hold.stored = true;
+        }
         if let Some(at) = self.spoke(gesture, pair) {
             self.kept(at);
         }
@@ -317,7 +324,8 @@ impl Custody {
 
     /// `Thinking` named a hold's run, whose word on the turn settles what it heard, also once the
     /// hold was retired. Spoken by the live, released one from a New box, the box becomes the
-    /// run's task as a typed turn's would: provisionally, and reported as `Told::Moved`.
+    /// run's task as a typed turn's would, reported as `Told::Moved`: provisionally, unless the
+    /// brain already said it stored the turn.
     #[must_use]
     pub fn adopted(&mut self, gesture: GestureId, pair: u64, run: RunTail) -> Vec<Told> {
         let mut told = Vec::new();
@@ -338,6 +346,9 @@ impl Custody {
                 pair,
                 unstored: false,
             });
+        }
+        if self.hold.is_some_and(|hold| hold.stored) {
+            self.made(pair, run.thread);
         }
         told
     }

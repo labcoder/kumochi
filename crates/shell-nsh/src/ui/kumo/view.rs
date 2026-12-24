@@ -307,8 +307,17 @@ fn mounted(
     let away = off_the_peek(lifted, geometry, pulls.clone(), picture.clone());
     puffs::behind(lifted, pulls, picture, away);
     let place = computed(move || {
-        let place = perch.get()?;
-        Some(if away.get() { place.vacated() } else { place })
+        let at = perch.get()?;
+        if !away.get() {
+            return Some(at);
+        }
+        let at = at.vacated();
+        if !at.empty() {
+            return Some(at);
+        }
+        // Its box follows him no further, so the dock isn't drawn again for a picture of nothing.
+        let puffs = [[0.0; 4]; 3];
+        place.get().map(|perch| Place { puffs, ..perch }.vacated())
     });
     let cloud = cloud(
         program,
@@ -471,7 +480,12 @@ pub(super) fn cloud(
                 .on_error(move |_: &ShaderErrorEvent| plain_only.set(true))
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
-                    let pose = words.get();
+                    // A picture of nothing is the same in every pose, so none redraws it.
+                    let pose = if placed.empty() {
+                        words.get_untracked()
+                    } else {
+                        words.get()
+                    };
                     let numbers = pose
                         .packed(placed.peek_share)
                         .into_iter()

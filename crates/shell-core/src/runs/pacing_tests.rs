@@ -64,7 +64,7 @@ fn a_segment_with_no_audio_is_passed_over_and_pacing_goes_on() {
     pacing.frontier(level_with(None, Some(0), &[0]), ms(t0, 100));
     assert_eq!(
         (pacing.revealed(), pacing.deadline()),
-        (5, Some(ms(t0, 1_000)))
+        (5, Some(ms(t0, 500)))
     );
     assert_eq!(pacing.unspoken().collect::<Vec<_>>(), vec![0..5]);
 }
@@ -271,17 +271,35 @@ fn a_stop_before_the_first_frame_still_wins() {
 }
 
 #[test]
-fn late_speech_opens_one_second_after_its_segment_waits_on_an_idle_voice() {
+fn late_speech_opens_half_a_second_after_its_segment_waits_on_an_idle_voice() {
     let t0 = Instant::now();
     let mut pacing = spoken(t0);
     pacing.frontier(level(Some(0), None), ms(t0, 200));
     assert_eq!(pacing.deadline(), Some(ms(t0, 200 + 32_000)), "playing");
     pacing.frontier(level(Some(0), Some(0)), ms(t0, 1_500));
-    assert_eq!(pacing.deadline(), Some(ms(t0, 2_500)), "idle at 1.5 s");
-    pacing.tick(ms(t0, 2_499));
+    assert_eq!(pacing.deadline(), Some(ms(t0, 2_000)), "idle at 1.5 s");
+    pacing.tick(ms(t0, 1_999));
     assert_eq!(pacing.revealed(), 5);
-    pacing.tick(ms(t0, 2_500));
+    pacing.tick(ms(t0, 2_000));
     assert_eq!(pacing.revealed(), 10);
+}
+
+#[test]
+fn a_reply_waits_half_a_second_for_its_first_sound() {
+    let t0 = Instant::now();
+    let mut sounded = spoken(t0);
+    let mut silent = sounded.clone();
+    for pacing in [&mut sounded, &mut silent] {
+        pacing.tick(ms(t0, 499));
+        assert_eq!((pacing.revealed(), pacing.paced()), (0, true));
+    }
+    sounded.frontier(level(Some(0), None), ms(t0, 499));
+    sounded.tick(ms(t0, 500));
+    assert_eq!((sounded.revealed(), sounded.paced()), (5, true));
+    silent.tick(ms(t0, 500));
+    assert_eq!((silent.revealed(), silent.paced()), (10, false));
+    silent.frontier(level(Some(0), None), ms(t0, 501));
+    assert_eq!(silent.revealed(), 10, "the voice catches up");
 }
 
 #[test]
@@ -304,7 +322,7 @@ fn a_segment_that_starts_and_ends_between_two_reads_still_restarts_the_idle_cloc
     let t0 = Instant::now();
     let mut pacing = spoken(t0);
     pacing.frontier(level(Some(0), Some(0)), ms(t0, 2_000));
-    assert_eq!(pacing.deadline(), Some(ms(t0, 3_000)));
+    assert_eq!(pacing.deadline(), Some(ms(t0, 2_500)));
 }
 
 #[test]

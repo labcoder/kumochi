@@ -1705,6 +1705,74 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
     }
 }
 
+/// A new task whose first message fell back is titled at its first cloud turn, from that turn alone.
+/// Mutation: ask for a title only at a task's first turn; or make it from the turn that moved.
+#[tokio::test]
+async fn a_task_whose_first_message_fell_back_is_titled_at_its_first_cloud_turn() {
+    const NEW: ThreadId = ThreadId(4);
+    let scratch = Scratch::new("local-words-late-title");
+    let mut store = before_sending_on(&scratch);
+    let first = RunId(3);
+    store
+        .begin_turn(NEW, Some(KEPT), first, KEPT)
+        .expect("turn");
+    let moved = crate::store::FellBack {
+        why: kumochi_protocol::message::FallbackReason::Outage,
+        from: ConnectionKind::AnthropicKey,
+        model: kumochi_protocol::message::ModelName::new("Local model").expect("name"),
+        without_screen: false,
+    };
+    let model = LocalModelId::new("m").expect("id");
+    let server = (TAG, "127.0.0.1:1", &model);
+    assert!(store.fall_back(NEW, first, server, &moved).expect("moved"));
+    store
+        .end_run(NEW, first, &answered(KEPT), RunEnd::Done)
+        .expect("ended");
+    drop(store);
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &listing(&[MODEL]).to_string()),
+            answers("Again."),
+            answers("Synthetic title"),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, seed_key(&scratch), peer.clone(), 3);
+    let mut seen = brain.observe();
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        connected(&mut shell).await;
+        submit(&mut shell, now(1, NEW)).await;
+        assert_eq!(reached(&mut shell, RunId(4), Phase::Done).await, None);
+        while !matches!(
+            seen.recv().await.expect("the brain reports"),
+            crate::runtime::Seen::StoreOpQueued(StoreOp::SetTitle { .. })
+        ) {}
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("a title is stored");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let sent = posted(&peer);
+    assert_eq!(sent.len(), 2, "the turn and its title");
+    assert!(sent.iter().all(|body| !body.contains(KEPT)), "{sent:?}");
+    let title: (String, String) = rusqlite::Connection::open(scratch.db())
+        .expect("raw open")
+        .query_row(
+            "SELECT title, title_source FROM threads WHERE id = ?1",
+            [NEW.0.cast_signed()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the task");
+    assert_eq!(title, ("Synthetic title".to_owned(), "model".to_owned()));
+}
+
 /// A key whose models were never listed when Kumochi started posts nothing, and the message is
 /// answered here. The line names a reason only when it's known: a reply nobody could use isn't
 /// Anthropic being unreachable, a list held back for a rate limit isn't a message refused, and a key this computer can't read or use wasn't turned down.

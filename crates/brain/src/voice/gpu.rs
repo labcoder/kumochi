@@ -1,4 +1,3 @@
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +10,7 @@ use super::LoadEvent;
 pub(crate) use super::resident::Card;
 use super::resident::{Owner, Worker};
 use crate::platform::Job;
-use crate::supervise::Generation;
+use crate::supervise::{Ending, Generation, SpawnFailure};
 use crate::voice_gpu::{
     GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech, Spoken, memory,
 };
@@ -36,7 +35,7 @@ pub(crate) fn fits(memory: Memory) -> bool {
 impl Worker for GpuVoiceHandle {
     const NAME: &'static str = "gpu";
 
-    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> io::Result<Self> {
+    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> Result<Self, SpawnFailure> {
         GpuVoiceSupervisor::start_owned(exe, jobs, limit)
     }
 
@@ -52,6 +51,10 @@ impl Worker for GpuVoiceHandle {
 
     fn ended(&self) -> watch::Receiver<Option<Generation>> {
         self.ended()
+    }
+
+    fn ending(&self) -> Ending {
+        self.ending()
     }
 }
 

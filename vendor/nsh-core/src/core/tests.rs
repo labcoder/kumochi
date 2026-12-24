@@ -51272,6 +51272,70 @@ fn a_culled_view_reports_its_layout_and_is_made_for_a_command() {
     assert_eq!(frame_of(&batch, 6), Some(rect(0.0, 1000.0, 320.0, 50.0)));
 }
 
+/// Platforms refuse to focus a view that isn't a stop yet, so what makes a
+/// culled view one goes before the focus that has it made.
+#[test]
+fn a_focus_follows_the_events_and_settings_of_the_culled_view_made_for_it() {
+    let mut c = core();
+    let mut ops = vec![
+        Op::Create {
+            id: 2,
+            tag: Tag::Scroll,
+        },
+        style_op(2, &[("height", StyleValue::Number(100.0))]),
+        Op::Insert {
+            parent: ROOT_ID,
+            child: 2,
+            before: None,
+        },
+    ];
+    ops.extend(child_view(4, 2, 1000.0, &[]));
+    ops.extend(child_view(6, 2, 100.0, &[]));
+    ops.extend(child_view(8, 6, 50.0, &[]));
+    ops.extend([
+        Op::SetProp {
+            id: 8,
+            prop: Prop::Focusable(Some(true)),
+        },
+        Op::Listen {
+            id: 8,
+            event: EventKind::Press,
+            enabled: true,
+        },
+        Op::Create {
+            id: 10,
+            tag: Tag::Input,
+        },
+        style_op(10, &[("height", StyleValue::Number(50.0))]),
+        Op::Insert {
+            parent: 6,
+            child: 10,
+            before: None,
+        },
+    ]);
+    apply(&mut c, ops);
+    assert_eq!(created_in(&c.commit().unwrap()), [2, 4]);
+    for id in [8, 10] {
+        c.apply(Op::Command {
+            id,
+            command: Command::Focus,
+        })
+        .unwrap();
+    }
+    let items = c.commit().unwrap().items;
+    let at = |what: &dyn Fn(&MountItem) -> bool| items.iter().position(what).unwrap();
+    let focus = |to| {
+        at(&|i| matches!(i, MountItem::Command { id, command: Command::Focus } if *id == to))
+    };
+    let events = at(&|i| matches!(i, MountItem::Events { id: 8, .. }));
+    let props = at(&|i| matches!(i, MountItem::ViewProps { id: 8, .. }));
+    let config = at(&|i| matches!(i, MountItem::Input { id: 10, .. }));
+    assert!(events < focus(8), "{items:?}");
+    assert!(props < focus(8), "{items:?}");
+    assert!(config < focus(10), "{items:?}");
+    assert!(focus(8) < focus(10), "the last focus asked for wins: {items:?}");
+}
+
 /// Rows of 50 in a 100-high scroll view (2) holding a wrapper (4), each
 /// row (`10 + 2 * i`) moved along y by animation node `100 + i` when
 /// `moved`, else made to fade by it.

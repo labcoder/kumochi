@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; a new focus is known before its window gets the keyboard (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -418,13 +418,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
     {
         crate::text_input::blur(&field);
     }
-    clear(surface, window);
-    take_keyboard(surface, view);
-    surface
-        .keyboard
-        .focus
-        .borrow_mut()
-        .insert(window, view.clone());
+    hold(surface, window, view, None);
     crate::input::set_state(surface, view, nsh_core::tailwind::state::FOCUSED, true);
     surface.event(view.id(), EventKind::Focus, EventPayload::None);
     // Focused stops report it to assistive technologies, as fields do.
@@ -462,14 +456,7 @@ pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: N
     {
         crate::text_input::blur(&field);
     }
-    clear(surface, window);
-    take_keyboard(surface, view);
-    surface
-        .keyboard
-        .focus
-        .borrow_mut()
-        .insert(window, view.clone());
-    surface.keyboard.link.borrow_mut().insert(window, node);
+    hold(surface, window, view, Some(node));
     surface.control(|c| c.set_states(node, nsh_core::tailwind::state::FOCUSED));
     surface.event(node, EventKind::Focus, EventPayload::None);
     crate::access::link_focus_changed(surface, view, node);
@@ -482,6 +469,20 @@ pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: N
     }
     view.changed();
     true
+}
+
+/// Makes `view`, or link `link` of its text, the focus of `window`, then
+/// gives that window the keyboard. In this order: the window hears that it
+/// has the keyboard at once, and would give the focus back to a closed
+/// modal's opener if it held none ([`crate::navigation::window_activated`]).
+fn hold(surface: &Surface, window: NodeId, view: &NshView, link: Option<NodeId>) {
+    clear(surface, window);
+    let keyboard = &surface.keyboard;
+    keyboard.focus.borrow_mut().insert(window, view.clone());
+    if let Some(node) = link {
+        keyboard.link.borrow_mut().insert(window, node);
+    }
+    take_keyboard(surface, view);
 }
 
 /// Gives the window showing `view` the keyboard focus, so the next

@@ -231,7 +231,7 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). Section 5
   limits Commercial Use: it's licensed only while the user's Legal Entity stays under annual
   revenue of 10 million US dollars, and qualified non-profits are exempt for non-commercial or
-  research purposes. Nothing offers this part yet.
+  research purposes. Kumochi downloads it only when the user installs it.
 
 ## Voice native runtime (shipped beside `kumochid.exe`)
 

@@ -1089,10 +1089,10 @@ that relaunched it counts no crash and clears no drawing for 71
 ([runs](runs.md#shell-crash-containment)). A link that can't start logs on a thread of its own
 too (`note_failure`), dropping the line if the OS refuses one.
 
-The pump (`shell.rs`) is one task that takes the link's events in order, in batches
-(`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
-`presenter::Refuser` ([scene.md](scene.md)). It knows no NativeShell type, so it's tested without
-the framework. What it does with each event:
+The pump (`shell/pump.rs`) is one task that takes the link's events in order, in batches
+(`link::batch`), and hands each to a plain reducer, `Shell` (`shell.rs`), which holds the open
+`Session` and a `presenter::Refuser` ([scene.md](scene.md)). It knows no NativeShell type, so it's
+tested without the framework. What it does with each event:
 
 - **`Connected`** keeps the session and tells the refuser. An open one disarms the start limit.
 - **Any other state** drops the session and tells the refuser, and nothing is credited until the
@@ -2188,10 +2188,11 @@ live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its fi
 it paced, and from then `Shown::part` shows text up to the end of the furthest segment playback
 has started or finished. The first time speech doesn't lead, the run opens for good and shows
 everything received: no more segments, `RunEnd`, any stop of its speech (Esc, a hold, the
-brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voice with a
+brain's revoke, a stopped worker), silent playback, a bad hint, 0.5 s of idle voice with a
 segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
-finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
-session's frontier and the run's one deadline, and asks to be woken at it. A run with no
+finishing. The 0.5 s is a guess: people read faster than a slow voice starts. Phonon losing its
+pacing on a slower computer, or people saying the text runs ahead of the voice, means raising it.
+The output owner's changes wake the pump with a `Tick`; every settle reads the session's frontier and the run's one deadline, and asks to be woken at it. A run with no
 `ReplySpeech` streams as before. The regular Windows and macOS NativeShell builds pace queued
 spoken replies when Talk back and playback are available; they do not need step-by-step drawing
 narration. While speech paces a reply, the live row starts with just its speaker's name instead
@@ -3139,12 +3140,18 @@ intent with it, and Browse's `select` runs only when the open thread changes. Ne
 the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
 applies the intent.
 
+A task that no brain kept was never made. When custody takes its provisional name back (`Told::Moved`
+from the task to New: the pair was lost, or the brain turned the turn down), `Model::task_unmade`
+moves the intent to New too, whether or not the tab shows. So Tasks never opens a task id the store
+doesn't have, or one it gives to another task later.
+
 ```mermaid
 stateDiagram-v2
     Overview --> Task: a card, Open the task, Next
     Overview --> New: New task
     Task --> Overview: All tasks
     New --> Overview: All tasks, or the tab left while its first message is unnamed
+    Task --> New: the brain never kept its first message
     New --> Task: its first RunState names it
     Task --> Task: Next
 ```
@@ -4749,6 +4756,12 @@ an older answer's Copy code stopped with the button out of view (OSC-1967). With
 scroll remembers what it shows and looks for it again on each frame (`scroll::reveal_again`), so it
 ends with the whole control in view. Any other scroll of that view ends this one and is left alone.
 
+A control more than a screen away in a scroll view may not be built, and a command such as a focus
+builds it. Upstream, the command goes out before the new view's events and settings, and both
+backends refuse to focus a view that isn't a Tab stop yet: the question on a task card scrolled out
+of sight opened without the keyboard (OSC-1972). With the patch, the view's events and settings go
+out first.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4791,6 +4804,15 @@ A question (`ui::question`) takes its room from its own dialog, which the platfo
 window it opens in: the dock or the pop-out. `window()` is only ever the dock's outer size. The
 card is never wider than that room and leaves 16 points above and below it; past that its body
 scrolls, so the title and both buttons stay in view.
+
+A dialog that closes gives the focus back to the control it took it from. Escape closes one while
+its own window handles the key, but a button has the app remove it, in the main window's turn.
+Upstream's Windows backend looked for the control only in the window handling input, so **Cancel**
+gave nothing back in the dock or the pop-out (OSC-1988). The patch remembers the control by its own
+window and gives the focus back there once that window is the active one, no other dialog covers the
+control and nothing in that window took the focus meanwhile (`Nav::give_back`). The backend reports
+one focus for all the windows, so a dialog that closes behind another window neither moves the
+keyboard nor reports a focus until the person is back in its window.
 
 For path-only file requests, the shared `EventPayload::FileRequest` formatter shows the request
 ID, path count and failure status, never the paths or error text. `JsEvent` forwards to that
@@ -4902,7 +4924,11 @@ trackpad and its glide, thumb, keys, selection autoscroll, release snaps and opt
 clamps and zoom. A reader move on a viewport with a `reader_scope` sends its first visible marked
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
-`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
+`cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. While a trackpad
+holds a list pulled past an edge, the backend keeps the fingers' travel, 20 times the pull. A page
+that lands there leaves the content within the list's limits, so the patch makes the next move go on
+from what shows; upstream went on from that travel, and Chat jumped by up to 19 times the pull
+(OSC-1978, `--lib a_page_landing`). The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
@@ -5336,7 +5362,8 @@ motion-cache text tests assert no colour fringes; upstream's versions skip that 
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
-rows (`scroll::tests::reader`, below), its file requests and its backdrop placement reuse
+rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
+(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), its backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
 a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
@@ -5407,7 +5434,7 @@ was unavailable, or the sample's mapping or viewport size is stale, Chat measure
 viewport afresh instead of trusting the sample.
 The ordinary coalesced `on_scroll` is unchanged.
 
-Chat's list never decides to load history. It tells the shell two things, and
+Chat's list never decides to load history. It tells the shell three things, and
 `Wants::look` in `shell-core` (see [chat rows](chat-rows.md#asking-for-a-page)) is the one
 place a page is asked for:
 
@@ -5420,6 +5447,14 @@ place a page is asked for:
   frame after a notch that no sample followed. A look is dropped if the visit, mapping,
   viewport or reader moved while it was measured. Older messages is a look from the start of
   the list, where the button is drawn.
+- `Input::Nearing`: a reader sample that has just come within `AHEAD`, 600 points, of an edge. It
+  counts as a look with that edge in view, so a flick or a steady wheel carries on into the page
+  instead of stopping for it. In 30 ms, about the longest a page took, the hardest flick logged on
+  a Mac covered 512 points.
+
+One approach asks once: `Nearing` is sent only by the sample that crosses the line. A list with
+less than that to scroll, or an approach made while another read is in flight, asks at the edge
+itself, as a page key does.
 
 An edge is in view from half a point short of its clamp, for a sample and for a measured look
 alike: the engine moves a list no nearer than that, so a notch from there moves nothing.
@@ -5437,7 +5472,7 @@ the top of the list holds its own place, by its anchor. When a day's line or the
 there instead, `List::keep_row` holds the first other row under it, as far from the top as it was,
 and only if every row above that one has been measured at this width. If the page adds work to the
 top of the activity row held, the row under that one is held instead. That place goes to the
-list in the same commit as the new rows: a list at its very start holds no row by itself. It goes as
+list in the same commit as the new rows: the row the list holds by itself can be another. It goes as
 `ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
 and the backends end a wheel's glide on one, so a notch turned just before the page landed was
 lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
@@ -5447,6 +5482,13 @@ the row before it, so `Conversation::publish` corrects a held place when an olde
 space. While the page loads, the loading line can be shorter than
 the Older messages button it stands in for. The list can't scroll above its start, so the message
 sits higher by the difference until the page arrives.
+
+Chat may not know the reader's place when a page lands: the engine refuses a wheel's sample that was
+taken before the list's last change, and at the very start no other sample follows it. The list's
+own offset is still right then, so the list holds its first visible row by itself, at its very
+start too because Chat listens for `on_load_more_at_start`. The `nsh-core` patch makes it hold the
+next row when the page replaces that one, as it does a loading line. The key Chat gives the list for
+a day's line includes the row under it, so older messages of the same day replace that line too.
 
 The list takes a scroll to a row by the row's number, and reads it after the same commit's row
 changes. A newer page can land in the frame that would put the reader back at their message, and

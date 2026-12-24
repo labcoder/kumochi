@@ -996,7 +996,7 @@ hold's or typed turn's picture is frozen with one recipient, the run's own route
 tag) and model, and admission adds it only while that route takes pictures for that model
 (`Coordinator::pictured`). The local route takes them only while both are true:
 
-- its row in `PictureRoutes` is on. Every build ships it off (`facts::of(LocalChat).pictures`),
+- its row in `PictureRoutes` is on. Every build ships it off (`LOCAL_PICTURES`),
   and only tests turn it on, so no setting, message or flag reaches a server yet;
 - the server is Ready with its model in `Ready.images`, which it is only while its saver said the
   model takes pictures and its model list didn't say it reads text alone (see the
@@ -1100,7 +1100,7 @@ As the brain starts, `Brain::check_saved_server` starts one for the server in
 `LOCAL_CHAT` is off `LoopbackEndpoint::configured` refuses its address, so the route reads
 `LocalOff` and nothing is contacted. Saving, changing or removing the server in
 [settings](settings.md#config-keys) starts a check at once, and `CheckLocalServer` starts another for
-a server that wasn't running. Nothing checks again on its own.
+a server that wasn't running. So does a turn to one that isn't Ready, and so does a hold refused for that; nothing else checks again.
 
 The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
 answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect
@@ -1292,11 +1292,16 @@ sequenceDiagram
   - An unlisted model (`LocalModelGone`) or a failed probe (its `Failure`'s
     error) retires the server.
   - `quit` and `close` end a check that hasn't answered.
-- **A turn with no server ready.** It arrives with no local server, so its store write refuses it
-  with nothing kept and the route's own reason: `LocalNotAnswering` for a server that wasn't running
-  or is still being checked, `LocalModelGone` for one that doesn't list the model, the failed
-  probe's error, or `LocalOff` while the switch is off or no server is saved. The shell gives the
-  words back for each ([runs](runs.md)).
+- **A turn to a server that isn't Ready.** The server may have started since its last check, so the
+  turn asks again. It arrives under the saved server's identity, Ready or not, and is stored like any
+  other. Its question about the context size then waits for a check: the one still out, or a new one.
+  A server that answers becomes Ready and gets the turn. Otherwise the run ends with the check's
+  reason, saved with the message as never sent, and **Try again** asks once more. With nothing listening
+  on the address, that reason took 2.5 s to show on the reference machine, cause not measured. More than
+  5 s would be a fault. A turn to another model asks this server nothing. Removing the server, or
+  saving another, ends the wait as `LocalMoved`. With the switch off or no server saved, the store
+  write refuses the turn as `LocalOff` with nothing kept, and the shell gives the words back
+  ([runs](runs.md)).
 
 The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
 recorded answer, head and body. A check, failure or removal never rewrites whose a stored turn is.
@@ -1316,8 +1321,9 @@ the saved yes count again. The store can't stand in for that: it refuses a tag u
 or model only once a chat has stored a turn under that tag. A build that doesn't know the table
 ignores it and keeps it.
 
-**Before it can be switched on.** The Settings view, with the note and the separate yes above.
-Pictures also need:
+**Before pictures can be switched on.** `LOCAL_PICTURES` turns them on, apart from `LOCAL_CHAT`:
+the brain's route and the question in Settings follow it together. Until then local chat is text
+alone and Settings doesn't ask. They need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,
@@ -1326,9 +1332,8 @@ Pictures also need:
 - **Ollama's cloud lookup.** Ollama 0.40.x's `serve` fetches model recommendations from
   ollama.com at startup, even on an isolated loopback instance, unless `OLLAMA_NO_CLOUD=1` is
   set. A server Kumochi launches itself must set it.
-- **The flips together:** `LOCAL_CHAT`, `facts::of(LocalChat).pictures`, the schema version, and
-  deleting the test-only `PictureRoutes::local`. The test that `PictureRoutes::SHIPPED` agrees
-  with every facts row keeps them in step.
+- **One flip:** `LOCAL_PICTURES`, and deleting the test-only `PictureRoutes::local`. The test that
+  `PictureRoutes::SHIPPED` agrees with every facts row keeps them in step.
 - **The separate yes for pictures**, asked on its own and saved as `pictures`.
 - **The user-facing side:** the screen-sharing notice and Settings copy for a local recipient
   (the Privacy help's "It sends it nowhere else" doesn't hold for a server the user configured),

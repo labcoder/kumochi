@@ -40,6 +40,8 @@ fn failed_hold_status_logs_only_closed_reason_without_identifiers() {
         HoldFailure::ChoiceChanged,
         HoldFailure::DecodeFailed,
         HoldFailure::NoConnection,
+        HoldFailure::LocalNotAnswering,
+        HoldFailure::LocalUnavailable,
     ] {
         Brain::hold_status(KEY, HoldStatus::Failed(reason), &mut link).unwrap();
         assert_eq!(status(&mut output), HoldStatus::Failed(reason));
@@ -55,6 +57,8 @@ fn failed_hold_status_logs_only_closed_reason_without_identifiers() {
         "ChoiceChanged",
         "DecodeFailed",
         "NoConnection",
+        "LocalNotAnswering",
+        "LocalUnavailable",
     ];
     let diagnostics = text.lines().collect::<Vec<_>>();
     assert_eq!(diagnostics.len(), reasons.len());

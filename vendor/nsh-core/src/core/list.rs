@@ -992,7 +992,10 @@ impl ListState {
     /// `inserted` new ones. Measurements and cells follow the items that
     /// stay, and when the change is above the first row that starts in the
     /// viewport of a list scrolled past its start, the visible content
-    /// keeps its place ([`Self::reading_anchor`]).
+    /// keeps its place ([`Self::reading_anchor`]). In a list that loads pages
+    /// at its start, a page can replace that row (a loading line): the first
+    /// one after the change keeps its place then, if it shows and the list is
+    /// long enough to scroll (Kumochi, OSC-1983).
     pub(super) fn splice(&mut self, at: u32, removed: u32, inserted: u32) {
         let at = at.min(self.count);
         let removed = removed.min(self.count - at);
@@ -1002,9 +1005,19 @@ impl ListState {
         self.items_changed = true;
         // The visible content keeps its place instead.
         self.pin = None;
+        let next = at + removed;
         let anchor = self
             .reading_anchor()
-            .filter(|&(index, _)| index >= at + removed)
+            .and_then(|(index, from_top)| {
+                if index >= next {
+                    return Some((index, from_top));
+                }
+                let from_top = self.item_at(next) - self.natural_offset();
+                let scrolls = self.loads_at_start && self.own_end() > 0.0;
+                (scrolls && index >= at && next < self.count)
+                    .then_some((next, from_top))
+                    .filter(|_| from_top < self.viewport)
+            })
             .map(|(index, from_top)| (index - removed + inserted, from_top));
         let natural_before = self.natural_offset();
         let old_count = self.count;
@@ -3275,6 +3288,21 @@ mod tests {
             measure(&mut l, i, 100.0);
             l.follow_pin(0.0);
             assert_eq!(in_viewport(&l, 20), 25.0, "{i}");
+        }
+    }
+
+    /// A page loaded at the very start replaces the loading line there: the
+    /// row under it stays where it was.
+    #[test]
+    fn a_page_that_replaces_the_first_row_in_view_keeps_the_next_in_place() {
+        for loads_at_start in [false, true] {
+            let mut l = list(20, 50.0, 650.0);
+            l.loads_at_start = loads_at_start;
+            measure(&mut l, 0, 30.0);
+            assert_eq!(in_viewport(&l, 1), 30.0);
+            l.splice(0, 1, 20);
+            let kept = in_viewport(&l, 20) == 30.0;
+            assert_eq!(kept, loads_at_start);
         }
     }
 
