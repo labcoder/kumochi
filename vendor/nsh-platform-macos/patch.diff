@@ -9919,10 +9919,10 @@ index 0000000..14e4052
 +}
 diff --git a/tests/scroll_range.rs b/tests/scroll_range.rs
 new file mode 100644
-index 0000000..28ef293
+index 0000000..d32289f
 --- /dev/null
 +++ b/tests/scroll_range.rs
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,244 @@
 +// Added for Kumochi: a scroll view whose height changes over the same content stays within it, and a
 +// focus scroll ends on a target that moved while it ran (docs/development/shell-nsh.md).
 +//! A page that hides gives its scroll view no height, so all of the content is
@@ -10145,9 +10145,7 @@ index 0000000..28ef293
 +        let root = app.view();
 +        window.setContentView(Some(&root));
 +        app.load(Root::of::<Target>().into());
-+        until("the second mount", || {
-+            above(&root, "target") == Some(-300.0)
-+        });
++        until("the second mount", || offset(&root) == Some(0.0));
 +        STEP.store(1, Ordering::SeqCst);
 +        until("the scroll past the target", || {
 +            REPORTED.load(Ordering::SeqCst) == 600

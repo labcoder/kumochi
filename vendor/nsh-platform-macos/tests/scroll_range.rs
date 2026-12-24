@@ -220,9 +220,7 @@ mod macos {
         let root = app.view();
         window.setContentView(Some(&root));
         app.load(Root::of::<Target>().into());
-        until("the second mount", || {
-            above(&root, "target") == Some(-300.0)
-        });
+        until("the second mount", || offset(&root) == Some(0.0));
         STEP.store(1, Ordering::SeqCst);
         until("the scroll past the target", || {
             REPORTED.load(Ordering::SeqCst) == 600

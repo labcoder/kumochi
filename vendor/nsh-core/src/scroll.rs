@@ -206,6 +206,8 @@ pub struct Target {
     /// The view that got the focus.
     pub view: NodeId,
     /// The part of it to show, such as a focused link's characters.
+    // shortcut: where the link was when the scroll began; look it up on each
+    // frame if a link that wraps again meanwhile has to end in view.
     pub area: Option<Bounds<Points>>,
 }
 
