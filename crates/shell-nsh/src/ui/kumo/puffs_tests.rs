@@ -209,6 +209,12 @@ impl Desktop {
         self.settle();
     }
 
+    /// Which layer draws his body, of the peek's and his own window's.
+    fn shows_him(&self) -> Option<NodeId> {
+        let mut his = self.layers.iter().filter(|(_, words)| words[32] > -1e4);
+        his.next().map(|(id, _)| *id)
+    }
+
     /// Each puff that shows: its centre on the sheet, and its alpha.
     fn puffs(&self) -> Vec<([f64; 2], f32)> {
         self.layers
@@ -301,18 +307,12 @@ fn the_sheet_opens_after_the_frame_that_shows_him_in_his_window() {
     let at = held.carry(300);
     let open = |held: &Held| ["kumo", "kumo-puffs"].map(|name| held.desktop.open(name));
     assert_eq!(open(&held), [1, 0], "his window isn't up yet");
-    // Which layer draws his body, of the peek's and his own window's.
-    let shows_him = |held: &Held| {
-        let layers = held.desktop.layers.iter();
-        let mut his = layers.filter(|(_, words)| words[32] > -1e4);
-        his.next().map(|(id, _)| *id)
-    };
-    let peek = shows_him(&held);
+    let peek = held.desktop.shows_him();
     held.desktop.shown("kumo", 400.0);
     let mut handed = None;
     let mut opened = None;
     for frame in 0..10 {
-        if handed.is_none() && shows_him(&held) != peek {
+        if handed.is_none() && held.desktop.shows_him() != peek {
             handed = Some(frame);
         }
         if opened.is_none() && open(&held) == [1, 1] {
@@ -333,18 +333,13 @@ fn a_window_gone_before_the_sheet_opens_takes_the_sheet_s_turn_with_it() {
     for frames in 0..6 {
         let mut held = Held::declaring(app_capabilities(), Motion::Full, &[DISPLAY]);
         held.carry(300);
-        let shows_him = |held: &Held| {
-            let layers = held.desktop.layers.iter();
-            let mut his = layers.filter(|(_, words)| words[32] > -1e4);
-            his.next().map(|(id, _)| *id)
-        };
-        let peek = shows_him(&held);
+        let peek = held.desktop.shows_him();
         held.desktop.shown("kumo", 400.0);
         held.desktop.run(frames);
         if held.desktop.open("kumo-puffs") == 1 {
             break;
         }
-        waiting += u32::from(shows_him(&held) != peek);
+        waiting += u32::from(held.desktop.shows_him() != peek);
         held.desktop.hidden("kumo");
         held.desktop.run(10);
         assert_eq!(held.desktop.open("kumo-puffs"), 0, "gone after {frames}");
