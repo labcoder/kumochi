@@ -21,13 +21,14 @@ use nsh_core::element::{
     Styled, computed, effect, element_ref, view,
 };
 use nsh_core::geometry::{Point, Points, Size, point};
-use nsh_core::platform::Appearance;
+use nsh_core::platform::{Appearance, Os};
 use nsh_core::tailwind::state::FOCUSED;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Command, Core, EdgeInsets, EventKind, EventPayload,
-    KeyEvent, MountItem, NativeProps, NodeId, PressEvent, VideoProps, ViewKind, ViewProps,
-    WheelDelta, WheelEvent, keymap::Modifiers,
+    KeyEvent, MountItem, NativeProps, NodeId, PayloadValue, PressEvent, ROOT_ID, VideoProps,
+    ViewKind, ViewProps, WheelDelta, WheelEvent,
+    keymap::{Keymap, Keystroke, Modifiers},
 };
 
 use super::super::clip::Open;
@@ -131,7 +132,7 @@ pub(in super::super) struct Mounted {
     sent: Sent,
     props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
-    parents: HashMap<NodeId, NodeId>,
+    pub(in super::super) parents: HashMap<NodeId, NodeId>,
     images: HashMap<NodeId, [u32; 2]>,
     pub(in super::super) videos: HashMap<NodeId, VideoProps>,
     /// Each place a video was told to jump to.
@@ -143,6 +144,9 @@ pub(in super::super) struct Mounted {
     focusable: Vec<(NodeId, bool)>,
     /// The views the shell moved the focus to.
     pub(in super::super) focused: Vec<NodeId>,
+    keys: Option<Arc<Keymap>>,
+    /// What the window holds, the lowest first.
+    pub(in super::super) layers: Vec<NodeId>,
 }
 
 impl Mounted {
@@ -242,6 +246,8 @@ impl Mounted {
             offsets: HashMap::new(),
             focusable: Vec::new(),
             focused: Vec::new(),
+            keys: None,
+            layers: Vec::new(),
         };
         mounted.settle();
         mounted
@@ -276,9 +282,12 @@ impl Mounted {
                 MountItem::ViewStyle { id, style, .. } => {
                     self.fills.insert(id, style.background_color.0);
                 }
-                MountItem::Insert { child, parent, .. } => {
-                    self.parents.insert(child, parent);
-                }
+                MountItem::Insert {
+                    child,
+                    parent,
+                    before,
+                } => self.insert(child, parent, before),
+                MountItem::Remove { id } => self.layers.retain(|&layer| layer != id),
                 MountItem::AccessibilityLabel { id, label } => {
                     if let Some(props) = self.props.get_mut(&id) {
                         props.accessibility.label = label;
@@ -292,6 +301,7 @@ impl Mounted {
                     let (width, height, _) = data.as_ref().and_then(|d| d.rgba()).unwrap();
                     self.images.insert(id, [width, height]);
                 }
+                MountItem::Keymap(keys) => self.keys = Some(keys),
                 MountItem::NativeProps {
                     id,
                     props: NativeProps::Video(props),
@@ -321,14 +331,7 @@ impl Mounted {
                     self.offsets.insert(id, y.0);
                     self.core.set_scroll_offset(id, point(x, y), *applied);
                 }
-                MountItem::Delete { id } => {
-                    self.props.remove(&id);
-                    self.text.remove(&id);
-                    self.images.remove(&id);
-                    self.videos.remove(&id);
-                    self.fills.remove(&id);
-                    self.applied.remove(&id);
-                }
+                MountItem::Delete { id } => self.delete(id),
                 _ => {}
             }
         }
@@ -352,6 +355,24 @@ impl Mounted {
             self.core.run_frame(nsh_core::time::now());
         }
         false
+    }
+
+    fn insert(&mut self, child: NodeId, parent: NodeId, before: Option<NodeId>) {
+        self.parents.insert(child, parent);
+        if parent == ROOT_ID {
+            let mut layers = self.layers.iter();
+            let at = layers.position(|&layer| Some(layer) == before);
+            self.layers.insert(at.unwrap_or(self.layers.len()), child);
+        }
+    }
+
+    fn delete(&mut self, id: NodeId) {
+        self.props.remove(&id);
+        self.text.remove(&id);
+        self.images.remove(&id);
+        self.videos.remove(&id);
+        self.fills.remove(&id);
+        self.applied.remove(&id);
     }
 
     /// Makes a dialog as large as its window, as the system does.
@@ -405,7 +426,10 @@ impl Mounted {
         self.settle();
     }
 
-    fn ask<R: 'static>(&mut self, ask: impl FnOnce(Conversation) -> R + 'static) -> R {
+    pub(in super::super) fn ask<R: 'static>(
+        &mut self,
+        ask: impl FnOnce(Conversation) -> R + 'static,
+    ) -> R {
         let (tell, told) = mpsc::channel();
         self.tell(move |conversation, _| drop(tell.send(ask(conversation))));
         told.recv().expect("it answers at once")
@@ -481,6 +505,18 @@ impl Mounted {
         self.settle();
     }
 
+    /// Esc as the system reports it while something over the chat listens for it.
+    pub(in super::super) fn escape(&mut self) {
+        let escape = Keystroke::parse("escape", Os::Windows).expect("a key");
+        let keys = self.keys.as_ref().expect("a keymap");
+        let found = keys.find_at(ROOT_ID, escape, false, true, false).fired();
+        let number = PayloadValue::Number(f64::from(found.expect("something takes Esc")));
+        let command = EventPayload::Value(number);
+        self.core
+            .component_event(ROOT_ID, EventKind::KeyCommand, &command);
+        self.settle();
+    }
+
     /// One notch of the wheel over the list, down or up, which it hears before anything moves.
     pub(in super::super) fn notch(&mut self, down: f32) {
         let at = point(Points(10.0), Points(10.0));
@@ -540,7 +576,7 @@ impl Mounted {
     }
 
     /// Where the text holding `words` starts, down the window.
-    fn top(&self, words: &str) -> f32 {
+    pub(in super::super) fn top(&self, words: &str) -> f32 {
         let mut text = self.text.iter();
         let (&id, _) = text
             .find(|(_, text)| text.contains(words))

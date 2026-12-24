@@ -79,7 +79,8 @@ written.
 When your message names a video on this computer, a card under it offers **Play video**. Give the
 file's full path and an `.mp4` name, such as `C:\Clips\bug.mp4` on Windows or
 `/Users/you/Movies/bug.mp4` on a Mac. It plays in the chat, with pause and a bar to move through
-it. Kumochi doesn't look at the file until you press Play, and Kumo gets only your words, never the
+it. **Expand** opens the video bigger over the chat, where it plays on; **Close**, Esc or a click
+beside it puts it back. Kumochi doesn't look at the file until you press Play, and Kumo gets only your words, never the
 video. A video never starts by itself, and only one plays at a time. It stops when you scroll it out
 of sight, send a message, open another chat or close the panel, and pauses when you hold to talk.
 On Windows the file counts as in use while its video is open, even paused, so you can't replace or

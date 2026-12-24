@@ -905,6 +905,41 @@ fn chat(kind: PageEventKind) -> ViewState {
     ViewState::with_chat(Conversation::new(chat), None)
 }
 
+/// Mutations: leave the host's own controls to Tab; leave them to a screen reader.
+#[test]
+fn nothing_behind_an_expanded_video_is_reached_by_tab_or_a_screen_reader() {
+    for covered in [false, true] {
+        let page = scene(size(px(520.0), px(600.0)), 1.0, false, move || {
+            let state = chat(PageEventKind::User);
+            if covered {
+                state.chat.expect("its chat").fixture_covered();
+            }
+            on(Tab::Chat, state)
+        });
+        let props = |of| {
+            page.items.iter().rev().find_map(move |item| match item {
+                MountItem::ViewProps { id, props } if *id == of => Some(&props.accessibility),
+                _ => None,
+            })
+        };
+        let around = |id, off: fn(&nsh_core::Accessibility) -> bool| {
+            path_from_root(&page.items, id)
+                .into_iter()
+                .any(|id| props(id).is_some_and(off))
+        };
+        let controls = page.controls();
+        let (read, tabbed) = controls.iter().fold((0, 0), |(read, tabbed), &(id, _)| {
+            let (hidden, off) = (around(id, |a| a.hidden), around(id, |a| a.state.disabled));
+            (read + u32::from(!hidden), tabbed + u32::from(!off))
+        });
+        if covered {
+            assert_eq!((read, tabbed), (0, 0), "of {}", controls.len());
+        } else {
+            assert!(read > 5 && tabbed > 5, "the header, the chat and the box");
+        }
+    }
+}
+
 #[test]
 fn a_failed_messages_reason_and_its_button_stay_in_the_panel_at_any_text_size() {
     let failed = |cause| PageEventKind::ConnectionFailed {

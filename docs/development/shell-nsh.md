@@ -4565,6 +4565,19 @@ flowchart LR
   scroll, as a diagram's is), its window hiding (the Mac's Hide too; losing the focus or being covered
   isn't hiding), another thread, Clear chat, Delete everything, and sending a message, which lays the
   list out anew. Coming back shows the card, and playing takes a new press.
+- **Expand** stands after the time once the video has loaded, and Close takes its place while the video
+  is over the chat. A dialog is a view of its own, and a video can't move into one without a new
+  player. So the card itself takes a fixed place over the panel or window (`position: fixed`), with the
+  chat dimmed behind it: the backend moves the card's view, and the player keeps its place and its
+  file. The message keeps the card's room, so the chat doesn't move.
+- **Nothing behind it is reached.** The card is mounted beside the host's content while it is
+  expanded, and the host disables that content and hides it from screen readers
+  (`Conversation::covered`), as a dialog's window would. The move takes the system's focus from the
+  card, so Expand and Close hand it back to the button. As for a picture, the system scrolls that
+  button up to 16 points clear of the list's edge.
+- **It goes back** on Close, Esc or a press beside it, with the visit it was opened in, and when its
+  play ends. `Chat::expanded` tells the pump, as for a [picture](#diagram-pictures). The chat can move
+  on under it, so going back is looked at as a scroll is, and a card out of sight then stops.
 - **Talking.** The talk keys going down pause it, and it doesn't start again by itself.
 - **Controls.** One button through every state, so a press never takes the focus from under the
   keyboard, then a seek bar and the time. An arrow key moves the bar by a hundredth of the video. They

@@ -229,6 +229,16 @@ impl Conversation {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_covered(self) {
+        self.clips.get().expect("videos are on").cover();
+    }
+
+    /// Whether an expanded video covers the host the conversation shows in.
+    pub(crate) fn covered(self) -> bool {
+        self.clips.get().is_some_and(clip::Clips::covered)
+    }
+
     /// Whether a card says why Kumo can't answer now.
     pub(crate) fn carded(self) -> bool {
         self.page.with(|p| p.card.is_some())
