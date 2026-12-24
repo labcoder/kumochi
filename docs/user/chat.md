@@ -164,6 +164,8 @@ If a task is working when you send, Kumo asks first: "Pricing notes is working. 
 stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops
 that task. Changing your words closes the question the same way as Not now. If the task finishes while you decide, the question goes away and nothing is stopped.
 
+### Diagrams in answers
+
 On Windows, Kumochi tries to draw the first two finished diagrams in each completed answer as you
 scroll to them: SVG drawings and Mermaid flowcharts. **Show code** under a picture turns it back to
 its code, and **Show picture** returns it, drawing it again if need be. **Larger** draws a wide one
