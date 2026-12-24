@@ -33,8 +33,8 @@ use nsh_core::scroll::{self, ScrollHost, ScrollState};
 use nsh_core::tailwind::state;
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, Gradient,
-    GradientKind, KeyEvent, ListScrollPosition, MountItem, NodeId, PayloadValue, PointerEvents,
-    Points, PressEvent, Size, ViewProps,
+    GradientKind, KeyEvent, ListScrollPosition, LiveRegion, MountItem, NodeId, PayloadValue,
+    PointerEvents, Points, PressEvent, Size, ViewProps,
 };
 use nsh_platform_windows::DWriteTextEngine;
 
@@ -128,6 +128,8 @@ struct Fixture {
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+    /// Mounts the conversation at its least height's rules, with Latest over its end.
+    static SHORT: Cell<bool> = const { Cell::new(false) };
 }
 
 struct App;
@@ -157,7 +159,11 @@ fn fixture_list(
                 manage_usage: computed(|| true),
                 pick_model: computed(move || picks.get()),
             },
-            crate::platform::typing_view::Room::fixture(),
+            if SHORT.take() {
+                crate::platform::typing_view::Room::fixture_short()
+            } else {
+                crate::platform::typing_view::Room::fixture()
+            },
         ),
     );
     view().size_full().flex_col().child(history).child(recovery)
@@ -785,6 +791,19 @@ impl Mounted {
                 threads.events[0].id.0,
             )
         })
+    }
+
+    /// The height left to the slow turn's line by whatever holds it in the list.
+    fn slow_line_room(&self) -> f32 {
+        let list = self.list();
+        let (&line, _) = (self.text.iter())
+            .find(|(_, text)| text.text == SLOW_LINE)
+            .expect("the line's text");
+        std::iter::successors(Some(line), |id| self.parents.get(id).copied())
+            .take_while(|&id| id != list)
+            .filter_map(|id| self.core.measure(id))
+            .map(|bounds| bounds.frame.size.height.0)
+            .fold(f32::INFINITY, f32::min)
     }
 
     fn words(&self) -> Vec<&str> {
@@ -5390,6 +5409,139 @@ fn a_turn_that_fell_back_shows_why_and_who_answered() {
     assert!(m.words().contains(
         &"Your ChatGPT plan is used up for now. I moved this one to Qwen3 8B on this computer."
     ));
+}
+
+const SLOW_LINE: &str = "The model on this computer hasn't started answering yet. This can take \
+                         several minutes.";
+
+/// Publishes, and adds each text the slow turn's line was given to `said`.
+fn publish_hearing(m: &mut Mounted, said: &mut Vec<NodeId>) {
+    m.changes.try_send(Change::Publish).expect("mounted");
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::Text { id, text, .. } = item
+            && text.text == SLOW_LINE
+        {
+            said.push(*id);
+        }
+    });
+}
+
+/// The line for a slow turn on the model on this computer changes a text that was mounted before
+/// it, once, so a screen reader hears it once. A reader at the end stays there as it comes and
+/// goes, and one above it isn't moved. Mutations: mount the line as it comes; follow a reader who
+/// scrolled up.
+#[test]
+fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
+    for above in [false, true] {
+        let mut m = Mounted::new(1);
+        let at = above.then(|| {
+            m.scroll(m.end() - 120.0);
+            m.reading(INSIDE)
+        });
+        let mounted: Vec<_> = m.text.keys().copied().collect();
+        let end = m.end();
+        let mut said = Vec::new();
+        for _ in 0..2 {
+            m.chat.fixture_slow(MAIN, RunId(7));
+            publish_hearing(&mut m, &mut said);
+        }
+        let [line] = said[..] else {
+            panic!("said once: {said:?}");
+        };
+        assert!(mounted.contains(&line), "mounted before it was said");
+        assert!(m.above(line).iter().any(|id| {
+            m.props
+                .get(id)
+                .is_some_and(|p| p.accessibility.live_region == LiveRegion::Polite)
+        }));
+        assert!(m.end() > end, "the line takes its own room");
+        let check = |m: &Mounted| match at {
+            Some(at) => m.assert_at(at),
+            None => assert_eq!(m.physical_sample().offset.y.0, m.end(), "at the end"),
+        };
+        check(&m);
+        m.chat.fixture_ended(Answer::Stopped);
+        m.change(Change::Publish);
+        assert!(!m.words().contains(&SLOW_LINE));
+        check(&m);
+        if above {
+            m.key("End");
+            apply_reader_inputs(&mut m);
+            m.settle();
+        }
+        assert_eq!(m.end(), end, "its room goes with a reader at the end");
+        assert_eq!(m.physical_sample().offset.y.0, end);
+    }
+}
+
+/// A reader who stops just above the end while the line shows isn't moved when it goes, though its
+/// room was what they stood on. Where Latest lies over the list's end, the line stands above it.
+/// Mutations: fold the room away under them; count on Copy's height under the line.
+#[test]
+fn a_reader_paused_inside_a_slow_turns_line_stays_as_it_goes() {
+    for short in [false, true] {
+        SHORT.set(short);
+        let mut m = Mounted::new(1);
+        m.chat.fixture_slow(MAIN, RunId(7));
+        m.change(Change::Publish);
+        let near = m.end() - 2.0;
+        m.scroll(near);
+        m.reading(INSIDE);
+        m.settle();
+        if short {
+            let place = |id| m.core.measure(id).expect("laid out");
+            let latest = place(m.button("Latest ↓").expect("Latest shows")).page.y.0;
+            let list = place(m.list());
+            assert!(latest < list.page.y.0 + list.frame.size.height.0);
+            let line = m.text.iter().find(|(_, text)| text.text == SLOW_LINE);
+            let line = place(*line.expect("the line's text").0);
+            assert!(line.page.y.0 + line.frame.size.height.0 <= latest);
+        }
+        let at = m.position();
+        m.chat.fixture_ended(Answer::Stopped);
+        m.change(Change::Publish);
+        assert!(!m.words().contains(&SLOW_LINE));
+        assert_eq!(m.position(), at);
+        assert!((m.physical_sample().offset.y.0 - near).abs() <= 0.5);
+        assert!(near <= m.end(), "nothing pulls them back");
+    }
+}
+
+/// Older pages that push the slow turn out and the way back to it say nothing again, and the line
+/// takes no room under another page's end. Mutations: empty the text while the turn is out; keep a
+/// paused reader's room there.
+#[test]
+fn a_slow_turns_line_is_not_heard_again_after_older_pages() {
+    let mut m = Mounted::new(4);
+    let mut said = Vec::new();
+    m.chat.fixture_slow(MAIN, RunId(7));
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(said.len(), 1);
+    m.key("PageUp");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, None);
+    });
+    m.chat.fixture_slow(MAIN, RunId(7));
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(m.window(), (50, 249));
+    assert_eq!(m.slow_line_room(), 0.0);
+    for _ in 0..4 {
+        m.key("PageDown");
+        apply_reader_inputs(&mut m);
+    }
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &newer_page(249), 250..=250, None));
+    m.chat.fixture_slow(MAIN, RunId(7));
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(m.window(), (51, 250));
+    m.key("End");
+    apply_reader_inputs(&mut m);
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(said.len(), 1, "heard once: {said:?}");
+    assert!(m.words().contains(&SLOW_LINE));
+    assert!(m.slow_line_room() > 0.0);
 }
 
 /// A held-back repeat's row shows its line and stays pressable, and the press says which model that

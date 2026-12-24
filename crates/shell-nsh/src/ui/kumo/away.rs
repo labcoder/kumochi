@@ -16,8 +16,8 @@ use nsh_core::desktop::{WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
     Accessible, FontWeight, Interactive, IntoElement, Memo, ParentElement, Signal, Styled, View,
-    cleanup, computed, effect, native, next_frame, point, px, relative, run_on_main_thread, signal,
-    size, spawn, text, untracked, view, when,
+    cleanup, computed, effect, font_scale, native, next_frame, point, px, relative,
+    run_on_main_thread, signal, size, spawn, text, untracked, view, when,
 };
 use nsh_core::geometry::Bounds;
 use nsh_core::shader::Shader;
@@ -33,8 +33,11 @@ use crate::ui::theme::{Size, length};
 use crate::words::with_catalog;
 
 /// The widest the label gets, its height and how far its top hangs under his floor, in points of the
-/// display the window it names is on; a longer name is cut short.
-const LABEL: [f64; 3] = [320.0, 32.0, 10.0];
+/// display the window it names is on, where the person has text `size` times as large; a longer name is
+/// cut short. Around its line of 20 points go 12 of its ground.
+fn label_room(size: f64) -> [f64; 3] {
+    [320.0 * size, 12.0 + 20.0 * size, 10.0]
+}
 
 /// How far his head is above his floor, in widths.
 const HEAD: f64 = 0.68;
@@ -49,12 +52,13 @@ pub(crate) struct Sheet {
     size: [i32; 2],
     foot: [f64; 2],
     cloud: [i32; 4],
+    label: [f64; 3],
 }
 
 impl Sheet {
     /// Room for him as he rests at `home` on the dock's display, `scale` of whose pixels make a
     /// point, and for him in the hand and his label, under him or over his head, on any display up
-    /// to `largest` pixels a point.
+    /// to `largest` pixels a point, with text `text` times as large.
     /// Its corner at `home` is on a whole point, the only place the Mac puts a window, so he lands
     /// on the pixels his perch draws him at.
     #[expect(
@@ -62,14 +66,15 @@ impl Sheet {
         clippy::as_conversions,
         reason = "a few hundred pixels"
     )]
-    pub(crate) fn new(home: Body, scale: f32, largest: f32) -> Self {
+    pub(crate) fn new(home: Body, scale: f32, largest: f32, text: f32) -> Self {
         let largest = f64::from(largest.max(scale));
         let [across, rise, drop] = BOX.map(f64::from);
         let widest = home.width.max(HELD_WIDTH * largest * SWING);
         let unit = widest / f64::from(BODY);
         let step = f64::from(scale).ceil();
         let whole = |part: f64| ((part / step).ceil() * step + step) as i32;
-        let [label, high, gap] = LABEL.map(|part| part * largest);
+        let room = label_room(f64::from(text));
+        let [label, high, gap] = room.map(|part| part * largest);
         let half = (across * unit).max(label / 2.0);
         let over = (rise * unit).max(HEAD * widest + gap + high);
         let reach = [half, over];
@@ -85,6 +90,7 @@ impl Sheet {
                 whole(2.0 * across * unit + step),
                 whole((rise + drop) * unit + step),
             ],
+            label: room,
         }
     }
 
@@ -184,11 +190,12 @@ pub(super) fn off_the_peek(
         };
         live.set(false);
         tried.set(true);
-        // shortcut: a display of a larger scale plugged in while he is away can cut him off there until
-        // he has been home; size it again as the displays change if anybody meets that.
+        // shortcut: a display of a larger scale plugged in, or larger text chosen, while he is away can
+        // cut him or his label off until he has been home; size it again then if anybody meets that.
         let scales = untracked(displays);
         let largest = scales.iter().map(|display| display.scale_factor);
-        let sheet = Sheet::new(home, g.scale, largest.fold(g.scale, f32::max));
+        let largest = largest.fold(g.scale, f32::max);
+        let sheet = Sheet::new(home, g.scale, largest, untracked(font_scale));
         let opened = untracked(|| open_at(sheet, g.scale, shown, (live, away), picture.clone()));
         if opened.is_some() {
             pulls.window_opened();
@@ -350,6 +357,7 @@ fn follow(sheet: Sheet, scale: f32, off: Signal<Off>, adopted: Memo<bool>) -> Si
                 scale,
                 body,
                 seat,
+                still,
                 told: told.clone(),
             };
             drop(run_on_main_thread(move || {
@@ -383,7 +391,7 @@ fn fall(body: Body, seat: Body) -> f32 {
     reason = "small whole sizes"
 )]
 fn hung(sheet: Sheet, body: Body, area: PhysicalRect, [scale, here]: [f64; 2]) -> [f32; 4] {
-    let [width, height, gap] = LABEL.map(|part| part * scale);
+    let [width, height, gap] = sheet.label.map(|part| part * scale);
     let [x, y, ..] = sheet.frame(body);
     let [left, right, bottom] = [area.left - x, area.right - x, area.bottom - y].map(f64::from);
     let [foot, floor] = sheet.foot;

@@ -128,6 +128,10 @@ struct Cell {
     assistant: String,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing the view shows on its own"
+)]
 #[derive(PartialEq)]
 struct Page {
     life: Option<(u64, ThreadId)>,
@@ -141,6 +145,7 @@ struct Page {
     newer: bool,
     assistant: String,
     writing: bool,
+    slow: bool,
     card: Option<Card>,
 }
 
@@ -301,6 +306,7 @@ impl Conversation {
             alias,
             list_keys,
             writing: chat.writing(),
+            slow: chat.slow(),
             card: chat.card(),
         }
     }
@@ -568,7 +574,9 @@ enum Viewport {
 /// The list's end.
 #[derive(Clone, Copy)]
 struct Bottom {
-    /// The empty space under the last row, and its height.
+    /// How tall the slow turn's line stands under the last row, or the room it left.
+    line: Signal<Points>,
+    /// The empty space under both, and its height.
     end: ElementRef,
     blank: Memo<Points>,
     /// How much of Latest's slot lies over the list.
@@ -586,14 +594,17 @@ impl Bottom {
                 px(0.0)
             }
         });
+        let line = signal(px(0.0));
         // A settled message brings Copy's height under it, and nothing else has any.
         let copied = move || {
-            conversation.page.with(|p| match p.rows.last() {
-                Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
-                row => matches!(row, Some((_, Row::Mine(_)))),
-            })
+            line.get() == px(0.0)
+                && conversation.page.with(|p| match p.rows.last() {
+                    Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
+                    row => matches!(row, Some((_, Row::Mine(_)))),
+                })
         };
         Self {
+            line,
             end: element_ref(),
             blank: computed(move || {
                 if copied() {
@@ -853,7 +864,6 @@ impl List {
 
     fn rows(self) -> impl IntoElement {
         let c = self.conversation;
-        let Bottom { end, blank, .. } = self.bottom.get();
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
@@ -897,7 +907,7 @@ impl List {
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
             .scrollbar_inset(move || self.hidden())
-            .footer(view().h(move || blank.get()).element_ref(&end))
+            .footer(row::footer(self))
             .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)

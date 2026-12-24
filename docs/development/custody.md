@@ -425,8 +425,8 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 ### An attached image
 
 The image that will go with a conversation's next typed message is `attach::Attachments`
-(`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`. Dormant: no view
-draws its button yet, and `ATTACH_IMAGES` is off.
+(`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`.
+NativeShell's message box draws it ([shell-nsh.md](shell-nsh.md), "The box's image").
 
 ~~~mermaid
 stateDiagram-v2

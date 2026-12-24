@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use dispatch2::DispatchQueue;
 use kumochi_shell_core::platform::host::{HostId, place_above, stands_above};
 use kumochi_shell_core::presence::geometry::peek::{body_bounds, body_span};
 use kumochi_shell_core::presence::kumo::Body;
@@ -120,11 +121,17 @@ pub(in crate::platform::macos) fn ready(body: Body) -> Option<usize> {
 
 /// Puts our windows `own`, front to back, directly above `host`'s; whether `AppKit` took that. It
 /// sends an order on with its next transaction, so that goes now: a read of the order then waits
-/// for the system to take it, about 5 ms.
+/// for the system to take it, about 5 ms. Inside a transaction somebody else began it can't go, and
+/// the read finds the old order: see `next_turn`.
 pub(in crate::platform::macos) fn order(own: &[usize], host: HostId) -> bool {
     let taken = place_above(own, host).is_ok();
     CATransaction::flush();
     taken
+}
+
+/// Runs `serve` in a later turn of the main queue, which is where `NativeShell` runs its frames.
+pub(in crate::platform::macos) fn next_turn(serve: fn()) {
+    DispatchQueue::main().exec_async(serve);
 }
 
 /// Whether `own` are there, which moving them doesn't change.

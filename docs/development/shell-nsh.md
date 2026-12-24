@@ -1933,8 +1933,9 @@ The pop-out (`popout.rs`) owns the shared lifetime. `platform::Panels::popout_hi
 a hide, and `popout_restore` confirms a shortcut restore that is shown and in front. On Windows
 both read the window that `WINDOW_MARKER` binds. On the Mac the hide readback excludes the host,
 dock and typing panel, then weakly pins the exact window in the marker when neither visible nor
-minimized. The Mac's shortcut restore still answers `false`. Where no backend runs, both
-answer `false`. A restore that's never confirmed grants no tab.
+minimized. The Mac makes the app active and the window key in turns of its own, so its shortcut
+restore asks once, then reads the window until it is out of the Dock with the keyboard or `ANSWER` is
+up. Where no backend runs, both answer `false`. A restore that's never confirmed grants no tab.
 
 A withdrawal reserves the pop-out slot for its generation. Repeats for that generation do nothing,
 and a different opening is refused under its own generation, without clearing the old withdrawal.
@@ -2156,9 +2157,9 @@ but held Enter does not.
 The Latest slot still keeps its height while its control comes and goes, except where the footer
 is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
 moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
-under anything else, such as words still being written, the list adds as much itself. Further up,
-the rows end above Latest while it shows, and a strip under it takes the pointer, so nothing it hides
-can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
+under anything else, such as words still being written or a slow turn's line, the list adds as much
+itself. Further up, the rows end above Latest while it shows, and a strip under it takes the pointer,
+so nothing it hides can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
 beside. The list's top fade is off at that least height, so all three show at full strength. The
 strip isn't inside the list, so a wheel over it scrolls the page with the heading. It is also the
 list's `scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too
@@ -2868,6 +2869,15 @@ screen, which is always so while `TYPED_SCREEN` is off.
   take it, then "I moved this one to Qwen3 8B on this computer.", which ends "on this computer, without
   your screenshot." when a spoken message lost its picture. shell-core's `fell_back_line` writes it. The words don't claim an answer, since the line stays when the turn is stopped before the model
   got it, or when that model fails.
+- **The line of a slow turn.** `LocalSlow` names a run that has waited ten seconds on the model on
+  this computer without a word ([engines.md](engines.md)). While that run is the conversation's newest and
+  has shown no words, `chat-local-slow` is under the last message; the shell never works out for
+  itself which model has a turn. The line goes at the first word and however the turn
+  ends. It isn't a row: its text stands empty in the list's footer, in a polite live region, and
+  only changes, so it is heard once, keeps a reader at the end there and moves no one above it. The
+  text stays, folded away, while older pages push the turn out, so coming back isn't heard again.
+  When the line goes, its room stays for a paused reader until they're back at the end. Chat opened
+  after the ten seconds shows the line without announcing it.
 
 shortcut: no + menu yet, since + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6).
@@ -4684,6 +4694,12 @@ Upstream, a control that gets the focus is scrolled to within 16 points of its s
 even where a bar floats over that edge. With the patches, both backends keep it clear of the view's
 `scrollbar_inset` too (`scroll::clear_of_bars`), so Chat's Latest never covers what Tab reaches.
 
+Upstream, that scroll also keeps the end it first worked out. Rows built on the way can change
+height, and the list then moves the running scroll with its rows, away from the control: Shift+Tab to
+an older answer's Copy code stopped with the button out of view (OSC-1967). With the patches, the
+scroll remembers what it shows and looks for it again on each frame (`scroll::reveal_again`), so it
+ends with the whole control in view. Any other scroll of that view ends this one and is left alone.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are
@@ -4739,7 +4755,7 @@ file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
 starts; macOS registers none, so it refuses there. The
-shell asks only for an attached image ("The box's image"), so not while `ATTACH_IMAGES` is off.
+shell asks only for an attached image ("The box's image").
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running

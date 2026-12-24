@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
     TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
+use kumochi_shell_core::attach::{NoPick, Press};
 use kumochi_shell_core::custody::{Pane, SlotKey, Source};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::runs::Target;
@@ -18,7 +19,7 @@ use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
 use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
-use crate::platform::shell::chat::attach::Seen;
+use crate::platform::shell::chat::attach::{ImageShown, Seen};
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Said, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
@@ -97,6 +98,17 @@ fn kumo_checking() -> ChipShown {
         read_only: true,
         picker: None,
     }
+}
+
+/// The picture button while the model is being checked, only on Windows, where the sealing worker's
+/// memory can be capped.
+fn image_checking() -> Option<ImageShown> {
+    cfg!(windows).then_some(ImageShown {
+        chip: None,
+        picking: false,
+        off: Some(NoPick::ModelUnknown),
+        press: Press::Plain,
+    })
 }
 
 /// Kumo's box as the pump projects it now.
@@ -614,7 +626,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             held_pictured: false,
             given_back: None,
             drawing_notice: None,
-            image: None,
+            image: image_checking(),
             app: None,
             screen: None,
         })
@@ -1077,7 +1089,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             held_pictured: false,
             given_back: None,
             drawing_notice: None,
-            image: None,
+            image: image_checking(),
             app: None,
             screen: None,
         }),
@@ -1328,14 +1340,14 @@ mod picker {
         EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug, NoticeRevision,
         PlanState, SavedChoice, ScreenHolds, ScreenRecipient, SettingsOp, ThreadOp,
     };
-    use kumochi_shell_core::attach::{self, AttachId, NoPick, Press};
+    use kumochi_shell_core::attach::{self, AttachId};
     use kumochi_shell_core::custody::{Reader, Reminder};
     use kumochi_shell_core::picker::{Click, DefaultEntry, Key};
     use kumochi_shell_core::runs::MODEL_WRITE_TIME;
     use kumochi_shell_core::threads::chat::{Answer, Row};
 
     use super::*;
-    use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked, ImageShown};
+    use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked};
     use crate::platform::shell::chat::pick::{ModelRow, PickInput};
 
     fn choice(slug: &str, effort: Effort, connection: ConnectionKind) -> ModelChoice {
@@ -2630,6 +2642,7 @@ next"
     #[test]
     fn a_shell_that_attaches_no_image_opens_no_file_window() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.shell.refuse_images_for_tests();
         drop(opened.step());
         let shown = opened.shell.composer_for_tests().expect("a box");
         assert_eq!(shown.image, None);
@@ -3753,6 +3766,74 @@ next"
                     "I moved this one to the model on this computer. Press {press} to send it to Luna."
                 ))
             );
+        }
+    }
+
+    type End<'a> = &'a dyn Fn(&mut Opened);
+    /// A turn the brain calls slow says so until its first word and however it ends, and a late message
+    /// about an older run changes nothing. Mutations: keep it past any of these; show it for any run.
+    #[test]
+    fn a_slow_local_turn_says_so_until_it_answers_or_ends() {
+        use kumochi_protocol::message::ClearChatOutcome;
+        use kumochi_shell_core::link::LinkState;
+
+        let run = RunId(5);
+        let word = || LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::AssistantText {
+                run,
+                delta: "Hi".into(),
+            },
+            bytes: 2,
+        };
+        let state = |phase| stop::typed_state(5, 1, phase);
+        let clear = |opened: &mut Opened| {
+            let sent = (opened.shell.chat.runs_mut()).confirm_clear_main_chat(|_| true);
+            assert_eq!(sent, Ok(()));
+            let _ = opened.shell.apply(LinkEvent::MainChatCleared {
+                generation: 1,
+                request: 1,
+                thread: KUMO,
+                outcome: ClearChatOutcome::CleanupPending {
+                    last_run: Some(run),
+                },
+            });
+        };
+        let ends: [(&str, End<'_>); 8] = [
+            ("word", &|o| drop(o.shell.apply(word()))),
+            ("answering", &|o| {
+                drop(o.shell.apply(state(Phase::Answering)));
+            }),
+            ("done", &|o| drop(o.shell.apply(state(Phase::Done)))),
+            ("failed", &|o| drop(o.shell.apply(state(Phase::Failed)))),
+            ("interrupted", &|o| {
+                drop(o.shell.apply(state(Phase::Interrupted)));
+            }),
+            ("stop", &|o| {
+                let stop = o.stop_press();
+                o.ask(stop);
+            }),
+            ("lost", &|o| {
+                drop(o.shell.apply(LinkEvent::State(LinkState::Reconnecting)));
+            }),
+            ("clear", &clear),
+        ];
+        for (name, end) in ends {
+            let mut opened = chat_open();
+            opened.stored(PageEventKind::User);
+            let _ = opened.send("my words");
+            let _ = opened.shell.apply(state(Phase::Thinking));
+            for (of, slow) in [(4, false), (5, true)] {
+                let _ = opened.shell.apply(LinkEvent::LocalSlow {
+                    generation: 1,
+                    run: RunId(of),
+                });
+                opened.shell.chat_settle(Instant::now());
+                assert_eq!(opened.shell.chat.slow(), slow, "{name}: run {of}");
+            }
+            end(&mut opened);
+            opened.shell.chat_settle(Instant::now());
+            assert!(!opened.shell.chat.slow(), "{name}: over");
         }
     }
 

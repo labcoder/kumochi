@@ -1519,6 +1519,7 @@ impl Brain {
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
             let send_due = self.next_send_deadline();
+            let local_slow_at = self.coordinator.local_slow_at();
             // Here too, since a biased select can leave the timer's arm unpolled.
             self.holds.expire_upload();
             let upload_due = self.holds.upload_deadline();
@@ -1665,6 +1666,7 @@ impl Brain {
                     Input::ReadyWait
                 }
                 () = sleep_until(send_due) => self.send_deadline_passed(),
+                () = sleep_until(local_slow_at) => Input::LocalSlow,
                 (run, event) = next_tts(&mut self.pump), if take_engine => tts_input(run, event),
                 event = voice::next(&mut self.voice) => {
                     if self.voice_event(event, Some(&mut link)).is_err()
@@ -2456,12 +2458,16 @@ impl Brain {
                 language,
             } => {
                 if let Some(pump) = &mut self.pump {
+                    let opens = !pump.serves(run);
                     pump.set_output(self.coordinator.output_mode());
                     let voice = self.voice.as_ref();
                     let gpu = voice.and_then(voice::Voice::gpu_ready);
                     let supertonic = voice.and_then(voice::Voice::supertonic_ready);
                     pump.set_supertonic(supertonic.as_ref());
                     pump.speak(run, segment, rate, text.into_string(), language, gpu);
+                    if opens {
+                        self.reload_gpu_voice();
+                    }
                 } else {
                     let made = Synthesized::Failed { run: true };
                     let failed = self.inputs_tx.send(Input::Tts { run, segment, made });

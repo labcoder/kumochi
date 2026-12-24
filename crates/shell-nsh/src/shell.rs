@@ -3216,6 +3216,7 @@ impl Shell {
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::LinkPreview { .. }
             | LinkEvent::MovedToLocal { .. }
+            | LinkEvent::LocalSlow { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.

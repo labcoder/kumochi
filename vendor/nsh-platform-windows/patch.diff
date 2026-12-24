@@ -3582,7 +3582,7 @@ index e57039c..6ed4f1b 100644
          return false;
      }
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index ae0306f..89f0812 100644
+index ae0306f..0b4b465 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
@@ -3747,7 +3747,7 @@ index ae0306f..89f0812 100644
      {
          return;
      }
-@@ -375,6 +435,64 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+@@ -375,6 +435,55 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
      view.changed();
  }
  
@@ -3794,16 +3794,7 @@ index ae0306f..89f0812 100644
 +        crate::text::range_bounds(&state, link.start, link.end)
 +    };
 +    if let Some(area) = area {
-+        crate::scroll::reveal_area(
-+            surface,
-+            view,
-+            (
-+                area.origin.x.0,
-+                area.origin.y.0,
-+                area.size.width.0,
-+                area.size.height.0,
-+            ),
-+        );
++        crate::scroll::reveal_area(surface, view, area);
 +    }
 +    view.changed();
 +    true
@@ -3812,7 +3803,7 @@ index ae0306f..89f0812 100644
  /// Gives the window showing `view` the keyboard focus, so the next
  /// `WM_KEY*` message comes to it rather than to a child a page took it
  /// from.
-@@ -401,8 +519,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
+@@ -401,8 +510,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
          .get(&window)
          .is_some_and(|held| held == view);
      if holds {
@@ -3822,7 +3813,7 @@ index ae0306f..89f0812 100644
      }
  }
  
-@@ -422,9 +539,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
+@@ -422,9 +530,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
              .map(|(window, view)| (*window, view.clone()))
              .collect()
      };
@@ -3834,7 +3825,7 @@ index ae0306f..89f0812 100644
      }
  }
  
-@@ -436,11 +552,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
+@@ -436,11 +543,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
          .focus
          .borrow_mut()
          .retain(|_, focused| &*focused != view && !within(focused, view));
@@ -3853,7 +3844,7 @@ index ae0306f..89f0812 100644
  }
  
  /// Whether `view` is `ancestor` or inside it.
-@@ -458,16 +581,26 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
+@@ -458,16 +572,26 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
  /// Reports the blur of `view`: its `focus:` state goes off and a `Blur`
  /// event follows.
  fn blur_view(surface: &Surface, view: &NshView) {
@@ -3883,7 +3874,7 @@ index ae0306f..89f0812 100644
      }
  }
  
-@@ -485,7 +618,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
+@@ -485,7 +609,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
      {
          return SharedString::new_static(name);
      }
@@ -3913,7 +3904,7 @@ index ae0306f..89f0812 100644
          0x03 => Some("Cancel"),
          0x08 => Some("Backspace"),
          0x09 => Some("Tab"),
-@@ -544,17 +698,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
+@@ -544,17 +689,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
          0xB7 => Some("LaunchApplication2"),
          0xFA => Some("MediaPlay"),
          _ => None,
@@ -3931,7 +3922,7 @@ index ae0306f..89f0812 100644
      }
  }
  
-@@ -607,26 +750,45 @@ fn alt_graph(event: &KeyEvent) -> bool {
+@@ -607,26 +741,45 @@ fn alt_graph(event: &KeyEvent) -> bool {
  /// read without being stored: the layout's pending dead key, ligatures and
  /// Alt+numpad entry are left as `TranslateMessage` left them.
  fn translated(event: &KeyEvent, state: &[u8; 256]) -> Option<char> {
@@ -3991,7 +3982,7 @@ index ae0306f..89f0812 100644
  /// The keyboard state as the message found it: what the character is with
  /// every modifier and lock the user holds (AltGr's `@`, Shift's `A`).
  fn actual_state() -> [u8; 256] {
-@@ -925,15 +1087,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -925,15 +1078,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      captured
  }
  
@@ -4026,7 +4017,7 @@ index ae0306f..89f0812 100644
  }
  
  /// Return or Space press the focused control
-@@ -942,6 +1118,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
+@@ -942,6 +1109,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
  /// passed on them. True when handled.
  pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      use nsh_core::keymap::{Key, Modifiers};
@@ -4035,7 +4026,7 @@ index ae0306f..89f0812 100644
      let key = match event.vk {
          0x0D => Key::Enter,
          0x20 => Key::Char(' '),
-@@ -958,13 +1136,19 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
+@@ -958,13 +1127,19 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
      if !event.down || !nsh_core::input::presses_focused_control(key, held) {
          return false;
      }
@@ -4059,7 +4050,7 @@ index ae0306f..89f0812 100644
      }
      true
  }
-@@ -983,7 +1167,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
+@@ -983,7 +1158,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
      if let Some(view) = focused_in(surface, surface.input_root().id()) {
          return crate::input::show_context_menu(surface, &view);
      }
@@ -4068,7 +4059,7 @@ index ae0306f..89f0812 100644
          return false;
      };
      if !crate::input::show_context_menu(surface, &field) {
-@@ -1070,19 +1254,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
+@@ -1070,19 +1245,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
      surface.event(view.id(), EventKind::KeyUp, EventPayload::Key(key));
  }
  
@@ -4102,7 +4093,7 @@ index ae0306f..89f0812 100644
      let sys = msg.message == WM_SYSKEYDOWN;
      if !sys && msg.message != WM_KEYDOWN {
          return false;
-@@ -1885,4 +2074,200 @@ mod tests {
+@@ -1885,4 +2065,200 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -5569,15 +5560,42 @@ index 1edd4d9..6067076 100644
      /// drawn in the client rectangle (200, 100)–(600, 200) through a target
      /// of `scale` with the transform scaled by `k`.
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 42f1f1b..35db485 100644
+index 42f1f1b..f2b398e 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport (docs/development/shell-nsh.md).
++// Modified for Kumochi: committed reader scroll samples; offsets kept in range as a viewport resizes; keyboard scrolling of a focused viewport; a focus scroll follows a target that moves (docs/development/shell-nsh.md).
  //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
  //! their offsets, wheel / touchpad / touch / keyboard scrolling with
  //! momentum, snapping, the core's scroll requests and scroll events.
-@@ -102,6 +103,48 @@ impl ScrollHost for Host<'_> {
+@@ -20,10 +21,10 @@
+ use std::rc::Rc;
+ 
+ use nsh_core::{
+-    Color, Command, EventKind, EventPayload, Point, Points, ScrollBehavior, Size, StickyCell,
+-    ViewKind,
++    Bounds, Color, Command, EventKind, EventPayload, Point, Points, ScrollBehavior, Size,
++    StickyCell, ViewKind,
+     geometry::{Percentage, Radians, point},
+-    scroll::{self as shared, INDICATOR_THICK, KeyMove, ScrollHost, ScrollState},
++    scroll::{self as shared, INDICATOR_THICK, KeyMove, ScrollHost, ScrollState, Target},
+ };
+ use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+ 
+@@ -87,6 +88,12 @@ impl ScrollHost for Host<'_> {
+         self.surface.control(|c| c.zoom(id, scale));
+     }
+ 
++    fn reveal_again(&self, target: Target) {
++        if let Some(view) = self.surface.view(target.view) {
++            reveal_with(self.surface, &view, target.area, true);
++        }
++    }
++
+     fn moved(&self, offset: Point<Points>) {
+         self.view.moved();
+         pin_sticky(self.surface, self.view);
+@@ -102,6 +109,48 @@ impl ScrollHost for Host<'_> {
          }
      }
  
@@ -5626,7 +5644,7 @@ index 42f1f1b..35db485 100644
      fn pulled(&self, distance: Points) {
          let pulled = self
              .surface
-@@ -162,6 +205,70 @@ impl ScrollHost for Host<'_> {
+@@ -162,6 +211,70 @@ impl ScrollHost for Host<'_> {
      }
  }
  
@@ -5697,7 +5715,7 @@ index 42f1f1b..35db485 100644
  /// Whether `view` is a scroll view the user can scroll by `(dx, dy)`
  /// ([`ScrollState::can_scroll`]). Input uses it to pick which of nested
  /// scroll views a wheel moves.
-@@ -297,6 +404,11 @@ pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>)
+@@ -297,6 +410,11 @@ pub(crate) fn content(surface: &Rc<Surface>, view: &NshView, size: Size<Points>)
      shared::content(&Host::new(surface, view), size);
  }
  
@@ -5709,7 +5727,7 @@ index 42f1f1b..35db485 100644
  /// `ScrollBy`.
  pub(crate) fn scroll_by(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
      shared::scroll_by(&Host::new(surface, view), point(Points(dx), Points(dy)));
-@@ -614,10 +726,18 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
+@@ -614,10 +732,25 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
  /// as iOS and Android do for the focused field: text inputs call it when
  /// they get the focus.
  pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
@@ -5717,22 +5735,45 @@ index 42f1f1b..35db485 100644
 -        let s = target.state();
 -        m.bounds(0.0, 0.0, s.frame.size.width.0, s.frame.size.height.0)
 -    }) else {
-+    let size = target.state().frame.size;
-+    reveal_area(surface, target, (0.0, 0.0, size.width.0, size.height.0));
++    reveal_with(surface, target, None, false);
 +}
 +
-+/// As [`reveal`], for `(x, y, width, height)` of `target` (its coordinates):
-+/// a focused link's characters.
-+pub(crate) fn reveal_area(
-+    surface: &Rc<Surface>,
-+    target: &NshView,
-+    (x, y, w, h): (f32, f32, f32, f32),
-+) {
-+    let Some(bounds) = target.to_root().and_then(|m| m.bounds(x, y, w, h)) else {
++/// As [`reveal`], for `area` of `target` (its coordinates): a focused link's
++/// characters.
++pub(crate) fn reveal_area(surface: &Rc<Surface>, target: &NshView, area: Bounds<Points>) {
++    reveal_with(surface, target, Some(area), false);
++}
++
++/// Shows `area` of `target`, or all of it; `again` on the way there, as
++/// [`shared::reveal_again`] says.
++fn reveal_with(surface: &Rc<Surface>, target: &NshView, area: Option<Bounds<Points>>, again: bool) {
++    let id = target.id();
++    let Bounds { origin, size } =
++        area.unwrap_or_else(|| Bounds::new(Point::default(), target.state().frame.size));
++    let Some(bounds) = target
++        .to_root()
++        .and_then(|m| m.bounds(origin.x.0, origin.y.0, size.width.0, size.height.0))
++    else {
          return;
      };
      // Content moved by the scroll views inside, which bounds measured now
-@@ -650,22 +770,31 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
+@@ -640,7 +773,14 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
+         } else {
+             (bounds.1 - oy - moved_y, bounds.3)
+         };
+-        let moved = shared::reveal(&Host::new(surface, &view), Points(start), Points(len)).0;
++        let host = Host::new(surface, &view);
++        let aim = Target { view: id, area };
++        let (start, len) = (Points(start), Points(len));
++        let moved = if again {
++            shared::reveal_again(&host, aim, start, len).0
++        } else {
++            shared::reveal_target(&host, aim, start, len).0
++        };
+         if horizontal {
+             moved_x += moved;
+         } else {
+@@ -650,22 +790,31 @@ pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
  }
  
  /// Keyboard scrolling (arrows by a line, Page Up / Page Down and Space /
@@ -5772,7 +5813,7 @@ index 42f1f1b..35db485 100644
      let (w, h) = {
          let size = root.state().frame.size;
          (size.width.0, size.height.0)
-@@ -750,7 +879,7 @@ fn pick(view: &NshView, x: f32, y: f32) -> Option<NshView> {
+@@ -750,7 +899,7 @@ fn pick(view: &NshView, x: f32, y: f32) -> Option<NshView> {
  
  #[cfg(test)]
  mod tests {
@@ -5781,7 +5822,7 @@ index 42f1f1b..35db485 100644
      use windows::Win32::UI::Input::KeyboardAndMouse::{
          VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_SPACE,
      };
-@@ -779,6 +908,143 @@ mod tests {
+@@ -779,6 +928,143 @@ mod tests {
          view
      }
  
@@ -5925,7 +5966,7 @@ index 42f1f1b..35db485 100644
      #[test]
      fn can_scroll_follows_edges_and_mirroring() {
          let view = scroll_view(300.0, 400.0, (300.0, 1000.0), false);
-@@ -860,6 +1126,111 @@ mod tests {
+@@ -860,6 +1146,154 @@ mod tests {
          assert_eq!(key_move(&up), None);
      }
  
@@ -5987,6 +6028,49 @@ index 42f1f1b..35db485 100644
 +
 +    fn offset(view: &NshView) -> f32 {
 +        view.state().scroll.as_ref().unwrap().y.0
++    }
++
++    #[test]
++    fn a_focus_scroll_ends_on_a_target_that_moved_while_it_ran() {
++        let surface = Surface::new(Default::default());
++        let view = mounted_scroll(&surface, 0.0);
++        apply(
++            &surface,
++            &[
++                MountItem::ScrollContent {
++                    id: 30,
++                    size: nsh_core::geometry::size(Points(100.0), Points(1000.0)),
++                },
++                MountItem::Create {
++                    id: 31,
++                    kind: ViewKind::View,
++                },
++                MountItem::Insert {
++                    parent: 30,
++                    child: 31,
++                    before: None,
++                },
++                MountItem::Frame {
++                    id: 31,
++                    frame: crate::geom::rect(0.0, 300.0, 100.0, 24.0),
++                },
++                scroll_to(600.0),
++            ],
++        );
++        reveal(&surface, &surface.view(31).expect("the target"));
++        surface.step_frame_clients_at(surface.clock() + 0.05);
++        assert!((300.0..600.0).contains(&offset(&view)), "on its way");
++        apply(
++            &surface,
++            &[MountItem::ScrollBy {
++                id: 30,
++                dx: Points(0.0),
++                dy: Points(-168.0),
++            }],
++        );
++        surface.step_frame_clients_at(surface.clock() + 1.0);
++        let start = 300.0 - offset(&view);
++        assert!((0.0..=76.0).contains(&start), "the target is at {start}");
 +    }
 +
 +    #[test]

@@ -322,7 +322,7 @@ pub(super) struct Compose {
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
     pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
-    /// Each conversation's attached image. Dormant: no view picks one while `ATTACH_IMAGES` is off.
+    /// Each conversation's attached image.
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
