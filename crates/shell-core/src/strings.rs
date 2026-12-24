@@ -674,6 +674,7 @@ texts! {
     VoiceGraphicsCardName => "voice-graphics-card-name",
     VoiceGraphicsCardWaiting => "voice-graphics-card-waiting",
     VoiceGraphicsCardFailed => "voice-graphics-card-failed",
+    VoiceGraphicsCardUnfit => "voice-graphics-card-unfit",
     VoiceGraphicsCardRestart => "voice-graphics-card-restart",
     VoiceLfm3Audio => "voice-lfm3-audio",
     VoicePlay => "voice-play",

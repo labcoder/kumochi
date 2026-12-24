@@ -255,7 +255,7 @@ impl Tapped for ControlToShell {
                     anthropic_revision: _,
                     claude_code: _
                 })
-                // Part states, error keys and byte counts only.
+                // Part states, error keys, byte counts and whether files exist only.
                 | Self::Voice(VoiceView {
                     speech_input: _,
                     spoken_replies: _,

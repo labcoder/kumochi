@@ -188,7 +188,7 @@ impl Settings {
             .voice_part_state(SpokenRepliesGpu)
             .filter(|_| {
                 host.models.spoken_replies
-                    && (self.has_spoken_voice()
+                    && (self.card_voice_can_speak()
                         || self.voice_setup_intent(SpokenRepliesGpu).is_some()
                         || self.voice_remove_intent(SpokenRepliesGpu).is_some())
             })

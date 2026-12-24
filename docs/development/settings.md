@@ -692,9 +692,9 @@ language.
 
 **Graphics card voice** shows only where `VoiceView.gpu` is present, so nowhere while
 [the GPU voice](voice.md#the-gpu-voice-worker) is switched off. It speaks only beside the voice of the
-saved language, so Install and Retry need that one installed. Without it the row stays only while
-there's a setup to cancel or something to remove, and a reply stays text whatever the card's voice
-could say. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
+saved language, so Install and Retry need that one installed and a card that can run it. Without both
+the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
+graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
 and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
 Kumo's voice names it.
 

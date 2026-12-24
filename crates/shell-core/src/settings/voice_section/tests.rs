@@ -1,4 +1,6 @@
-use kumochi_protocol::message::{ErrorKey, PartState, SettingsOp, SttUnload, UserError, VoiceView};
+use kumochi_protocol::message::{
+    CardVoice, ErrorKey, PartState, SettingsOp, SttUnload, UserError, VoiceView,
+};
 use kumochi_protocol::voice::VoicePart::{
     self, SpeechInput, SpokenReplies, SpokenRepliesGpu, SpokenRepliesMultilingual,
 };
@@ -579,7 +581,16 @@ fn languages_show_only_where_the_brain_offers_their_voice() {
     assert!(state.voice_section(silent).languages.is_none());
 }
 
-fn receive_graphics_card(state: &mut Settings, english: PartState, card: Option<PartState>) {
+/// The graphics card's voice on a computer that can run it, with no files left behind.
+fn card(state: PartState) -> CardVoice {
+    CardVoice {
+        state,
+        setup: true,
+        files: false,
+    }
+}
+
+fn receive_graphics_card(state: &mut Settings, english: PartState, card: Option<CardVoice>) {
     assert!(state.receive_voice(
         Some(7),
         7,
@@ -616,7 +627,7 @@ fn the_graphics_cards_voice_is_offered_beside_the_voice_it_stands_in_for() {
         (absent, Some(PartState::Ready), Some((None, true))),
         (absent, Some(downloading), Some((cancel, false))),
     ] {
-        receive_graphics_card(&mut state, english, card);
+        receive_graphics_card(&mut state, english, card.map(self::card));
         let row = state.voice_section(ONLINE).graphics_card;
         let offers = row.map(|row| (row.setup.map(|setup| setup.action), row.remove.is_some()));
         assert_eq!(offers, shown, "{english:?} {card:?}");
@@ -627,7 +638,7 @@ fn the_graphics_cards_voice_is_offered_beside_the_voice_it_stands_in_for() {
             "{english:?} {card:?}"
         );
     }
-    receive_graphics_card(&mut state, PartState::Ready, Some(absent));
+    receive_graphics_card(&mut state, PartState::Ready, Some(card(absent)));
     let silent = VoiceHost {
         models: VoiceModels::NONE,
         ..ONLINE
@@ -640,7 +651,7 @@ fn the_graphics_cards_voice_is_offered_beside_the_voice_it_stands_in_for() {
 fn the_graphics_cards_voice_says_why_it_isnt_speaking() {
     let mut state = connected();
     let failed = |key, installed| PartState::Failed { key, installed };
-    for (card, status, setup, removes) in [
+    for (observed, status, setup, removes) in [
         (
             PartState::NotInstalled,
             Text::VoiceNotInstalled,
@@ -673,16 +684,75 @@ fn the_graphics_cards_voice_says_why_it_isnt_speaking() {
             false,
         ),
     ] {
-        receive_graphics_card(&mut state, PartState::Ready, Some(card));
+        receive_graphics_card(&mut state, PartState::Ready, Some(card(observed)));
         let model = state.voice_section(ONLINE).graphics_card.expect("offered");
         assert_eq!(model.installed_bytes, 1_478_865_696);
-        assert_eq!(model.line_status, status, "{card:?}");
-        assert_eq!(model.setup.map(|intent| intent.action), setup, "{card:?}");
-        assert_eq!(model.remove.is_some(), removes, "{card:?}");
+        assert_eq!(model.line_status, status, "{observed:?}");
+        assert_eq!(
+            model.setup.map(|intent| intent.action),
+            setup,
+            "{observed:?}"
+        );
+        assert_eq!(model.remove.is_some(), removes, "{observed:?}");
         if setup == Some(VoiceAction::Retry) {
             let label = model.setup.map(VoiceIntent::label);
-            assert_eq!(label, Some(Text::VoiceRetryModel), "{card:?}");
+            assert_eq!(label, Some(Text::VoiceRetryModel), "{observed:?}");
         }
+    }
+}
+
+/// Files can be removed whether or not the voice could be set up, and a card that can't run it is
+/// never offered a download.
+#[test]
+fn files_of_the_graphics_cards_voice_can_be_removed_on_their_own() {
+    let mut state = connected();
+    let absent = PartState::NotInstalled;
+    let unavailable = |installed| PartState::Failed {
+        key: ErrorKey::VoiceUnavailable,
+        installed,
+    };
+    let install = Some(VoiceAction::Install);
+    for (english, state_now, setup, status, action) in [
+        (
+            PartState::Ready,
+            absent,
+            true,
+            Text::VoiceNotInstalled,
+            install,
+        ),
+        (absent, absent, true, Text::VoiceNotInstalled, None),
+        (
+            PartState::Ready,
+            unavailable(false),
+            false,
+            Text::VoiceGraphicsCardUnfit,
+            None,
+        ),
+        (
+            absent,
+            unavailable(true),
+            false,
+            Text::VoiceGraphicsCardUnfit,
+            None,
+        ),
+    ] {
+        let left = CardVoice {
+            state: state_now,
+            setup,
+            files: true,
+        };
+        receive_graphics_card(&mut state, english, Some(left));
+        let row = state.voice_section(ONLINE).graphics_card.expect("shown");
+        assert_eq!(row.line_status, status, "{left:?}");
+        assert_eq!(row.setup.map(|setup| setup.action), action, "{left:?}");
+        let remove = row.remove.expect("removable");
+        send(
+            &mut state,
+            remove,
+            VoiceAction::Remove,
+            SettingsOp::RemoveVoice(SpokenRepliesGpu),
+        );
+        state = connected();
     }
 }
 

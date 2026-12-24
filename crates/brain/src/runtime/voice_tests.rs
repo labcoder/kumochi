@@ -2278,6 +2278,45 @@ async fn cancel_received_during_remove_done_fences_only_older_installs() {
     brain.close().await;
 }
 
+/// A computer without a card for it has no worker for the voice, only its files if there are any.
+#[cfg(windows)]
+#[tokio::test]
+async fn files_of_the_graphics_cards_voice_are_found_where_nothing_runs_it() {
+    let scratch = Scratch::trusted("voice-card-files");
+    let models = stage_root("voice-card-files").join("models");
+    for left in [false, true] {
+        if left {
+            let folder = models.join(VoicePart::SpokenRepliesGpu.dir());
+            drop(crate::platform::create_model_dir(&folder).expect("the part's folder"));
+        }
+        let mut brain = test_support::brain(&scratch, "");
+        let (fetcher, _) = held_fetch();
+        brain.attach_voice(
+            models.clone(),
+            &[],
+            (None, None, None, None),
+            std::array::from_fn(|_| Reports::new().1),
+            fetcher,
+        );
+        brain.find_card_voice();
+        let mut card = None;
+        brain
+            .voice_op(
+                |installer| {
+                    card = installer.view().gpu;
+                    Vec::new()
+                },
+                None,
+            )
+            .expect("no link to fill");
+        assert_eq!(
+            card.map(|card| (card.setup, card.files)),
+            left.then_some((false, true))
+        );
+        brain.close().await;
+    }
+}
+
 /// Row 5: until the intent commits, the part keeps its model and speaks; a refused intent is the
 /// op's answer and changes nothing.
 #[cfg(windows)]

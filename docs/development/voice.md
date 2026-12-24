@@ -627,8 +627,10 @@ The brain sends `ControlToShell::Voice` with the CPU parts' `PartState` once per
 connected are applied first, so the view is current. Settings → Voice shows each part's state
 and routes explicit Install or Retry requests to this installer. The GPU part stays behind the
 disabled `GPU_VOICE_ENABLED` switch, so the view leaves it out and Settings has no row for it. With
-the switch on, the brain offers it on Windows x64 with a card of at least 2 GiB plus 256 MiB. Files
-left by a card since taken out stay on disk without a row to remove them.
+the switch on, `VoiceView.gpu` carries the part's state and two separate conditions: `setup`, Windows
+x64 with a card of at least 2 GiB plus 256 MiB, and `files`, whether anything of it is on disk. So a
+card since taken out, or a cancelled first install, leaves files to remove but no download the computer
+can't use. It is empty when neither holds.
 
 ### Model files on macOS
 

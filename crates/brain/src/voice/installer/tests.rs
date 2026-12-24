@@ -1,9 +1,9 @@
 //! The installer's start-up, install, cancel and loss rules, on literal views and effects.
 
-use kumochi_protocol::message::{ErrorKey, PartState, VoiceView};
+use kumochi_protocol::message::{CardVoice, ErrorKey, PartState, VoiceView};
 use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies};
 
-use super::{Durable, Effect, Installer};
+use super::{Durable, Effect, Folder, Installer, RemoveAnswer, index};
 use crate::voice::download::{DownloadError, FetchPhase, Progress};
 use crate::voice::{LoadEvent, LoadReport};
 
@@ -20,11 +20,21 @@ fn view(speech_input: PartState, spoken_replies: PartState) -> VoiceView {
     }
 }
 
+/// The graphics card's voice on a computer that can run it.
+#[expect(clippy::fn_params_excessive_bools, reason = "what the disk says")]
+fn card(state: PartState, files: bool) -> CardVoice {
+    CardVoice {
+        state,
+        setup: true,
+        files,
+    }
+}
+
 /// As [`view`], where the other languages' voice could be installed too.
 fn offered(speech_input: PartState, spoken_replies: PartState) -> VoiceView {
     VoiceView {
         multilingual: Some(PartState::NotInstalled),
-        gpu: Some(PartState::NotInstalled),
+        gpu: Some(card(PartState::NotInstalled, false)),
         ..view(speech_input, spoken_replies)
     }
 }
@@ -1483,16 +1493,69 @@ fn the_other_languages_voice_shows_only_where_this_brain_started_it() {
     assert_eq!(installer.view().multilingual, Some(PartState::Unavailable));
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "whether the card fits")]
+fn card_installer(durable: Durable, fits: bool) -> Installer {
+    let part = index(VoicePart::SpokenRepliesGpu);
+    let mut parts = [Durable::Absent; VoicePart::COUNT];
+    parts[part] = durable;
+    let mut available = [true; VoicePart::COUNT];
+    available[part] = fits;
+    Installer::start(parts, [Ok(false); VoicePart::COUNT], available, &[], true).0
+}
+
+/// A computer that can't run the voice offers nothing, unless there are files to remove, and then
+/// only that: an install asked for anyway fetches nothing.
 #[test]
-fn the_graphics_cards_voice_shows_only_where_this_brain_started_it() {
-    for (available, shown) in [(true, Some(PartState::NotInstalled)), (false, None)] {
-        let (installer, _) = Installer::start(
-            [Durable::Absent; VoicePart::COUNT],
-            [Ok(false); VoicePart::COUNT],
-            [true, true, available, true],
-            &[],
-            true,
+fn files_of_a_card_taken_out_can_only_be_removed() {
+    let part = VoicePart::SpokenRepliesGpu;
+    for (durable, installed) in [(Durable::Absent, false), (Durable::Installed, true)] {
+        let mut installer = card_installer(durable, false);
+        assert_eq!(installer.view().gpu, None);
+
+        installer.found_files(part, true);
+        let leftover = CardVoice {
+            state: PartState::Failed {
+                key: ErrorKey::VoiceUnavailable,
+                installed,
+            },
+            setup: false,
+            files: true,
+        };
+        assert_eq!(installer.view().gpu, Some(leftover));
+        assert_eq!(installer.install(part), []);
+
+        let (answer, _) = installer.remove(part, Folder::Present);
+        let RemoveAnswer::Intent { token } = answer else {
+            panic!("the removal is accepted")
+        };
+        assert_eq!(installer.view().gpu, None);
+        let delete = installer.intended(part, token, Ok(()));
+        let [Effect::Delete { token, .. }] = delete[..] else {
+            panic!("the folder is deleted: {delete:?}")
+        };
+        assert_eq!(
+            installer.deleted(part, token, Folder::Missing),
+            [Effect::Clear { part }]
         );
-        assert_eq!(installer.view().gpu, shown);
+        assert_eq!(installer.cleared(part, Ok(())), []);
+        assert_eq!(installer.view().gpu, None);
     }
+}
+
+#[test]
+fn a_cancelled_first_install_leaves_files_to_remove() {
+    let part = VoicePart::SpokenRepliesGpu;
+    let mut installer = card_installer(Durable::Absent, true);
+    let shown = |state, files| Some(card(state, files));
+    assert_eq!(installer.view().gpu, shown(PartState::NotInstalled, false));
+    let fetch = installer.install(part);
+    let [Effect::Fetch { token, .. }] = fetch[..] else {
+        panic!("the files are fetched: {fetch:?}")
+    };
+    installer.cancel();
+    installer.found_files(part, true);
+    installer.fetched(part, token, Err(DownloadError::Cancelled));
+    assert_eq!(installer.view().gpu, shown(PartState::NotInstalled, true));
+    let (answer, _) = installer.remove(part, Folder::Present);
+    assert!(matches!(answer, RemoveAnswer::Intent { .. }), "{answer:?}");
 }

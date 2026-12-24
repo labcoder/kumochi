@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{
-    ErrorKey, PartState, SpokenLanguage, SttUnload, UserError, VoiceView,
+    CardVoice, ErrorKey, PartState, SpokenLanguage, SttUnload, UserError, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart::{
     self, SpeechInput, SpokenReplies, SpokenRepliesGpu, SpokenRepliesMultilingual,
@@ -203,10 +203,15 @@ impl Settings {
         )
     }
 
-    /// Whether the voice of the saved language is installed. The graphics card's voice speaks only
-    /// beside it.
-    pub(super) fn has_spoken_voice(&self) -> bool {
-        matches!(
+    /// The graphics card's voice as the brain last reported it.
+    fn card_voice(&self) -> Option<CardVoice> {
+        self.voice.as_ref()?.1.gpu
+    }
+
+    /// Whether the graphics card's voice, once installed, would speak: this computer can run it, and
+    /// the saved language's own voice, which it speaks beside, is installed.
+    pub(super) fn card_voice_can_speak(&self) -> bool {
+        let beside = matches!(
             self.voice_part_state(self.spoken_part()),
             Some(
                 PartState::Loading
@@ -217,7 +222,8 @@ impl Settings {
                         ..
                     }
             )
-        )
+        );
+        beside && self.card_voice().is_some_and(|card| card.setup)
     }
 
     pub fn spoken_language_choice(&self) -> Option<SpokenLanguage> {
@@ -381,7 +387,7 @@ impl Settings {
             SpeechInput => Some(view.speech_input),
             SpokenReplies => Some(view.spoken_replies),
             SpokenRepliesMultilingual => view.multilingual,
-            SpokenRepliesGpu => view.gpu,
+            SpokenRepliesGpu => view.gpu.map(|card| card.state),
         }
     }
 
@@ -414,7 +420,8 @@ impl Settings {
                 VoiceAction::Cancel
             }
         };
-        if part == SpokenRepliesGpu && action != VoiceAction::Cancel && !self.has_spoken_voice() {
+        if part == SpokenRepliesGpu && action != VoiceAction::Cancel && !self.card_voice_can_speak()
+        {
             return None;
         }
         Some(VoiceIntent {
@@ -431,6 +438,9 @@ impl Settings {
             PartState::Failed { key, installed }
                 if key == ErrorKey::VoiceStorage
                     || installed && key != ErrorKey::UnsupportedPlatform => {}
+            PartState::NotInstalled | PartState::Failed { .. }
+                if part == SpokenRepliesGpu && self.card_voice().is_some_and(|card| card.files) => {
+            }
             _ => return None,
         }
         Some(VoiceIntent {
@@ -507,6 +517,9 @@ impl Settings {
     }
 
     pub fn voice_status(&self, part: VoicePart) -> Text {
+        if part == SpokenRepliesGpu && self.card_voice().is_some_and(|card| !card.setup) {
+            return Text::VoiceGraphicsCardUnfit;
+        }
         match (part, self.voice_part_state(part)) {
             (_, Some(PartState::NotInstalled)) => Text::VoiceNotInstalled,
             (_, Some(PartState::Ready)) => Text::VoiceReady,

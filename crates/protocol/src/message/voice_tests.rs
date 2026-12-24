@@ -1,8 +1,8 @@
 //! Every voice bound at its limit and one past it, the largest frames, and redaction.
 
 use super::{
-    Cursor, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm, OutputGeneration, PartState, SegmentId,
-    SpeechPcm, Transcript, VoiceBound, VoiceView, check_rate,
+    CardVoice, Cursor, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm, OutputGeneration, PartState,
+    SegmentId, SpeechPcm, Transcript, VoiceBound, VoiceView, check_rate,
 };
 use crate::frame::{self, FrameError, HEADER_LEN, Pipe};
 use crate::message::ErrorKey;
@@ -150,7 +150,11 @@ fn voice_tags_are_pinned() {
             },
             spoken_replies: downloading,
             multilingual: Some(downloading),
-            gpu: Some(PartState::Unloaded),
+            gpu: Some(CardVoice {
+                state: PartState::Unloaded,
+                setup: true,
+                files: false,
+            }),
         },
     ] {
         let bytes = postcard::to_allocvec(&view).expect("encodes");
