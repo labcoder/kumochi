@@ -889,8 +889,8 @@ impl Mount {
             });
         };
         let conversation = chat.as_ref().map(|mount| mount.conversation);
-        // An expanded video is mounted beside this content, not in it, and is no dialog that would
-        // keep Tab and a screen reader to itself.
+        // An expanded picture or video is mounted beside this content, not in it, and is no dialog that
+        // would keep Tab and a screen reader to itself.
         let covered = computed(move || {
             visit.is_some_and(|visit| visit.with(Option::is_some))
                 && conversation.is_some_and(Conversation::covered)

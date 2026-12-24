@@ -1,13 +1,14 @@
-//! A diagram's picture over the dimmed chat, in the panel or window it was opened in. It closes
-//! with that host's visit, so hiding the panel or leaving the conversation ends it.
+//! What shows over the dimmed chat, in the panel or window it was opened in: a diagram's picture
+//! here, and a video's own card. It closes with that host's visit, so hiding the panel or leaving the
+//! conversation ends it.
 
 use kumochi_shell_core::strings::Text;
-use nsh_base::{dialog, theme};
+use nsh_base::theme;
 use nsh_core::color::rgb;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, AdaptiveColor, Element, Interactive, IntoElement, ParentElement,
-    Signal, Styled, cleanup, computed, dynamic, effect, element_ref, pixel_ratio, provide_context,
-    px, relative, scroll, signal, view,
+    AccessibilityRole, Accessible, Element, Interactive, IntoElement, Overlay, ParentElement,
+    Signal, Styled, after_render, cleanup, computed, dynamic, effect, element_ref, overlay,
+    pixel_ratio, provide_context, px, relative, scroll, signal, untracked, view,
 };
 use nsh_core::geometry::{Bounds, Points, Size as Extent};
 
@@ -32,9 +33,28 @@ pub(super) fn lightbox(list: List) -> impl IntoElement {
     dynamic(move || opened.get().map(|opened| over(list, opened)))
 }
 
+/// A layer over the dimmed chat, for what is opened there in `visit`. Esc `close`s it, and the host's
+/// own content is out of reach while it is mounted.
+pub(super) fn layer(list: List, visit: u64, close: impl Fn() + Copy + 'static) -> Overlay {
+    hold_escape(list.conversation, visit, close);
+    list.conversation.pictures.cover();
+    // A message sent by voice starts another visit of the same host, and the focus was in here.
+    cleanup(move || {
+        let now = untracked(|| list.visit.try_get()).flatten();
+        if now.is_some_and(|now| now != visit) {
+            list.field.focus();
+        }
+    });
+    overlay()
+        .absolute()
+        .inset_0()
+        .bg(|| theme().background.opacity(0.6))
+        .on_cancel(close)
+}
+
 /// While its owner lives, tells the pump that `visit` shows something over the chat. The pump takes
 /// Esc while a drawing or Kumo's voice has it, and has this closed first.
-pub(super) fn hold_escape(conversation: Conversation, visit: u64, close: impl Fn() + 'static) {
+fn hold_escape(conversation: Conversation, visit: u64, close: impl Fn() + 'static) {
     conversation.chat.with(|chat| chat.expand(Some(visit)));
     cleanup(move || {
         // The conversation can be gone by the time this is.
@@ -52,22 +72,20 @@ pub(super) fn hold_escape(conversation: Conversation, visit: u64, close: impl Fn
     });
 }
 
-/// What the chat is dimmed with.
-pub(super) fn dim() -> AdaptiveColor {
-    theme().background.opacity(0.6)
-}
-
 fn over(list: List, opened: Opened) -> impl IntoElement {
     let Opened {
         visit,
         at,
         source,
         width,
+        opener,
     } = opened;
     let conversation = list.conversation;
     let pictures = conversation.pictures;
-    let close = move || pictures.open(None);
-    hold_escape(conversation, visit, close);
+    let close = move || {
+        pictures.open(None);
+        list.hand_back(opener, visit, || {});
+    };
     provide_context(Screen {
         list: list.element,
         active: list.active,
@@ -93,44 +111,41 @@ fn over(list: List, opened: Opened) -> impl IntoElement {
         title.unwrap_or_else(|| plain.clone())
     });
     let room = signal(Extent::<Points>::default());
-    dialog()
+    let button = element_ref();
+    after_render(move || button.focus());
+    layer(list, visit, close)
+        .element_ref(&frame)
+        .role(AccessibilityRole::Dialog)
         .label(move || name.get())
-        .close_on_escape(true)
-        .on_cancel(close)
+        .items_center()
+        .justify_center()
+        .p(px(MARGIN))
+        .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
+        // The pointer's alone: Esc and Close are the keyboard's and a screen reader's.
         .child(
             view()
-                .element_ref(&frame)
-                .size_full()
-                .items_center()
-                .justify_center()
-                .p(px(MARGIN))
-                .bg(dim)
-                .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size))
-                // The pointer's alone: Esc and Close are the keyboard's and a screen reader's.
+                .absolute()
+                .inset_0()
+                .focusable(false)
+                .accessibility_elements_hidden(true)
+                .on_press(close),
+        )
+        .child(
+            view()
+                .flex_col()
+                .items_end()
+                .gap(px(GAP))
+                .max_w(relative(1.0))
+                .max_h(relative(1.0))
                 .child(
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .focusable(false)
-                        .accessibility_elements_hidden(true)
+                    compact(strings.get(collapse), Kind::Secondary, || false)
+                        .element_ref(&button)
+                        .flex_shrink_0()
                         .on_press(close),
                 )
-                .child(
-                    view()
-                        .flex_col()
-                        .items_end()
-                        .gap(px(GAP))
-                        .max_w(relative(1.0))
-                        .max_h(relative(1.0))
-                        .child(
-                            compact(strings.get(collapse), Kind::Secondary, || false)
-                                .flex_shrink_0()
-                                .on_press(close),
-                        )
-                        .child(dynamic(move || {
-                            shown.get().map(|shown| plate(shown, name.get(), room))
-                        })),
-                ),
+                .child(dynamic(move || {
+                    shown.get().map(|shown| plate(shown, name.get(), room))
+                })),
         )
 }
 

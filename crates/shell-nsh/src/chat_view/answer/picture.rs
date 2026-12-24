@@ -160,7 +160,7 @@ pub(super) fn card(
     });
     let words = Rc::clone(strings);
     let (list, height, under) = (use_context::<List>(), stored(Points(0.0)), element_ref());
-    let expand = move || {
+    let expand = move |opener| {
         let visit = list.and_then(|list| list.visit.get_untracked());
         if let Some((visit, at)) = visit.zip(at.get_untracked()) {
             pictures.open(Some(Opened {
@@ -168,10 +168,12 @@ pub(super) fn card(
                 at,
                 source: source.clone(),
                 width: width.get_untracked(),
+                opener,
             }));
         }
     };
     let press = expand.clone();
+    let press = move || press(None);
     view()
         .w_full()
         .element_ref(&frame)
@@ -213,7 +215,7 @@ fn buttons(
     reads: Memo<bool>,
     turn: impl Fn() + 'static,
     can_expand: impl Fn() -> bool + 'static,
-    expand: impl Fn() + Clone + 'static,
+    expand: impl Fn(Option<ElementRef>) + Clone + 'static,
 ) -> View {
     let (code, picture) = (
         words.get(Text::ChatShowCode),
@@ -236,7 +238,10 @@ fn buttons(
                 .on_press(turn),
         )
         .child(when(can_expand, move || {
-            compact(bigger.clone(), Kind::Link, || false).on_press(expand.clone())
+            let (button, expand) = (element_ref(), expand.clone());
+            compact(bigger.clone(), Kind::Link, || false)
+                .element_ref(&button)
+                .on_press(move || expand(Some(button)))
         }))
 }
 

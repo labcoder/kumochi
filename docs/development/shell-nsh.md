@@ -2437,7 +2437,8 @@ flowchart LR
   until the new one lands.
 - **Expand** shows beside Show code under every picture, and a press on the picture does the same. It
   opens the picture over the dimmed chat (`chat_view/lightbox.rs`), in the panel or window it was
-  pressed in: a dialog, so Tab stays in it and the focus goes back to where it was. The picture is drawn
+  pressed in. The host disables its own content meanwhile and hides it from screen readers
+  (`Conversation::covered`), so Tab and a screen reader stay in the picture. The picture is drawn
   once more, in a box twice as wide and tall as the message's and still never over the SVG's own size.
   Where it is larger than the room it scrolls both ways, and Tab stops at each way it scrolls. Until
   that one lands, or if it can't be drawn, the view shows the message's picture, and nothing else is
@@ -2446,9 +2447,15 @@ flowchart LR
   ends as the panel hides or a message is sent. `Chat::expanded` tells the pump one is open:
   Esc's press closes it before it stops Kumo or clears a drawing, though after a pending hold.
   Once its visit has ended or a message was sent, Esc passes it by, though the view may still show it.
-- **The focus goes back** to what had it: Expand, or the message box after a press on the picture. The
-  system then scrolls Expand 16 points clear of the list's edge, so the chat can move that far when
-  the mouse pressed it nearer.
+- **One at a time.** A visit has room for one picture or one expanded video. Two fingers can press two
+  Expand buttons before either shows, so the press itself takes the room (`Pictures::open`,
+  `Pictures::video_opens`) and the second does nothing.
+- **The focus goes back** to Expand, or to the message box after a press on the picture
+  (`List::hand_back`). The system scrolls the chat to what takes the focus, so where the whole of
+  Expand isn't in view, as when the chat moved on under the picture, the message box takes it and the
+  chat stays where it is. It isn't a dialog, since the system gives a dialog's focus back whatever is
+  in view. The system still scrolls Expand 16 points clear of the list's edge, so the chat can move
+  that far when the mouse pressed it nearer.
 - **Mermaid** is read and laid out by the scene crate, and `shell-core::mermaid_svg` writes that
   layout as an SVG for the same check and worker. Only its flowcharts draw
   ([scene.md](scene.md#bounded-mermaid-flowcharts)); any other diagram stays code. Group title

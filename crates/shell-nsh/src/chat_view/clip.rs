@@ -15,15 +15,15 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement,
     Memo, Owner, ParentElement, Signal, Stored, Styled, VideoInfo, VideoProgress, View, blocking,
-    cleanup, computed, dynamic, effect, element_ref, overlay, px, relative, signal, spawn, stored,
-    timer, untracked, use_context, video_file, view, watch_scroll, when,
+    cleanup, computed, dynamic, effect, element_ref, px, relative, signal, spawn, stored, timer,
+    untracked, use_context, video_file, view, watch_scroll, when,
 };
 use nsh_core::geometry::{Bounds, Points};
 use nsh_core::{LiveRegion, VideoFile};
 
 use super::List;
 use super::answer::picture::{LOOK, Screen, Spot};
-use super::lightbox::{dim, hold_escape};
+use super::lightbox::layer;
 use super::row::caption;
 use crate::platform::shell::chat::Stretch;
 use crate::ui::button::{Kind, compact};
@@ -61,8 +61,6 @@ struct Store {
     open: Open,
     player: Signal<Player<VideoFile>>,
     stretch: Stretch,
-    /// An expanded video covers the host the conversation shows in.
-    covered: Signal<bool>,
 }
 
 impl Clips {
@@ -71,7 +69,6 @@ impl Clips {
             open,
             player: signal(Player::default()),
             stretch,
-            covered: signal(false),
         }))
     }
 
@@ -87,22 +84,6 @@ impl Clips {
         {
             self.player().update(Player::leave);
         }
-    }
-
-    pub(super) fn covered(self) -> bool {
-        self.0.with(|store| store.covered).get()
-    }
-
-    /// Covers the host while the caller's owner lives.
-    pub(super) fn cover(self) {
-        let covered = self.0.with(|store| store.covered);
-        covered.set(true);
-        cleanup(move || {
-            // The conversation can be gone by the time its last card is.
-            if covered.try_get().is_some() {
-                covered.set(false);
-            }
-        });
     }
 
     pub(super) fn hush(self) {
@@ -295,7 +276,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                 .child(buttons(play_or_pause, controls, expansion, row))
                 .child(why_not(refused, strings)),
         );
-    expansion.around(clips, card)
+    expansion.around(card)
 }
 
 /// The line saying why nothing plays, while something is `refused`.
@@ -356,9 +337,11 @@ impl Expansion {
         });
         // The history can drop the message as newer ones come, and the card goes with it.
         cleanup(move || {
-            if let Some((_, during, _)) = opened.get_untracked()
-                && untracked(|| visit.try_get()) == Some(Some(during))
-            {
+            let Some((_, during, _)) = opened.get_untracked() else {
+                return;
+            };
+            list.conversation.pictures.video_closes(during);
+            if untracked(|| visit.try_get()) == Some(Some(during)) {
                 list.field.focus();
             }
         });
@@ -399,6 +382,7 @@ impl Expansion {
             .turn
             .get_untracked()
             .zip(self.list.get().visit.get_untracked())
+            .filter(|(_, visit)| self.list.get().conversation.pictures.video_opens(*visit))
         {
             self.opened.set(Some((turn, visit, self.height.get())));
             self.button.focus();
@@ -409,40 +393,22 @@ impl Expansion {
         self.go_back(self.button);
     }
 
-    /// Puts the card back in its message, and the focus on `to` there. The system scrolls the chat to
-    /// what takes the focus, so where `to` is out of sight the message box takes it.
+    /// Puts the card back in its message, and the focus on `to` there if it is in view.
     fn go_back(self, to: ElementRef) {
         let Some((_, during, _)) = self.opened.get_untracked() else {
             return;
         };
         self.opened.set(None);
+        let list = self.list.get();
+        list.conversation.pictures.video_closes(during);
         self.returning.replace(true);
-        let List {
-            field,
-            element,
-            visit,
-            ..
-        } = self.list.get();
-        let (button, list) = (to.measure(), element.measure());
-        // The list can take the row away as the card goes back, and what the row owns with it.
-        Owner::detached().run(|| {
-            drop(spawn(async move {
-                let (button, list) = (button.await, list.await);
-                self.returning.try_with(|returning| *returning = false);
-                if untracked(|| visit.try_get()) != Some(Some(during)) {
-                    return;
-                }
-                let shows = button.zip(list).is_some_and(|(button, list)| {
-                    let (top, bottom) = (list.page.y, list.page.y + list.frame.size.height);
-                    button.page.y >= top && button.page.y + button.frame.size.height <= bottom
-                });
-                if shows { to.focus() } else { field.focus() }
-            }));
+        list.hand_back(Some(to), during, move || {
+            self.returning.try_with(|returning| *returning = false);
         });
     }
 
     /// The message keeps the card's room while it is over the chat, so nothing there moves.
-    fn around(self, clips: Clips, card: View) -> View {
+    fn around(self, card: View) -> View {
         view()
             .style_with(move |s| match self.now.get() {
                 Some((_, height)) => s.h(height),
@@ -450,24 +416,15 @@ impl Expansion {
             })
             .child(dynamic(move || {
                 let (visit, _) = self.now.get()?;
-                hold_escape(self.list.get().conversation, visit, move || self.close());
-                Some(behind(clips, move || self.close()))
+                let close = move || self.close();
+                // Esc and Close are the keyboard's and a screen reader's.
+                let behind = layer(self.list.get(), visit, close)
+                    .focusable(false)
+                    .accessibility_elements_hidden(true);
+                Some(behind.on_press(close))
             }))
             .child(card)
     }
-}
-
-/// The dimmed chat behind an expanded card. A press on it and Esc close the card.
-fn behind(clips: Clips, close: impl Fn() + Copy + 'static) -> impl IntoElement {
-    clips.cover();
-    overlay()
-        .absolute()
-        .inset_0()
-        .bg(dim)
-        .focusable(false)
-        .accessibility_elements_hidden(true)
-        .on_press(close)
-        .on_cancel(close)
 }
 
 struct Words {
