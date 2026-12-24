@@ -93,7 +93,7 @@ impl Pointer {
         told(self.set(g, native::show(g).unwrap().0, at, HELD))
     }
 }
-/// On the band, in the corridor, on the card, and right of the band at rest.
+/// On the band, in the corridor left of Kumo, on the card, and right of the band at rest.
 const BAND: [i32; 2] = [700, 10];
 const CORRIDOR: [i32; 2] = [700, 40];
 const CARD: [i32; 2] = [720, 110];
@@ -128,7 +128,7 @@ fn the_mask_matches_the_shared_rows_including_every_card_corner() {
             for visibility in [Visibility::Rest, Visibility::Open] {
                 let g = DockGeometry::new(position, area, scale, Some(visibility)).unwrap();
                 let regions = Regions::requested(Some(&g));
-                let [x, y, width, height] = g.shapes.bounds();
+                let [x, y, width, height] = g.proxy;
                 let bounds = regions.bounds.expect("visible mask");
                 let mut painted = vec![false; usize::try_from(width + 2).unwrap()];
                 for row in y - 1..=y + height {
@@ -144,7 +144,7 @@ fn the_mask_matches_the_shared_rows_including_every_card_corner() {
                         let at = [x + i32::try_from(offset).unwrap() - 1, row];
                         assert_eq!(
                             owned,
-                            g.shapes.hit(at, visibility).is_some(),
+                            g.input_shapes().hit(at, visibility).is_some(),
                             "{position:?} {visibility:?} at {at:?}, scale {scale}"
                         );
                     }
@@ -280,13 +280,15 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
     let regions = Regions::requested(Some(&g));
     assert_eq!(regions.spans(&g, 0).collect::<Vec<_>>(), [[968, 1032]]);
     assert_eq!(regions.spans(&g, 23).next(), None);
-    assert_eq!(regions.spans(&g, 24).collect::<Vec<_>>(), [[952, 1048]]);
+    // Kumo's columns are the corridor's own there, so the row is told for both.
+    assert_eq!(regions.spans(&g, 24).collect::<Vec<_>>(), [[952, 1048]; 2]);
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(g), Some([1000, 0])), ENTERED);
     for point in [[967, 1], [1032, 1], [1000, 6], [1000, 23]] {
         assert_eq!(pointer.target(point), None);
     }
-    assert_eq!(click(&mut pointer, [1000, 24], [1000, 24]), CLICKED);
+    // Beside Kumo, who takes the presses on him.
+    assert_eq!(click(&mut pointer, [954, 24], [954, 24]), CLICKED);
 }
 
 #[test]
@@ -295,13 +297,13 @@ fn a_half_point_camera_edge_expands_the_window_not_the_hover_or_click_rows() {
         work: [0, 76, 3456, 2158],
         top: Some(DisplayTop {
             width: 3456,
-            cutout: Some([1401, 2055, 64]),
+            cutout: Some([1341, 2115, 64]),
         }),
     };
     let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
     let regions = Regions::requested(Some(&g));
-    assert_eq!(regions.approach, Some([1369, 0, 718, 76]));
-    assert_eq!(regions.bounds, Some([1368, 0, 720, 376]));
+    assert_eq!(regions.approach, Some([1309, 0, 838, 76]));
+    assert_eq!(regions.bounds, Some([1308, 0, 840, 440]));
     assert_eq!(regions.spans(&g, 0).next(), None);
     assert_eq!(regions.spans(&g, 64).collect::<Vec<_>>(), [[1664, 1792]]);
 }
@@ -601,7 +603,7 @@ fn a_new_dock_reads_where_the_pointer_is_now() {
 fn a_card_or_corridor_click_opens_typing_and_a_mouse_click_on_the_bar_does_nothing() {
     let mut open = pointer(Visibility::Open);
     assert_eq!(click(&mut open, CARD, [721, 111]), CLICKED);
-    assert_eq!(click(&mut open, CORRIDOR, [705, 40]), CLICKED);
+    assert_eq!(click(&mut open, CORRIDOR, [695, 40]), CLICKED);
     assert_eq!(click(&mut open, BAND, BAND), None);
     assert_eq!(click(&mut open, CARD, BESIDE), None);
     assert_eq!(click(&mut open, [100, 100], CARD), None);
@@ -701,12 +703,12 @@ fn at_2x_a_tap_and_the_retry_link_scale() {
     let mut open = Pointer::default();
     open.to(Some(doubled), None);
     assert_eq!(
-        click(&mut open, [1400, 80], [1411, 80]),
+        click(&mut open, [1400, 80], [1400, 69]),
         CLICKED,
         "11 px is a tap"
     );
     assert_eq!(
-        click(&mut open, [1400, 80], [1412, 80]),
+        click(&mut open, [1400, 80], [1400, 68]),
         Some(dropped(2)),
         "12 px is not"
     );
