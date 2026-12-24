@@ -22,16 +22,18 @@ pub enum SmallError {
     #[error("Invalid drawing fields.")]
     Invalid,
     #[error("Shapes beside links are not drawn, and some have words no link names.")]
-    LooseBox(Vec<String>),
+    LooseBox(Vec<Value>),
     #[error(
-        "Two marks of the same size are on one spot. Give each its own position, or make the inner one smaller, and call draw again."
+        "Two marks of the same size are on one spot. Give each its own position, and call draw again. If they're meant to overlap, send them as they are."
     )]
     SameSpot,
     #[error("Drawing arguments are too large.")]
     TooLarge,
     #[error("Nothing to draw.")]
     Empty,
-    #[error("Number stages in order from 1.")]
+    #[error(
+        "Number stages in order from 1, and call draw again. A box that comes alone first is a link with `from` alone in stage 1."
+    )]
     Stage,
     #[error("A redraw needs one current diagram and a nonempty list of links.")]
     Target,
@@ -81,13 +83,10 @@ impl SmallError {
                 let names = serde_json::to_string(names).expect("box names are JSON strings");
                 format!("These box names do not identify one diagram: {names}.")
             }
-            Self::LooseBox(words) => {
-                let boxes: Vec<_> = words.iter().map(|words| json!({"from":words})).collect();
-                format!(
-                    "Shapes beside links are not drawn, so a box would be lost. Add {} to links, leave out shapes, and call draw again.",
-                    Value::from(boxes)
-                )
-            }
+            Self::LooseBox(boxes) => format!(
+                "Shapes beside links are not drawn, so a box would be lost. Add {} to links, leave out shapes, and call draw again.",
+                Value::from(boxes.as_slice())
+            ),
             _ => self.to_string(),
         }
     }
@@ -569,16 +568,24 @@ fn expand_inner<'a>(
     })
 }
 
-/// The shapes' words that no link names, each once: skipping the shapes would lose them.
-fn lost(shapes: &[Shape], links: &[Link]) -> Vec<String> {
-    let mut lost: Vec<String> = Vec::new();
+/// A link for each of the shapes' words that no link names, since skipping the shapes would lose them.
+/// It's in the last link's stage, because one with no number is refused after a later stage.
+fn lost(shapes: &[Shape], links: &[Link]) -> Vec<Value> {
+    let stage = links.last().and_then(|link| link.stage);
+    let mut lost: Vec<Value> = Vec::new();
     for words in shapes.iter().filter_map(|shape| shape.text.as_ref()) {
         let words = words.as_str().trim();
         let names = |name: &Text| name.as_str() == words;
         let linked = |link: &Link| names(&link.from) || link.to.as_ref().is_some_and(names);
-        if !words.is_empty() && !links.iter().any(linked) && !lost.iter().any(|lost| lost == words)
-        {
-            lost.push(words.to_owned());
+        if words.is_empty() || links.iter().any(linked) {
+            continue;
+        }
+        let link = match stage {
+            Some(stage) => json!({"from":words,"stage":stage}),
+            None => json!({"from":words}),
+        };
+        if !lost.contains(&link) {
+            lost.push(link);
         }
     }
     lost

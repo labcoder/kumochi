@@ -247,6 +247,24 @@ fn shapes_beside_links_are_refused_only_for_words_no_link_names() {
 }
 
 #[test]
+fn a_refused_box_comes_back_as_a_link_that_is_drawn() {
+    for (links, lost) in [
+        (r#"{"from":"Idea","to":"Draft"}"#, r#"{"from":"Aside"}"#),
+        (
+            r#"{"from":"Idea","stage":1,"to":"Draft"},{"from":"Draft","stage":2,"to":"Book"}"#,
+            r#"{"from":"Aside","stage":2}"#,
+        ),
+    ] {
+        let refused = new(&format!(
+            r#"{{"alt":"Flow","links":[{links}],"shapes":[{{"kind":"square","text":"Aside"}}]}}"#
+        ));
+        let told = refused.unwrap_err().tool_text();
+        assert!(told.contains(&format!("Add [{lost}] to links")), "{told}");
+        new(&format!(r#"{{"alt":"Flow","links":[{links},{lost}]}}"#)).expect("drawn as told");
+    }
+}
+
+#[test]
 fn stages_that_step_back_are_grouped_by_number_and_not_repaired_otherwise() {
     let staged = |links: &[(&str, &str, Option<usize>)]| {
         let links: Vec<_> = links
