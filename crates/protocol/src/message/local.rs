@@ -16,7 +16,7 @@ pub struct LoopbackError;
 
 /// A nonzero port on `127.0.0.1` or `::1`. The type holds nothing else, so no host name, LAN
 /// address or URL can become one, on decode either.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct LoopbackAddress {
     v6: bool,
@@ -51,6 +51,13 @@ impl LoopbackAddress {
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         };
         SocketAddr::new(ip, self.port.get())
+    }
+}
+
+/// No port: it's what the user typed, and every message that carries an address prints this.
+impl fmt::Debug for LoopbackAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LoopbackAddress")
     }
 }
 
@@ -274,6 +281,7 @@ mod tests {
     #[test]
     fn the_model_list_is_appended_and_prints_no_model() {
         let address = LoopbackAddress::new("[::1]:9").expect("an address");
+        assert_eq!(format!("{address:?}"), "LoopbackAddress");
         assert_eq!(
             postcard::to_allocvec(&SettingsOp::ListLocalModels(address)).expect("encodes"),
             [&[26, 7][..], b"[::1]:9"].concat()

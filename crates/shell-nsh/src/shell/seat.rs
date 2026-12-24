@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use kumochi_shell_core::platform::host::{self, HostFacts, HostId, HostWatch, Reading, WatchGen};
-use kumochi_shell_core::presence::kumo::Body;
+use kumochi_shell_core::presence::kumo::{Body, PERCH_WIDTH};
 use nsh_core::time::now;
 
 use super::perch::{Hosts, Look, Notices, Perch};
@@ -23,6 +23,18 @@ pub(crate) struct Perched {
     /// Grows with every change of the seat: a place worked out from an older one is refused.
     pub(crate) revision: u64,
     pub(crate) body: Body,
+}
+
+impl Perched {
+    /// How many pixels make a point where he sits.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a display's scale fits an f32"
+    )]
+    pub(crate) fn scale(self) -> f32 {
+        (self.body.width / PERCH_WIDTH) as f32
+    }
 }
 
 /// A pose the view shows, for his window to follow.
