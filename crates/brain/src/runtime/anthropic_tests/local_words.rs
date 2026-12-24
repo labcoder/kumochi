@@ -361,8 +361,8 @@ async fn a_summary_is_never_asked_for_with_local_words_in_it() {
 
 /// A failed local turn that Kumo's chat offers to send again sends a cloud model nothing. A task that
 /// was a local model's, or that holds words the store can't place, goes on with a cloud one, which is
-/// sent the new turn and nothing from before it, title and drawings included. Kumo's own next turn
-/// carries none of it either.
+/// sent the new turn and nothing from before it, title and drawings included. The title it then asks
+/// for, and Kumo's own next turn, carry none of it either.
 #[tokio::test]
 async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
     let scratch = Scratch::new("local-words-repeat");
@@ -395,13 +395,15 @@ async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
         responses: [
             http("application/json", &catalog.to_string()),
             answers("Done."),
+            answers("Synthetic title"),
             answers("Done."),
+            answers("Synthetic title"),
             answers("Done."),
         ]
         .into(),
         ..Script::default()
     })));
-    let mut brain = replay_brain(&scratch, store, peer.clone(), 3);
+    let mut brain = replay_brain(&scratch, store, peer.clone(), 5);
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let typed = |turn, thread| DataToBrain::TextSubmit {
@@ -422,23 +424,20 @@ async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
             Some(ControlToShell::Connections(view)) if view.anthropic == KeyView::Ready)
         {}
         while !matches!(shell.data().await, DataToShell::Models { .. }) {}
-        for (message, ends) in [
-            (repeat, Phase::Failed),
-            (typed(2, UNKNOWN_TASK), Phase::Done),
-            (typed(3, LOCAL_TASK), Phase::Done),
-            (typed(4, MAIN), Phase::Done),
+        for (message, ends, titled) in [
+            (repeat, Phase::Failed, false),
+            (typed(2, UNKNOWN_TASK), Phase::Done, true),
+            (typed(3, LOCAL_TASK), Phase::Done, true),
+            (typed(4, MAIN), Phase::Done, false),
         ] {
             let frame = frame::encode(&message, Pipe::Data).expect("encodes");
             shell.data_out.write_all(&frame).await.expect("submitted");
-            loop {
-                match shell.state().await.1 {
-                    Phase::Thinking | Phase::Answering => {}
-                    phase => {
-                        assert_eq!(phase, ends, "{message:?}");
-                        break;
-                    }
-                }
+            let mut phase = shell.state().await.1;
+            while matches!(phase, Phase::Thinking | Phase::Answering) {
+                phase = shell.state().await.1;
             }
+            assert_eq!(phase, ends, "{message:?}");
+            while titled && shell.control().await != Some(ControlToShell::ThreadsChanged) {}
         }
         assert_eq!(
             shell.kept,
@@ -461,8 +460,8 @@ async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
     brain.close().await;
     let sent = posted(&peer);
     keeps_quiet(&sent);
-    assert_eq!(sent.len(), 3, "only the typed turns are sent");
-    assert!(sent[2].contains("cloudbefore ask"), "{}", sent[2]);
+    assert_eq!(sent.len(), 5, "the typed turns, and a title for each task");
+    assert!(sent[4].contains("cloudbefore ask"), "{}", sent[4]);
 }
 
 fn posted(peer: &tls::Scripted) -> Vec<String> {
