@@ -488,11 +488,7 @@ impl Shell {
                 } else {
                     Voice::On
                 },
-                run: match self.hold.failed(now) {
-                    Some((at, _)) => Run::Failed(at),
-                    None if self.chat.runs().wordless() => Run::Thinking,
-                    None => Facts::READY.run,
-                },
+                run: (self.hold.failed(now)).map_or(Facts::READY.run, |(at, _)| Run::Failed(at)),
                 listening: matches!(
                     self.hold.state.status,
                     Some(Text::HoldListening | Text::HoldNearLimit)
@@ -501,8 +497,8 @@ impl Shell {
             },
         };
         let wall = SystemTime::now();
-        let view = self.attention.project(live, now, wall);
         let runs = self.chat.runs();
+        let view = self.attention.project(&runs, live, now, wall);
         let playing = speaking
             .filter(|_| live.voice == Voice::Speaking)
             .map(|(run, _)| run);
@@ -511,7 +507,7 @@ impl Shell {
         let then = view
             .hop_ends
             .or_else(|| runs.reply_expression_ends(&facts))
-            .map(|end| (end, self.attention.project(live, end, wall).facts));
+            .map(|end| (end, self.attention.project(&runs, live, end, wall).facts));
         drop(runs);
         let told = Told { facts, then };
         if self.kumo.settled(now) != told {

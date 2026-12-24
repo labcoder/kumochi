@@ -598,8 +598,9 @@ identify Kumo's main thread. The brain's latest live run shows Thinking while it
 Thinking, on Kumo's chat or a task; after that only a run on another thread contributes Working,
 whether or not this shell sent the turn. On Kumo's chat Thinking also outlasts its phase until the
 answer shows something (`Runs::wordless`): its first words, which a spoken reply holds back for the
-voice, or a work row. An answer that ends, fails or is stopped first ends it too. It stays from the
-moment Answering arrives, before any text does, so the word never leaves and comes back.
+voice, or a work row. An answer that ends, fails or is stopped first ends it too, in either phase
+and without waiting for the brain's word (`Runs::moving_chat`). It stays from the moment Answering
+arrives, before any text does, so the word never leaves and comes back.
 After that Kumo's own streaming reply adds no run mood: foreground
 cues and notices still win, otherwise its reply expression can sit on Ready or, with voice off,
 Quiet. A matching thread row may supply its title.

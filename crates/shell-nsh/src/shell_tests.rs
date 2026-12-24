@@ -769,16 +769,26 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         Some(WorkingTask { thread: task, run })
     );
     assert_eq!(
-        shell.attention.project(Facts::READY, now, at).facts.run,
+        shell
+            .attention
+            .project(&shell.chat.runs(), Facts::READY, now, at)
+            .facts
+            .run,
         Run::Thinking
     );
     assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(
+        shell
+            .attention
+            .project(&shell.chat.runs(), Facts::READY, now, at)
+            .notice,
+        None
+    );
     assert!(shell.apply(notice(1)).is_none());
     assert_eq!(
         shell
             .attention
-            .project(Facts::READY, now, at)
+            .project(&shell.chat.runs(), Facts::READY, now, at)
             .notice
             .map(|row| row.title.as_str()),
         Some("Task eight")
@@ -796,7 +806,13 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         "opened"
     );
     assert!(shell.apply(notice(1)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(
+        shell
+            .attention
+            .project(&shell.chat.runs(), Facts::READY, now, at)
+            .notice,
+        None
+    );
 }
 
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
@@ -4536,7 +4552,7 @@ fn reply_data(message: DataToShell) -> LinkEvent {
 }
 
 /// Mutations: end Thinking at Answering, when hidden text arrives, or not at the reveal; keep it
-/// past a work row, the answer's end or a stop.
+/// past a work row, the answer's end, or a stop in either phase.
 #[test]
 fn thinking_lasts_until_the_answer_shows_something_or_ends() {
     use kumochi_protocol::message::{SegmentId, Tool, Work};
@@ -4552,7 +4568,7 @@ fn thinking_lasts_until_the_answer_shows_something_or_ends() {
         let facts = told(shell).0.into_iter();
         facts.map(|told| told.facts.run).collect::<Vec<_>>()
     };
-    let answering = || {
+    let thinking = || {
         let mut link = LinkHandle::detached();
         let stops = link.record_controls();
         let (mut shell, _) = placed(link, Instant::now());
@@ -4561,6 +4577,10 @@ fn thinking_lasts_until_the_answer_shows_something_or_ends() {
         shell.apply(run_phase(1, 5, Phase::Thinking));
         shell.chat_settle(Instant::now());
         assert_eq!(runs(&mut shell).last(), Some(&Run::Thinking));
+        (shell, stops)
+    };
+    let answering = || {
+        let (mut shell, stops) = thinking();
         shell.apply(run_phase(1, 5, Phase::Answering));
         shell.chat_settle(Instant::now());
         assert_eq!(runs(&mut shell), [], "no words yet");
@@ -4596,6 +4616,7 @@ fn thinking_lasts_until_the_answer_shows_something_or_ends() {
     for ((mut shell, _stops), why) in [
         (hidden(), "a stop shows the words"),
         (answering(), "a stop before any words"),
+        (thinking(), "a stop before the answer began"),
     ] {
         assert!(shell.stop_moving());
         shell.chat_settle(Instant::now());
@@ -4622,6 +4643,9 @@ fn thinking_lasts_until_the_answer_shows_something_or_ends() {
         shell.apply(event);
         assert_eq!(runs(&mut shell), [Run::None], "{why}");
     }
+    let (mut shell, _stops) = thinking();
+    shell.apply(reply_data(DataToShell::RunEnd { run }));
+    assert_eq!(runs(&mut shell), [Run::None], "its data ended first");
     let (mut shell, _stops) = answering();
     shell.apply(text("\n"));
     assert_eq!(runs(&mut shell), [], "a blank line shows no words");

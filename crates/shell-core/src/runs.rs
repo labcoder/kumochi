@@ -1003,21 +1003,27 @@ impl Runs {
         self.shown.as_ref()
     }
 
-    /// Whether the main chat's live answer shows nothing yet: no words, no work and no end.
+    /// The main chat's live run, until either pipe ends it or it's stopped here.
+    #[must_use]
+    pub fn moving_chat(&self) -> Option<RunId> {
+        self.live
+            .filter(|live| {
+                Some(live.thread) == self.main
+                    && !live.state_ended
+                    && !live.data_ended
+                    && !self.output_fenced(live.run)
+            })
+            .map(|live| live.run)
+    }
+
+    /// Whether the main chat's moving answer shows nothing yet: no words and no work.
     #[must_use]
     pub fn wordless(&self) -> bool {
-        self.live.is_some_and(|live| {
-            Some(live.thread) == self.main
-                && !live.state_ended
-                && !live.data_ended
-                && !self.output_fenced(live.run)
-                && self
-                    .shown
-                    .as_ref()
-                    .filter(|shown| shown.run == live.run)
-                    .is_none_or(|shown| {
-                        shown.turn.groups().is_empty() && shown.part(0).0.trim().is_empty()
-                    })
+        self.moving_chat().is_some_and(|run| {
+            let shown = self.shown.as_ref().filter(|shown| shown.run == run);
+            shown.is_none_or(|shown| {
+                shown.turn.groups().is_empty() && shown.part(0).0.trim().is_empty()
+            })
         })
     }
 
