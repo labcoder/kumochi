@@ -359,14 +359,17 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
 
 - **Words sent on.** Words written for a local model that the user sent on to a cloud model by name are
   stored with `sent_on`, not as the cloud's. `Store::reached_cloud` is the only thing that ever makes a
-  stored run `cloud`: the coordinator queues it (`StoreOp::ReachedCloud`) with the grant of the first
-  request that carries the words, and it applies only to the model `sent_on` names. A summary's rewrite
-  doesn't carry them, so its grant doesn't count. Words sent on with a screenshot or an attached image
-  follow the same rule, and a picture that can't go before that grant leaves them local. A turn
-  refused, stopped, replaced or lost before that grant stays local for good, and so does one whose mark
-  couldn't be written. Until then other threads aren't told of that turn, or of the whole task when
-  it's the first, but the task isn't tied to a local model (`TIED`): its own cloud requests leave that
-  run out.
+  stored run `cloud`: the coordinator queues it (`StoreOp::ReachedCloud`) once a request that carries
+  the words may have written any of itself, and it applies only to the model `sent_on` names. The send
+  says so (`SendWrote`): Claude Code's as its seed's first chunk is admitted, a ChatGPT or Anthropic key's as
+  its upload ends or is cut. What the round says proves nothing: Claude Code can speak and stop before
+  any of its seed is let through. A summary's rewrite doesn't carry them, so it doesn't count. Words sent on
+  with a screenshot or an attached image follow the same rule. A turn refused, stopped, replaced or
+  lost with nothing written stays local for good, and so does one whose mark couldn't be written or
+  whose brain ended before it heard of the write. When the mark lands after the run ended, the
+  thread's page is announced again.
+  Until then other threads aren't told of that turn, or of the whole task when it's the first, but the
+  task isn't tied to a local model (`TIED`): its own cloud requests leave that run out.
 - **Kumo's chat** can hold both kinds, so `Snapshot::conversation` filters its runs, and
   `uncovered` and `span` give a summary the cloud's alone.
 - **A task** is one or the other for good from its first local turn, and none of its own requests go
@@ -377,8 +380,8 @@ the task's tag, or stay unknown when it has none. A writer that doesn't say leav
   whether it's working and how it ended. The whole task is left out, title included, when its first
   run isn't the cloud's, since its title may be those words, when its choice is local now, or when it
   holds words no run wrote (`LOCAL_THREAD`), and its deletion note is shown to the user alone. While no
-  stored run is anyone but the cloud's, a query looks none of this up by row. A title the user typed can reach a cloud model, as any
-  task's can, whatever the task holds.
+  stored run is anyone but the cloud's, a query looks no run up row by row. A title the user typed can
+  reach a cloud model, as any task's can, whatever the task holds.
 - **Repeats.** A turn is sent again only to a reader that may read it. One that isn't the cloud's goes to
   a cloud model only when the user sent it on to that model by name, and the repeat is stored with
   `sent_on` like any other such turn; without the name it's `Unasked`.
