@@ -80,7 +80,10 @@ pub(crate) struct Question {
 
 /// What the round sends on stdin.
 pub(crate) enum Input {
+    /// A control line, which holds nothing of the question.
     Chunk(Vec<u8>),
+    /// Some of the seed.
+    Seed(Vec<u8>),
     Picture(PictureChunk),
     /// Closes stdin, so the child reads its end.
     #[cfg_attr(
@@ -106,6 +109,7 @@ impl fmt::Debug for Input {
                 .debug_struct("Chunk")
                 .field("bytes", &bytes.len())
                 .finish(),
+            Self::Seed(bytes) => f.debug_struct("Seed").field("bytes", &bytes.len()).finish(),
             Self::Picture(chunk) => f
                 .debug_struct("Picture")
                 .field("bytes", &chunk.bytes.len())
@@ -193,7 +197,7 @@ impl StdinWriter {
     pub(crate) async fn seed(&mut self, seed: &[u8], until: Instant) -> Result<(), StdinRefused> {
         self.start_seed(seed.len())?;
         for chunk in seed.chunks(CHUNK) {
-            self.enqueue(until, || Input::Chunk(chunk.to_vec())).await?;
+            self.enqueue(until, || Input::Seed(chunk.to_vec())).await?;
         }
         Ok(())
     }
@@ -383,6 +387,20 @@ impl Control {
         self.state
             .compare_exchange(OPEN, WRITING, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+
+    /// [`Self::admit`] for a chunk of the seed: a held send with no grant of its own may have written
+    /// from here on. The slot stays locked, so a teardown never takes the send in between.
+    fn admit_seed(&self) -> bool {
+        let mut slot = self.send.lock().unwrap_or_else(PoisonError::into_inner);
+        let admitted = self.admit();
+        if admitted
+            && let SendSlot::Open(Some(lease)) = &mut *slot
+            && !lease.carries_picture()
+        {
+            lease.wrote();
+        }
+        admitted
     }
 
     fn admit_picture(&self, until: Instant) -> Result<PictureWrite, StdinRefused> {
@@ -1133,7 +1151,7 @@ fn write_input(
     } = hooks;
     while let Some(chunk) = input.blocking_recv() {
         let (bytes, pictured) = match &chunk {
-            Input::Chunk(bytes) => (bytes.as_slice(), None),
+            Input::Chunk(bytes) | Input::Seed(bytes) => (bytes.as_slice(), None),
             Input::Picture(chunk) => (chunk.bytes.as_slice(), Some(chunk)),
             Input::End | Input::Wake => return,
         };
@@ -1143,7 +1161,11 @@ fn write_input(
         if pictured.is_some() {
             tests::pause_picture(control, |hooks| hooks.write.take());
         }
-        if !control.admit() {
+        let admitted = match &chunk {
+            Input::Seed(_) => control.admit_seed(),
+            _ => control.admit(),
+        };
+        if !admitted {
             return;
         }
         #[cfg(test)]

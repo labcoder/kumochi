@@ -128,6 +128,8 @@ struct Fixture {
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+    /// Mounts the conversation at its least height's rules, with Latest over its end.
+    static SHORT: Cell<bool> = const { Cell::new(false) };
 }
 
 struct App;
@@ -157,7 +159,11 @@ fn fixture_list(
                 manage_usage: computed(|| true),
                 pick_model: computed(move || picks.get()),
             },
-            || false,
+            if SHORT.take() {
+                crate::platform::typing_view::Room::fixture_short()
+            } else {
+                crate::platform::typing_view::Room::fixture()
+            },
         ),
     );
     view().size_full().flex_col().child(history).child(recovery)
@@ -5469,23 +5475,36 @@ fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
 }
 
 /// A reader who stops just above the end while the line shows isn't moved when it goes, though its
-/// room was what they stood on. Mutation: fold the room away under them.
+/// room was what they stood on. Where Latest lies over the list's end, the line stands above it.
+/// Mutations: fold the room away under them; count on Copy's height under the line.
 #[test]
 fn a_reader_paused_inside_a_slow_turns_line_stays_as_it_goes() {
-    let mut m = Mounted::new(1);
-    m.chat.fixture_slow(MAIN, RunId(7));
-    m.change(Change::Publish);
-    let near = m.end() - 2.0;
-    m.scroll(near);
-    m.reading(INSIDE);
-    m.settle();
-    let at = m.position();
-    m.chat.fixture_ended(Answer::Stopped);
-    m.change(Change::Publish);
-    assert!(!m.words().contains(&SLOW_LINE));
-    assert_eq!(m.position(), at);
-    assert!((m.physical_sample().offset.y.0 - near).abs() <= 0.5);
-    assert!(near <= m.end(), "nothing pulls them back");
+    for short in [false, true] {
+        SHORT.set(short);
+        let mut m = Mounted::new(1);
+        m.chat.fixture_slow(MAIN, RunId(7));
+        m.change(Change::Publish);
+        let near = m.end() - 2.0;
+        m.scroll(near);
+        m.reading(INSIDE);
+        m.settle();
+        if short {
+            let place = |id| m.core.measure(id).expect("laid out");
+            let latest = place(m.button("Latest ↓").expect("Latest shows")).page.y.0;
+            let list = place(m.list());
+            assert!(latest < list.page.y.0 + list.frame.size.height.0);
+            let line = m.text.iter().find(|(_, text)| text.text == SLOW_LINE);
+            let line = place(*line.expect("the line's text").0);
+            assert!(line.page.y.0 + line.frame.size.height.0 <= latest);
+        }
+        let at = m.position();
+        m.chat.fixture_ended(Answer::Stopped);
+        m.change(Change::Publish);
+        assert!(!m.words().contains(&SLOW_LINE));
+        assert_eq!(m.position(), at);
+        assert!((m.physical_sample().offset.y.0 - near).abs() <= 0.5);
+        assert!(near <= m.end(), "nothing pulls them back");
+    }
 }
 
 /// Older pages that push the slow turn out and the way back to it say nothing again, and the line

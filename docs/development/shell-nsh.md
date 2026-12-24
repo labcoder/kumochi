@@ -1960,9 +1960,11 @@ section list's scroll is as wide as its longest name, so a name never breaks ins
 row's control goes under its label once the label would get less than 160 points
 (`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
-picker keeps inside the window, its rows growing and its two lists each scrolling. At 100% none
-of this changes a layout. `panel/large_text_tests.rs` mounts every section, the open picker and
-both of Privacy's questions at each size, and fails on text or a control that is shortened,
+picker's rows grow, its two lists each scrolling. At 100% none of this changes a layout: there a
+pictured choice is never narrower than its label, so the choices take another line only in the
+narrowest panel, and the picker keeps inside the window at every size.
+`panel/large_text_tests.rs` mounts every section, the open picker and
+both of Privacy's questions at each size, 100% included, and fails on text or a control that is shortened,
 overlaps, or is cut by anything around it.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and
@@ -2121,20 +2123,40 @@ bypass the wait. This doesn't disable Pick another model, on the card or on a me
 disabled only while the box's chip is (`Unsettled` or `ReadOnly`), since its picker can't open then;
 the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
-It scrolls above the pinned message box when there's room for its action and the box's minimum
-height. Below that, the card and the same mounted editor scroll in one viewport. The space below
-the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
-returns the viewport to the box. The footer also reveals an already focused editor when the dock
+`typing::Room` shares a height too short for everything, in this order: the message box at its
+smallest with its question and notices, three lines of the conversation with the space Copy keeps
+under the newest message, the card down to its title line, then a task's heading. So as the room
+below the header shrinks, the empty place kept for Dismiss one… closes, the card shrinks and
+scrolls in its own viewport, a task's name drops to one line (its tooltip has the whole name), the
+heading scrolls away above the conversation, and last the card and the same mounted editor scroll
+in one viewport. That viewport rests with none of the card in view; the wheel and Tab bring it.
+The heading and the conversation share the page's viewport, and the box and its rows the footer's, so
+scrolling one never moves the other. Both rest at their end, where the newest words and the box
+are, until the reader scrolls, and a move to another address starts there again. Pressing the
+Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
+always give three lines: the box stays whole and the conversation takes what it leaves. The room
+below the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
+returns the footer to the box. The footer also reveals an already focused editor when the dock
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
-the same box. The header and virtual history stay outside that viewport, and the editor's top
+the same box. The header and virtual history stay outside the footer, and the editor's top
 focus-ring clearance is inside the composer's scroll clip in either layout. A local-draft reminder
 takes priority over automatically revealing the editor: its start comes into view on arrival
 and when the footers switch between shared and separate scrolling. The editor can sit partly out
 of view while that warning is up. In a shared footer the reminder is a reading stop, with arrow
 keys to scroll through wrapped copy. Send and a fresh Enter on the same editor still answer it,
 but held Enter does not.
-The Latest slot still keeps its height while its control comes and goes.
+The Latest slot still keeps its height while its control comes and goes, except where the footer
+is shared: there the slot lies over the list's end and takes no height, so Latest coming or going
+moves nothing. The list's end is blank under it: a settled message keeps Copy's height there, and
+under anything else, such as words still being written or a slow turn's line, the list adds as much
+itself. Further up, the rows end above Latest while it shows, and a strip under it takes the pointer,
+so nothing it hides can be pressed or hovered. The strip is Latest's height with its margins, which three lines are kept
+beside. The list's top fade is off at that least height, so all three show at full strength. The
+strip isn't inside the list, so a wheel over it scrolls the page with the heading. It is also the
+list's `scrollbar_inset`, which the thumb and a control that Tab reaches keep clear of. A list too
+short for three lines keeps its words under Latest. What stands over the box, such as a reminder or a
+kept message, is counted before the split, so the card gives way to it before the conversation does.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
@@ -2614,8 +2636,9 @@ screen, which is always so while `TYPED_SCREEN` is off.
 - **Custody.** Each press carries the source it was made at, never the words a native submit
   reported, so custody refuses a stale press, and a write applies only while the field is still
   at its `if_at`. A sent press's clear follows what the field's edits since made of the sent
-  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole and takes
-  them off one that only added after them. Words that
+  words (custody.md, "The write handshake"): it keeps a draft that replaced them whole, takes
+  them off one that only added after them, and keeps every word after an edit that didn't say
+  what it replaced, as no input method's commit does: sent words can stay in the box then. Words that
   come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Writes reach the field.** The field, and a Needs you card's reply field, show
   `BoxEditor::value`: the draft, stamped with how many writes changed it. Each such write sends
@@ -3265,7 +3288,9 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
   one line; titles needn't be unique) and answers `Next::Renamed`. No reason closes the editor and
   hands Rename the focus: the rename went, or nothing changed. A reason keeps it open with the text
-  under the field in a polite live region: the title's rule, offline, or a full control queue. The
+  under the field in a polite live region: the title's rule, offline, or a full control queue. In
+  a short dock the heading stays where it is while the field is open, and the field is revealed as
+  it opens, with room above it for its focus ring. The
   brain doesn't answer a rename; Browse reads its list again until the new title shows.
 
 ```mermaid
@@ -3724,7 +3749,9 @@ only when it changes, from the drawing owner's repaint sample and receipt and th
 targets the picker lists. A failed display read is retried on the next changed sample, not on an
 idle pump turn. With no target or no working connection, drawing host or stage, the button is not
 mounted. In a tall panel its place between the header and the conversation keeps the same height
-without it, so the conversation and composer do not move. The header stays where the overlay
+without it, so the conversation and composer do not move. When the panel can't fit everything
+under it, the empty place closes (`Room::tight`), and the content moves down when the button
+comes. The header stays where the overlay
 draws Kumo; Settings and the task list keep their whole height.
 
 A panel under 240 points tall, by its own window's height, uses header icons instead (`HeaderEnd`):
@@ -4628,6 +4655,10 @@ the same rule when a scroll view's own frame changes size: an offset past the en
 the next frame, after the rest of the batch. An offset within the range doesn't move, so a reader
 stays in place while a page hides and returns. The Mac case opens a small window, so it's a
 main-thread target: `cargo test -p nsh-platform-macos --test scroll_range`.
+
+Upstream, a control that gets the focus is scrolled to within 16 points of its scroll view's edge,
+even where a bar floats over that edge. With the patches, both backends keep it clear of the view's
+`scrollbar_inset` too (`scroll::clear_of_bars`), so Chat's Latest never covers what Tab reaches.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these

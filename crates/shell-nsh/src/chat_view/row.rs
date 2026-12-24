@@ -29,9 +29,9 @@ use nsh_core::geometry::{Bounds, Length, Points, bounds, point, size};
 use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
-use super::{Conversation, Foot, Input, IssueRow, LIST_BOTTOM, List};
+use super::{Bottom, Conversation, Input, IssueRow, LIST_BOTTOM, List};
 use crate::platform::shortcut::heard_chord;
-use crate::ui::button::{Kind, compact, compact_link_with_confirmation};
+use crate::ui::button::{COMPACT_ICON, Kind, compact, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
 use crate::ui::glyph;
 use crate::ui::text::{body, tooltip};
@@ -143,7 +143,12 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
 /// since taking it away could move them.
 pub(super) fn footer(list: List) -> impl IntoElement {
     let c = list.conversation;
-    let Foot { bottom, line: room } = list.foot.get();
+    let Bottom {
+        line: room,
+        end,
+        blank,
+        ..
+    } = list.bottom.get();
     let slow = computed(move || c.page.with(|p| p.slow));
     let shown = computed(move || c.page.with(|p| p.slow && p.tail == Tail::Newest));
     let paused = computed(move || {
@@ -165,7 +170,7 @@ pub(super) fn footer(list: List) -> impl IntoElement {
         .on_layout(move |bounds: &Bounds<Points>| room.set(bounds.size.height));
     view()
         .child(fold)
-        .child(view().h(px(LIST_BOTTOM)).element_ref(&bottom))
+        .child(view().h(move || blank.get()).element_ref(&end))
 }
 
 /// The greeting's hint: the live talk keys while they're heard, else typing.
@@ -781,6 +786,11 @@ fn cause_line(list: List, strings: &Strings, (says, fix): (Text, Option<Text>)) 
                 }
             })
         }))
+}
+
+/// The gap, Copy's kept height and the list's end, all under the newest message's words.
+pub(crate) fn under_newest() -> nsh_core::Points {
+    px(length(Size::GapCard, 6.0) + COMPACT_ICON + LIST_BOTTOM)
 }
 
 /// Copy under a settled message, named for whose it is. It shows under the pointer, with the

@@ -2328,8 +2328,9 @@ impl Brain {
                         };
                         self.claude.picture_granted(lease.key, kind, grant.clone());
                     }
-                    let granted =
-                        SendLease::new(lease, self.inputs_tx.clone()).with_picture(picture);
+                    let granted = SendLease::new(lease, self.inputs_tx.clone())
+                        .with_picture(picture)
+                        .with_words(self.coordinator.carries_words(lease));
                     engines::answer(&self.asks, lease.key, Answer::Grant(granted));
                 }
                 Effect::Rebuild(key) => {

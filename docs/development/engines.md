@@ -208,8 +208,10 @@ sequenceDiagram
   errors, returns 0 or is pending counts, even if no byte was accepted, while the upload budget
   spent, a connect failure, its deadline while connecting, and a final head or EOF read before
   the first write all leave it unsent. The Messages transport reads the same flag on the same
-  connection type, so the same cases leave it unsent. The Claude Code stdin pump marks only a
-  pictured seed, after the held grant's final check and just before its first write attempt.
+  connection type, so the same cases leave it unsent. The Claude Code stdin pump marks a
+  text send as it admits the first chunk of its seed, and one with a held grant after that grant's
+  final check and just before its first write attempt. A control line never marks one, though it can
+  be let through while the launch holds the send.
 - **Write admission.** The Responses transport asks the lease to admit each poll of the request's
   writer, every write and the flush, and holds that admission for the one poll. The Messages
   transport admits its polls the same way, and refuses a pictured body before connecting when the
@@ -799,7 +801,8 @@ Kumochi suggests three chat models for this computer. `fitting` in
 `crates/protocol/src/local_tier.rs` is the one place that decides which of them to offer: every tier
 up to the heaviest its memory holds, and none above. The heaviest that fits is the default. The brain
 reads the memory (`platform::installed_memory`) with each model list Settings asks for and sends it
-along, for the shell to call `fitting` with. No screen shows it yet.
+along, for the shell to call `fitting` with. Settings › Models shows them
+([settings](settings.md#the-model-server-on-this-computer)).
 
 | Tier | Model | Offered from, graphics card | Offered from, unified memory |
 |---|---|---|---|
@@ -935,7 +938,11 @@ history call or result, a recall, or a stored round from another kind or server 
 back as its own `Body::Quoted`, so the refusal sees it before it becomes ordinary output; a
 cloud build replays it as its references' JSON, as before. Each run then goes through the shared
 render, so a run whose own rounds pair up replays them natively (`Replay::Calls`, as the key's
-do) and any other run replays as its text. The current run's turn ends with the usual `Drawings
+do) and any other run replays as its text. An older run that ends without the model's words, stopped or
+failed before any or after its last result, gets one assistant line, `[No final reply was recorded.]`:
+some models' templates, Ministral's among them, refuse a user's message anywhere but after the
+assistant's words. The line is in the request alone, counted in its size, never stored and never in
+a cloud request. The current run's turn ends with the usual `Drawings
 on screen` line: the thread's drawings this server may read, with a screen scene listed only when the run's own route
 and model are its picture's recipient and may be sent the screen now. The request is the app's
 instructions, those runs, and at most `draw` as the offer, keeping the newest whole runs that fit

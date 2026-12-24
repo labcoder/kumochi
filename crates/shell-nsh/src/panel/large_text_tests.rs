@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use kumochi_protocol::local_tier::{LocalTier, Memory};
 use kumochi_protocol::message::{
     AccountView, Backdrop, ClaudeCodeView, ConnectionKind, ConnectionsView, DataToBrain,
     DataToShell, DeliveryProof, DockEdge, DockPosition, Effort, ErrorKey, EventId, GitHubView,
@@ -22,8 +23,8 @@ use kumochi_shell_core::presence::navigation::{
 };
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{
-    Field, LocalPress, LocalRow, LocalSection, LocalStatus, MicrophoneAccess, MicrophoneDevice,
-    Settings as Prefs, TaskbarChoice, Update,
+    Field, LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion, MicrophoneAccess,
+    MicrophoneDevice, Settings as Prefs, TaskbarChoice, Update,
 };
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{Group, List, Pending};
@@ -253,18 +254,23 @@ fn local_address() -> LoopbackAddress {
 
 fn local_rows(chosen: Option<usize>) -> Vec<LocalRow> {
     let kinds = [
-        ("gemma4:12b", false, false),
-        ("inkling-2-mini-UD-Q2_K_XL-00001-of-00002.gguf", false, true),
-        ("gpt-oss:120b-cloud", true, false),
+        ("gemma4:12b", None),
+        (
+            "inkling-2-mini-UD-Q2_K_XL-00001-of-00002.gguf",
+            Some(Text::LocalTextOnly),
+        ),
+        ("gpt-oss:120b-cloud", Some(Text::LocalRemote)),
     ];
     let rows = kinds.into_iter().enumerate();
-    rows.map(|(place, (name, remote, text_only))| LocalRow {
+    rows.map(|(place, (name, note))| LocalRow {
         address: local_address(),
         model: LocalModelId::new(name).expect("an id"),
         name: ModelName::new(name).expect("a name"),
         chosen: chosen == Some(place),
-        remote,
-        text_only,
+        blocked: note == Some(Text::LocalRemote),
+        missing: false,
+        tier: None,
+        notes: note.into_iter().collect(),
     })
     .collect()
 }
@@ -765,7 +771,7 @@ const WIDTHS: [f32; 3] = [426.0, 520.0, 920.0];
 fn no_settings_section_is_cut_or_overlaps_at_any_text_size() {
     let mut found = Vec::new();
     for width in WIDTHS {
-        for scale in [1.25, 1.5, 1.75, 2.0, 2.25] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
             for rtl in [false, true] {
                 for (section, name) in SECTIONS {
                     for other in [false, true] {
@@ -2019,7 +2025,7 @@ fn a_screen_reader_hears_the_notes_under_a_local_model() {
             radio.description.as_deref().map(str::to_owned),
             notes.map(|text| catalog().get(text))
         );
-        assert_eq!(radio.state.disabled, row.remote);
+        assert_eq!(radio.state.disabled, row.blocked);
     }
 }
 
@@ -2045,6 +2051,66 @@ fn a_local_model_keeps_its_radio_while_it_is_listed() {
     page.show(move |s| s.local = Some(Arc::new(after)));
     let (same, now) = page.named(AccessibilityRole::Radio, "gemma4:12b");
     assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+}
+
+/// The suggested models come first by their own names, the best one marked, and each says what is
+/// written under it. One the server doesn't list can't be picked, and a pick keeps every radio.
+#[test]
+fn the_suggested_models_are_picked_by_name() {
+    let row = |chosen| {
+        let mut rows = local_rows(chosen);
+        rows.truncate(1);
+        rows.pop()
+    };
+    let section = move |chosen| {
+        let suggestion = |tier, best, row| LocalSuggestion {
+            tier,
+            best,
+            memory: Memory::Graphics(11 << 30),
+            row,
+        };
+        LocalSection {
+            suggested: vec![
+                suggestion(LocalTier::Balanced, true, row(chosen)),
+                suggestion(LocalTier::Light, false, None),
+            ],
+            rows: local_rows(None).split_off(1),
+            ..local_server(None)
+        }
+    };
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    page.show(move |s| s.local = Some(Arc::new(section(None))));
+    let best = "Gemma 4 12B · Recommended";
+    let (radio, now) = page.named(AccessibilityRole::Radio, best);
+    let notes = "Used about 8.3 GB of graphics memory in our test. It fits on paper, but \
+                 Kumochi hasn’t tried it on a graphics card this size.";
+    assert_eq!(now.description.as_deref(), Some(notes));
+    assert!(!now.state.disabled);
+    let (_, lighter) = page.named(AccessibilityRole::Radio, "LFM3-VL 2B · Lighter");
+    let notes = "Used about 2.7 GB of memory in our test. Not on your model server. Add it there to \
+                 use it here.";
+    assert_eq!(lighter.description.as_deref(), Some(notes));
+    assert!(lighter.state.disabled);
+    let words = page.words();
+    for text in [Text::LocalFits, Text::LocalAlso, Text::LocalSwitching] {
+        assert!(words.contains(&catalog().get(text)), "{text:?}");
+    }
+    let model = LocalModelId::new("gemma4:12b").expect("an id");
+    let pick = LocalPress::Pick(local_address(), model);
+    assert_eq!(page.press_local(radio), [pick]);
+    page.show(move |s| s.local = Some(Arc::new(section(Some(0)))));
+    let (same, now) = page.named(AccessibilityRole::Radio, best);
+    assert_eq!((same, now.state.checked), (radio, Some(Checked::True)));
+
+    page.show(move |s| {
+        let mut local = section(None);
+        local.suggested.remove(0);
+        local.suggested[0].memory = Memory::Unknown;
+        s.local = Some(Arc::new(local));
+    });
+    let unknown = catalog().with_app(Text::LocalMemoryUnknown);
+    let words = page.words();
+    assert!(words.contains(&unknown) && !words.contains(&catalog().get(Text::LocalFits)));
 }
 
 /// The screenshots switch asks of the server and model it was shown for. Another gets a switch of

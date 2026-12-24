@@ -83,21 +83,25 @@ and adding `pple` after it both leave `apple`, and typing `a` over `a` leaves th
 was. So an edit can also say the range of the text before it that it replaced, in UTF-16 units,
 and how much it put there (`StampedEdit::splice`). From each source it sends from, the box
 follows what the edits since made of the words it held there (`Sent`): still whole at the start
-of the field, every one replaced, changed in part, or unknown after an edit that gave no range.
-What an edit showed stays shown: a later edit with no range never turns replaced or changed
-words back to unknown. The box checks an edit's range against the two texts and ignores one
+of the field, every one replaced, or neither, which is words changed in part and words after an
+edit that gave no range. Words an edit showed replaced stay so: a later edit with no range
+never undoes it. The box checks an edit's range against the two texts and ignores one
 that isn't the edit between them. An edit that puts the same words over a range counts as an
 edit. A composition's edits reach the draft as one, with the one range that covers them; that
 range is checked against the text before and after the composition, not each step. Where one of
 a composition's edits gives no range and the one beside it does, the two can't join, so the
 draft takes what came before as an edit of its own, there, and the rest is counted from it. Neither desktop's field
-reports a range for a composition, committed or cancelled. The box
-keeps a record for every source it sent from until a write lands, which changes the words under
+reports a range for a composition, committed or cancelled, so a clear that lands after a commit
+declines and the sent words stay in the box with the new ones: the text can't tell words added
+after the sent ones from words composed over them, and the words a composition showed last
+need not be what it put in. The box
+keeps a record for each of the last sixteen sources it sent from until a write lands (a press
+custody refuses never hears of a clear, so the oldest goes first), which changes the words under
 every range and ends them, all but the records of sent words already replaced: those are gone
 from the field whatever a write brings. An erase is known apart from the ranges, as before them: the source
 of the last edit that emptied the field, which a write doesn't end. Both desktops' fields say
-the ranges they are sure of (shell-nsh.md, "The NativeShell pin"); an edit that says none is
-unknown.
+the ranges they are sure of (shell-nsh.md, "The NativeShell pin"). After an edit that says none
+the clear declines.
 
 Shortcut: when the field and a write changed the same words, the write's stand and the field's
 change is lost; merge within the words if that bites. The box remembers its last eight writes'
@@ -116,8 +120,8 @@ The box counts only the last text at composition end, not marked intermediates. 
 may have no edit. Then it decides the request on the actual draft. Even if the native composition
 started before the editor heard about it, the field rejects the staged stamp after the composition
 ends. An intervening edit or mark makes the editor reconsider the request; only an accepted stamp
-installs the proposed text. A fill that no longer fits stays behind Restore. A clear rechecks the
-sent prefix. A stale result cannot settle another attempt.
+installs the proposed text. A fill that no longer fits stays behind Restore. A clear is decided
+on what the composition left: after a commit it declines, so the sent words can stay in the box. A stale result cannot settle another attempt.
 
 The dock, window and reply fields share this rule. A lost link does not own the field's answer.
 On leave or teardown the editor cancels any delivery not already claimed by the native field,
@@ -287,11 +291,10 @@ already merges.
   field typed on since at the same generation, merged from the words of the write applied there. A
   box's clear also lands on a field typed on since the press, by what its edits made of the sent
   words ("The write handshake"): replaced or erased, the new draft stays whole; still whole at the
-  start, the clear takes them off and keeps the rest; changed in part, it declines. Shortcut:
-  with no word of what the edits replaced (one gave no range, or a write landed since), a draft
-  that still begins with the sent words is taken for them and an append, so one typed over them
-  without an erase loses them (sent `a`, retyped as `apple`, keeps `pple`). Decline it instead
-  once both desktops' fields say their ranges.
+  start, the clear takes them off and keeps the rest; changed in part, or with no word of what
+  the edits replaced (one gave no range, a write landed since, or the press's record is gone),
+  it declines and the box keeps every word. That may repeat words already sent, which is
+  accepted; it never loses new ones (sent `a`, retyped as `apple`, once kept `pple`).
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
 - Every `enter` is answered. The pump answers one for a visit that isn't current as `Stale`, and the view
   answers one it has no visit to post with the same way; a refused box enters again as its host's next visit
@@ -359,8 +362,8 @@ that were for the local model, so they never follow a changed model to a cloud o
 - `Reminded` carries a `Reminder`, and the box shows "You wrote this for the model on this computer. Press
   Send again to send it to …". Only a press that carries that line back (`press_under`) for that same model
   sends the words; a different model brings a new line.
-- The brain keeps words sent on as local ones until a request carrying them is granted to that model
-  ([store](store.md#who-a-run-is-for)). Try again and Ask again on a turn that isn't the cloud's
+- The brain keeps words sent on as local ones until a request carrying them may have written some of
+  itself to that model ([store](store.md#who-a-run-is-for)). Try again and Ask again on a turn that isn't the cloud's
   (`Mine::for_local`) follow the same rule outside the box: the first press sends nothing and the row
   names the model that would get the words now, and only a press under that name sends them, as
   `RepeatSentOn`. Another model gets a line of its own.
@@ -402,6 +405,9 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **It goes with the words, and comes back with them.** A sent link leaves the box. It shows again only
   if those words come home, refused or rolled back from a named task. Nothing comes home from a deleted
   task or after an erase, so neither does the link.
+- **A hold with no box showing takes none.** Once the panel or window that showed New closes, or the window
+  is minimized, input is for Kumo's chat, and so is a hold. The link stays on New. A window open on New
+  counts as showing even while another app covers it or it is on another desktop.
 - **A hold takes it as its keys come up**, so a link removed or replaced while the hold listens is what
   counts. The box hides it from then on. It's the draft's again if the hold ends before a run is named, or
   if its words come home after.
@@ -410,7 +416,9 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **One set after the words went is for the next new task.** Until a run is named, New still shows the
   draft they left. When that draft becomes the task, the link moves to a New draft of its own, ahead of any
   that waits. If those words come home after all, they come without the link they went with.
-- A New draft that holds only a link isn't empty, so a draft that comes back waits behind it.
+- A New draft that holds only a link isn't empty, so a draft that comes back waits behind it. Once New's
+  draft is empty and its box has left, the next one that waits shows (`Boxes::show_new`). An open box keeps
+  its draft, since custody hears of a field's edits only as it presses, answers or leaves.
 - **A sent link stays in memory** until its draft sends again, an erase or quitting, also once its task is
   deleted: one app name for each linked task, never logged or stored by the shell.
 
