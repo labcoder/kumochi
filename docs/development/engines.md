@@ -826,10 +826,10 @@ along, for the shell to call `fitting` with. Settings › Models shows them
 ## The local Chat Completions transport
 
 `connections/local/` sends one streamed request of the [Chat Completions
-wire](#the-chat-completions-wire) to a model server on this machine. It's
-dormant: `LOCAL_CHAT` in `protocol::constants` is `false`, and `LoopbackEndpoint::configured`,
-the only way a saved address becomes an endpoint, refuses every one while it is. Only the
-[local engine](#the-local-engine) uses it, and nothing builds that engine yet.
+wire](#the-chat-completions-wire) to a model server on this machine. `LOCAL_CHAT` in
+`protocol::constants` switches it: `LoopbackEndpoint::configured`, the only way a saved address
+becomes an endpoint, refuses every one while it's `false`. Only the
+[local engine](#the-local-engine) uses it.
 
 ```mermaid
 flowchart LR
@@ -910,10 +910,10 @@ head included, are zeroed when they drop. Transport tests use real sockets on `1
 
 ## The local engine
 
-`engines/local.rs` answers a local run, in a task or Kumo's chat, over the transport above. It's tests-only while
-`LOCAL_CHAT` is off: nothing in a shipped build sets the runtime's local server, so the dispatcher
-answers the local kind with a refusal, and the store refuses every local turn that arrived with no
-server ready (see [store](store.md)), so no run reaches it.
+`engines/local.rs` answers a local run, in a task or Kumo's chat, over the transport above. No run
+reaches it with no server saved or while `LOCAL_CHAT` is off: the dispatcher answers the local kind
+with a refusal, and the store refuses every local turn that arrived with no server
+(see [store](store.md)).
 
 ```mermaid
 flowchart LR

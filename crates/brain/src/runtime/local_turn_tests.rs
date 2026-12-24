@@ -316,8 +316,6 @@ async fn on_ollama_with(
     let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
     let asked = ollama(listener, loaded, entries);
     let mut brain = started(scratch, server, ["m", "m"], "");
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
-    brain.check_saved_server(None).expect("checking");
     checked(&mut brain).await;
     (brain, asked)
 }
@@ -813,8 +811,6 @@ async fn a_question_about_the_context_size_ends_with_its_turn_and_its_server() {
         let port = listener.local_addr().expect("address").port();
         let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
         let mut brain = started(&scratch, server, ["m", "m"], "");
-        brain.local.endpoint = LoopbackEndpoint::switched_on;
-        brain.check_saved_server(None).expect("checking");
         let listing = async {
             let (mut stream, _) = listener.accept().await.expect("accept");
             read_request(&mut stream).await;
@@ -946,8 +942,6 @@ async fn a_turn_to_a_server_that_was_down_at_startup_says_it_is_not_answering() 
     let scratch = Scratch::new("local-turn-down");
     let (_held, server) = crate::connections::local::tests::unheard();
     let mut brain = started(&scratch, server, ["m", "m"], "");
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
-    brain.check_saved_server(None).expect("checking");
     checked(&mut brain).await;
     assert_eq!(
         Box::pin(refused(brain, Some(TASK))).await,
@@ -997,14 +991,12 @@ async fn a_server_started_after_the_brain_answers_the_next_message() {
         let scratch = Scratch::new(&format!("local-turn-later-{name}"));
         let (held, server) = crate::connections::local::tests::unheard();
         let mut brain = started(&scratch, server, ["m", "m"], "");
-        brain.local.endpoint = LoopbackEndpoint::switched_on;
         let turn = || Input::Turn {
             turn: 1,
             thread: Some(TASK),
             text: "are you there".into(),
         };
         if down {
-            brain.check_saved_server(None).expect("checking");
             checked(&mut brain).await;
         }
         if tried {
@@ -1012,9 +1004,6 @@ async fn a_server_started_after_the_brain_answers_the_next_message() {
             ends(&mut brain, &scratch, "failed", 1).await;
         }
         let listener = held.listen(16).expect("started");
-        if !down {
-            brain.check_saved_server(None).expect("checking");
-        }
         let input = if tried {
             let store = Store::open(&scratch.db()).expect("reopen");
             let (rows, _) = store.pages().events_page(TASK, None, 9).expect("page");
@@ -1054,8 +1043,6 @@ async fn a_turn_waiting_for_a_check_ends_with_its_server() {
         let port = listener.local_addr().expect("address").port();
         let server = LoopbackEndpoint::for_tests(&format!("127.0.0.1:{port}"));
         let mut brain = started(&scratch, server, ["m", "m"], "");
-        brain.local.endpoint = LoopbackEndpoint::switched_on;
-        brain.check_saved_server(None).expect("checking");
         brain.offline(Input::Turn {
             turn: 1,
             thread: Some(TASK),
@@ -1084,8 +1071,6 @@ async fn a_cloud_turn_asks_nothing_of_a_server_that_is_down() {
     let (_held, server) = crate::connections::local::tests::unheard();
     let cloud = "[default_model]\nconnection = \"ChatGpt\"\nmodel = \"cloud\"\neffort = \"Low\"\n";
     let mut brain = started(&scratch, server, ["m", "m"], cloud);
-    brain.local.endpoint = LoopbackEndpoint::switched_on;
-    brain.check_saved_server(None).expect("checking");
     checked(&mut brain).await;
     let checks = brain.local.checks();
     let turn = Input::Turn {
