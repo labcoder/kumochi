@@ -948,6 +948,18 @@ async fn ends(brain: &mut Brain, scratch: &Scratch, state: &str, runs: i64) {
     .unwrap_or_else(|_| panic!("{runs} {state}"));
 }
 
+/// Runs `brain` until its turn asks its server.
+async fn waits(brain: &mut Brain) {
+    timeout(PATIENCE, async {
+        while brain.round.is_none() {
+            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
+            settling.await.expect_err("idle never ends");
+        }
+    })
+    .await
+    .expect("the turn waits");
+}
+
 /// A server started after the brain found it down answers the next message, and the one it never got
 /// once that is tried again. A message that comes while the first check is still out waits for it.
 /// Mutations: refuse a turn whose server isn't ready; ask it without checking it; check it twice.
@@ -976,7 +988,6 @@ async fn a_server_started_after_the_brain_answers_the_next_message() {
             ends(&mut brain, &scratch, "failed", 1).await;
         }
         let listener = held.listen(16).expect("started");
-        let asked = ollama(listener, 4_096, [r#"{"id":"m"}"#, r#"{"model":"m"}"#]);
         if !down {
             brain.check_saved_server(None).expect("checking");
         }
@@ -995,7 +1006,12 @@ async fn a_server_started_after_the_brain_answers_the_next_message() {
         } else {
             turn()
         };
-        taken(&mut brain, &scratch, input).await;
+        brain.offline(input);
+        if !down {
+            waits(&mut brain).await;
+        }
+        let asked = ollama(listener, 4_096, [r#"{"id":"m"}"#, r#"{"model":"m"}"#]);
+        ends(&mut brain, &scratch, "done", 1).await;
         let sent = turns(&asked);
         assert_eq!(sent.len(), 1, "{name}");
         assert!(sent[0].contains("are you there"), "{name}");
@@ -1020,14 +1036,7 @@ async fn a_turn_waiting_for_a_check_ends_with_its_server() {
         thread: Some(TASK),
         text: "words".into(),
     });
-    timeout(PATIENCE, async {
-        while brain.round.is_none() {
-            let settling = timeout(std::time::Duration::from_millis(5), brain.idle());
-            settling.await.expect_err("idle never ends");
-        }
-    })
-    .await
-    .expect("the turn waits");
+    waits(&mut brain).await;
     brain.check_local_server(None, None).expect("removed");
     ends(&mut brain, &scratch, "failed", 1).await;
     assert_eq!(saved_reason(&scratch), "connection/local_moved/not_sent");
