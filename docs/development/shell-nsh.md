@@ -2188,10 +2188,11 @@ live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its fi
 it paced, and from then `Shown::part` shows text up to the end of the furthest segment playback
 has started or finished. The first time speech doesn't lead, the run opens for good and shows
 everything received: no more segments, `RunEnd`, any stop of its speech (Esc, a hold, the
-brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voice with a
+brain's revoke, a stopped worker), silent playback, a bad hint, 0.5 s of idle voice with a
 segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
-finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
-session's frontier and the run's one deadline, and asks to be woken at it. A run with no
+finishing. The 0.5 s is a guess: people read faster than a slow voice starts. Phonon losing its
+pacing on a slower computer, or people saying the text runs ahead of the voice, means raising it.
+The output owner's changes wake the pump with a `Tick`; every settle reads the session's frontier and the run's one deadline, and asks to be woken at it. A run with no
 `ReplySpeech` streams as before. The regular Windows and macOS NativeShell builds pace queued
 spoken replies when Talk back and playback are available; they do not need step-by-step drawing
 narration. While speech paces a reply, the live row starts with just its speaker's name instead
