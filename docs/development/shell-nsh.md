@@ -765,7 +765,8 @@ a dropdown row under General; it saves with the appearance and shows Saving… a
 notes. The name and help fields say Unsaved or Saved under their label at rest. Once an edit made
 there is saved, a check and the text's own color mark that Saved, in the same line, until the next
 edit or until General is left (`general::saved_line`). It follows the brain's yes to that edit
-(`FieldState::saves`), so a refused save never gets it, whatever text comes back. A voice model's row is one line, what it does, its
+(`FieldState::saves`), so a refused save never gets it, whatever text comes back. Shortcut says
+what it's waiting for or found under its buttons, so none of them moves when pressed. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
