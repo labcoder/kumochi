@@ -54,6 +54,10 @@ fn chat(said: &[(PageEventKind, &str)]) -> (Mounted, Asked) {
 }
 
 fn mounted(said: &[(PageEventKind, &str)], open: Option<Open>) -> Mounted {
+    Mounted::with_media(events(said), |_| None, open)
+}
+
+fn events(said: &[(PageEventKind, &str)]) -> Vec<PageEvent> {
     let events = (1..).zip(said).map(|(id, (kind, text))| PageEvent {
         id: EventId(id),
         created_ms: 0,
@@ -63,7 +67,7 @@ fn mounted(said: &[(PageEventKind, &str)], open: Option<Open>) -> Mounted {
         cut: false,
         written: *kind == PageEventKind::User,
     });
-    Mounted::with_media(events.collect(), |_| None, open)
+    events.collect()
 }
 
 /// The smallest file that starts as an MP4.
@@ -649,6 +653,10 @@ const WAYS: [Way; 4] = [
         assert_eq!(m.named(AccessibilityRole::Dialog, "one.mp4"), Some(over));
         let window = Size::new(Points(480.0), Points(600.0));
         assert_eq!(m.core.measure(behind).unwrap().frame.size, window);
+        assert!(
+            m.props[&behind].accessibility.hidden,
+            "Close is a screen reader's"
+        );
         let press = EventPayload::Press(nsh_core::PressEvent::default());
         assert!(m.core.component_event(behind, EventKind::Press, &press));
         m.settle();
@@ -715,6 +723,69 @@ fn nothing_shows_through_an_expanded_videos_card_in_either_look() {
         m.press("Close");
         assert_eq!(fill(&m), own, "{look:?}");
     }
+}
+
+/// Two fingers on two Expand buttons: both presses come before either shows. Mutations: let a picture
+/// open over a video; let a video open over a picture; keep the room a video had once it closes.
+#[test]
+fn of_two_things_expanded_at_once_the_first_opens_alone() {
+    let open = |m: &Mounted| {
+        ["one.mp4", "Diagram"].map(|name| m.named(AccessibilityRole::Dialog, name).is_some())
+    };
+    for first in [0, 1] {
+        let (opener, asked) = opener();
+        let drawing = "```svg\n<svg viewBox=\"0 0 40 20\"><rect/></svg>\n```";
+        let said = [
+            (PageEventKind::User, ONE),
+            (PageEventKind::AssistantText, drawing),
+        ];
+        let mut m = Mounted::with_media(events(&said), Some, Some(opener));
+        m.core.set_viewport(Size::new(Points(480.0), Points(600.0)));
+        m.draw_next();
+        play(&mut m, &asked);
+        loaded(&mut m);
+
+        let expand = m.buttons("Expand");
+        assert_eq!(expand.len(), 2);
+        m.focused.clear();
+        for button in [expand[first], expand[1 - first]] {
+            let press = EventPayload::Press(nsh_core::PressEvent::default());
+            assert!(m.core.component_event(button, EventKind::Press, &press));
+        }
+        m.settle();
+        assert_eq!(open(&m), [first == 0, first == 1]);
+        assert!(covered(&mut m) && m.shell.chat.expanded().is_some());
+
+        m.focused.clear();
+        m.press("Close");
+        assert_eq!(open(&m), [false, false]);
+        assert_eq!(m.focused, [m.buttons("Expand")[first]]);
+        assert!(!covered(&mut m) && m.shell.chat.expanded().is_none());
+
+        for next in [1 - first, first] {
+            let press = EventPayload::Press(nsh_core::PressEvent::default());
+            let button = m.buttons("Expand")[next];
+            assert!(m.core.component_event(button, EventKind::Press, &press));
+            m.settle();
+            assert_eq!(open(&m), [next == 0, next == 1], "it can expand again");
+            m.press("Close");
+        }
+    }
+}
+
+/// As a spoken message is. Mutation: let the focus go with the card.
+#[test]
+fn a_message_sent_under_an_expanded_video_stops_it_and_leaves_the_message_box_the_focus() {
+    let (mut m, _asked) = between();
+    m.press("Expand");
+    m.focused.clear();
+    m.tell(|conversation, _| {
+        conversation.chat.with(|chat| chat.fixture_sent(MAIN));
+        conversation.changed();
+    });
+    assert!(m.videos.is_empty() && !covered(&mut m));
+    let message_box = m.named(AccessibilityRole::Group, "Message box");
+    assert_eq!(m.focused, [message_box.unwrap()]);
 }
 
 /// Mutations: leave the focus where the move drops it; leave the rest of the host within reach;
@@ -847,6 +918,7 @@ fn an_expanded_video_closes_whole_once_the_history_drops_its_message() {
         play(&mut m, &asked);
         loaded(&mut m);
         m.press("Expand");
+        let visit = m.shell.chat.expanded().expect("it is over the chat");
         let layers = m.layers.len();
         m.focused.clear();
         for from in starts {
@@ -871,6 +943,8 @@ fn an_expanded_video_closes_whole_once_the_history_drops_its_message() {
             m.tell(|conversation, _| conversation.changed());
             m.look();
         }
+        let free = move |conversation: Conversation| conversation.pictures.video_opens(visit);
+        assert!(m.ask(free), "{pages}: something else can expand");
         assert!(
             m.videos.is_empty() && m.button("Close").is_none(),
             "{pages}"

@@ -142,7 +142,7 @@ pub(in super::super) struct Mounted {
     asked: mpsc::Receiver<Asked>,
     tell: async_channel::Sender<Told>,
     pub(in super::super) sent: Sent,
-    props: HashMap<NodeId, Box<ViewProps>>,
+    pub(in super::super) props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
     pub(in super::super) parents: HashMap<NodeId, NodeId>,
     images: HashMap<NodeId, [u32; 2]>,
@@ -413,6 +413,11 @@ impl Mounted {
             .expect("a drawing on screen is asked for")
     }
 
+    pub(in super::super) fn draw_next(&mut self) {
+        let asked = self.next();
+        self.answer(asked, picture([440, 100], None));
+    }
+
     fn asks_nothing(&mut self) {
         self.look();
         let asked = self.asked.recv_timeout(Duration::from_millis(100));
@@ -615,7 +620,7 @@ impl Mounted {
     }
 
     /// The buttons reading `label`, highest first.
-    fn buttons(&self, label: &str) -> Vec<NodeId> {
+    pub(in super::super) fn buttons(&self, label: &str) -> Vec<NodeId> {
         let reading = self.text.iter().filter(|(_, text)| *text == label);
         let top = |id: &NodeId| self.core.measure(*id).map_or(f32::MAX, |at| at.page.y.0);
         let mut words: Vec<_> = reading.map(|(&id, _)| id).collect();
@@ -1236,20 +1241,25 @@ fn over(m: &Mounted) -> Option<NodeId> {
     m.named(AccessibilityRole::Dialog, "Diagram")
 }
 
-/// Mutations: keep it as its host hides; close it on no press beside it; leave the pump told.
+/// Mutations: keep it as its host hides; close it on no press beside it; leave the pump told; leave
+/// the chat within reach; let the focus go with it.
 #[test]
 fn an_expanded_picture_closes_every_way_and_leaves_the_chat_where_it_was() {
     type Close = fn(&mut Mounted);
     let closes: [(&str, Close); 5] = [
         ("Close", |m| m.press("Close")),
-        ("Esc", |m| {
-            let over = over(m).expect("it is open");
-            let none = EventPayload::None;
-            assert!(m.core.component_event(over, EventKind::RequestClose, &none));
-            m.settle();
-        }),
+        ("Esc", Mounted::escape),
         ("a press beside it", |m| {
-            m.press_at(point(Points(4.0), Points(150.0)));
+            let over = over(m).expect("it is open");
+            let mut behind = m.props.iter().filter_map(|(id, props)| {
+                (m.parents.get(id) == Some(&over) && props.accessibility.hidden).then_some(*id)
+            });
+            let behind = behind.next().expect("what is around it");
+            let all = Size::new(Points(480.0), Points(300.0));
+            assert_eq!(m.core.measure(behind).unwrap().frame.size, all);
+            let press = EventPayload::Press(PressEvent::default());
+            assert!(m.core.component_event(behind, EventKind::Press, &press));
+            m.settle();
         }),
         ("the pump's Esc", |m| {
             m.shell.chat.close_expanded();
@@ -1263,15 +1273,22 @@ fn an_expanded_picture_closes_every_way_and_leaves_the_chat_where_it_was() {
     for (way, close) in closes {
         let (mut m, _) = drawn_low("Expand");
         let before = m.offsets.clone();
+        m.focused.clear();
         m.press("Expand");
+        assert_eq!(m.focused, [m.button("Close").expect("its button")], "{way}");
         let asked = m.next();
         m.answer(asked, picture([880, 200], None));
         assert!(
             over(&m).is_some() && m.shell.chat.expanded().is_some(),
             "{way}"
         );
+        assert!(m.ask(Conversation::covered), "{way}");
+        m.focused.clear();
         close(&mut m);
         assert!(over(&m).is_none(), "{way}");
+        assert!(!m.ask(Conversation::covered), "{way}");
+        let expand = (way != "the host hides").then(|| m.button("Expand").expect("its button"));
+        assert_eq!(m.focused, Vec::from_iter(expand), "{way}");
         assert_eq!(m.shell.chat.expanded(), None, "{way}");
         if way != "the host hides" {
             assert_eq!(m.offsets, before, "{way}");
@@ -1288,6 +1305,42 @@ fn a_click_on_the_picture_expands_it() {
     assert!(!m.props[&image].focus_stop(true), "Expand is Tab's");
     m.click(image);
     assert!(over(&m).is_some());
+    m.focused.clear();
+    m.press("Close");
+    let message_box = m.named(AccessibilityRole::Group, "Message box");
+    assert_eq!(m.focused, [message_box.unwrap()], "it had the focus before");
+}
+
+/// The system scrolls the chat to what takes the focus, and the chat can move on under the picture.
+/// Mutation: put the focus on a button out of sight.
+#[test]
+fn an_expanded_picture_leaves_the_chat_still_where_its_button_is_out_of_sight() {
+    for cut in [false, true] {
+        let (mut m, _) = drawn_low("Expand");
+        m.press("Expand");
+        let asked = m.next();
+        m.answer(asked, picture([880, 200], None));
+        let list = m.core.measure(m.list()).expect("it is laid out");
+        let button = m
+            .core
+            .measure(m.button("Expand").expect("its button"))
+            .unwrap();
+        let below = button.page.y.0 + button.frame.size.height.0 - list.page.y.0;
+        // With its last point above the list's top edge, or half of it.
+        let past = if cut {
+            button.frame.size.height.0 / 2.0
+        } else {
+            0.0
+        };
+        let to = m.offsets[&m.list()] + below - past;
+        m.scroll_to(to);
+        let before = m.offsets.clone();
+        m.focused.clear();
+        m.press("Close");
+        let message_box = m.named(AccessibilityRole::Group, "Message box");
+        assert_eq!(m.focused, [message_box.unwrap()], "cut {cut}");
+        assert_eq!(m.offsets, before, "cut {cut}");
+    }
 }
 
 /// Draws whatever is asked for at each of `stops`, and returns the sources in order.

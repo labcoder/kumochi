@@ -14,9 +14,10 @@ use kumochi_shell_core::threads::chat::{
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString, Signal,
-    Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list,
-    provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer, view, when,
+    ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
+    Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
+    list, provide_context, px, request_animation_frame, scroll, signal, spawn, stored, timer,
+    untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
@@ -243,12 +244,12 @@ impl Conversation {
 
     #[cfg(test)]
     pub(crate) fn fixture_covered(self) {
-        self.clips.get().expect("videos are on").cover();
+        self.pictures.cover();
     }
 
-    /// Whether an expanded video covers the host the conversation shows in.
+    /// Whether an expanded picture or video covers the host the conversation shows in.
     pub(crate) fn covered(self) -> bool {
-        self.clips.get().is_some_and(clip::Clips::covered)
+        self.pictures.covered()
     }
 
     /// Whether a card says why Kumo can't answer now.
@@ -716,6 +717,35 @@ pub(crate) struct Moves {
 impl List {
     fn accepts(self, visit: Option<u64>) -> bool {
         visit.is_some() && self.active.get_untracked() && self.visit.get_untracked() == visit
+    }
+
+    /// Puts the focus on `opener` as what it opened over the chat in the visit `during` closes, or in
+    /// the message box where the whole of it isn't in view: the system scrolls the chat to what takes
+    /// the focus, and the chat is to stay where it is. `before` runs just before that.
+    fn hand_back(self, opener: Option<ElementRef>, during: u64, before: impl FnOnce() + 'static) {
+        let (button, list) = (
+            opener.map(|opener| opener.measure()),
+            self.element.measure(),
+        );
+        // The list can take the opener's row away meanwhile, and what the row owns with it.
+        Owner::detached().run(|| {
+            drop(spawn(async move {
+                let button = match button {
+                    Some(button) => button.await,
+                    None => None,
+                };
+                let list = list.await;
+                before();
+                if untracked(|| self.visit.try_get()) != Some(Some(during)) {
+                    return;
+                }
+                let shows = button.zip(list).is_some_and(|(button, list)| {
+                    let (top, bottom) = (list.page.y, list.page.y + list.frame.size.height);
+                    button.page.y >= top && button.page.y + button.frame.size.height <= bottom
+                });
+                opener.filter(|_| shows).unwrap_or(self.field).focus();
+            }));
+        });
     }
 
     /// Whether the list acts on the keys and the wheel in `visit`: not while a picture or a video is
