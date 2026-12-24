@@ -558,8 +558,8 @@ impl Store {
         Ok(ended.map(|id| ThreadId(row_id(id))))
     }
 
-    /// Moves `run`, in Kumo's chat and still going, to the local server `tag` names, as if its turn
-    /// had been stored for it: no cloud request reads it from here on. The chat says so after the
+    /// Moves `run`, in live `thread` and still going, to the local server `tag` names, as if its
+    /// turn had been stored for it: no cloud request reads it from here on. The chat says so after the
     /// turn, and a `turns_left_out` line before the turn goes when this server reads the turns that
     /// line is about. False, with nothing written, when the run can't be that server's.
     ///
@@ -589,7 +589,7 @@ impl Store {
             "UPDATE runs SET cloud = 0, sent_on = NULL, local_tag = ?3
              WHERE id = ?2 AND thread = ?1 AND state = 'active' AND local_tag IS NULL
              AND EXISTS(SELECT 1 FROM threads
-                        WHERE id = ?1 AND kind = 'main' AND state = 'live')",
+                        WHERE id = ?1 AND state = 'live')",
             params![thread, run, tag],
         )?;
         if marked == 0 {

@@ -1509,13 +1509,14 @@ pub(in crate::runtime) async fn serving_here(
     })
 }
 
-/// The kinds in Kumo's chat from `run` on, each `fell_back` with its reason.
+/// The kinds in `run`'s conversation from it on, each `fell_back` with its reason.
 pub(in crate::runtime) fn said_from(scratch: &Scratch, run: RunId) -> Vec<String> {
     let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
     let mut rows = conn
         .prepare(
             "SELECT kind || ifnull(' ' || json_extract(body, '$.why'), '') FROM events
-             WHERE thread = 1 AND id >= (SELECT min(id) FROM events WHERE run = ?1) ORDER BY id",
+             WHERE thread = (SELECT thread FROM runs WHERE id = ?1)
+             AND id >= (SELECT min(id) FROM events WHERE run = ?1) ORDER BY id",
         )
         .expect("prepared");
     rows.query_map([run.0.cast_signed()], |row| row.get(0))
@@ -1535,15 +1536,16 @@ enum Out {
 
 /// A message its cloud model refused, or that never left, is answered here. The cloud is sent it
 /// at most once and the local server exactly once, and what the cloud is sent once it's back holds
-/// neither the message nor its answer. A key found refused has no model to be back, so the next
-/// message comes here too, with no post. Mutations: leave the run as the cloud's; build it again on
-/// its cloud route.
+/// neither the message nor its answer, in Kumo's chat or a task. A key found refused has no model to
+/// be back, so the next message comes here too, with no post. Mutations: leave the run as the
+/// cloud's; build it again on its cloud route.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one session per way out")]
 async fn a_message_the_cloud_never_took_is_answered_here() {
     const HERE: &str = "from loopback.";
-    for (out, posts, here, context, chat) in [
+    for (thread, out, posts, here, context, chat) in [
         (
+            MAIN,
             Out::Refused(529),
             2,
             1,
@@ -1558,6 +1560,22 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             ][..],
         ),
         (
+            CLOUD_TASK,
+            Out::Refused(529),
+            2,
+            1,
+            4_096,
+            &[
+                "user",
+                "fell_back Outage",
+                "assistant_text",
+                "turns_left_out",
+                "user",
+                "assistant_text",
+            ],
+        ),
+        (
+            MAIN,
             Out::Unreachable,
             1,
             1,
@@ -1572,6 +1590,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             ],
         ),
         (
+            MAIN,
             Out::Refused(401),
             1,
             2,
@@ -1587,7 +1606,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
         ),
     ] {
         let name = chat[1].replace(' ', "-");
-        let scratch = Scratch::new(&format!("local-words-{name}"));
+        let scratch = Scratch::new(&format!("local-words-{name}-{}", thread.0));
         drop(before_sending_on(&scratch));
         let store = seed_key(&scratch);
         let peer = Scripted(Arc::new(Mutex::new(Script {
@@ -1608,7 +1627,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             let message = DataToBrain::TextSubmit {
                 turn: 1,
                 screen: ScreenChoice::None,
-                thread: Some(MAIN),
+                thread: Some(thread),
                 text: KEPT.into(),
             };
             submit(&mut shell, message).await;
@@ -1637,7 +1656,7 @@ async fn a_message_the_cloud_never_took_is_answered_here() {
             assert_eq!(reached(&mut shell, RunId(3), Phase::Done).await, None);
             let answer = answers("Again.");
             peer.0.lock().expect("peer").responses.push_back(answer);
-            submit(&mut shell, now(2, MAIN)).await;
+            submit(&mut shell, now(2, thread)).await;
             assert_eq!(reached(&mut shell, RunId(4), Phase::Done).await, None);
             drop(shell);
         };
