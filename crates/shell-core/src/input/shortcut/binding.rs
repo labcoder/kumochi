@@ -214,10 +214,12 @@ impl Binding {
         self.checked && self.route() == (Route { serial, target })
     }
 
-    /// Whether the live route `serial` is the current one and its listener checked it.
+    /// Whether the live route `serial` is the current one, its listener checked it, and the pair's
+    /// own settings named its chord, so it may start something. A lost pair's chord never may.
     #[must_use]
     pub fn live(&self, serial: u64) -> bool {
-        self.checked && serial == self.serial && self.route().target.live()
+        let named = self.committed.is_some();
+        named && self.checked && serial == self.serial && self.route().target.live()
     }
 
     pub fn act(&mut self, owner: u64, action: Action) {

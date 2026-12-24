@@ -121,8 +121,10 @@ Losing the brain ends an edit but keeps the last confirmed chord live (`Binding:
 the keys still hear it. The pump starts nothing without an open session, and once the link has
 failed a double tap shows the failure's line. A hold with no connection has no gesture, microphone
 or Esc: `Delivery::unheard` marks it and the pump hears only `KeyEffect::HoldUnheard`, which shows
-the same line. The next pair's own settings then name the chord on a new route. A quit or an erase
-closes the binding, and nothing is heard. A shell that hasn't read settings since it started, or
+the same line. The kept chord is never `Binding::live`, so a press on it opens nothing on the next
+pair, whose own settings name the chord on a new route. An erase closes the binding, and so does a
+quit once the link has accepted it (`quitting_or_restarting`): nothing is heard, and a press already
+queued shows nothing. A shell that hasn't read settings since it started, or
 whose saved chord is unverified, doesn't know which chord to hear, so its keys stay off.
 
 `Binding` retires the listener route before an edit, practice or change. A check on the current

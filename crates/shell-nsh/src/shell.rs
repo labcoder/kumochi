@@ -2127,9 +2127,7 @@ impl Shell {
                 self.keys.current = None;
             }
             KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escaped(effect, now),
-            KeyEffect::HoldUnheard if self.link_stopped() => {
-                self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
-            }
+            KeyEffect::HoldUnheard if self.link_stopped() => self.show_stopped(now),
             KeyEffect::Ended(_)
             | KeyEffect::CheckedOpen(_)
             | KeyEffect::CheckedHold(..)
@@ -2213,7 +2211,7 @@ impl Shell {
     }
 
     fn publish_shortcut(&mut self) {
-        if self.inert() || self.quit {
+        if self.inert() || self.quitting_or_restarting() {
             self.prefs.shortcut.close();
         } else if !self.keys.heard() && self.prefs.shortcut.route().target.live() {
             let serial = self.prefs.shortcut.route().serial;

@@ -282,8 +282,8 @@ fn a_chord_that_cannot_be_heard_is_not_named() {
 }
 
 /// A lost pair keeps the chord it last confirmed, on a new route its listener must check, until a
-/// new pair's own view or a close; an edit under way ends, and nothing can start one. Mutations:
-/// go off with the pair; hear the default; hear an unsaved chord; stay live past a close.
+/// new pair's own view or a close; an edit under way ends, and nothing can start one. The kept
+/// route may start nothing itself. Mutations: call it live; go off with the pair; hear the default; hear an unsaved chord; stay live past a close.
 #[test]
 fn a_lost_pair_keeps_its_confirmed_chord_live_until_a_new_view_or_a_close() {
     let live = |view| match view {
@@ -301,9 +301,10 @@ fn a_lost_pair_keeps_its_confirmed_chord_live_until_a_new_view_or_a_close() {
             binding.disconnected();
             let lost = binding.route();
             assert_eq!(lost.target, live(view), "{view:?} {edit:?}");
-            assert!(lost.serial > before && !binding.live(lost.serial));
+            assert!(lost.serial > before);
             assert_eq!(binding.checked(lost.serial, Listener::Ready), None);
-            assert!(binding.live(lost.serial));
+            assert!(binding.current(lost.serial, lost.target));
+            assert!(!binding.live(lost.serial), "heard, but starts nothing");
             assert_eq!(binding.stored(), None, "no saved view to edit");
             binding.act(EDITOR, Action::Capture);
             binding.disconnected();
