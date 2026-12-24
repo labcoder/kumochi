@@ -280,3 +280,74 @@ fn a_chord_that_cannot_be_heard_is_not_named() {
     assert_eq!(binding.route().target, Target::Off);
     assert_eq!(binding.named(), None);
 }
+
+/// A lost pair keeps the chord it last confirmed, on a new route its listener must check, until a
+/// new pair's own view or a close; an edit under way ends, and nothing can start one. Mutations:
+/// go off with the pair; hear the default; hear an unsaved chord; stay live past a close.
+#[test]
+fn a_lost_pair_keeps_its_confirmed_chord_live_until_a_new_view_or_a_close() {
+    let live = |view| match view {
+        ShortcutView::Custom(chord) => Target::Custom(chord),
+        _ => Target::Default,
+    };
+    for view in [ShortcutView::Default, ShortcutView::Custom(chord())] {
+        for edit in [None, Some(Action::Try), Some(Action::Capture)] {
+            let mut binding = Binding::default();
+            binding.authoritative(PAIR, view);
+            if let Some(action) = edit {
+                binding.act(EDITOR, action);
+            }
+            let before = binding.route().serial;
+            binding.disconnected();
+            let lost = binding.route();
+            assert_eq!(lost.target, live(view), "{view:?} {edit:?}");
+            assert!(lost.serial > before && !binding.live(lost.serial));
+            assert_eq!(binding.checked(lost.serial, Listener::Ready), None);
+            assert!(binding.live(lost.serial));
+            assert_eq!(binding.stored(), None, "no saved view to edit");
+            binding.act(EDITOR, Action::Capture);
+            binding.disconnected();
+            assert_eq!(binding.route(), lost, "a second loss changes nothing");
+
+            let changed = ShortcutChord::new(1, Some(7)).unwrap();
+            binding.authoritative(PAIR + 1, ShortcutView::Custom(changed));
+            let next = binding.route();
+            assert_eq!(next.target, Target::Custom(changed));
+            assert!(next.serial > lost.serial);
+            binding.disconnected();
+            binding.close();
+            assert_eq!(binding.route().target, Target::Off);
+        }
+    }
+
+    let mut writing = captured();
+    writing.act(EDITOR, Action::Save);
+    let check = writing.route().serial;
+    assert!(writing.checked(check, Listener::Ready).is_some());
+    writing.disconnected();
+    assert_eq!(
+        writing.route().target,
+        Target::Default,
+        "the last confirmed"
+    );
+}
+
+/// A loss makes nothing live that wasn't: no pair yet, a profile that can't be read, or a save that
+/// was never sent. Mutation: hear the chord a hint would name.
+#[test]
+fn a_lost_pair_arms_no_chord_that_was_not_confirmed() {
+    let mut binding = Binding::default();
+    binding.disconnected();
+    assert_eq!(binding.route().target, Target::Off);
+    binding.authoritative(PAIR, ShortcutView::Unverified);
+    binding.disconnected();
+    assert_eq!(binding.route().target, Target::Off);
+
+    let mut binding = captured();
+    binding.act(EDITOR, Action::Save);
+    let check = binding.route().serial;
+    let write = binding.checked(check, Listener::Ready).expect("a write");
+    binding.not_sent(write);
+    binding.disconnected();
+    assert_eq!(binding.route().target, Target::Off);
+}
