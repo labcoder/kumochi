@@ -247,16 +247,13 @@ impl Loop {
 }
 
 impl super::Run {
-    /// Whether one of the round's calls failed or its drawing was stopped.
-    fn refused_a_call(&self) -> bool {
-        self.tools.open.iter().any(|open| {
-            let draws = open.name == ToolName::Draw;
-            matches!(open.output, Some(ToolOutput::Error(_)))
-                || (draws
-                    && self
-                        .ledger
-                        .stopped(&self.model_caller(open.call.clone()).key()))
-        })
+    /// Whether a call failed or its drawing was stopped.
+    fn refused(&self, open: &Open) -> bool {
+        matches!(open.output, Some(ToolOutput::Error(_)))
+            || (open.name == ToolName::Draw
+                && self
+                    .ledger
+                    .stopped(&self.model_caller(open.call.clone()).key()))
     }
 
     /// The admitted build's model call: on the key route its identity carries the logical round,
@@ -403,9 +400,13 @@ impl Coordinator {
             .iter()
             .any(|open| open.name == ToolName::Draw && !open.clean_draw(&current.draw_calls));
         current.draw_failed |= failed;
-        let after_error = current.refused_a_call();
+        let calls = &current.tools.open;
+        let after_error = calls.iter().any(|open| current.refused(open));
         // A call that had nothing new to draw isn't clean, but nothing refused it.
-        current.refused_draws += u32::from(after_error && compact_build.is_some());
+        let refused_draw = calls
+            .iter()
+            .any(|open| open.name == ToolName::Draw && current.refused(open));
+        current.refused_draws += u32::from(refused_draw && compact_build.is_some());
         current.finishing = !calling;
         let mut items = std::mem::take(&mut current.tools.items);
         items.sort_by_key(|(index, _)| *index);

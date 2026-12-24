@@ -5873,38 +5873,45 @@ fn a_second_compact_call_of_the_round_draws_after_the_first() {
 
 #[test]
 fn only_a_refused_compact_call_counts_towards_losing_the_tool() {
+    use crate::engines::ToolName;
     use kumochi_protocol::message::ConnectionKind;
 
-    for (name, second, counted) in [
+    for (name, tool, second, counted) in [
+        ("not-a-drawing", ToolName::Unknown, "{}", 3),
         (
             "already-drawn",
+            ToolName::Draw,
             r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
             3,
         ),
         (
             "refused",
+            ToolName::Draw,
             r#"{"alt":"Park","links":[{"from":"Zoo","to":"Gate","stage":3},{"from":"Gate","to":"Path"}]}"#,
             4,
         ),
     ] {
         let scratch = Scratch::new(name);
         let mut store = store(&scratch);
-        let tool = crate::context::window::Window::of(None)
+        let offer = crate::context::window::Window::of(None)
             .limits()
             .draw
             .expect("compact offer");
-        let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+        let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(offer));
         core.current(R).expect("the run").refused_draws = 3;
-        for (call, args) in [
-            (
-                "first",
-                r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
-            ),
-            ("second", second),
-        ] {
-            start(&mut core, call);
-            ready(&mut core, call, args);
-        }
+        whole_call(
+            &mut core,
+            "first",
+            r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+        );
+        send(
+            &mut core,
+            TurnEvent::ToolCallStarted {
+                call: id("second"),
+                name: tool,
+            },
+        );
+        ready(&mut core, "second", second);
         let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
         let mut effects = drain(&mut core, &mut store, finished);
         let scene = saved_scene_ids(&store)[0];
