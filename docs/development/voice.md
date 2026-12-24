@@ -1160,9 +1160,10 @@ microphone or create a turn. Hold admission still waits for a ready model before
 the production capture and transcription flow can start. It also needs a ready connection:
 when no account is ready (signed out, still being checked or not enabled), the brain refuses the
 hold as `Failed(NoConnection)` before any microphone opens, and the shell points to Settings →
-Accounts. A hold for the model on this computer is refused the same way while its server isn't ready,
-and then the brain checks that server unless a check is already out, so a hold after the server has
-started goes on ([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold cancelled or
+Accounts. A hold for the model on this computer is refused before then too while its server isn't
+ready, as `ChoiceChanged` when another account is ready. If that server is still the saved one, the
+brain then checks it unless a check is already out, so a hold after the server has started goes on
+([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold cancelled or
 aimed at a thread being deleted during preparation stays `ChoiceChanged`.
 
 Both owners, speech input's and spoken replies', take `load(models, ask)` and `unload(ask)`, where

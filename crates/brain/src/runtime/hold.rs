@@ -979,9 +979,11 @@ impl Brain {
             } else {
                 HoldFailure::ChoiceChanged
             };
-            let local = snapshot.kind() == ConnectionKind::LocalChat;
+            let choice = snapshot.defaults.choice.as_ref();
+            let saved = snapshot.kind() == ConnectionKind::LocalChat
+                && choice.map(|choice| &choice.model) == self.local.slug.as_ref();
             self.hold_end(HoldStatus::Failed(failure), link)?;
-            return if local {
+            return if saved {
                 self.look_for_server(link)
             } else {
                 Ok(())

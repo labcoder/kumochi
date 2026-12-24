@@ -450,26 +450,35 @@ async fn hold(
 
 /// A hold for the model on this computer is refused at once while its server is down, and looks for
 /// the server unless a check is still out, so the next hold after the server starts goes on. One for a
-/// cloud model asks this server nothing. Mutations: look for no server; look for it for any hold; look
-/// again while a check is out; call it a changed choice when nothing is ready.
+/// cloud model, or for a local one that isn't the saved server's, asks this server nothing. Mutations:
+/// look for no server; look for it for any hold, or any local one; look again while a check is out;
+/// call it a changed choice when nothing is ready.
 #[tokio::test]
 async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
     use crate::runtime::tests::holds;
     use kumochi_protocol::message::HoldFailure::{ChoiceChanged, NoConnection};
 
     let local = ConnectionKind::LocalChat;
-    for (name, kind, others, failure) in [
-        ("alone", local, false, NoConnection),
-        ("beside-cloud", local, true, ChoiceChanged),
-        ("cloud", ConnectionKind::ChatGpt, false, NoConnection),
+    for (name, kind, model, others, failure) in [
+        ("alone", local, "local-model", false, NoConnection),
+        ("beside-cloud", local, "local-model", true, ChoiceChanged),
+        ("replaced", local, "older-model", false, NoConnection),
+        (
+            "cloud",
+            ConnectionKind::ChatGpt,
+            "cloud",
+            false,
+            NoConnection,
+        ),
     ] {
+        let saved = model == "local-model";
         let scratch = Scratch::new(&format!("local-hold-{name}"));
         let (held, endpoint) = crate::connections::local::tests::unheard();
         with_saved(&scratch, endpoint).close().await;
         let (model, saved_as) = if kind == local {
-            (named(endpoint, &id("local-model")).slug, "local_chat")
+            (named(endpoint, &id(model)).slug, "local_chat")
         } else {
-            (ModelSlug::new("cloud").expect("slug"), "chatgpt")
+            (ModelSlug::new(model).expect("slug"), "chatgpt")
         };
         let store = crate::store::Store::open(&scratch.db()).expect("store");
         store
@@ -500,7 +509,7 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
         link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
         let refused = [HoldStatus::Failed(failure)];
         let checks = brain.local.checks();
-        let looked = checks + u64::from(kind == local);
+        let looked = checks + u64::from(saved);
 
         let listener = held.listen(16).expect("started");
         for gesture in [1, 2] {
@@ -508,7 +517,7 @@ async fn a_hold_refused_for_a_server_that_is_down_looks_for_it() {
             assert_eq!(heard, refused, "{name}");
             assert_eq!(brain.local.checks(), looked, "{name}");
         }
-        if kind == local {
+        if saved {
             serve(listener, 1);
             checked(&mut brain, &mut link).await;
             let heard = hold(&mut brain, 3, &mut link, &mut frames).await;
