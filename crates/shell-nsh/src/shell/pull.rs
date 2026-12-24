@@ -14,10 +14,13 @@ use super::DockGeometry;
 use super::perch::Offer;
 use super::pointer::PullInput;
 use super::seat::Perched;
-use crate::ui::kumo::{bar_body, pull_body};
+use crate::ui::kumo::{TRAIL_FADE, bar_body, pull_body};
 
 /// Whether Kumo can be pulled. Off, he takes no press on any perch and the pump admits none.
 pub(crate) const PULL_ENABLED: bool = false;
+
+/// How far, in points, he may still swing about the peek as its trail comes back.
+const LANDED: f64 = 2.0;
 
 /// The perch a press took Kumo from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +50,8 @@ pub(crate) struct Off {
     pub(crate) seat: Option<Perched>,
     /// The window he would be dropped on.
     pub(crate) offer: Option<Offer>,
+    /// How much of the trail he left on the peek may show there.
+    pub(crate) trail: f32,
 }
 
 /// The offer carries screen text: only whether there is one shows.
@@ -61,7 +66,11 @@ struct Live {
     /// The press that holds him, until its one ending.
     held: Option<u64>,
     origin: Origin,
+    /// Him on the perch he was taken from.
+    from: Body,
     lift: Lift,
+    /// As [`Off::trail`]: gone once he has been far enough from the peek, and back as he lands.
+    trail: f32,
 }
 
 struct State {
@@ -157,7 +166,12 @@ impl KumoPull {
         let Some(home) = self.rest(origin) else {
             return false;
         };
-        let shown = self.0.live.get().map_or(home, |live| live.lift.body(now));
+        let trail = if origin == Origin::Dock { 1.0 } else { 0.0 };
+        let (shown, trail) = self
+            .0
+            .live
+            .get()
+            .map_or((home, trail), |live| (live.lift.body(now), live.trail));
         if let Some(dock) = self.0.dock.get() {
             self.0.scale.set(dock.scale);
         }
@@ -165,7 +179,9 @@ impl KumoPull {
         self.show(Some(Live {
             held: Some(stamp),
             origin,
+            from: home,
             lift: Lift::grab(shown, at, origin.held_width(home.width), now),
+            trail,
         }));
         true
     }
@@ -241,7 +257,9 @@ impl KumoPull {
             Some(Live {
                 held: None,
                 origin: Origin::Dock,
+                from: was.body,
                 lift: Lift::leave(shown, self.home(Origin::Dock)?, now),
+                trail: 0.0,
             })
         });
         self.show(leaving);
@@ -396,6 +414,7 @@ impl KumoPull {
         let mut frames = false;
         if let Some(pull) = &mut live {
             pull.lift.set_motion(motion);
+            pull.trail = self.trail(pull, now);
             let settled = pull.lift.settled(now);
             frames = moved || !settled;
             if settled && pull.held.is_none() {
@@ -414,8 +433,30 @@ impl KumoPull {
             body,
             seat,
             offer: self.0.offer.get(),
+            trail: live.map_or(0.0, |live| live.trail),
         });
         (off, frames)
+    }
+
+    /// How much of the peek's trail `pull` leaves showing at `now`. He swings past his place on the
+    /// way back, so being near it isn't being home.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a share of 1"
+    )]
+    fn trail(&self, pull: &Live, now: Instant) -> f32 {
+        let scale = f64::from(self.0.scale.get());
+        let (body, home) = (pull.lift.body(now), pull.lift.home().unwrap_or(pull.from));
+        let [across, down] = [0, 1].map(|i| body.floor[i] - home.floor[i]);
+        if across.hypot(down) >= f64::from(TRAIL_FADE) * scale {
+            0.0
+        } else if pull.held.is_none() && pull.origin == Origin::Dock {
+            let landed = 1.0 - pull.lift.swing(now) / (LANDED * scale);
+            pull.trail.max(landed as f32)
+        } else {
+            pull.trail
+        }
     }
 }
 
@@ -483,6 +524,50 @@ mod tests {
         pulls.step(PullInput::Lost, later);
         let rest = later + Duration::from_secs(1);
         assert!((width(&pulls, rest) - 32.0).abs() < 0.25, "on it again");
+    }
+
+    /// Mutations: forget that he was far when he is caught again; hide the trail of a small pull;
+    /// give it back as he settles on another app.
+    #[test]
+    fn the_peek_s_trail_stays_gone_from_a_long_pull_until_he_lands() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let trail = |pulls: &KumoPull, ms| Some(pulls.sample(at(ms), FULL).0?.trail);
+        let far = || {
+            let pulls = pulled(now);
+            pulls.step(PullInput::Move([720, 660]), now);
+            assert_eq!(trail(&pulls, 500), Some(0.0));
+            pulls
+        };
+
+        let pulls = far();
+        pulls.step(PullInput::Lost, at(500));
+        // He first passes his place after about 110 ms.
+        for ms in 500..900 {
+            assert_eq!(trail(&pulls, ms), Some(0.0), "{ms}");
+        }
+        assert!(pulls.grab(8, Origin::Dock, [720, 60], at(900)));
+        assert_eq!(trail(&pulls, 900), Some(0.0), "caught near the peek");
+        pulls.step(PullInput::Lost, at(900));
+        let back = (900..2000).map_while(|ms| trail(&pulls, ms)).last();
+        assert!(back.is_some_and(|trail| trail > 0.8), "{back:?}");
+        assert_eq!(trail(&pulls, 2000), None, "home");
+
+        let pulls = pulled(now);
+        pulls.step(PullInput::Move([720, 70]), now);
+        assert_eq!(trail(&pulls, 500), Some(1.0));
+        pulls.step(PullInput::Lost, at(500));
+        for ms in 500..700 {
+            assert_eq!(trail(&pulls, ms), Some(1.0), "{ms}");
+        }
+
+        let pulls = far();
+        pulls.step(PullInput::Landed(seat(4, 500.0)), at(500));
+        for ms in 500..2000 {
+            assert_eq!(trail(&pulls, ms), Some(0.0), "{ms}");
+        }
+        pulls.perched(None, at(2000));
+        assert_eq!(trail(&pulls, 2001), Some(0.0), "on his way from there");
     }
 
     /// Mutations: take him from a seat he has left; draw him on it in the hand; go back to where the

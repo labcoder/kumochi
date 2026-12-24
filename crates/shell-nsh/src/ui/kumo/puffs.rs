@@ -1,6 +1,6 @@
 //! The puffs behind a pulled Kumo, on a clear sheet of their own over the display he is on, just
-//! under his window and passing every click through. The peek's mount opens it with a pull and
-//! keeps it while he is held or a puff still shows. How it works: docs/development/kumo.md, "The
+//! under his window and passing every click through. The peek's mount opens it once his window shows
+//! him and keeps it while he is held or a puff still shows. How it works: docs/development/kumo.md, "The
 //! puff trail".
 
 use std::cell::{Cell, RefCell};
@@ -64,6 +64,9 @@ struct Behind {
     pulls: KumoPull,
     picture: Picture,
     under: Memo<bool>,
+    /// His own window has shown him for a frame, so the sheet may open. Opening either is a long
+    /// frame's work, and the two together were a dropped one.
+    clear: Signal<bool>,
     shown: Shown,
     trail: Trail,
     /// The cloud he was last shown as, in the sheet's points, which covers a puff.
@@ -102,15 +105,16 @@ impl Behind {
             }
             if let Some(bounds) = self.follow(body)
                 && held
-                && !self.refused
+                && self.window.is_some()
             {
                 self.trail.accept(now, self.body.centre, bounds);
             }
         }
-        if held {
-            self.open();
-        } else {
+        let clear = self.clear.get();
+        if !held {
             self.trail.end();
+        } else if clear {
+            self.open();
         }
         let look = if dark() { Look::Dusk } else { Look::Day };
         // Sampled with no sheet too, which is what ages them out.
@@ -230,10 +234,22 @@ pub(super) fn behind(
         puffs: signal(Puffs::default()),
         words: signal(picture.words.get_untracked()),
     };
+    let clear = signal(false);
+    effect(move || {
+        if under.get() {
+            spawn(async move {
+                next_frame().await;
+                clear.set(true);
+            });
+        } else {
+            clear.set(false);
+        }
+    });
     let behind = Rc::new(RefCell::new(Behind {
         pulls,
         picture,
         under,
+        clear,
         shown,
         trail: Trail::default(),
         body: Cloud {

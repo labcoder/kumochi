@@ -201,7 +201,9 @@ NativeShell's pull is built but off: `PULL_ENABLED` in `crates/shell-nsh/src/she
   screen, has drawn a frame, and has made a move to where he is that the system took. Then, in one
   commit, the peek leaves his body out and this window shows it. The trail there fades as he goes,
   and then the peek's empty picture rests where he does at home and changes with nothing he does, so
-  carrying him doesn't draw the dock again. He lands on the pixels the peek draws him at and goes back the same way: one commit gives him to the peek and empties the window,
+  carrying him doesn't draw the dock again. That trail is gone for good once he has been 24 points
+  away. He swings past his place on the way home, so it comes back only once he will stay within 2
+  points of it (`Off::trail`). He lands on the pixels the peek draws him at and goes back the same way: one commit gives him to the peek and empties the window,
   which closes two frames later. If it can't open, the peek draws him throughout, cut off at the
   dock's edge, and only the next pull asks again. The mount lasts while he is away, so his
   window outlives a peek that closes, and he then flies into the bar. The label for the window under
@@ -489,8 +491,9 @@ His own window moves with him, so it can't hold what he leaves behind. The puffs
 transparent window, the size of the display he is on, which passes every click through, never takes
 focus and sits directly under his (`Dock::place_puffs`).
 
-- **When it is there.** It opens with the pull and stays while he is held, since a window takes
-  longer to show than a puff lives. Once he is let go it closes with the last puff, and at once as
+- **When it is there.** It opens the frame after his own window first shows him, so opening two
+  windows isn't one frame's work, and the first puff is earned from then on. It stays while he is
+  held, since a window takes longer to show than a puff lives. Once he is let go it closes with the last puff, and at once as
   he lands on another app's window, since his own drops to that app's level, or as the dock's scale
   changes. While it is
   open no capture runs, because nothing leaves it out of one.

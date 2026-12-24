@@ -231,11 +231,15 @@ struct Held {
 }
 
 impl Held {
+    /// With his own window up and showing him, which the sheet waits for.
     fn new(motion: Motion, displays: &[(PhysicalRect, f32)]) -> Self {
-        Self::declaring(app_capabilities(), motion, displays)
+        let mut held = Self::declaring(app_capabilities(), motion, displays);
+        held.desktop.shown("kumo", 400.0);
+        held.desktop.run(3);
+        held
     }
 
-    /// The same, in an app that may open only what `declared` grants.
+    /// Before the system has shown his window, in an app that may open only what `declared` grants.
     fn declaring(declared: Capabilities, motion: Motion, displays: &[(PhysicalRect, f32)]) -> Self {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
@@ -280,6 +284,39 @@ impl Held {
     }
 }
 
+/// Opening either window is most of a frame's work. Mutations: open the sheet with his window; open
+/// it in the frame that first shows him there.
+#[test]
+fn the_sheet_opens_after_the_frame_that_shows_him_in_his_window() {
+    let mut held = Held::declaring(app_capabilities(), Motion::Full, &[DISPLAY]);
+    let at = held.carry(300);
+    let open = |held: &Held| ["kumo", "kumo-puffs"].map(|name| held.desktop.open(name));
+    assert_eq!(open(&held), [1, 0], "his window isn't up yet");
+    // Which layer draws his body, of the peek's and his own window's.
+    let shows_him = |held: &Held| {
+        let layers = held.desktop.layers.iter();
+        let mut his = layers.filter(|(_, words)| words[32] > -1e4);
+        his.next().map(|(id, _)| *id)
+    };
+    let peek = shows_him(&held);
+    held.desktop.shown("kumo", 400.0);
+    let mut handed = None;
+    let mut opened = None;
+    for frame in 0..10 {
+        if handed.is_none() && shows_him(&held) != peek {
+            handed = Some(frame);
+        }
+        if opened.is_none() && open(&held) == [1, 1] {
+            opened = Some(frame);
+        }
+        held.desktop.run(1);
+    }
+    assert_eq!(opened, handed.map(|frame| frame + 1), "after {handed:?}");
+    held.sheet_shown();
+    held.carry(at[0]);
+    assert_ne!(held.desktop.puffs(), []);
+}
+
 /// Mutations: leave the display's origin or scale out of a puff's place; size the sheet to his
 /// window; draw before the sheet is placed; keep it once held still with nothing to show.
 #[test]
@@ -321,8 +358,8 @@ fn a_place_with_no_puff_in_it_is_left_alone() {
     held.sheet_shown();
     held.desktop.wasted = 0;
     let (mut most, mut open, mut shut) = (0, 0.0_f32, f32::MAX);
-    for x in 0..100 {
-        held.step(PullInput::Move([300 + 8 * x, 400]), 4);
+    for x in 0..400 {
+        held.step(PullInput::Move([300 + 2 * x, 400]), 1);
         most = most.max(held.desktop.puffs().len());
         for words in held.desktop.layers.values() {
             (open, shut) = (open.max(words[7]), shut.min(words[7]));
@@ -405,9 +442,15 @@ fn a_sheet_that_cannot_go_under_his_window_shows_nothing() {
     held.sheet_shown();
     let at = held.carry(300);
     assert_ne!(held.desktop.puffs(), []);
+    // Taken again before the last puff has faded, he gets a new window.
+    held.step(PullInput::Aborted, 5);
+    held.tell
+        .try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [720, 60], at)))
+        .expect("pumped");
+    held.desktop.run(1);
     REFUSED.set(true);
     PLACED.take();
-    held.desktop.shown("kumo", 200.0);
+    held.desktop.shown("kumo", 400.0);
     held.desktop.run(2);
     assert_eq!(
         PLACED.take().len(),
