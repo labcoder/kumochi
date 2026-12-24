@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row kept in place without ending a scroll (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -5110,7 +5110,7 @@ impl<M: TextEngine> Core<M> {
                     };
                     command = Command::ScrollTo { x, y, animated };
                 }
-                Command::ScrollToIndex { .. } => continue,
+                Command::ScrollToIndex { .. } | Command::KeepIndex { .. } => continue,
                 _ => {}
             }
             // Platforms count the scrolls they applied; lists count theirs.
@@ -14743,6 +14743,11 @@ impl<M: TextEngine> Core<M> {
             }
             let list = self.nodes[key as usize].list.as_mut().expect("list");
             let (pin, animated) = match *command {
+                Command::KeepIndex { index, from_top } => {
+                    anchor += list.keep_index(index, from_top.0);
+                    retarget = None;
+                    continue;
+                }
                 Command::ScrollToIndex {
                     index,
                     animated,

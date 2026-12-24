@@ -1,4 +1,4 @@
-// Modified for Kumochi: following the end and measuring reclaimed cells (docs/development/shell-nsh.md).
+// Modified for Kumochi: following the end and measuring reclaimed cells; a row kept in place without ending a scroll (docs/development/shell-nsh.md).
 //! Virtualized list state: item sizes, offsets, the render window and cell
 //! recycling. Pure bookkeeping; the core feeds it measurements and scroll
 //! offsets and applies its decisions to the tree.
@@ -640,6 +640,9 @@ struct Pin {
     /// nearer: a report farther away is the user taking over (a wheel, a
     /// drag, the scroll bar).
     nearest: f32,
+    /// Set by [`ListState::keep_index`]: a reader's scroll the platform
+    /// reports before it applied the core's moves the target along.
+    carried: bool,
 }
 
 /// How a pinned list follows its target (`ListState::follow_pin`).
@@ -1496,6 +1499,23 @@ impl ListState {
             }
             self.offset = at;
             self.dirty = true;
+            if !settled
+                && let Some(
+                    pin @ Pin {
+                        target: PinTarget::Index { index, .. },
+                        carried: true,
+                        ..
+                    },
+                ) = self.pin
+            {
+                let size = self.row_size(self.row_of(index));
+                let target = PinTarget::Index {
+                    index,
+                    view_position: 0.0,
+                    view_offset: self.to_content(self.item_at(index), size) - at,
+                };
+                self.pin = Some(Pin { target, at, ..pin });
+            }
         }
         if let Some(pin) = &mut self.pin
             && settled
@@ -1534,7 +1554,28 @@ impl ListState {
             at: offset,
             animating: animated,
             nearest: f32::INFINITY,
+            carried: false,
         });
+    }
+
+    /// Puts item `index` `from_top` below the viewport's start as an
+    /// instant scroll to it does, and returns the anchoring scroll that
+    /// takes the platform there: what it is doing goes on
+    /// (`Command::KeepIndex`).
+    pub(super) fn keep_index(&mut self, index: u32, from_top: f32) -> f32 {
+        let target = PinTarget::Index {
+            index,
+            view_position: 0.0,
+            view_offset: from_top,
+        };
+        let offset = self.target_offset(target);
+        let delta = offset - self.offset;
+        self.pin(Some(target), offset, false);
+        if let Some(pin) = &mut self.pin {
+            pin.carried = true;
+        }
+        self.jump(offset);
+        delta
     }
 
     /// Whether the list's End key follows its end (`Core::key_scrolled`):
@@ -3210,6 +3251,30 @@ mod tests {
         l.jump(offset);
         for i in 0..5 {
             assert_eq!(measure(&mut l, i, 100.0), 0.0, "{i}");
+        }
+    }
+
+    /// A wheel moves the platform before it applies the scroll that keeps a
+    /// row in place: the reader keeps that movement as the rows are measured.
+    #[test]
+    fn a_scroll_reported_before_the_one_that_keeps_a_row_stays() {
+        let mut l = list(20, 50.0, 650.0);
+        for i in 0..20 {
+            measure(&mut l, i, 100.0);
+        }
+        l.splice(0, 0, 20);
+        l.take_splice_anchor();
+        let scroll = l.keep_index(20, 80.0);
+        assert_eq!(scroll, 920.0);
+        l.issue_scroll_by(scroll);
+        assert_eq!(in_viewport(&l, 20), 80.0);
+        l.reported(55.0, 0);
+        assert_eq!(in_viewport(&l, 20), 25.0);
+        assert_eq!(l.follow_pin(0.0), Follow::Stay);
+        for i in (0..20).rev() {
+            measure(&mut l, i, 100.0);
+            l.follow_pin(0.0);
+            assert_eq!(in_viewport(&l, 20), 25.0, "{i}");
         }
     }
 
