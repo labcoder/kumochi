@@ -175,6 +175,45 @@ fn a_new_pair_with_no_close_heard_brings_the_old_pairs_turn_home_and_the_next_pr
     );
 }
 
+/// Words a lost brain never answered for, back in a box left alone, say their delivery is unknown,
+/// whether that box was up or not, until they are edited. Mutation: give them back with no reason.
+#[test]
+fn untouched_words_back_from_a_lost_brain_say_their_delivery_is_unknown() {
+    for away in [false, true] {
+        let mut chat = chat_open();
+        let (field, _) = chat.mount(1);
+        let cleared = chat.sent(field, "hello");
+        if away {
+            let words = String::new();
+            let source = cleared;
+            assert!(chat.boxed(BoxInput::Leave { source, words }).is_empty());
+        }
+        let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        let told = chat.box_told();
+        let source = if away {
+            assert!(told.is_empty(), "no box to write to: {told:?}");
+            let (source, words) = chat.mount(2);
+            assert_eq!(words, "hello");
+            source
+        } else {
+            assert_eq!(written(&told), ["hello"]);
+            let [BoxTold::Write(write)] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            chat.apply(write)
+        };
+        let unknown = Some(Text::TurnDeliveryUnknown.into());
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (unknown, None), "away {away}: no Restore too");
+        let source = Source { edits: 1, ..source };
+        let words = "hello again".into();
+        assert!(chat.boxed(BoxInput::Leave { source, words }).is_empty());
+        assert_eq!(chat.mount(3).1, "hello again");
+        let says = chat.shell.box_says_for_tests();
+        assert_eq!(says, (None, None), "away {away}: edited");
+    }
+}
+
 /// The words `told` writes into a field.
 fn written(told: &[BoxTold]) -> Vec<&str> {
     (told.iter())
