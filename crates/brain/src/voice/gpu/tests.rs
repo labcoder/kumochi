@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     RunId, SegmentId,
-    SpokenLanguage::{self, English},
+    SpokenLanguage::{self, English, Spanish},
 };
+use kumochi_protocol::voice::VoicePart;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -44,7 +45,7 @@ struct Started;
 impl Worker for Started {
     const NAME: &'static str = "started";
 
-    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> io::Result<Self> {
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> Result<Self, SpawnFailure> {
         Ok(Self)
     }
 
@@ -57,6 +58,131 @@ impl Worker for Started {
 
     fn ended(&self) -> watch::Receiver<Option<Generation>> {
         watch::channel(None).1
+    }
+
+    fn ending(&self) -> Ending {
+        let rig = fixture::start::<GpuVoice>();
+        rig.actor.abort();
+        rig.handle.ending()
+    }
+}
+
+/// A worker that loads, whose supervisor ends when the test says so.
+#[cfg(windows)]
+struct Lingers;
+
+#[cfg(windows)]
+static LINGERING: Mutex<Option<Ending>> = Mutex::new(None);
+
+#[cfg(windows)]
+impl Worker for Lingers {
+    const NAME: &'static str = "lingers";
+
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> Result<Self, SpawnFailure> {
+        Ok(Self)
+    }
+
+    fn load(
+        &self,
+        _: PathBuf,
+    ) -> impl Future<Output = Result<(u32, Generation), LoadEvent>> + Send {
+        std::future::ready(Ok((24_000, Generation(0))))
+    }
+
+    fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        watch::channel(None).1
+    }
+
+    fn ending(&self) -> Ending {
+        let mut ending = LINGERING.lock().expect("unpoisoned");
+        ending.take().expect("one worker for each ending")
+    }
+}
+
+/// A worker whose start fails, having left a process that wasn't seen to exit if `UNSEEN`.
+#[cfg(windows)]
+struct Refuses<const UNSEEN: bool>;
+
+#[cfg(windows)]
+impl<const UNSEEN: bool> Worker for Refuses<UNSEEN> {
+    const NAME: &'static str = "refuses";
+
+    fn start(_: PathBuf, _: Arc<Job>, _: Arc<Job>) -> Result<Self, SpawnFailure> {
+        Err(if UNSEEN {
+            SpawnFailure::ExitUnconfirmed
+        } else {
+            SpawnFailure::Failed(std::io::Error::other("refused"))
+        })
+    }
+
+    fn load(
+        &self,
+        _: PathBuf,
+    ) -> impl Future<Output = Result<(u32, Generation), LoadEvent>> + Send {
+        std::future::ready(Err(LoadEvent::Discarded))
+    }
+
+    fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        unreachable!("it never starts")
+    }
+
+    fn ending(&self) -> Ending {
+        unreachable!("it never starts")
+    }
+}
+
+/// A removal asked for during the first load follows its report, so that report and the unload's
+/// must both say whether the failed start's process was seen to exit.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_start_that_left_a_process_is_never_reported_gone() {
+    async fn reported<const UNSEEN: bool>() -> [LoadEvent; 2] {
+        let (reports, mut heard) = Reports::new();
+        let jobs = Arc::new(Job::new().expect("a job"));
+        let owner = Owner::<Refuses<UNSEEN>>::start(PathBuf::new(), jobs, reports, None);
+        owner.load(PathBuf::new(), 7);
+        owner.unload(7);
+        let mut next = async || {
+            let report = timeout(WAIT, heard.recv()).await.expect("an answer");
+            report.expect("the owner runs").event
+        };
+        [next().await, next().await]
+    }
+    assert_eq!(
+        reported::<false>().await,
+        [LoadEvent::Failed, LoadEvent::Unloaded]
+    );
+    assert_eq!(
+        reported::<true>().await,
+        [LoadEvent::Unavailable, LoadEvent::Unavailable]
+    );
+}
+
+/// An empty job doesn't show that Windows has closed the worker's files. Reported gone too early, a
+/// removed voice can't be deleted.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_voice_is_gone_only_once_its_worker_was_seen_to_exit() {
+    for event in [LoadEvent::Unloaded, LoadEvent::Unavailable] {
+        let rig = fixture::start::<GpuVoice>();
+        if event == LoadEvent::Unavailable {
+            rig.handle.test_fatal();
+        }
+        *LINGERING.lock().expect("unpoisoned") = Some(rig.handle.ending());
+        let (reports, mut heard) = Reports::new();
+        let jobs = Arc::new(Job::new().expect("a job"));
+        let owner = Owner::<Lingers>::start(PathBuf::new(), jobs, reports, None);
+        owner.load(PathBuf::new(), 7);
+        let loaded = timeout(WAIT, heard.recv()).await.expect("an answer");
+        let event_of = |event| Some(LoadReport { ask: 7, event });
+        assert_eq!(loaded, event_of(LoadEvent::Loaded));
+
+        owner.unload(7);
+        let early = timeout(Duration::from_millis(200), heard.recv()).await;
+        assert!(early.is_err(), "reported before the exit: {early:?}");
+        rig.actor.abort();
+        let gone = timeout(WAIT, heard.recv()).await.expect("an answer");
+        assert_eq!(gone, event_of(event));
     }
 }
 
@@ -426,6 +552,41 @@ async fn a_reply_keeps_its_voice_when_gpu_readiness_changes() {
                 )
             );
         }
+    }
+    rig.actor.abort();
+}
+
+#[tokio::test]
+async fn removing_a_voice_concerns_only_the_reply_that_needs_it() {
+    let rig = fixture::start::<GpuVoice>();
+    let (commands, _) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    let mut pump = pump().await;
+    let parts = [
+        VoicePart::SpeechInput,
+        VoicePart::SpokenReplies,
+        VoicePart::SpokenRepliesGpu,
+        VoicePart::SpokenRepliesMultilingual,
+    ];
+    assert_eq!(parts.map(|part| pump.needing(part)), [None; 4]);
+    for (run, language, gpu, needs) in [
+        (RunId(1), English, false, [false, true, false, false]),
+        (RunId(2), English, true, [false, true, true, false]),
+        (RunId(3), Spanish, false, [false, false, false, true]),
+    ] {
+        let gpu = gpu.then(|| Arc::clone(&ready));
+        pump.speak(
+            run,
+            SegmentId(0),
+            24_000,
+            "Hello.".to_owned(),
+            language,
+            gpu,
+        );
+        assert_eq!(
+            parts.map(|part| pump.needing(part)),
+            needs.map(|needs| needs.then_some(run))
+        );
     }
     rig.actor.abort();
 }

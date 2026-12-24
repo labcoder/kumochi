@@ -670,6 +670,10 @@ pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 /// no setting, saved choice or job can reach one until a release turns it on.
 pub const LOCAL_CHAT: bool = false;
 
+/// Whether that server may be sent pictures. Off: no request to it carries one, and Settings doesn't
+/// ask the user to allow it.
+pub const LOCAL_PICTURES: bool = false;
+
 /// The oldest Ollama that can answer: the first that takes a name it runs only on this computer
 /// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.
 pub const OLDEST_OLLAMA: &str = "0.18.0";

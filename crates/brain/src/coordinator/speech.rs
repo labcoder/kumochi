@@ -168,6 +168,15 @@ impl Coordinator {
         }
     }
 
+    fn voice_removed(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
+        if self.has_preview(run) {
+            self.revoke_preview(run, effects);
+        } else {
+            revoke(self.current(run)?, Revoker::Brain, effects);
+        }
+        Ok(())
+    }
+
     pub(super) fn speech_input(
         &mut self,
         input: Input,
@@ -195,6 +204,7 @@ impl Coordinator {
                 }
                 return Ok(());
             }
+            Input::VoiceRemoved { run } => return self.voice_removed(run, effects),
             Input::SpokenReplies { language } => {
                 self.spoken = language;
                 return Ok(());

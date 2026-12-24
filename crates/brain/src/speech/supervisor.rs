@@ -12,7 +12,9 @@ use super::wire::{
     check_audio, check_speech, check_text,
 };
 use crate::platform::Job;
-use crate::supervise::{self, Completion, Dispatch, Exit, Generation, Handle, Kind, Retirement};
+use crate::supervise::{
+    self, Completion, Dispatch, Ending, Exit, Generation, Handle, Kind, Retirement, SpawnFailure,
+};
 
 /// The speech worker's kind for the shared supervisor.
 pub(crate) struct Speech;
@@ -73,7 +75,7 @@ impl SpeechSupervisor {
         exe: PathBuf,
         jobs: Arc<Job>,
         limit: Arc<Job>,
-    ) -> io::Result<SpeechHandle> {
+    ) -> Result<SpeechHandle, SpawnFailure> {
         Ok(SpeechHandle {
             inner: supervise::start_with_limit::<Speech>(exe, jobs, None, Some(limit))?,
             deadlines: DEADLINES,
@@ -298,6 +300,10 @@ impl SpeechHandle {
 
     pub(crate) fn ended(&self) -> watch::Receiver<Option<Generation>> {
         self.inner.ended()
+    }
+
+    pub(crate) fn ending(&self) -> Ending {
+        self.inner.ending()
     }
 
     pub(crate) fn exits(&self) -> broadcast::Receiver<Exit> {

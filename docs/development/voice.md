@@ -269,7 +269,10 @@ Supertonic 3. Its part is dormant: `SUPERTONIC_ENABLED` is off, so nothing can i
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
 speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
 same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
-job has ended.
+job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
+the files the process holds, so an empty job alone let a removal start too early and fail. An exit
+nobody saw, even one from a start that failed, leaves the part `Unavailable` until a restart. That
+answer always comes: ending the job waits at most 5 s, and the supervisor gets 10 s after that.
 
 - **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
   are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a
@@ -590,7 +593,11 @@ can't put the part back in `installed`; one behind a refused intent is written a
    view, and runs still speak. A refused intent is the op's refused answer and changes nothing:
    what came for the part meanwhile (a fetch's end, a load's report or the Activate's result) is
    held, then applied in order.
-2. Once it commits, the part shows `NotInstalled` and drains: its fetch is cancelled and every
+2. Once it commits, the answer or Play sample that needs the part stops speaking, and an answer's
+   text goes on. It's the one that speaks with that voice, or in a language spoken only while that
+   voice is installed. The brain sends `SpeechRevoked`, as for an output device that goes away,
+   because the shell may already hold seconds of audio that unloading the model can't take back.
+   Then the part shows `NotInstalled` and drains: its fetch is cancelled and every
    load it started is unloaded. That includes work an earlier cancel or refused Activate already
    let go of, because a cancel changes the token, not what's running. The drain ends once the
    part's fetch has ended and each of those loads has its report that the model is gone
