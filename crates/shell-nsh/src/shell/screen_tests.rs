@@ -4783,6 +4783,60 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
     }
 }
 
+/// An image attached, or a file window opened, after Esc on a pictured send and before its words come
+/// home keeps the one picture a message carries: the screen's check stays off and its line says so.
+/// Mutation: put the check back beside either.
+#[test]
+fn a_stopped_sends_check_never_comes_back_beside_an_image() {
+    use chat::attach::AttachInput;
+    use chat::boxed::BoxTold;
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
+    use kumochi_shell_core::attach::{Press, sealed_for_tests};
+    use kumochi_shell_core::custody::SlotKey;
+
+    for picking in [false, true] {
+        let now = Instant::now();
+        let mut typed = typed_ready(now);
+        typed.shell.offer_images_for_tests();
+        typed.send_pictured(WORDS, now);
+        let lease = typed.covered(now);
+        watch_started(&mut typed.shell, lease, now);
+        assert_eq!(typed.turns().len(), 1, "picking: {picking}: it went");
+        drop(typed.told_box(now));
+        assert!(!typed.shell.escape(Panel::Open, now));
+        if picking {
+            let (slot, over) = (SlotKey::Kumo, None);
+            let choose = AttachInput::Choose { slot, over };
+            typed.ask(chat::compose::Input::Attach(choose), now);
+            assert!(typed.shell.picking_image(), "a file window is open");
+        } else {
+            let to = ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: ModelSlug::new("gpt-a").expect("slug"),
+            };
+            let image = Some(Ok(sealed_for_tests()));
+            typed.shell.attach_for_tests(SlotKey::Kumo, &to, image);
+        }
+        typed.shell.apply(LinkEvent::TurnRefused {
+            generation: 1,
+            turn: 1,
+            thread: Some(ThreadId(1)),
+            reason: None,
+        });
+        let told = typed.told_box(now);
+        let [chat::compose::Told::Box(BoxTold::Write(refill))] = &told[..] else {
+            panic!("picking: {picking}: the words alone: {told:?}");
+        };
+        typed.apply(refill, now);
+        let shown = typed.screen(now).expect("the button shows");
+        assert_eq!(shown.included, None, "picking: {picking}: one picture");
+        assert_eq!(shown.gone, Some(Text::TypedScreenRemoved));
+        if !picking {
+            assert_ne!(typed.shell.attached_for_tests(SlotKey::Kumo), Press::Plain);
+        }
+    }
+}
+
 /// The words and check a stopped send gave back go as the next turn, under a lease that isn't `first`.
 fn goes_again(typed: &mut Typed, first: LeaseGeneration, state: &str, now: Instant) {
     restored(typed, now);

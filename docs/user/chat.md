@@ -124,7 +124,8 @@ not the red of a refused send, because being offline isn't a mistake.
 ### Attach an image
 
 On Windows, the picture button beside the model's name attaches one image to your next typed
-message. It's off until the chat has a model that can take images, and hovering over it says why.
+message. A message carries one picture, so the button is off while yours includes your screen. It's
+also off until the chat has a model that can take images. Hovering over it says why.
 Choose a PNG, JPEG, GIF or WebP of up to 25 MB, 16 megapixels and 8,192 pixels a side. An animated
 image sends one still: its first frame, or for a PNG the still it shows where animation isn't
 supported. Picking an image that's only in OneDrive downloads it to this computer first. Chat stays
@@ -144,7 +145,7 @@ With Claude Code, Kumochi hands over the image once and Claude Code runs its own
 It may also keep a copy for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)).
 
-**Kumo can see what you see** covers screenshots. You can attach an image with it off, and turning
+**Kumo can see what you see** is for holding to talk. You can attach an image with it off, and turning
 it off doesn't remove one you attached. It can still end a Claude Code reply that also carries
 details of a drawing on your screen; the chat then says that the image may already have reached the
 model.
@@ -198,9 +199,9 @@ If the model or account changes before you send, your screen comes off the messa
 Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
 It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If the
 screenshot can't be taken, a line says so, nothing is sent and your words are kept. If you press Esc
-before the message goes, nothing is sent, and your words and the tag stay. If you typed something else
-or moved to another chat before the words came back, the tag comes off and a line says so. If another
-task is working, stop it first; the tag stays then too.
+before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
+attached an image or moved to another chat before the words came back, the tag comes off and a line
+says so. If another task is working, stop it first; the tag stays then too.
 
-The button is off, and hovering over it says why, while the model can't take screenshots, Chat is
-open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.
+The button is off, and hovering over it says why, while an image is attached, the model can't take
+screenshots, Chat is open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.

@@ -3846,9 +3846,10 @@ goes; then custody clears the field it was pressed at, and a refusal brings its 
 one notice. Esc takes it back with nothing written, gives the lease and the permit back and leaves
 the words and the check in the box. Esc after the write, which the brain answers by refusing the turn,
 ends the same way: nothing is said, and the check comes back with the words once the field answers for
-them untouched (`Model::stopped_settle`). Words that wait behind Restore, or in a conversation the box
-has left, come back without it, and its line says so there. A ticked press that would stop a working
-task is refused before any cover, so its check stays too. The lease is
+them untouched (`Model::stopped_settle`). Words that wait behind Restore, in a conversation the box
+has left, or beside an image attached or being chosen since (`Compose::imaged`) come back without it,
+and its line says so there. A ticked press that would stop a working task is refused before any cover,
+so its check stays too. The lease is
 requested as `Admission::Typed`, whose watch starts with no held talk keys. That is safe: the
 Windows watch counts only key-downs in a foreign foreground, and `held` only suppresses repeats of
 talk keys, so an empty `held` can only end the watch sooner, and typing into the box never counts.

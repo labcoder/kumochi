@@ -357,6 +357,13 @@ impl Compose {
     pub(super) fn included(&self) -> Option<ScreenCheck> {
         (self.screen).or_else(|| self.covering.as_ref().map(ScreenSend::check))
     }
+
+    /// Whether `slot`'s message has an image, or a file window is choosing one: a message carries
+    /// one picture, so not the screen too.
+    pub(super) fn imaged(&self, slot: Option<SlotKey>) -> bool {
+        let shown = slot.is_some_and(|slot| self.attached.shown(slot).is_some());
+        self.attached.picking() || shown
+    }
 }
 
 impl super::Model {

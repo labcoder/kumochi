@@ -130,9 +130,8 @@ impl Model {
         &self,
         offered: Option<Result<ScreenCheck, ScreenWhy>>,
     ) -> Option<ScreenShown> {
-        let attached = &self.compose.attached;
         let slot = self.compose.boxes.custody.box_slot();
-        let image = attached.picking() || slot.is_some_and(|slot| attached.shown(slot).is_some());
+        let image = self.compose.imaged(slot);
         offered.map(|offer| ScreenShown {
             offer: offer.and_then(|check| {
                 if image {
@@ -152,7 +151,8 @@ impl Model {
 impl Model {
     /// The words of a pictured send the person stopped came home: once they are the untouched draft
     /// again its check is back with them and nothing is said, as Esc before the write leaves both.
-    /// Words that wait behind Restore, or beside a check ticked elsewhere, lose it and say so.
+    /// Words that wait behind Restore, or beside an image or a check ticked elsewhere, lose it and
+    /// say so.
     fn stopped_settle(&mut self) {
         let compose = &mut self.compose;
         let custody = &mut compose.boxes.custody;
@@ -164,7 +164,8 @@ impl Model {
         // before anything is sent; have `box_heard` name the words that came if that's ever seen.
         let back = custody.given_back(slot).is_some();
         custody.end_given_back(slot);
-        if back && compose.screen.is_none() {
+        let image = compose.imaged(Some(slot));
+        if back && !image && compose.screen.is_none() {
             compose.screen = Some(check);
             compose.screen_at = Some(slot);
         } else if (back || custody.held(slot).is_some())
