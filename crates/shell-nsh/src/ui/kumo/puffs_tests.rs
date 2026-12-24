@@ -215,6 +215,13 @@ impl Desktop {
         his.next().map(|(id, _)| *id)
     }
 
+    /// How many puffs have a layer to draw in, showing or not.
+    fn mounted_puffs(&self) -> usize {
+        // A puff's unit is one point to a body unit; Kumo's own is many.
+        let one = |words: &&Vec<f32>| words[34].to_bits() == 1.0_f32.to_bits();
+        self.layers.values().filter(one).count()
+    }
+
     /// Each puff that shows: its centre on the sheet, and its alpha.
     fn puffs(&self) -> Vec<([f64; 2], f32)> {
         self.layers
@@ -345,6 +352,80 @@ fn a_window_gone_before_the_sheet_opens_takes_the_sheet_s_turn_with_it() {
         assert_eq!(held.desktop.open("kumo-puffs"), 0, "gone after {frames}");
     }
     assert_eq!(waiting, 1, "the one frame between the two windows");
+}
+
+/// Opening the sheet, moving it into place and a puff's first draw are each a long part of a frame.
+/// Mutations: mount the three with the sheet; mount them all once it is in place; mount one in the
+/// frame that places it.
+#[test]
+fn the_puffs_come_one_a_frame_once_the_sheet_is_in_place() {
+    let mut held = Held::new(Motion::Full, &[DISPLAY]);
+    held.desktop.run(10);
+    assert_eq!(held.desktop.open("kumo-puffs"), 1);
+    assert_eq!(held.desktop.mounted_puffs(), 0, "not in place yet");
+    held.desktop.shown("kumo-puffs", 920.0);
+    assert_eq!(PLACED.with_borrow(Vec::len), 1);
+    let mounted = [0; 5].map(|_| {
+        let mounted = held.desktop.mounted_puffs();
+        held.desktop.run(1);
+        mounted
+    });
+    assert_eq!(mounted, [0, 1, 2, 3, 3]);
+}
+
+/// Mutation: keep a sheet that is in place once the last puff has gone.
+#[test]
+fn a_pull_that_ends_while_the_puffs_are_coming_leaves_none_behind() {
+    let body = Body {
+        floor: [700.0, 300.0],
+        width: 32.0,
+    };
+    let ends = [
+        PullInput::Up([360, 400]),
+        PullInput::Escaped,
+        PullInput::Lost,
+        PullInput::Aborted,
+        PullInput::Landed(Perched { revision: 1, body }),
+    ];
+    for end in ends {
+        for frames in 0..5 {
+            let mut held = Held::new(Motion::Full, &[DISPLAY]);
+            held.step(PullInput::Move([300, 400]), 1);
+            held.step(PullInput::Move([360, 400]), 1);
+            held.desktop.shown("kumo-puffs", 920.0);
+            held.desktop.run(frames);
+            held.step(end, 90);
+            assert_eq!(held.desktop.open("kumo-puffs"), 0, "{end:?} at {frames}");
+            assert_eq!(held.desktop.mounted_puffs(), 0, "{end:?} at {frames}");
+            assert!(!held.desktop.core.wants_frame(), "{end:?} at {frames}");
+        }
+    }
+}
+
+/// Mutation: bring the puffs in only by the first place the sheet was sent to.
+#[test]
+fn a_catch_or_another_display_does_not_stop_the_puffs_coming() {
+    let [left, right] = [0, 1440].map(|x| {
+        let origin = [x, 0];
+        let size = [1440, 900];
+        (PhysicalRect { origin, size }, 1.0)
+    });
+    for frames in 0..4 {
+        let mut held = Held::new(Motion::Full, &[left, right]);
+        held.step(PullInput::Move([300, 400]), 1);
+        held.step(PullInput::Move([360, 400]), 1);
+        held.desktop.shown("kumo-puffs", 1440.0);
+        held.desktop.run(frames);
+        held.step(PullInput::Up([360, 400]), 1);
+        held.tell
+            .try_send(|pulls, at| assert!(pulls.grab(8, Origin::Dock, [360, 400], at), "caught"))
+            .expect("pumped");
+        held.desktop.run(1);
+        held.step(PullInput::Move([1600, 400]), 6);
+        assert_eq!(held.desktop.mounted_puffs(), 3, "caught at {frames}");
+        held.carry(1600);
+        assert_ne!(held.desktop.puffs(), [], "caught at {frames}");
+    }
 }
 
 /// Mutation: start the travel at the first move after the sheet opened.

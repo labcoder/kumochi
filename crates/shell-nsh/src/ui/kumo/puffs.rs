@@ -16,7 +16,7 @@ use nsh_core::element::desktop::{WindowRef, current_window, open_window, window}
 use nsh_core::element::{
     Accessible, IntoElement, Memo, ParentElement, Signal, Styled, View, cleanup, computed, dark,
     effect, native, next_frame, point, px, reduce_motion, run_on_main_thread, signal, size, spawn,
-    untracked, view,
+    untracked, view, when,
 };
 use nsh_core::shader::Shader;
 use nsh_core::time::now;
@@ -364,7 +364,25 @@ fn content(
             }));
         }
     });
-    let puffs = [0, 1, 2].map(|i| puff(i, shown, program.cloned(), drawn));
+    // A puff's first draw takes up to a third of a frame, as opening the sheet and moving it do.
+    let mounted = signal(0);
+    effect(move || {
+        if shown.placed.with(Option::is_some) {
+            spawn(async move {
+                while mounted.get_untracked() < 3 {
+                    next_frame().await;
+                    mounted.set(mounted.get_untracked() + 1);
+                }
+            });
+        }
+    });
+    let puffs = [0, 1, 2].map(|i| {
+        let program = program.cloned();
+        when(
+            move || mounted.get() > i,
+            move || puff(i, shown, program.clone(), drawn),
+        )
+    });
     view()
         .size_full()
         .pointer_events(nsh_core::PointerEvents::None)
@@ -379,7 +397,7 @@ fn content(
         .children(puffs)
 }
 
-/// The puff `i`, mounted as long as the sheet so that its shader is ready for the first one.
+/// The puff `i`, mounted before there is one to show so that its shader is ready for the first.
 fn puff(i: usize, shown: Shown, program: Option<Shader>, drawn: Memo<bool>) -> View {
     let puff = computed(move || shown.puffs.with(|puffs| puffs[i]));
     let place = computed(move || {
