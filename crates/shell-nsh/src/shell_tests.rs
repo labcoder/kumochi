@@ -708,12 +708,22 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
     }
 }
 
+/// The chat's status alone, with nothing in the foreground.
+fn projected(
+    shell: &Shell,
+    now: Instant,
+    at: std::time::SystemTime,
+) -> kumochi_shell_core::presence::kumo::task::Projection<'_> {
+    let runs = shell.chat.runs();
+    shell.attention.project(&runs, Facts::READY, now, at)
+}
+
 #[test]
 fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() {
     use kumochi_protocol::message::{
         Phase, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadRow, WorkingTask,
     };
-    use kumochi_shell_core::presence::kumo::{Facts, Run};
+    use kumochi_shell_core::presence::kumo::Run;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let mut shell = Shell::new(LinkHandle::detached());
@@ -768,17 +778,12 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         shell.attention.working(),
         Some(WorkingTask { thread: task, run })
     );
-    assert_eq!(
-        shell.attention.project(Facts::READY, now, at).facts.run,
-        Run::Thinking
-    );
+    assert_eq!(projected(&shell, now, at).facts.run, Run::Thinking);
     assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(projected(&shell, now, at).notice, None);
     assert!(shell.apply(notice(1)).is_none());
     assert_eq!(
-        shell
-            .attention
-            .project(Facts::READY, now, at)
+        projected(&shell, now, at)
             .notice
             .map(|row| row.title.as_str()),
         Some("Task eight")
@@ -796,7 +801,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         "opened"
     );
     assert!(shell.apply(notice(1)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(projected(&shell, now, at).notice, None);
 }
 
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
@@ -4527,6 +4532,121 @@ fn task_phase(phase: Phase) -> LinkEvent {
     run_phase(2, 7, phase)
 }
 
+fn reply_data(message: DataToShell) -> LinkEvent {
+    LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    }
+}
+
+/// Mutations: end Thinking at Answering, when hidden text arrives, or not at the reveal; keep it
+/// past a work row, the answer's end, or a stop in either phase.
+#[test]
+fn thinking_lasts_until_the_answer_shows_something_or_ends() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+
+    let run = RunId(5);
+    let text = |delta: &str| {
+        reply_data(DataToShell::AssistantText {
+            run,
+            delta: delta.into(),
+        })
+    };
+    let runs = |shell: &mut Shell| {
+        let facts = told(shell).0.into_iter();
+        facts.map(|told| told.facts.run).collect::<Vec<_>>()
+    };
+    let thinking = || {
+        let mut link = LinkHandle::detached();
+        let stops = link.record_controls();
+        let (mut shell, _) = placed(link, Instant::now());
+        shell.apply(LinkEvent::Connected(session(1)));
+        shell.apply(settings_at(1, DockPosition::Center));
+        shell.apply(run_phase(1, 5, Phase::Thinking));
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(&mut shell).last(), Some(&Run::Thinking));
+        (shell, stops)
+    };
+    let answering = || {
+        let (mut shell, stops) = thinking();
+        shell.apply(run_phase(1, 5, Phase::Answering));
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(&mut shell), [], "no words yet");
+        (shell, stops)
+    };
+    let hidden = || {
+        let (mut shell, stops) = answering();
+        for event in [
+            reply_data(DataToShell::ReplySpeech { run, spoken: true }),
+            text("One. "),
+            reply_data(DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            }),
+        ] {
+            shell.apply(event);
+            shell.chat_settle(Instant::now());
+        }
+        assert_eq!(runs(&mut shell), [], "the words wait for the voice");
+        (shell, stops)
+    };
+
+    let (mut shell, _stops) = hidden();
+    let due = shell
+        .chat
+        .runs()
+        .pace_deadline()
+        .expect("hidden words wait");
+    shell.chat_settle(due);
+    assert_eq!(runs(&mut shell), [Run::None], "the words show");
+
+    let stopped = |shell: &mut Shell, why| {
+        assert!(shell.stop_moving());
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(shell), [Run::None], "{why}");
+    };
+    let (mut shell, _stops) = hidden();
+    stopped(&mut shell, "a stop shows the words");
+    let (mut shell, _stops) = answering();
+    stopped(&mut shell, "a stop before any words");
+    let (mut shell, _stops) = thinking();
+    stopped(&mut shell, "a stop before the answer began");
+
+    for (event, why) in [
+        (text("One."), "words nothing speaks"),
+        (
+            reply_data(DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            }),
+            "a work row",
+        ),
+        (reply_data(DataToShell::RunEnd { run }), "no words"),
+        (run_phase(1, 5, Phase::Done), "done"),
+        (run_phase(1, 5, Phase::Interrupted), "stopped"),
+    ] {
+        let (mut shell, _stops) = answering();
+        shell.apply(event);
+        assert_eq!(runs(&mut shell), [Run::None], "{why}");
+    }
+    let (mut shell, _stops) = thinking();
+    shell.apply(reply_data(DataToShell::RunEnd { run }));
+    assert_eq!(runs(&mut shell), [Run::None], "its data ended first");
+    let (mut shell, _stops) = answering();
+    shell.apply(text("\n"));
+    assert_eq!(runs(&mut shell), [], "a blank line shows no words");
+    shell.apply(run_phase(1, 5, Phase::Failed));
+    assert!(
+        matches!(runs(&mut shell)[..], [Run::Failed(_)]),
+        "a failure takes its place"
+    );
+}
+
 #[test]
 fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
     let now = Instant::now();
@@ -4552,6 +4672,10 @@ fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
         "Kumo's chat thinks, told once"
     );
     shell.apply(run_phase(1, 5, Phase::Answering));
+    shell.apply(reply_data(DataToShell::AssistantText {
+        run: RunId(5),
+        delta: "Hello.".into(),
+    }));
     assert_eq!(
         told(&mut shell).0,
         [Told::only(Facts::READY)],
@@ -4780,9 +4904,19 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
         },
         bytes: 17,
     };
+    // Free, so the credit counted below is the hints' alone.
+    let words = |run| LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(run),
+            delta: "Hello.".into(),
+        },
+        bytes: 0,
+    };
     let shown = |shell: &Shell| shell.kumo.facts.reply_expression;
 
     shell.apply(state(7, Phase::Answering));
+    shell.apply(words(7));
     shell.apply(hint(7, ReplyMood::Happy));
     assert_eq!(shown(&shell), Some(ReplyMood::Happy));
     assert_eq!(pair.granted(), 17, "a hint is credited once");
@@ -4807,6 +4941,7 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
         None,
         "a newer run ends the last reply's mood"
     );
+    shell.apply(words(8));
     shell.apply(hint(8, ReplyMood::Sad));
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(hint(8, ReplyMood::Neutral));
@@ -4823,12 +4958,14 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
     assert_eq!(shown(&shell), None, "and no late hint brings it back");
 
     shell.apply(state(9, Phase::Answering));
+    shell.apply(words(9));
     shell.apply(hint(9, ReplyMood::Excited));
     assert_eq!(shown(&shell), Some(ReplyMood::Excited));
     shell.apply(state(9, Phase::Failed));
     assert_eq!(shown(&shell), None);
 
     shell.apply(state(10, Phase::Answering));
+    shell.apply(words(10));
     shell.apply(hint(10, ReplyMood::Sad));
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(LinkEvent::State(LinkState::Reconnecting));

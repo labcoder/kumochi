@@ -251,12 +251,12 @@ pub(super) fn read(
                             })
                     });
                     if is_local(&snapshot) {
-                        let Some(window) = arrived.window() else {
+                        let Some(limits) = arrived.limits() else {
                             return Ok(Err(BuildError::Unsized));
                         };
                         let limits = Limits {
                             refused_draws,
-                            ..window.limits()
+                            ..limits
                         };
                         return scope
                             .query(conn, || {

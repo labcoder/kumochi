@@ -190,7 +190,8 @@ duplicate and reuse checks still apply; a later change needs a new step id or no
 Only the resulting ordinary v1 record is written, not a new record type.
 
 The local route, gated by `LOCAL_CHAT`, offers compact creation as `draw`, whatever the
-model's context size, and never the full `records` tool. Only a complete compact call from
+model's context size, and never the full `records` tool. Only
+[a model that passed the drawing test](engines.md#which-local-models-draw) is offered it. Only a complete compact call from
 a finished round runs. The adapter expands
 one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
 same checked records. Labels match exactly; numbered stages become ordinary steps. A new drawing's
