@@ -224,7 +224,7 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
     let provider = row.provider;
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
-        .p(px(8.0))
+        .py(px(8.0))
         .border_b_1()
         .border_color(|| theme().border)
         .child(body(strings.get(provider.title())))
@@ -237,6 +237,7 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
                     muted(match line {
                         Line::Text(text) => strings.get(*text),
                         Line::Error(error) => strings.error(error),
+                        Line::Claude(view) => strings.claude_status(Some(*view)),
                     })
                 }))
                 .children(row.saved.map(|saved| muted(strings.get(saved))))
@@ -281,7 +282,6 @@ fn github_details(
     let link_failed = signal(false);
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
-        .px(px(8.0))
         .children(challenge.map(|challenge| {
             let verify = strings.get(Text::GitHubVerification);
             view()

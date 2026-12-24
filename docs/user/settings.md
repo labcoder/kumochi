@@ -24,7 +24,8 @@ richest one it can, or Solid when transparency is reduced or a Windows contrast 
 own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
-closes the panel. Under the label each says **Unsaved** or **Saved**. **How Kumo should help** is one box for anything you want Kumo to keep in
+closes the panel. Under the label each says **Unsaved** or **Saved**, with a check once
+your edit is saved. **How Kumo should help** is one box for anything you want Kumo to keep in
 mind, like a language or a tone: up to 2000 characters over several lines. It saves when you
 leave the box; if the save fails your text stays so you can try again, and Esc puts the saved
 text back. It joins each chat request to your chosen model, not the titles or summaries Kumo
