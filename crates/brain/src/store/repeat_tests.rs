@@ -143,10 +143,9 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
     }
 }
 
-/// A local task bound to one server never repeats under another's tag, or under another
-/// endpoint of the same tag, and nothing is written.
+/// A repeat under a tag that names another server's endpoint is refused, and nothing is written.
 #[test]
-fn a_repeat_under_another_servers_tag_is_moved() {
+fn a_repeat_under_a_tag_of_another_server_is_moved() {
     use crate::context::ConnectionTag;
 
     let scratch = Scratch::new("repeat-moved");
@@ -159,14 +158,11 @@ fn a_repeat_under_another_servers_tag_is_moved() {
     store
         .conn
         .execute(
-            "UPDATE threads SET model = 'local-model', effort = 'low', connection = 'local_chat',
-             local_tag = ?2 WHERE id = ?1",
-            rusqlite::params![
-                i64::try_from(thread.0).expect("small id"),
-                7_u64.to_be_bytes().to_vec()
-            ],
+            "UPDATE threads SET model = 'local-model', effort = 'low', connection = 'local_chat'
+             WHERE id = ?1",
+            [i64::try_from(thread.0).expect("small id")],
         )
-        .expect("bound");
+        .expect("a local choice");
     store
         .conn
         .execute(
@@ -186,25 +182,6 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                 event,
                 RepeatHow::TryAgain,
                 Claim::Local(LocalClaim {
-                    tag: ConnectionTag(9),
-                    endpoint: "127.0.0.1:1",
-                    model: &model,
-                    slug: &slug,
-                    default: None,
-                }),
-                None
-            )
-            .expect("store"),
-        Begun::LocalMoved
-    );
-    assert_eq!(
-        store
-            .begin_repeat(
-                thread,
-                run,
-                event,
-                RepeatHow::TryAgain,
-                Claim::Local(LocalClaim {
                     tag: ConnectionTag(7),
                     endpoint: "127.0.0.1:2",
                     model: &model,
@@ -214,8 +191,7 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                 None
             )
             .expect("store"),
-        Begun::LocalMoved,
-        "the same tag under another endpoint"
+        Begun::LocalMoved
     );
     assert_eq!(
         store

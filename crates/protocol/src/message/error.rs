@@ -138,8 +138,8 @@ pub enum ErrorKey {
     /// A repeated message can't be sent again: it isn't the thread's newest, its failure doesn't
     /// allow it, or it was repeated already.
     NotRepeatable,
-    /// The task is bound to a local server that was replaced or removed, and a task never moves
-    /// to another one.
+    /// The local server a message was for was replaced or removed, and a run never moves to another
+    /// one.
     LocalMoved,
     /// The attached image couldn't be read as a whole picture that fits its model. Appended.
     ImageUnreadable,

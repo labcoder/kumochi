@@ -2857,8 +2857,8 @@ answer), or with `TYPED_SCREEN` off.
     without a line, as a refused default save does.
   - `ReadOnly`, disabled too: a chat the brain answered `Missing` (deleted elsewhere) shows the
     default, and with no default, which may mean the brain couldn't read its settings, a chat's chip
-    shows its choice but can't be pressed. Neither can one the brain answered `Kept`, a task that
-    holds a turn of its local model; a task only set to one may still change. A chat's picker never
+    shows its choice but can't be pressed. Neither can one answered `Kept`, which no brain sends
+    now: a task set to a local model may change, whatever turns it holds. A chat's picker never
     lists local models.
 
   The open picker keeps the target it opened on (`Compose::picker`). `chip_settle` closes it once

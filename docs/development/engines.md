@@ -537,10 +537,9 @@ the turn's. Known limits:
 |---|---|
 | `Deleting` | The run's thread is being deleted or is gone. |
 | `Origin` | The origin doesn't match the thread. |
-| `NoTurn` | The run's turn isn't stored. |
+| `NoTurn` | The run's turn isn't stored, or a local build's wasn't stored for the run's local server. |
 | `InvalidCut` | A tool call is apart from its result, or an item repeats. |
 | `TooLarge { room }` | The parts that can't be dropped are over the bound; `room` is what's left for a summary when the current run fits without one. |
-| `Unbound` | A local build's thread is a task whose own saved route isn't local and bound to the run's local server. |
 | `LocalContent` | One of a local server's own runs holds what its request can't carry: a repair note, a history call or result (a stored round's history result included), a recall, or another route's or server's stored round. |
 | `Store` | The read failed. |
 
@@ -930,8 +929,8 @@ flowchart LR
 On a run's first build admission doesn't know the route yet, so the key results it gathered are
 dropped unsent; once the run is bound to a local route, its rebuilds gather none. The read runs under the reader's scope: its queries stop when it's cancelled or past its
 deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts Kumo's
-own chat, and a live task whose saved route is `local_chat` and that is bound to the server the run
-arrived under (`Unbound` otherwise). It reads the runs stored for that server, and the messages of
+own chat and any live task, whatever their choice is by then, when the run's turn was stored for the
+server it arrived under (`NoTurn` otherwise). It reads the runs stored for that server, and the messages of
 cloud ones ([who a run is for](store.md#who-a-run-is-for)). In the server's own runs a repair note, a
 history call or result, a recall, or a stored round from another kind or server fails the build as
 `LocalContent`. A stored round's history result reads
@@ -1053,7 +1052,7 @@ names](#the-local-servers-check)). The tag is the local route's `ConnectionTag`,
 pinned to it at arrival like any route, and a new endpoint or model is a new server under another
 tag. Replacing or removing the server revokes the old fence first, then reports the
 new availability: `Coordinator::available` ends a run bound to the old tag with
-`ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
+`ErrorKey::LocalMoved`, since a run never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
 dispatcher builds a `LocalEngine` only for the server that matches the identity frozen at the
 run's arrival - tag, endpoint and model - so an engine built after a replacement never carries an
@@ -1061,7 +1060,7 @@ old task to the new endpoint, even under the same tag. Inside the
 round, the connect, every read and write poll and the whole round run inside the fence: once it's
 revoked nothing more is connected, written or read, the connection closes, and the round ends as
 `Retired` with its pending events dropped. A write polled before the revocation counts as written;
-none starts after it. A task is bound durably by its first stored turn (see [store](store.md)).
+none starts after it. Each stored turn names its server durably (see [store](store.md)).
 
 **How it ends.** Events go to the round's channel only once there's room for each, so the pump
 sets the pace. Each read's wait ends at the earlier of its own cutoff and the round's deadline,
@@ -1282,7 +1281,7 @@ sequenceDiagram
   words back for each ([runs](runs.md)).
 
 The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
-recorded answer, head and body. A check, failure or removal never rewrites a task's binding.
+recorded answer, head and body. A check, failure or removal never rewrites whose a stored turn is.
 
 **Trusting a server the user configured.** Loopback proves where Kumochi sends, and a listed
 model proves what the server answers, not which process listens or what it forwards. So a server

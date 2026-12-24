@@ -472,7 +472,9 @@ follows the rename rules, and anything else is `Invalid`.
 `focus { task }` moves the user's typed input to a task, or back to Kumo. Kumo's runs may name any
 task; a task's run may name only Kumo, and anything else is `NotHere` (a named task's own run
 waits for OSC-116). Its write checks, in the call's transaction, that the target is a live thread,
-and is refused with `NoTask` otherwise. Once it commits, the coordinator sends
+and is refused with `NoTask` otherwise. A task kept from cloud models whole is refused the same way, so
+naming one never tells that it exists ([who a run is for](store.md#who-a-run-is-for)); Kumo's own chat
+may always be named. Once it commits, the coordinator sends
 `ControlToShell::Focus { run, thread }`.
 
 The shell applies it, as an explicit switch, only when all of these hold:

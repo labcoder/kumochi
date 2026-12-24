@@ -1213,7 +1213,7 @@ error-image-model-cant-see = This chat's model can't take images. Choose one tha
 error-image-unavailable = The image couldn't go with your message, so I stopped it.
 error-image-screen-off = Showing the screen turned off, so I stopped this answer. The image you attached may already have reached the model.
 error-image-stopped = I could no longer confirm that this model can take your image, so I stopped this answer. The image may already have reached the model.
-error-local-moved = The model on this computer that this conversation started with isn't available to me now. I can only continue it with that model.
+error-local-moved = This message was for a model on this computer that isn't available right now. Start that model, or choose another.
 error-not-repeatable = That message can't be sent again.
 
 # Anthropic

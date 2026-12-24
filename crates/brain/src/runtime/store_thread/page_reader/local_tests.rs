@@ -49,14 +49,6 @@ fn task_on(scratch: &Scratch, connection: ConnectionKind) -> Store {
         store.set_model(TASK, Some(&on(connection))).expect("saved"),
         ChoiceRead::Found { .. }
     ));
-    // Bound as its first stored local turn would bind it, to the snapshot's server.
-    store
-        .conn_for_tests()
-        .execute(
-            "UPDATE threads SET local_tag = x'0000000000000007' WHERE id = 2 AND connection = 'local_chat'",
-            [],
-        )
-        .expect("bound");
     store
         .begin_turn(TASK, None, RunId(2), "second ask")
         .expect("turn");
@@ -244,42 +236,43 @@ fn no_title_or_summary_is_read_for_a_local_task() {
     }
 }
 
-/// A task saved on a cloud model gets no title or summary from it while one of its turns may have
-/// been a local model's: one stored for a local server, one of unknown origin, or a message with no
-/// run. A notice with no run is no turn.
+/// A task on a cloud model gets a title and a summary from its cloud turns alone: a turn stored for a
+/// local server, one of unknown origin and a message with no run are in neither request, and with no
+/// cloud turn there is none. Mutations: title or summarize a task from any of its runs.
 #[test]
-fn no_cloud_job_reads_a_task_that_holds_a_local_turn() {
-    for (change, titled) in [
-        (
-            "UPDATE runs SET cloud = 1, local_tag = NULL WHERE id = 1",
-            true,
-        ),
-        (
-            "UPDATE runs SET cloud = 0, local_tag = x'0000000000000007' WHERE id = 1",
-            false,
-        ),
-        (
-            "UPDATE runs SET cloud = 0, local_tag = NULL WHERE id = 1",
-            false,
-        ),
-        (
-            "INSERT INTO events (thread, kind, text, created_ms) VALUES (2, 'user', 'x', 0)",
-            false,
-        ),
-        (
-            "INSERT INTO events (thread, kind, text, created_ms) VALUES (2, 'assistant_text', 'x', 0)",
-            false,
-        ),
-        (
-            "INSERT INTO events (thread, kind, text, created_ms) VALUES (2, 'model_changed', 'x', 0)",
-            true,
-        ),
+fn a_cloud_job_reads_a_mixed_tasks_cloud_turns_alone() {
+    let first = |marks: &str| format!("UPDATE runs SET {marks} WHERE id = 1");
+    let words = |kind: &str| {
+        format!(
+            "INSERT INTO events (thread, kind, text, created_ms) VALUES (2, '{kind}', 'first', 0)"
+        )
+    };
+    let local = "cloud = 0, local_tag = x'0000000000000007'";
+    let all = format!("UPDATE runs SET {local}");
+    for (change, reads) in [
+        (first("cloud = 1"), Some("first")),
+        (first(local), Some("second")),
+        (first("cloud = 0"), Some("second")),
+        (words("user"), None),
+        (words("assistant_text"), None),
+        (all, None),
     ] {
         for kind in [JobKind::Title, JobKind::Compact] {
             let scratch = Scratch::new("page-local-turn-jobs");
-            let store = task_on(&scratch, ConnectionKind::AnthropicKey);
-            let marked = store.conn_for_tests().execute(change, []).expect("marked");
-            assert_eq!(marked, 1);
+            let mut store = task_on(&scratch, ConnectionKind::AnthropicKey);
+            store
+                .end_run(TASK, RunId(2), &[], RunEnd::Done)
+                .expect("ended");
+            if reads.is_none() {
+                store
+                    .conn_for_tests()
+                    .execute("UPDATE runs SET cloud = 0", [])
+                    .expect("no cloud turn");
+            }
+            store
+                .conn_for_tests()
+                .execute(&change, [])
+                .expect("changed");
             let side = store.side();
             let read = ReadJob {
                 control: control(),
@@ -292,69 +285,104 @@ fn no_cloud_job_reads_a_task_that_holds_a_local_turn() {
                 snapshot: Some(snapshot()),
                 compact_at: 0,
             };
-            let job = super::context::read_job(Some(&side), read, ContextTuning::default(), || ());
-            let found = job.result.expect("read").is_some();
-            assert!(titled || !found, "{change} {kind:?}");
-            if kind == JobKind::Title {
-                assert_eq!(found, titled, "{change}");
+            let tuning = ContextTuning {
+                raw_runs: 0,
+                ..ContextTuning::default()
+            };
+            let job = super::context::read_job(Some(&side), read, tuning, || ());
+            let ask = job.result.expect("read");
+            let sent = ask.map(|ask| {
+                let input = &ask.built.request.input;
+                let said = input.iter().filter_map(|item| match item {
+                    InputItem::Message { text, .. } => Some(text.as_str()),
+                    _ => None,
+                });
+                said.collect::<Vec<_>>().join("\n")
+            });
+            assert_eq!(sent.is_some(), reads.is_some(), "{change} {kind:?}");
+            if let (Some(sent), Some(reads)) = (sent, reads) {
+                assert!(sent.contains(&format!("{reads} ask")), "{kind:?}: {sent}");
+                if reads == "second" {
+                    assert!(!sent.contains("first"), "{kind:?}: {sent}");
+                }
             }
         }
     }
 }
 
-/// An inline rewrite reads nothing of a task stored as local, even for a run pinned to a cloud
-/// choice.
+/// A run under way keeps the model its turn had when the task's choice changes: a cloud run still
+/// builds and compacts on its cloud model, with nothing of a local turn, and a local one still builds
+/// for its server. Nothing written after the switch goes into the cloud run's later rounds: the line that
+/// says so, a local turn and its answer, or a new title. Mutations: refuse a cloud read of a task set to
+/// a local model; or a local one of a task set to a cloud model; or let a cloud model read every run.
 #[test]
-fn a_local_task_is_never_compacted_under_a_cloud_snapshot() {
-    let scratch = Scratch::new("page-local-cloud-compact");
-    let store = task_on(&scratch, ConnectionKind::LocalChat);
-    let side = store.side();
-    let compact = CompactContext {
-        control: control(),
-        key: build(control(), ConnectionKind::AnthropicKey).key,
-        thread: TASK,
-        snapshot: Some(RunSnapshot {
-            choice: Some(on(ConnectionKind::AnthropicKey)),
-            ..snapshot()
-        }),
-        room: 1000,
-    };
-    let compact = super::context::read_compact(Some(&side), compact, || ());
-    assert!(
-        compact
-            .result
-            .is_err_and(|failed| failed == Unbuilt::Failed)
-    );
-}
-
-/// A later round whose snapshot still says cloud builds nothing of a task stored as local, while
-/// the same round builds for a task stored on that cloud route.
-#[test]
-fn a_local_task_is_never_built_under_a_stale_cloud_snapshot() {
-    for (stored, builds) in [
-        (ConnectionKind::AnthropicKey, true),
-        (ConnectionKind::LocalChat, false),
-    ] {
-        let scratch = Scratch::new("page-local-stale-cloud");
-        let store = task_on(&scratch, stored);
+fn a_run_under_way_keeps_its_model_when_the_task_changes_its_own() {
+    use ConnectionKind::{AnthropicKey, LocalChat};
+    for (ran_on, now) in [(AnthropicKey, LocalChat), (LocalChat, AnthropicKey)] {
+        let scratch = Scratch::new("page-local-switched");
+        let mut store = task_on(&scratch, ran_on);
+        store
+            .conn_for_tests()
+            .execute(
+                "UPDATE runs SET cloud = 0, local_tag = x'0000000000000009' WHERE id = 1",
+                [],
+            )
+            .expect("another server's first turn");
+        let set = store.set_model(TASK, Some(&on(now))).expect("set");
+        assert!(matches!(set, ChoiceRead::Found { .. }), "{now:?}: {set:?}");
+        if now == LocalChat {
+            store
+                .begin_turn(TASK, None, RunId(3), "later ask")
+                .expect("a local turn");
+            let answer = NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("later answer"),
+                body: None,
+            };
+            store
+                .end_run(TASK, RunId(3), &[answer], RunEnd::Done)
+                .expect("ended");
+            store
+                .conn_for_tests()
+                .execute_batch(
+                    "UPDATE runs SET cloud = 0, local_tag = x'0000000000000007' WHERE id = 3;
+                     UPDATE threads SET title = 'later title' WHERE id = 2;",
+                )
+                .expect("written after the switch");
+        }
         let side = store.side();
         let later = BuildContext {
             first: false,
             snapshot: Some(RunSnapshot {
-                choice: Some(on(ConnectionKind::AnthropicKey)),
+                choice: Some(on(ran_on)),
                 ..snapshot()
             }),
-            ..build(control(), ConnectionKind::AnthropicKey)
+            ..build(control(), ran_on)
         };
         let built = super::context::read(Some(&side), later, ContextTuning::default(), || ());
-        assert_eq!(
-            built.result.is_ok(),
-            builds,
-            "{stored:?}: {:?}",
-            built.result.err()
-        );
-        if !builds {
-            assert!(matches!(built.result, Err(Unbuilt::Failed)));
+        let request = built.result.expect("built").request;
+        assert_eq!(request.choice, Some(on(ran_on)));
+        let input = &request.input;
+        let [InputItem::Message { text, .. }] = &input[..] else {
+            panic!("{ran_on:?}: its own turn alone: {}", input.len());
+        };
+        assert!(text.contains("second ask"), "{ran_on:?}: {text}");
+        for sent in [text, request.instructions.as_str()] {
+            for after in ["later", "local-model"] {
+                assert!(!sent.contains(after), "{ran_on:?}: {sent}");
+            }
         }
+        let compact = CompactContext {
+            control: control(),
+            key: build(control(), ran_on).key,
+            thread: TASK,
+            snapshot: Some(RunSnapshot {
+                choice: Some(on(ran_on)),
+                ..snapshot()
+            }),
+            room: 1000,
+        };
+        let compact = super::context::read_compact(Some(&side), compact, || ());
+        assert_eq!(compact.result.is_ok(), ran_on == AnthropicKey);
     }
 }

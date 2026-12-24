@@ -117,8 +117,8 @@ fn an_answer_for_the_chat_left_behind_changes_nothing_and_the_new_chat_reads_onc
     assert_eq!(choice(&shell), found(4));
 }
 
-/// News of the chat's stored events reads its choice again, since a turn may have tied it to its
-/// local model. Mutation: leave `Runs::events_changed` out of the message's handling.
+/// News of the chat's stored events reads its choice again, since a turn may have set it to the
+/// local default. Mutation: leave `Runs::events_changed` out of the message's handling.
 #[test]
 fn news_of_the_chats_events_reads_its_choice_again() {
     let now = Instant::now();
