@@ -214,6 +214,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
         .element_ref(&button)
         .on_press(press);
     let words = Words::new(&strings);
+    let row = move |controls: Controls| controls.row(&words, expansion);
     let card = view()
         .element_ref(&frame)
         .app_class(move || {
@@ -255,12 +256,7 @@ fn card(list: List, clips: Clips, key: RowKey, clip: ClipPath) -> View {
                 .element_ref(&under)
                 .flex_col()
                 .gap(px(8.0))
-                .child(buttons(
-                    play_or_pause,
-                    controls,
-                    expansion,
-                    move |controls| controls.row(&words, expansion),
-                ))
+                .child(buttons(play_or_pause, controls, expansion, row))
                 .child(why_not(refused, strings)),
         );
     expansion.around(clips, card)
@@ -282,7 +278,7 @@ fn why_not(refused: Memo<Option<NoPlay>>, strings: Rc<Strings>) -> impl IntoElem
 /// Whether a card's video is over the chat.
 #[derive(Clone, Copy)]
 struct Expansion {
-    list: List,
+    list: Stored<List>,
     row: RowKey,
     turn: Memo<Option<Turn>>,
     /// The play that was expanded, its visit, and the height its card had in the message.
@@ -308,7 +304,7 @@ impl Expansion {
             (turn.get() == Some(of) && visit.get() == Some(during)).then_some((during, height))
         });
         let expansion = Self {
-            list,
+            list: stored(list),
             row,
             turn,
             opened,
@@ -351,7 +347,7 @@ impl Expansion {
         } else if let Some((turn, visit)) = self
             .turn
             .get_untracked()
-            .zip(self.list.visit.get_untracked())
+            .zip(self.list.get().visit.get_untracked())
         {
             self.opened.set(Some((turn, visit, self.height.get())));
             self.button.focus();
@@ -375,7 +371,7 @@ impl Expansion {
             element,
             visit,
             ..
-        } = self.list;
+        } = self.list.get();
         let (button, list) = (to.measure(), element.measure());
         // The list can take the row away as the card goes back, and what the row owns with it.
         Owner::detached().run(|| {
@@ -403,7 +399,7 @@ impl Expansion {
             })
             .child(dynamic(move || {
                 let (visit, _) = self.now.get()?;
-                hold_escape(self.list.conversation, visit, move || self.close());
+                hold_escape(self.list.get().conversation, visit, move || self.close());
                 Some(behind(clips, self.row, move || self.close()))
             }))
             .child(card)
