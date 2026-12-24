@@ -827,6 +827,24 @@ impl Shell {
         to: &kumochi_protocol::message::ScreenRecipient,
         result: Option<Result<attach::Attachment, attach::SealError>>,
     ) {
+        let (id, now) = self.pick_for_tests(slot, to);
+        let mut m = self.chat.0.borrow_mut();
+        let attached = &mut m.compose.attached;
+        let file = attach::Picked::File(std::path::Path::new("chart.png"));
+        assert!(attached.picked(id, file, &now).is_some());
+        if let Some(result) = result {
+            attached.sealed(id, result);
+        }
+        m.attach_changed(slot);
+    }
+
+    /// Opens the file window for `slot` as its button will while `slot` shows and its model is `to`,
+    /// and leaves it open.
+    pub(crate) fn pick_for_tests(
+        &self,
+        slot: SlotKey,
+        to: &kumochi_protocol::message::ScreenRecipient,
+    ) -> (attach::AttachId, attach::Context) {
         let mut m = self.chat.0.borrow_mut();
         let now = attach::Context {
             shown: Some(slot),
@@ -839,12 +857,8 @@ impl Shell {
         }
         let over = attached.shown(slot).map(|(id, _)| id);
         let id = attached.pick(slot, over, &now).expect("a file window");
-        let file = attach::Picked::File(std::path::Path::new("chart.png"));
-        assert!(attached.picked(id, file, &now).is_some());
-        if let Some(result) = result {
-            attached.sealed(id, result);
-        }
         m.attach_changed(slot);
+        (id, now)
     }
 
     /// What a press of the box on `slot` would be now.

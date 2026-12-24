@@ -4788,7 +4788,6 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
 /// Mutation: put the check back beside either.
 #[test]
 fn a_stopped_sends_check_never_comes_back_beside_an_image() {
-    use chat::attach::AttachInput;
     use chat::boxed::BoxTold;
     use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
     use kumochi_shell_core::attach::{Press, sealed_for_tests};
@@ -4804,16 +4803,13 @@ fn a_stopped_sends_check_never_comes_back_beside_an_image() {
         assert_eq!(typed.turns().len(), 1, "picking: {picking}: it went");
         drop(typed.told_box(now));
         assert!(!typed.shell.escape(Panel::Open, now));
+        let to = ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("gpt-a").expect("slug"),
+        };
         if picking {
-            let (slot, over) = (SlotKey::Kumo, None);
-            let choose = AttachInput::Choose { slot, over };
-            typed.ask(chat::compose::Input::Attach(choose), now);
-            assert!(typed.shell.picking_image(), "a file window is open");
+            let _ = typed.shell.pick_for_tests(SlotKey::Kumo, &to);
         } else {
-            let to = ScreenRecipient {
-                connection: ConnectionKind::ChatGpt,
-                slug: ModelSlug::new("gpt-a").expect("slug"),
-            };
             let image = Some(Ok(sealed_for_tests()));
             typed.shell.attach_for_tests(SlotKey::Kumo, &to, image);
         }
@@ -4831,9 +4827,8 @@ fn a_stopped_sends_check_never_comes_back_beside_an_image() {
         let shown = typed.screen(now).expect("the button shows");
         assert_eq!(shown.included, None, "picking: {picking}: one picture");
         assert_eq!(shown.gone, Some(Text::TypedScreenRemoved));
-        if !picking {
-            assert_ne!(typed.shell.attached_for_tests(SlotKey::Kumo), Press::Plain);
-        }
+        assert_eq!(typed.shell.picking_image(), picking);
+        assert_ne!(typed.shell.attached_for_tests(SlotKey::Kumo), Press::Plain);
     }
 }
 

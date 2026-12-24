@@ -164,13 +164,12 @@ impl Model {
         // before anything is sent; have `box_heard` name the words that came if that's ever seen.
         let back = custody.given_back(slot).is_some();
         custody.end_given_back(slot);
+        let waits = custody.held(slot).is_some();
         let image = compose.imaged(Some(slot));
         if back && !image && compose.screen.is_none() {
             compose.screen = Some(check);
             compose.screen_at = Some(slot);
-        } else if (back || custody.held(slot).is_some())
-            && (compose.screen.is_none() || compose.screen_at != Some(slot))
-        {
+        } else if (back || waits) && (compose.screen.is_none() || compose.screen_at != Some(slot)) {
             compose.screen_gone.push(slot);
         }
     }
