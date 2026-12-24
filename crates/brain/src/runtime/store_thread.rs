@@ -1043,12 +1043,15 @@ fn serve_op(
         }
         StoreOp::ReachedCloud { run, to } => {
             purger.op_arriving();
-            if store
+            match store
                 .reconnect()
                 .and_then(|()| store.reached_cloud(run, &to))
-                .is_err()
             {
-                tracing::warn!("a sent turn's words weren't marked the cloud's; they stay local");
+                Ok(Some(thread)) => answer(acks, Input::LineNoted { thread }),
+                Ok(None) => {}
+                Err(_) => tracing::warn!(
+                    "a sent turn's words weren't marked the cloud's; they stay local"
+                ),
             }
             purger.op_arrived(store);
             false

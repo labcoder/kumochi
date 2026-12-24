@@ -1966,9 +1966,11 @@ section list's scroll is as wide as its longest name, so a name never breaks ins
 row's control goes under its label once the label would get less than 160 points
 (`ui::setting`); a button grows to hold its label, which wraps where the button would be wider
 than its place (`ui::button::growing`); the pictured choices take another line; and the model
-picker keeps inside the window, its rows growing and its two lists each scrolling. At 100% none
-of this changes a layout. `panel/large_text_tests.rs` mounts every section, the open picker and
-both of Privacy's questions at each size, and fails on text or a control that is shortened,
+picker's rows grow, its two lists each scrolling. At 100% none of this changes a layout: there a
+pictured choice is never narrower than its label, so the choices take another line only in the
+narrowest panel, and the picker keeps inside the window at every size.
+`panel/large_text_tests.rs` mounts every section, the open picker and
+both of Privacy's questions at each size, 100% included, and fails on text or a control that is shortened,
 overlaps, or is cut by anything around it.
 
 Beside a button, words follow one rule at every text size. A sentence is never cut: it wraps, and

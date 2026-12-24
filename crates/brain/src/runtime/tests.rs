@@ -1620,3 +1620,33 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
 }
+
+/// A send granted for words sent on to its model is told so, and says when it first writes. Mutation:
+/// don't tell it.
+#[tokio::test]
+async fn a_granted_send_knows_it_carries_words_sent_on() {
+    use crate::connections::model::Lease as _;
+    use crate::engines::{Answer, SendGate};
+
+    let scratch = Scratch::new("grant-words-sent-on");
+    let mut brain = test_support::brain(&scratch, "");
+    let (core, key) = crate::coordinator::sent_on_built();
+    *brain.coordinator = core;
+    let gate = SendGate::new(
+        key,
+        std::sync::Arc::clone(&brain.asks),
+        brain.inputs_tx.clone(),
+    );
+    let ask = tokio::spawn(async move { gate.ask().await });
+    let asked = brain.inputs.recv().await.expect("asked");
+    let granted = brain.coordinator.handle(asked).expect("current");
+    brain.apply(granted, None).expect("no link");
+    let Answer::Grant(mut lease) = ask.await.expect("answered") else {
+        panic!("granted");
+    };
+    lease.wrote();
+    let said = brain.inputs.try_recv();
+    assert!(matches!(said, Ok(Input::SendWrote { .. })), "{said:?}");
+    drop(lease);
+    brain.close().await;
+}
