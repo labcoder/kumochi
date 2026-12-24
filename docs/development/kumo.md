@@ -499,6 +499,9 @@ focus and sits directly under his (`Dock::place_puffs`).
   is let go it closes with the last puff, and at once as he lands on another app's window, since
   his own drops to that app's level, or as the dock's scale changes. While it is open no capture
   runs, because nothing leaves it out of one.
+- **Its three puffs** come one a frame once the system took the sheet's first move, because opening
+  it, that move and each puff's first draw are each a long part of a frame. The first can show
+  while the others are still to come.
 - **When it draws.** Nothing shows until the window is on screen and the system took the latest move, under his window once that shows.
   Each puff is a small box of its own with Kumo's shader and light, so the rest of the display
   costs no shading, and one with no puff in it isn't drawn again. With nothing left to fade, no
