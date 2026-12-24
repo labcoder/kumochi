@@ -228,4 +228,9 @@ impl Shell {
     pub(crate) fn offer_images_for_tests(&self) {
         self.chat.0.borrow_mut().compose.attached.offer_for_tests();
     }
+
+    /// Attaches no image, as with `ATTACH_IMAGES` off or on a system that can't cap the worker.
+    pub(crate) fn refuse_images_for_tests(&self) {
+        self.chat.0.borrow_mut().compose.attached.refuse_for_tests();
+    }
 }
