@@ -651,6 +651,7 @@ fn taskbar(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> im
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::collections::HashMap;
 
     use nsh_core::element::{Component, NoEvent, Root, Scope, spawn};
     use nsh_core::{ApproxTextEngine, Core, MountItem, Size};
@@ -756,7 +757,7 @@ mod tests {
         core.mount_root(&Root::new::<SavedLine>(|| ()));
         core.commit();
         core.run_component_tasks();
-        let mut check = None;
+        let mut words = HashMap::new();
         for (step, value, state, visible, confirmed) in [
             ("read", "Sam", Saved, true, false),
             ("typed", "Max", Unsaved, true, false),
@@ -781,14 +782,14 @@ mod tests {
             send.try_send((field, visible)).expect("the line listens");
             core.run_component_tasks();
             let items = core.commit().map_or_default(|batch| batch.items);
-            check = items
+            for item in items {
+                if let MountItem::Text { id, text, .. } = item {
+                    words.insert(id, text.text.clone());
+                }
+            }
+            let shown = words
                 .iter()
-                .find_map(|item| match item {
-                    MountItem::Text { id, text, .. } if text.text == "✓" => Some(*id),
-                    _ => None,
-                })
-                .or(check);
-            let shown = check.is_some_and(|id| core.measure(id).is_some());
+                .any(|(id, word)| *word == "✓" && core.measure(*id).is_some());
             assert_eq!(shown, confirmed, "{step}");
         }
     }
