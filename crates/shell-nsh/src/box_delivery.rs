@@ -30,6 +30,8 @@ struct Attempt {
 #[derive(Default)]
 pub(super) struct Delivery {
     pub(super) bound: bool,
+    /// The field is leaving: a write is decided on the draft it hands over, and staged nowhere.
+    pub(super) leaving: bool,
     composing: bool,
     last: Option<StampedEdit>,
     waiting: Option<Request>,
@@ -206,10 +208,23 @@ impl BoxEditor {
             if attempt.value.stage.as_ref().is_some_and(InputStage::cancel) {
                 self.accept(attempt);
             } else {
-                self.reject(&attempt.request);
+                self.left_undelivered(attempt.request);
             }
         }
         if let Some(request) = waiting {
+            self.left_undelivered(request);
+        }
+    }
+
+    /// The field leaves before it took `request`. A clear still takes the sent words off the draft it
+    /// hands over, or they would be a draft again beside the claim that holds them; any other write's
+    /// words stay with custody.
+    fn left_undelivered(self, request: Request) {
+        if matches!(request, Request::Clear(..)) {
+            self.delivery.with(|d| d.leaving = true);
+            self.decide(request);
+            self.delivery.with(|d| d.leaving = false);
+        } else {
             self.reject(&request);
         }
     }

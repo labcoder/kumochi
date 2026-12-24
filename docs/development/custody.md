@@ -126,7 +126,9 @@ on what the composition left: after a commit it declines, so the sent words can 
 The dock, window and reply fields share this rule. A lost link does not own the field's answer.
 On leave or teardown the editor cancels any delivery not already claimed by the native field,
 settles it once and only then hands off its snapshot. If the native field already claimed the
-stamp but its event is still queued, the snapshot includes that write.
+stamp but its event is still queued, the snapshot includes that write. A send's clear the field hadn't
+claimed is decided on the draft the box hands over, so sent words never leave with it as a draft: a new
+task's name can make its field again before the clear lands. Any other unclaimed write is declined.
 
 ~~~mermaid
 sequenceDiagram

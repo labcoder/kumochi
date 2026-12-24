@@ -2685,6 +2685,9 @@ fn a_spoken_task_lost_before_it_was_saved_opens_as_new_with_its_words() {
     );
     let (source, words) = box_took(&mut shell, &chat);
     assert_eq!(words, WORDS);
+    let (slot, _) = shell.box_slot_for_tests().expect("New's box");
+    let waits = shell.chat.custody(|custody| custody.held(slot));
+    assert_eq!(waits, None, "no second copy waits behind Restore");
     leave_box(&mut shell, &chat, source, WORDS);
     let _ = intend(&mut shell, &again, TasksInput::Leave);
     assert_eq!(box_took(&mut shell, &chat).1, "", "and not in Kumo's");

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ScreenRecipient, ThreadId};
 use kumochi_shell_core::custody::{
     Answer, Custody, Facts, Field, Heard, Host, Kind, Pressed, Reader, Shown, SlotKey, Told, Why,
 };
@@ -1593,6 +1593,124 @@ fn a_link_loss_does_not_answer_a_clear_in_place_of_the_field() {
     desk.settle();
     assert_eq!(field.draft.get_untracked(), "");
     assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::DeliveryUnknown));
+}
+
+/// A new task's name makes the box's field again, sometimes before the old one takes the clear of
+/// the words it sent: the task's box is empty either way. If the brain is lost before it saved the
+/// task, New's box has the words once, nothing waits behind Restore, and they send again. Mutation:
+/// decline a clear its field left without taking.
+#[test]
+fn a_field_made_again_before_its_clear_landed_keeps_no_second_copy_of_the_words() {
+    for (claimed, lost) in [(true, false), (false, false), (true, true), (false, true)] {
+        let case = format!("claimed {claimed}, lost {lost}");
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let new = desk.custody.new_draft();
+        let task = SlotKey::Task(ThreadId(9));
+        let _ = desk.custody.intent(Shown::Detail(new));
+        let field = desk.mount();
+        field.follow(Some((new, desk.custody.pane())));
+        desk.settle();
+        field.delivery.with(|d| d.bound = true);
+        assert!(field.edited("plan the trip"));
+        field.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("{case}: the press sends");
+        };
+        let sent = "plan the trip";
+        let write = desk.custody.sent(permit, 1, sent.into()).clear;
+        desk.editors.told(BoxTold::Clear {
+            write: write.expect("the field is cleared"),
+            sent: sent.into(),
+        });
+        if claimed {
+            assert!(field.value()().stage.expect("staged").claim());
+        }
+        let named = Heard::Named {
+            pair: PAIR,
+            turn: 1,
+            run: RunId(5),
+            thread: ThreadId(9),
+        };
+        assert_eq!(
+            desk.custody.heard(named),
+            [Told::Moved {
+                from: new,
+                to: task
+            }]
+        );
+        field.hold();
+        desk.settle();
+        field.delivery.with(|d| *d = delivery::Delivery::default());
+        assert!(field.release());
+        field.follow(Some((task, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(field.draft.get_untracked(), "", "{case}: they were sent");
+        if !lost {
+            continue;
+        }
+        let _ = desk.custody.intent(Shown::Chat);
+        field.follow(Some((SlotKey::Kumo, desk.custody.pane())));
+        desk.settle();
+        let _ = desk.custody.lost(PAIR);
+        let _ = desk.custody.intent(Shown::Detail(new));
+        field.follow(Some((new, desk.custody.pane())));
+        desk.settle();
+        assert_eq!(field.draft.get_untracked(), sent, "{case}");
+        assert_eq!(desk.custody.held(new), None, "{case}: only in the box");
+        field.press(Seen::default());
+        desk.settle();
+        assert!(
+            matches!(desk.decide(Admission::Proceed), Pressed::Send(_)),
+            "{case}: they send again"
+        );
+    }
+}
+
+/// Words typed after the sent ones, before their clear landed, leave the field alone, and a key it
+/// still hears after that is kept. Mutation: put the field's draft on a new stamp as it leaves.
+#[test]
+fn a_field_leaving_before_its_clear_landed_hands_over_only_what_was_typed_since() {
+    for late in [false, true] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let field = desk.mount();
+        desk.show(field, 0);
+        field.delivery.with(|d| d.bound = true);
+        assert!(field.edited("sent"));
+        field.press(Seen::default());
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        let write = desk.custody.sent(permit, 1, "sent".into()).clear;
+        desk.editors.told(BoxTold::Clear {
+            write: write.expect("the field is cleared"),
+            sent: "sent".into(),
+        });
+        let stamp = field.stamp();
+        assert!(field.native_edit(&nsh_core::StampedEdit {
+            text: "sent more".into(),
+            stamp,
+            splice: Some(InputSplice {
+                start: 4,
+                end: 4,
+                inserted: 5,
+            }),
+        }));
+        field.leave();
+        if late {
+            assert!(!field.edited_at("sent more!", stamp));
+        }
+        desk.settle();
+        let next = desk.mount();
+        desk.show(next, 1);
+        let kept = if late { "sent more!" } else { "more" };
+        assert_eq!(next.draft.get_untracked(), kept, "late {late}");
+    }
 }
 
 #[test]

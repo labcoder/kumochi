@@ -669,6 +669,12 @@ impl BoxEditor {
             }
         };
         if let Some((words, splice)) = change {
+            if self.delivery.with(|d| d.leaving) {
+                // Its field shows no more writes: under the old stamp, a last key is late words.
+                self.draft.set(words);
+                self.answer(write, answer, anchor);
+                return;
+            }
             if write.if_at.is_some() && self.delivery.with(|d| d.bound) {
                 self.stage(request, words, splice, answer);
                 return;
