@@ -769,7 +769,8 @@ a dropdown row under General; it saves with the appearance and shows Saving… a
 notes. The name and help fields say Unsaved or Saved under their label at rest. Once an edit made
 there is saved, a check and the text's own color mark that Saved, in the same line, until the next
 edit or until General is left (`general::saved_line`). It follows the brain's yes to that edit
-(`FieldState::saves`), so a refused save never gets it, whatever text comes back. A voice model's row is one line, what it does, its
+(`FieldState::saves`), so a refused save never gets it, whatever text comes back. Shortcut says
+what it's waiting for or found under its buttons, so none of them moves when pressed. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -5405,6 +5406,21 @@ nothing the list shows, no new look follows it, and the page comes with the read
 
 The list hears every notch over it, including one the composer's own scroll still owns. At a
 clamp under the pointer that notch loads one page, and the reader's place is kept.
+
+A page of older messages goes in above the reader without moving what they see. A message cut by
+the top of the list holds its own place, by its anchor. When a day's line or the loading line is
+there instead, `List::keep_row` holds the first message under it, as far from the top as it was,
+and only if every row down to it has been measured at this width. That place goes to the list in
+the same commit as the new rows: a list at its very start holds no row by itself. It goes as
+`ElementRef::keep_index`, which the `nsh-core` patch adds. Upstream's scrolls to a row are absolute,
+and the backends end a wheel's glide on one, so a notch turned just before the page landed was
+lost. `keep_index` sends the list's own relative scroll, which the glide moves along with. The wheel
+can also move the list after that commit and before the backend applies it. The held place moves by
+as much, so that part of the notch isn't taken back. The space above a message depends on who wrote
+the row before it, so `Conversation::publish` corrects a held place when an older row changes that
+space. While the page loads, the loading line can be shorter than
+the Older messages button it stands in for. The list can't scroll above its start, so the message
+sits higher by the difference until the page arrives.
 
 The `nsh-core` patch lets `native_id` take a reactive value. Chat binds the viewport and
 row IDs to the mapping instead of rebuilding their contents when the mapping changes.

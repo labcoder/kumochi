@@ -579,6 +579,7 @@ texts! {
     AboutParakeet => "about-parakeet",
     AboutPhonon => "about-phonon",
     AboutSupertonic => "about-supertonic",
+    AboutLfm3Audio => "about-lfm3-audio",
     AboutOpenFailed => "about-open-failed",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
