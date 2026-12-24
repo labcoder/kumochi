@@ -487,6 +487,15 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
         change(&mut core);
         assert_eq!(finish(&mut core, overloaded()), today, "{name}");
     }
+}
+
+/// A server that came up after the message changes nothing for it, whether or not it was saved before.
+/// Mutation: count a saved server as one that was ready.
+#[test]
+fn a_message_never_moves_to_a_server_that_came_up_after_it() {
+    let mut today = alone();
+    sending(&mut today, Some(MAIN));
+    let today = finish(&mut today, overloaded());
     for saved in [false, true] {
         let mut late = alone();
         if saved {
@@ -495,11 +504,7 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
         }
         sending(&mut late, Some(MAIN));
         serve(&mut late, "m");
-        assert_eq!(
-            finish(&mut late, overloaded()),
-            today,
-            "a server that came after the message, saved before it: {saved}"
-        );
+        assert_eq!(finish(&mut late, overloaded()), today, "saved: {saved}");
     }
 }
 

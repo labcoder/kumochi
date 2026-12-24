@@ -2316,12 +2316,11 @@ impl Brain {
                 }
                 Effect::SizeLocal { key, local } => {
                     let sized = self.size_local(key, local, link.as_deref_mut());
-                    match sized {
-                        Ok(asking) => self.round = Some((key.run, asking)),
-                        Err(Full) => {
-                            full = true;
-                            link = None;
-                        }
+                    if let Ok(asking) = sized {
+                        self.round = Some((key.run, asking));
+                    } else {
+                        full = true;
+                        link = None;
                     }
                 }
                 Effect::StartJob { job, kind, request } => self.start_job(job, kind, request),
