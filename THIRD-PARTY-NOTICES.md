@@ -225,7 +225,8 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   (`csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11`), which quantizes and converts the
   weights. Paragraph 5 and Attachment A of the license restrict what anyone may use the model for,
   including giving medical advice, impersonating someone without their consent, and spreading
-  machine-made content without saying it is machine-made. Nothing offers this part yet.
+  machine-made content without saying it is machine-made. Kumochi downloads it only when the user
+  installs it.
 - **LFM3-Audio 2B** by Liquid AI (`Q4_K_M` weights and the `Q8_0` audio projector), licensed under
   the LFM Open License v1.0 ([full text](assets/licenses/LFM-Open-License-1.0.txt)), from
   [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). Section 5
